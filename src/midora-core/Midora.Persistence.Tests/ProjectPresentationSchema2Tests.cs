@@ -250,6 +250,153 @@ public sealed class ProjectPresentationSchema2Tests
         Assert.Equal(2, result.State.Navigation.Views.Count);
     }
 
+    [Theory]
+    [InlineData("missing-tabs", "workspaceNavigation")]
+    [InlineData("missing-views", "workspaceNavigation")]
+    [InlineData("missing-active", "workspaceNavigation")]
+    [InlineData("duplicate-field", "workspaceNavigation")]
+    [InlineData("invalid-heading", "workspaceNavigation")]
+    [InlineData("wrong-array", "workspaceNavigation")]
+    [InlineData("oversized-tabs", "workspaceNavigation")]
+    [InlineData("oversized-views", "workspaceNavigation")]
+    [InlineData("unknown-tab", "workspaceNavigation.tabs")]
+    [InlineData("null-tab", "workspaceNavigation.tabs")]
+    [InlineData("invalid-name", "workspaceNavigation.tabs")]
+    [InlineData("duplicate-tab-kind", "workspaceNavigation.tabs")]
+    [InlineData("negative-id", "workspaceNavigation.tabs")]
+    [InlineData("bad-active", "workspaceNavigation.activeTab")]
+    [InlineData("null-active", "workspaceNavigation.activeTab")]
+    [InlineData("unknown-view", "workspaceNavigation.views")]
+    [InlineData("wrong-type", "workspaceNavigation.views")]
+    [InlineData("duplicate-tick", "workspaceNavigation.views")]
+    [InlineData("null-key", "workspaceNavigation.views")]
+    [InlineData("null-view", "workspaceNavigation.views")]
+    [InlineData("invalid-text", "workspaceNavigation.views")]
+    public async Task NavigationDamageIsIsolatedAndSaveCopyRepairsOnlyTheCopy(string fault, string section)
+    {
+        using var project = CreateProject();
+        ProjectPresentationNavigationKeyV4 arrangement = new(ProjectPresentationNavigationKindV4.Arrangement);
+        ProjectPresentationNavigationKeyV4 instrument =
+            new(ProjectPresentationNavigationKindV4.EventInstrumentEditor, project.EventInstruments[0].Id);
+        ProjectPresentationNavigationKeyV4 all = new(ProjectPresentationNavigationKindV4.AllTracks);
+        var state = State(project, OnionSourceMode.Next) with
+        {
+            WorkspaceState = ProjectPresentationWorkspaceStateV4.Empty with
+            {
+                Monitoring = new([project.Tracks[0].Id], [], [], [])
+            },
+            Navigation = new([arrangement, instrument, all], instrument,
+                [new(arrangement, StartTick: 48), new(instrument, Page: 1), new(all, StartTick: 96)])
+        };
+        using var directory = new TestDirectory();
+        string source = Path.Combine(directory.Path, "source.midora");
+        var packages = new MidoraProjectPackageV1("1.0.0-dev-test");
+        await packages.SaveCopyAsync(project, state, source);
+        var payload = JsonNode.Parse(ProjectPresentationCodecV3.Serialize(state, project))!;
+        var nav = payload["workspaceNavigation"]!.AsObject();
+        var tab = nav["tabs"]![1]!;
+        var view = nav["views"]![0]!;
+        switch (fault)
+        {
+            case "missing-tabs": nav.Remove("tabs"); break;
+            case "missing-views": nav.Remove("views"); break;
+            case "missing-active": nav.Remove("activeTab"); break;
+            case "wrong-array": nav["views"] = false; break;
+            case "oversized-tabs": nav["tabs"] = new JsonArray(new JsonNode?[4097]); break;
+            case "oversized-views": nav["views"] = new JsonArray(new JsonNode?[4097]); break;
+            case "unknown-tab": tab["unexpected"] = true; break;
+            case "null-tab": nav["tabs"]![1] = null; break;
+            case "invalid-heading": nav["invalid-escape"] = true; break;
+            case "invalid-name": tab["invalid-escape"] = true; break;
+            case "invalid-text": view["searchText"] = "invalid-escape"; break;
+            case "duplicate-tab-kind": tab["kind"] = "inject-duplicate"; break;
+            case "negative-id": tab["objectId"] = -1; break;
+            case "bad-active": nav["activeTab"] = "segmentEditor"; break;
+            case "null-active": nav["activeTab"] = null; break;
+            case "unknown-view": view["unexpected"] = 1; break;
+            case "wrong-type": view["tickSpan"] = "x"; break;
+            case "null-key": view["key"] = null; break;
+            case "null-view": nav["views"]![0] = null; break;
+        }
+        string json = payload.ToJsonString();
+        json = json.Replace("invalid-escape", "\\uD800");
+        if (fault == "duplicate-field") json = json.Replace("\"tabs\":[", "\"tabs\":[],\"tabs\":[");
+        if (fault == "duplicate-tab-kind")
+            json = json.Replace("\"inject-duplicate\"", "\"arrangement\",\"kind\":\"eventInstrumentEditor\"");
+        if (fault == "duplicate-tick") json = json.Replace("\"startTick\":48", "\"startTick\":7,\"startTick\":48");
+        RewritePresentation(source, Encoding.UTF8.GetBytes(json), 4);
+
+        byte[] original = await File.ReadAllBytesAsync(source);
+        using var opened = await packages.OpenAsync(source);
+        Assert.False(opened.IsModified);
+        Assert.True(opened.IsPresentationModified);
+        var diagnostic = Assert.Single(opened.Diagnostics);
+        Assert.Equal("MIDORA-PERSIST-PRESENTATION-SECTION-RECOVERED", diagnostic.Code);
+        Assert.Contains(section, diagnostic.RecoveredPresentationSections);
+        Assert.Contains(section, diagnostic.Message);
+        Assert.Equal(project.Tracks.Select(t => t.Id), opened.Project.Tracks.Select(t => t.Id));
+        var restored = opened.Presentation;
+        AssertState(state, restored, OnionSourceMode.Next);
+        Assert.Equal(ProjectPresentationAllTracksModeV3.Compiled, restored.AllTracksMode);
+        Assert.Equal(project.Tracks[0].Id, Assert.Single(restored.WorkspaceState!.Monitoring.MutedTrackIds));
+        var navigation = restored.Navigation!;
+        Assert.Equal(section == "workspaceNavigation.views" ? instrument : arrangement, navigation.ActiveTab);
+        switch (section)
+        {
+            case "workspaceNavigation":
+                Assert.Equal(arrangement, Assert.Single(navigation.Tabs));
+                Assert.Empty(navigation.Views);
+                break;
+            case "workspaceNavigation.tabs":
+                Assert.Equal([arrangement, all], navigation.Tabs);
+                Assert.Equal([arrangement, all], navigation.Views.Select(v => v.Key));
+                break;
+            case "workspaceNavigation.activeTab":
+                Assert.Equal(state.Navigation.Tabs, navigation.Tabs);
+                Assert.Equal(3, navigation.Views.Count);
+                break;
+            case "workspaceNavigation.views":
+                Assert.Equal(state.Navigation.Tabs, navigation.Tabs);
+                Assert.Equal([instrument, all], navigation.Views.Select(v => v.Key));
+                break;
+        }
+
+        string copy = Path.Combine(directory.Path, "copy.midora");
+        await packages.SaveCopyAsync(opened.Project, restored, copy, opened.FileInformation);
+        using var reopened = await packages.OpenAsync(copy);
+        Assert.Empty(reopened.Diagnostics);
+        Assert.False(reopened.IsPresentationModified);
+        Assert.Equal(ProjectPresentationCodecV3.Serialize(restored, opened.Project),
+            ProjectPresentationCodecV3.Serialize(reopened.Presentation, reopened.Project));
+        Assert.Equal(original, await File.ReadAllBytesAsync(source));
+    }
+
+    [Theory]
+    [InlineData("profiles", "workspaceState.profiles")]
+    [InlineData("views", "workspaceState.views")]
+    [InlineData("lanes", "workspaceState.lanes")]
+    [InlineData("trackOnionPresets", "onionAndAllTracks")]
+    [InlineData("subVoiceOnionPresets", "onionAndAllTracks")]
+    public void DamagedSiblingSectionDoesNotDiscardValidNavigation(string array, string section)
+    {
+        using var project = CreateProject();
+        ProjectPresentationNavigationKeyV4 arrangement = new(ProjectPresentationNavigationKindV4.Arrangement);
+        ProjectPresentationNavigationKeyV4 all = new(ProjectPresentationNavigationKindV4.AllTracks);
+        var state = State(project, OnionSourceMode.Next) with
+        {
+            Navigation = new([arrangement, all], all, [new(all, StartTick: 96)])
+        };
+        var payload = JsonNode.Parse(ProjectPresentationCodecV3.Serialize(state, project))!;
+        var owner = section == "onionAndAllTracks" ? payload : payload["workspaceState"]!;
+        owner[array]!.AsArray().Add(null);
+        var result = ProjectPresentationCodecV3.ParseWithRecovery(
+            Encoding.UTF8.GetBytes(payload.ToJsonString()), project, 4);
+        Assert.Equal(section, Assert.Single(result.RecoveredSections));
+        Assert.Equal(state.Navigation.Tabs, result.State.Navigation!.Tabs);
+        Assert.Equal(all, result.State.Navigation.ActiveTab);
+        Assert.Equal(96, Assert.Single(result.State.Navigation.Views).StartTick);
+    }
+
     [Fact]
     public void DamagedWorkspaceSectionIsRecoveredWithoutDiscardingOnionState()
     {

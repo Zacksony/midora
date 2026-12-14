@@ -14,11 +14,31 @@ internal sealed class LazyWorkspaceViewModel : WorkspaceViewModel
 {
     internal LazyWorkspaceViewModel(
         WorkspaceKey key,
-        string header,
+        MidoraProject project,
         ProjectPresentationNavigationViewV4? navigationView)
-        : base(key, header)
+        : base(key, key.Kind switch
+        {
+            WorkspaceKind.EventInstrumentLibrary => "Event Instrument Library",
+            WorkspaceKind.ProjectSettings => "Project Settings",
+            WorkspaceKind.Diagnostics => "Diagnostics",
+            WorkspaceKind.ConductorTrack => "Conductor Track",
+            WorkspaceKind.SegmentEditor => "Segment",
+            WorkspaceKind.EventInstrumentEditor =>
+                project.EventInstruments.FirstOrDefault(item => item.Id == key.ObjectId)?.Name ?? "Event Instrument",
+            WorkspaceKind.AllTracks => "All Tracks",
+            _ => "Workspace"
+        })
     {
         NavigationView = navigationView;
+        // Resolve only owner metadata. Never build an editor or query its notes for a tab label.
+        if (key.Kind != WorkspaceKind.SegmentEditor) return;
+        if (TimelineWorkspaceViewModel.FindSegment(project, key.ObjectId) is { } logical)
+            Header = TimelineWorkspaceViewModel.SegmentHeader(project, logical.Track, logical.Segment);
+        else if (TimelineWorkspaceViewModel.FindMidiSegment(project, key.ObjectId) is { } midi)
+        {
+            Header = TimelineWorkspaceViewModel.SegmentHeader(midi.Track, midi.Segment);
+            TabIconKind = WorkspaceTabIconKind.PureMidiTrack;
+        }
     }
 
     internal ProjectPresentationNavigationViewV4? NavigationView { get; }

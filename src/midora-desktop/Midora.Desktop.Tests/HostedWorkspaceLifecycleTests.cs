@@ -133,6 +133,7 @@ public static class HostedWorkspaceLifecycleTests
             Assert.False(closingTarget.RestoreFocus(session.ActiveWorkspace));
             Assert.Equal(revision, session.Document.PublicationRevision);
             Assert.Equal(history, session.Document.History.Count);
+            VerifyWorkspaceReopen(session, content, firstWorkspace, Path.Combine(directory, "reopen.midora"));
         }
         finally
         {
@@ -148,6 +149,48 @@ public static class HostedWorkspaceLifecycleTests
                 throw new InvalidOperationException("The test cleanup target escaped its owned artifact folder.");
             if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
         }
+    }
+
+    private static void VerifyWorkspaceReopen(DesktopSessionController session, FrameworkElement shell,
+        TimelineWorkspaceViewModel segment, string path)
+    {
+        var tabs = Assert.Single(Descendants<TabControl>(shell), tab => tab.Name == "WorkspaceTabs");
+        var definition = session.Project!.EventInstruments[0];
+        session.Execute(ProjectDomainEditCommands.CreateSubVoice(definition.Id, "Second"));
+        var voice = definition.SubVoices[^1].Id;
+        var instrument = session.OpenInstrument(definition.Id);
+        string title = instrument.Header;
+        Layout(shell);
+        session.ActivateSubVoiceEditor(instrument, voice);
+        Layout(shell);
+        Assert.Equal(1, instrument.ActiveSectionIndex);
+        session.ActiveWorkspace = segment;
+        Layout(shell);
+        var keys = session.Workspaces.Select(item => item.Key).ToArray();
+        var save = session.SaveProjectAsync(path);
+        Complete(save);
+        Assert.Empty(save.GetAwaiter().GetResult().OmittedPresentationSections ?? []);
+        Complete(session.CloseProjectAsync());
+        Layout(shell);
+        Complete(session.OpenProjectAsync(path));
+        Layout(shell);
+        Assert.Equal(keys, tabs.Items.Cast<WorkspaceViewModel>().Select(tab => tab.Key));
+        var restored = Assert.IsType<TimelineWorkspaceViewModel>(tabs.SelectedItem);
+        Assert.Equal(segment.Key, restored.Key);
+        Assert.Same(restored, session.ActiveWorkspace);
+        Assert.True(Piano(shell, restored).IsLoaded);
+
+        // Activate through the two-way TabControl binding, not the controller API.
+        var placeholder = Assert.IsType<LazyWorkspaceViewModel>(session.Workspaces.Single(tab => tab.Key == instrument.Key));
+        Assert.Equal(title, placeholder.Header);
+        tabs.SetCurrentValue(TabControl.SelectedItemProperty, placeholder);
+        Layout(shell);
+        var active = Assert.IsType<InstrumentWorkspaceViewModel>(tabs.SelectedItem);
+        Assert.Same(active, session.ActiveWorkspace);
+        Assert.Equal(instrument.Key, active.Key);
+        Assert.Equal(1, active.ActiveSectionIndex);
+        Assert.Equal(voice, active.ActiveSubVoiceId);
+        Assert.True(Piano(shell, active).IsLoaded);
     }
 
     private static void VerifyAllTracksTabFocus(DesktopSessionController session,

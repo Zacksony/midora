@@ -7,6 +7,14 @@ internal static class StrictJsonV1
 {
     public static void ValidateInput(ReadOnlySpan<byte> utf8)
     {
+        using JsonDocument document = ParseDocument(utf8);
+        ValidateNoDuplicateProperties(document.RootElement, "$");
+    }
+
+    // Section-aware readers must reject duplicate properties at their own
+    // recovery boundary, before consuming any data from that boundary.
+    internal static JsonDocument ParseDocument(ReadOnlySpan<byte> utf8)
+    {
         if (utf8.Length >= 3
             && utf8[0] == 0xef
             && utf8[1] == 0xbb
@@ -14,13 +22,12 @@ internal static class StrictJsonV1
         {
             throw new InvalidDataException("Midora JSON must be UTF-8 without BOM.");
         }
-        using JsonDocument document = JsonDocument.Parse(utf8.ToArray(), new JsonDocumentOptions
+        return JsonDocument.Parse(utf8.ToArray(), new JsonDocumentOptions
         {
             AllowTrailingCommas = false,
             CommentHandling = JsonCommentHandling.Disallow,
             MaxDepth = 100
         });
-        ValidateNoDuplicateProperties(document.RootElement, "$");
     }
 
     public static byte[] SerializeWithFinalLf<T>(T value, JsonTypeInfo<T> typeInfo)
@@ -40,18 +47,30 @@ internal static class StrictJsonV1
         return result;
     }
 
-    private static void ValidateNoDuplicateProperties(JsonElement value, string path)
+    internal static string ReadPropertyName(JsonProperty property)
+    {
+        // JsonDocument validates the escape syntax first, but a lone surrogate
+        // is not rejected until the property name is decoded.
+        try { return property.Name; }
+        catch (InvalidOperationException exception)
+        {
+            throw new InvalidDataException("Invalid Unicode in a JSON property name.", exception);
+        }
+    }
+
+    internal static void ValidateNoDuplicateProperties(JsonElement value, string path)
     {
         if (value.ValueKind == JsonValueKind.Object)
         {
             HashSet<string> names = new(StringComparer.Ordinal);
             foreach (JsonProperty property in value.EnumerateObject())
             {
-                if (!names.Add(property.Name))
+                string name = ReadPropertyName(property);
+                if (!names.Add(name))
                 {
-                    throw new InvalidDataException($"Duplicate JSON property '{property.Name}' at {path}.");
+                    throw new InvalidDataException($"Duplicate JSON property '{name}' at {path}.");
                 }
-                ValidateNoDuplicateProperties(property.Value, $"{path}.{property.Name}");
+                ValidateNoDuplicateProperties(property.Value, $"{path}.{name}");
             }
         }
         else if (value.ValueKind == JsonValueKind.Array)

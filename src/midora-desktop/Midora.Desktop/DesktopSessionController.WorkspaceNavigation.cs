@@ -8,11 +8,11 @@ namespace Midora.Desktop;
 
 public sealed partial class DesktopSessionController
 {
-    private static int IndexOf(IReadOnlyList<string> values, string value)
+    private static int? FilterIndex(IReadOnlyList<string> values, string value)
     {
         for (int index = 0; index < values.Count; index++)
             if (string.Equals(values[index], value, StringComparison.Ordinal)) return index;
-        return -1;
+        return null;
     }
 
     private static ProjectPresentationNavigationKeyV4 ToPresentationKey(WorkspaceKey key) =>
@@ -62,13 +62,18 @@ public sealed partial class DesktopSessionController
                 {
                     StartTick = timeline.StartTick,
                     TickSpan = timeline.TickSpan,
-                    FirstLane = timeline.FirstLane,
+                    // Arrangement rows are tracks, not a MIDI key in the range 0..127.
+                    FirstLane = timeline.IsArrangement ? null : timeline.FirstLane,
+                    FirstRow = timeline.IsArrangement ? timeline.FirstLane : null,
                     LaneHeight = timeline.LaneHeight,
                     LowerEditorVisible = timeline.IsSegment ? timeline.IsLowerEditorVisible : null,
-                    LowerEditorHeight = timeline.IsSegment || timeline.IsConductor
-                        ? timeline.BottomEditorRowHeight.IsAbsolute ? timeline.BottomEditorRowHeight.Value : null
-                        : null,
-                    PrimaryFilter = timeline.IsSegment ? timeline.ActiveParameterLaneIndex : null
+                    // A collapsed row measures zero, and an empty lane selector reports -1.
+                    // Neither layout sentinel is a saved user preference.
+                    LowerEditorHeight = timeline.IsSegment ? timeline.LastLowerEditorHeight
+                        : timeline.IsConductor && timeline.BottomEditorRowHeight.IsAbsolute
+                            ? timeline.BottomEditorRowHeight.Value : null,
+                    PrimaryFilter = timeline.IsSegment && timeline.GetActiveParameterLaneOption() is not null
+                        && timeline.ActiveParameterLaneIndex <= 4095 ? timeline.ActiveParameterLaneIndex : null
                 };
                 break;
             case InstrumentWorkspaceViewModel instrument:
@@ -81,8 +86,7 @@ public sealed partial class DesktopSessionController
                     FirstLane = instrument.TimelineFirstLane,
                     LaneHeight = instrument.TimelineLaneHeight,
                     LowerEditorVisible = instrument.IsLowerEditorVisible,
-                    LowerEditorHeight = instrument.BottomEditorRowHeight.IsAbsolute
-                        ? instrument.BottomEditorRowHeight.Value : null,
+                    LowerEditorHeight = instrument.LastLowerEditorHeight,
                     PrimaryFilter = instrument.ActiveLowerEditorIndex
                 };
                 break;
@@ -95,9 +99,9 @@ public sealed partial class DesktopSessionController
                     Page = diagnostics.CurrentNavigationPage > int.MaxValue
                         ? int.MaxValue : (int)diagnostics.CurrentNavigationPage,
                     SearchText = diagnostics.SearchText,
-                    PrimaryFilter = IndexOf(diagnostics.SeverityFilters, diagnostics.SeverityFilter),
-                    SecondaryFilter = IndexOf(diagnostics.StatusFilters, diagnostics.StatusFilter),
-                    TertiaryFilter = IndexOf(diagnostics.ScopeFilters, diagnostics.ScopeFilter)
+                    PrimaryFilter = FilterIndex(diagnostics.SeverityFilters, diagnostics.SeverityFilter),
+                    SecondaryFilter = FilterIndex(diagnostics.StatusFilters, diagnostics.StatusFilter),
+                    TertiaryFilter = FilterIndex(diagnostics.ScopeFilters, diagnostics.ScopeFilter)
                 };
                 break;
             case AllTracksWorkspaceViewModel allTracks:
@@ -131,8 +135,56 @@ public sealed partial class DesktopSessionController
             ? ToPresentationKey(current.Key)
             : arrangement;
         if (!tabs.Contains(active)) active = arrangement;
-        return ProjectPresentationCodecForDesktop.ValidateNavigationSnapshot(
-            new ProjectPresentationNavigationStateV4(tabs, active, views), Project!);
+        return new(tabs, active, views);
+    }
+
+    private const string RecoveryTitle = "Workspace Recovery";
+
+    private void ReportPresentationRecovery(IReadOnlyList<MidoraPackageDiagnosticV1> diagnostics)
+    {
+        var recovery = diagnostics.FirstOrDefault(item => item.Code is
+            "MIDORA-PERSIST-PRESENTATION-RECOVERED" or "MIDORA-PERSIST-PRESENTATION-SECTION-RECOVERED");
+        if (recovery is null) return;
+
+        var sections = recovery.RecoveredPresentationSections;
+        bool resetAll = recovery.Code == "MIDORA-PERSIST-PRESENTATION-RECOVERED";
+        string summary = "Workspace warning: " + (resetAll switch
+        {
+            true => "Saved view settings could not be read. Using defaults.",
+            _ when sections.Contains("workspaceNavigation") => "The tab list was invalid. Only Arrangement was opened.",
+            _ when sections.Contains("workspaceNavigation.activeTab") => "The active tab was unavailable. Switched to Arrangement.",
+            _ => "Some saved tabs or view settings could not be restored."
+        });
+        List<string> reasons = [];
+        if (resetAll)
+            reasons.Add("The saved view data is missing, damaged or incompatible. All view settings were reset.");
+        foreach (string section in sections)
+        {
+            reasons.Add(section switch
+            {
+                "workspaceNavigation" => "The saved tab list was incomplete or invalid. Only Arrangement was opened.",
+                "workspaceNavigation.tabs" => "Unavailable, invalid or duplicate tabs were skipped, or the tab order was corrected.",
+                "workspaceNavigation.activeTab" => "The active tab was unavailable. Arrangement was opened instead.",
+                "workspaceNavigation.views" => "Some tab positions or page settings were invalid or had no matching tab.",
+                "workspaceState.profiles" => "Editor profiles were reset.",
+                "workspaceState.views" => "Local editor views were reset.",
+                "workspaceState.lanes" => "Event lane settings were reset.",
+                "workspaceState.monitoring" => "Mute and solo settings were reset.",
+                "workspaceState" => "Editor and monitoring settings were reset.",
+                "onionAndAllTracks" => "Some onion skin or All Tracks settings could not be restored.",
+                _ => "Some saved view settings were not available."
+            });
+        }
+        _workspaceRecoveryDetails = string.Join(Environment.NewLine, reasons.Select(reason => "• " + reason))
+            + Environment.NewLine + Environment.NewLine
+            + "This warning concerns view settings, not music. Opening the project did not change the original file.";
+        if (StatusMessage is { } current)
+        {
+            PublishStatusMessage(current, StatusMessageIsError, StatusMessageDetails, StatusMessageDetailsTitle ?? "Open Project");
+            return;
+        }
+        PublishStatusMessage(summary, isError: false, details: _workspaceRecoveryDetails,
+            detailsTitle: RecoveryTitle, includeRecovery: false);
     }
 
     private void RestoreWorkspaceNavigation(ProjectContext context)
@@ -187,7 +239,7 @@ public sealed partial class DesktopSessionController
             else
             {
                 WorkspaceViewModel placeholder = Workspaces.FirstOrDefault(item => item.Key == key
-                    && item is LazyWorkspaceViewModel) ?? new LazyWorkspaceViewModel(key, WorkspaceHeader(key), view);
+                    && item is LazyWorkspaceViewModel) ?? new LazyWorkspaceViewModel(key, project, view);
                 restored.Add(placeholder);
             }
         }
@@ -242,19 +294,6 @@ public sealed partial class DesktopSessionController
         return workspace;
     }
 
-    private static string WorkspaceHeader(WorkspaceKey key) => key.Kind switch
-    {
-        WorkspaceKind.Arrangement => "Arrangement",
-        WorkspaceKind.EventInstrumentLibrary => "Event Instrument Library",
-        WorkspaceKind.ProjectSettings => "Project Settings",
-        WorkspaceKind.Diagnostics => "Diagnostics",
-        WorkspaceKind.ConductorTrack => "Conductor Track",
-        WorkspaceKind.SegmentEditor => "Segment",
-        WorkspaceKind.EventInstrumentEditor => "Event Instrument",
-        WorkspaceKind.AllTracks => "All Tracks",
-        _ => "Workspace"
-    };
-
     private void ApplyNavigationView(
         WorkspaceViewModel workspace,
         ProjectPresentationNavigationViewV4? view)
@@ -265,12 +304,18 @@ public sealed partial class DesktopSessionController
             case TimelineWorkspaceViewModel timeline:
                 if (view.StartTick is long start) timeline.StartTick = start;
                 if (view.TickSpan is long span) timeline.TickSpan = span;
-                if (view.FirstLane is int lane) timeline.FirstLane = lane;
+                if ((timeline.IsArrangement ? view.FirstRow ?? view.FirstLane : view.FirstLane) is int lane)
+                    timeline.FirstLane = lane;
                 if (view.LaneHeight is double height) timeline.LaneHeight = height;
                 if (view.LowerEditorVisible is bool visible && timeline.IsSegment) timeline.IsLowerEditorVisible = visible;
-                if (view.LowerEditorHeight is double lower && (timeline.IsSegment || timeline.IsConductor))
-                    timeline.BottomEditorRowHeight = new GridLength(lower);
-                if (view.PrimaryFilter is int activeLane && timeline.IsSegment) timeline.ActiveParameterLaneIndex = activeLane;
+                if (view.LowerEditorHeight is double lower)
+                {
+                    if (timeline.IsConductor) timeline.BottomEditorRowHeight = new GridLength(lower);
+                    else if (timeline.IsSegment) timeline.RestoreLowerEditorHeight(Math.Clamp(
+                        lower, TimelineLowerEditorLayout.MinimumHeight, TimelineLowerEditorLayout.MaximumHeight));
+                }
+                if (view.PrimaryFilter is int activeLane && timeline.IsSegment && activeLane < timeline.ParameterLaneOptions.Count)
+                    timeline.ActiveParameterLaneIndex = activeLane;
                 break;
             case InstrumentWorkspaceViewModel instrument:
                 if (view.Page is int page) instrument.ActiveSectionIndex = page;
@@ -281,7 +326,9 @@ public sealed partial class DesktopSessionController
                 if (view.FirstLane is int firstLane) instrument.TimelineFirstLane = firstLane;
                 if (view.LaneHeight is double laneHeight) instrument.TimelineLaneHeight = laneHeight;
                 if (view.LowerEditorVisible is bool lowerVisible) instrument.IsLowerEditorVisible = lowerVisible;
-                if (view.LowerEditorHeight is double lowerHeight) instrument.BottomEditorRowHeight = new GridLength(lowerHeight);
+                if (view.LowerEditorHeight is double lowerHeight)
+                    instrument.RestoreLowerEditorHeight(Math.Clamp(
+                        lowerHeight, TimelineLowerEditorLayout.MinimumHeight, TimelineLowerEditorLayout.MaximumHeight));
                 if (view.PrimaryFilter is int editor) instrument.ActiveLowerEditorIndex = editor;
                 break;
             case LibraryWorkspaceViewModel library:
@@ -316,14 +363,4 @@ public sealed partial class DesktopSessionController
         lazy.Dispose();
         RefreshOnionPresentations();
     }
-}
-
-// The codec's validation is intentionally internal to Persistence.  Keep the
-// desktop conversion small and avoid making the persistence implementation a
-// public desktop dependency.
-internal static class ProjectPresentationCodecForDesktop
-{
-    internal static ProjectPresentationNavigationStateV4 ValidateNavigationSnapshot(
-        ProjectPresentationNavigationStateV4 state,
-        MidoraProject project) => state;
 }

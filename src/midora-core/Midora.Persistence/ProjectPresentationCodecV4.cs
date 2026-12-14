@@ -375,23 +375,10 @@ internal static class ProjectPresentationCodecV4
     }
 
     internal static ProjectPresentationParseResultV4 Read(
-        ReadOnlySpan<byte> utf8,
+        JsonElement root,
         MidoraProject project,
-        int? declaredSchemaVersion)
+        int schemaVersion)
     {
-        ArgumentNullException.ThrowIfNull(project);
-        using JsonDocument document = JsonDocument.Parse(utf8.ToArray());
-        JsonElement root = document.RootElement;
-        if (root.ValueKind != JsonValueKind.Object)
-            throw new InvalidDataException("project-presentation.json must be an object.");
-
-        int schemaVersion = RequiredInt(root, "schemaVersion");
-        if (schemaVersion is not (3 or 4)
-            || declaredSchemaVersion is { } declared && declared != schemaVersion)
-        {
-            throw new InvalidDataException(
-                "project-presentation.json schemaVersion is missing, unsupported, or differs from its manifest.");
-        }
         EnsureKnownRootProperties(root, schemaVersion);
 
         List<string> recovered = [];
@@ -419,6 +406,7 @@ internal static class ProjectPresentationCodecV4
         {
             try
             {
+                StrictJsonV1.ValidateNoDuplicateProperties(workspaceElement, "$.workspaceState");
                 workspace = ReadWorkspace(workspaceElement, project, recovered);
             }
             catch (InvalidDataException)
@@ -442,7 +430,7 @@ internal static class ProjectPresentationCodecV4
                 {
                     navigation = ReadNavigation(navigationElement, project, recovered);
                 }
-                catch (Exception exception) when (IsRecoverablePresentationValidationFailure(exception))
+                catch (Exception exception) when (exception is JsonException || IsRecoverablePresentationValidationFailure(exception))
                 {
                     recovered.Add("workspaceNavigation");
                     navigation = ProjectPresentationNavigationStateV4.Empty;
@@ -741,28 +729,25 @@ internal static class ProjectPresentationCodecV4
         ICollection<string> recovered)
     {
         EnsureKnownNavigationProperties(element);
-        NavigationKeyJsonV4[] tabs = JsonSerializer.Deserialize(
-                element.GetProperty("tabs"),
-                ProjectPresentationJsonContextV4.Default.NavigationKeyJsonV4Array)
-            ?? throw new InvalidDataException("workspaceNavigation.tabs cannot be null.");
-        NavigationKeyJsonV4 activeDto = JsonSerializer.Deserialize(
-                element.GetProperty("activeTab"),
-                ProjectPresentationJsonContextV4.Default.NavigationKeyJsonV4)
-            ?? throw new InvalidDataException("workspaceNavigation.activeTab cannot be null.");
-        WorkspaceNavigationViewJsonV4[] views = JsonSerializer.Deserialize(
-                element.GetProperty("views"),
-                ProjectPresentationJsonContextV4.Default.WorkspaceNavigationViewJsonV4Array)
-            ?? throw new InvalidDataException("workspaceNavigation.views cannot be null.");
-
-        List<ProjectPresentationNavigationKeyV4> validTabs = [];
-        foreach (NavigationKeyJsonV4? item in tabs)
+        if (!element.TryGetProperty("tabs", out JsonElement tabs)
+            || tabs.ValueKind != JsonValueKind.Array
+            || tabs.GetArrayLength() is < 1 or > MaximumNavigationTabs
+            || !element.TryGetProperty("views", out JsonElement views)
+            || views.ValueKind != JsonValueKind.Array
+            || views.GetArrayLength() > MaximumNavigationViews
+            || !element.TryGetProperty("activeTab", out JsonElement activeTab))
         {
-            if (!TryReadNavigationKey(item, project, out ProjectPresentationNavigationKeyV4 key))
-            {
-                recovered.Add("workspaceNavigation.tabs");
-                continue;
-            }
-            if (validTabs.Contains(key))
+            throw new InvalidDataException("Workspace navigation is incomplete or exceeds its entry budget.");
+        }
+
+        // Deserialize only after checking the raw counts. A bad DTO must not
+        // invalidate the other descriptors before owner validation can run.
+        List<ProjectPresentationNavigationKeyV4> validTabs = [];
+        HashSet<ProjectPresentationNavigationKeyV4> tabSet = [];
+        foreach (JsonElement item in tabs.EnumerateArray())
+        {
+            if (!TryReadNavigationKey(item, project, out ProjectPresentationNavigationKeyV4 key)
+                || !tabSet.Add(key))
             {
                 recovered.Add("workspaceNavigation.tabs");
                 continue;
@@ -772,7 +757,7 @@ internal static class ProjectPresentationCodecV4
 
         ProjectPresentationNavigationKeyV4 arrangement =
             new(ProjectPresentationNavigationKindV4.Arrangement);
-        if (!validTabs.Contains(arrangement))
+        if (tabSet.Add(arrangement))
         {
             validTabs.Insert(0, arrangement);
             recovered.Add("workspaceNavigation.tabs");
@@ -784,51 +769,43 @@ internal static class ProjectPresentationCodecV4
             recovered.Add("workspaceNavigation.tabs");
         }
 
-        ProjectPresentationNavigationKeyV4 active = arrangement;
-        if (!TryReadNavigationKey(activeDto, project, out ProjectPresentationNavigationKeyV4 requestedActive)
-            || !validTabs.Contains(requestedActive))
+        if (!TryReadNavigationKey(activeTab, project, out ProjectPresentationNavigationKeyV4 active)
+            || !tabSet.Contains(active))
         {
             recovered.Add("workspaceNavigation.activeTab");
-        }
-        else
-        {
-            active = requestedActive;
+            active = arrangement;
         }
 
-        HashSet<ProjectPresentationNavigationKeyV4> tabSet = validTabs.ToHashSet();
+        HashSet<ProjectPresentationNavigationKeyV4> seenViews = [];
         List<ProjectPresentationNavigationViewV4> validViews = [];
-        foreach (WorkspaceNavigationViewJsonV4? item in views)
+        foreach (JsonElement item in views.EnumerateArray())
         {
             if (!TryReadNavigationView(item, project, tabSet, out ProjectPresentationNavigationViewV4 view)
-                || validViews.Any(existing => existing.Key == view.Key))
+                || !seenViews.Add(view.Key))
             {
                 recovered.Add("workspaceNavigation.views");
                 continue;
             }
             validViews.Add(view);
         }
-        return ValidateNavigation(
-            new ProjectPresentationNavigationStateV4(
-                validTabs.ToArray(),
-                active,
-                validViews.ToArray()),
-            project);
+        return new(validTabs, active, validViews);
     }
 
     private static bool TryReadNavigationKey(
-        NavigationKeyJsonV4? value,
+        JsonElement element,
         MidoraProject project,
         out ProjectPresentationNavigationKeyV4 key)
     {
         try
         {
+            StrictJsonV1.ValidateNoDuplicateProperties(element, "workspaceNavigation.key");
+            NavigationKeyJsonV4? value = element.Deserialize(ProjectPresentationJsonContextV4.Default.NavigationKeyJsonV4);
             if (value is null) throw new InvalidDataException("A workspace navigation key cannot be null.");
             key = FromDto(value);
             ValidateNavigationKey(key, project);
             return true;
         }
-        catch (Exception exception) when (IsRecoverablePresentationValidationFailure(exception)
-            || exception is NullReferenceException)
+        catch (Exception exception) when (exception is JsonException || IsRecoverablePresentationValidationFailure(exception))
         {
             key = default;
             return false;
@@ -836,25 +813,26 @@ internal static class ProjectPresentationCodecV4
     }
 
     private static bool TryReadNavigationView(
-        WorkspaceNavigationViewJsonV4? value,
+        JsonElement element,
         MidoraProject project,
         IReadOnlySet<ProjectPresentationNavigationKeyV4> tabs,
         out ProjectPresentationNavigationViewV4 view)
     {
         try
         {
-            if (value is null) throw new InvalidDataException("A workspace navigation view cannot be null.");
+            StrictJsonV1.ValidateNoDuplicateProperties(element, "workspaceNavigation.views");
+            WorkspaceNavigationViewJsonV4? value =
+                element.Deserialize(ProjectPresentationJsonContextV4.Default.WorkspaceNavigationViewJsonV4);
+            if (value?.Key is null) throw new InvalidDataException("A workspace navigation view requires a key.");
             view = FromDto(value);
-            ValidateNavigationKey(view.Key, project);
             if (!tabs.Contains(view.Key))
                 throw new InvalidDataException("A workspace navigation view is not present in the tab list.");
             ValidateNavigationView(view, project);
             return true;
         }
-        catch (Exception exception) when (IsRecoverablePresentationValidationFailure(exception)
-            || exception is NullReferenceException)
+        catch (Exception exception) when (exception is JsonException || IsRecoverablePresentationValidationFailure(exception))
         {
-            view = new(new(ProjectPresentationNavigationKindV4.Arrangement));
+            view = null!;
             return false;
         }
     }
@@ -1015,7 +993,7 @@ internal static class ProjectPresentationCodecV4
     }
 
     private static ProjectPresentationEditorProfileV4 FromDto(ProfileJsonV4 value) => new(
-        FromDto(value.Owner),
+        FromDto(value?.Owner ?? throw new InvalidDataException("A workspace profile requires an owner.")),
         FromDto(value.Piano),
         FromDto(value.Event),
         value.TickSpan,
@@ -1028,14 +1006,16 @@ internal static class ProjectPresentationCodecV4
         value.ListWidth);
 
     private static ProjectPresentationEditorLocalViewV4 FromDto(ViewJsonV4 value) => new(
-        FromDto(value.Owner), value.StartTick, value.FirstLane, value.FirstRow);
+        FromDto(value?.Owner ?? throw new InvalidDataException("A workspace view requires an owner.")),
+        value.StartTick, value.FirstLane, value.FirstRow);
 
     private static ProjectPresentationLaneMemoryV4 FromDto(LaneMemoryJsonV4 value) => new(
-        FromDto(value.Owner),
+        FromDto(value?.Owner ?? throw new InvalidDataException("Workspace lanes require an owner.")),
         FromDto(value.Active),
         (value.Targets ?? throw new InvalidDataException("Lane targets are required.")).Select(item =>
             new ProjectPresentationLaneTargetV4(
-                FromDto(item.Key), item.Hidden, item.Minimum, item.Maximum)).ToArray(),
+                FromDto(item?.Key ?? throw new InvalidDataException("A lane target requires a key.")),
+                item.Hidden, item.Minimum, item.Maximum)).ToArray(),
         (value.ExplicitMidiTargets ?? throw new InvalidDataException("Explicit MIDI targets are required."))
             .Select(FromDto).ToArray());
 
@@ -1053,14 +1033,15 @@ internal static class ProjectPresentationCodecV4
 
     private static ProjectPresentationEditorSettingsV4 FromDto(EditorSettingsJsonV4 value)
     {
-        SubdivisionJsonV4 operation = value.Operation
+        SubdivisionJsonV4 operation = value?.Operation
             ?? throw new InvalidDataException("Editor operation subdivision is required.");
         return new(new(operation.Numerator, operation.Denominator, operation.Label, operation.IsBar),
             value.Snap, value.Grid, value.Length, value.Velocity);
     }
 
     private static ProjectPresentationLaneKeyV4 FromDto(LaneKeyJsonV4 value) => new(
-        value.Type, value.Parameter?.ToDomain(), value.Kind, value.Number);
+        value?.Type ?? throw new InvalidDataException("A lane key cannot be null."),
+        value.Parameter?.ToDomain(), value.Kind, value.Number);
 
     private static ProjectPresentationMonitoringV4 FromDto(MonitoringJsonV4 value) => new(
         ToIds(value.MutedTrackIds), ToIds(value.SoloTrackIds),
@@ -1223,17 +1204,10 @@ internal static class ProjectPresentationCodecV4
         if (!root.TryGetProperty("allTracksMode", out JsonElement value)
             || value.ValueKind != JsonValueKind.String)
             return false;
-        switch (value.GetString())
-        {
-            case "raw":
-                mode = ProjectPresentationAllTracksModeV3.Raw;
-                return true;
-            case "compiled":
-                mode = ProjectPresentationAllTracksModeV3.Compiled;
-                return true;
-            default:
-                return false;
-        }
+        if (value.ValueEquals("raw"u8)) return true;
+        if (!value.ValueEquals("compiled"u8)) return false;
+        mode = ProjectPresentationAllTracksModeV3.Compiled;
+        return true;
     }
 
     private static bool TryReadOnionPresets(
@@ -1255,6 +1229,7 @@ internal static class ProjectPresentationCodecV4
                 voiceElement,
                 ProjectPresentationJsonContextV4.Default.SubVoiceOnionPresetJsonV2Array)
                 ?? throw new InvalidDataException("SubVoice onion presets are required.");
+            if (Array.IndexOf(trackDtos, null) >= 0 || Array.IndexOf(voiceDtos, null) >= 0) return false;
             tracks = trackDtos.Select(value => new TrackOnionPresetV3(
                 value.TargetTrackId.ToDomain(), value.Enabled, value.Opacity,
                 (value.SourceTrackIds ?? throw new InvalidDataException("Track onion sources are required."))
@@ -1279,6 +1254,11 @@ internal static class ProjectPresentationCodecV4
             ? ["schemaVersion", "allTracksMode", "trackOnionPresets", "subVoiceOnionPresets", "workspaceState", "workspaceNavigation"]
             : ["schemaVersion", "allTracksMode", "trackOnionPresets", "subVoiceOnionPresets", "workspaceState"];
         EnsureKnownProperties(root, known, "project-presentation.json");
+        // B2 and B3 have their own recovery boundaries. All other data,
+        // including duplicate top-level names, remains strict at the root.
+        foreach (JsonProperty property in root.EnumerateObject())
+            if (property.Name is not ("workspaceState" or "workspaceNavigation"))
+                StrictJsonV1.ValidateNoDuplicateProperties(property.Value, "$." + property.Name);
     }
 
     private static void EnsureKnownWorkspaceProperties(JsonElement element) => EnsureKnownProperties(
@@ -1289,17 +1269,16 @@ internal static class ProjectPresentationCodecV4
 
     private static void EnsureKnownProperties(JsonElement element, IReadOnlyCollection<string> known, string scope)
     {
+        HashSet<string> seen = new(StringComparer.Ordinal);
         foreach (JsonProperty property in element.EnumerateObject())
-            if (!known.Contains(property.Name))
-                throw new InvalidDataException($"Unknown presentation property '{property.Name}' in {scope}.");
+        {
+            string name = StrictJsonV1.ReadPropertyName(property);
+            if (!known.Contains(name))
+                throw new InvalidDataException($"Unknown presentation property '{name}' in {scope}.");
+            if (!seen.Add(name))
+                throw new InvalidDataException($"Duplicate presentation property '{name}' in {scope}.");
+        }
     }
-
-    private static int RequiredInt(JsonElement root, string name) =>
-        root.TryGetProperty(name, out JsonElement value)
-            && value.ValueKind == JsonValueKind.Number
-            && value.TryGetInt32(out int result)
-            ? result
-            : throw new InvalidDataException($"Presentation property '{name}' is missing or invalid.");
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]

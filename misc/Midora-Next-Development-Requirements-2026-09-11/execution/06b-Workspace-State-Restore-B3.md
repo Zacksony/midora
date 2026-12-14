@@ -1,6 +1,6 @@
 # B3：完整工作区导航恢复与懒激活
 
-初稿：2026-09-20；实施记录：2026-09-20；回退后复核：2026-09-21。状态：**已重新实施，待人工 UAT；未发布** 。
+初稿：2026-09-20；实施记录：2026-09-20；回退后复核：2026-09-21。状态：**UAT-B3-01～04 用户验收通过；05 三项修复复验通过，原地覆盖成功路径受环境限制；06 已做专项自动验证；未发布** 。详见 §10.7。
 
 本文件是 B3 的独立实施计划，承接 [B1/B2 总边界](05-Workspace-State-and-Track-Navigation.md)、[B2 保存读取契约](06-Workspace-State-Persistence-B2.md) 和 [工作区状态需求调查](../03-Multi-Instance-and-Workspace-State.md)。它不替代用户在 [04 决策问答](../04-Decisions-and-Preparation.md) 中已经确认的原答，也不把本文件中的“推荐”自动提升为产品决定。
 
@@ -206,6 +206,8 @@ WorkspaceNavigationSection
 
 打开包含 Arrangement、Conductor、多个 Segment、Event Instrument、All Tracks、Project Settings 和 Diagnostics 的项目，调整 Tab 顺序、活动 Tab、Event Instrument 子页/当前 SubVoice、Arrangement/Conductor/All Tracks 视口，显式 Save，关闭并重开。预期：顺序、活动项、子页和批准视图状态恢复；项目 Stopped；不恢复 Selection、Undo、任务或试听。
 
+**2026-12-14 复验补充：** 至少打开一个没有参数 Lane 的逻辑 Segment，并收起 MIDI Segment 或 SubVoice 的下栏。使用修复后的程序重新打开所需 Tab、显式保存，再关闭重开；检查隐藏 Tab 未点击时的标题、图标，以及重新展开下栏后的高度。此前已在保存时省略的 Tab 清单无法凭空还原。
+
 ### UAT-B3-02：懒恢复与大型项目
 
 使用 9KX2 或同等级大型 MIDI，保存多个隐藏 Segment/Compiled/All Tracks 页面后重开。预期：打开阶段只创建 Arrangement 与活动页，不因隐藏页长时间扫描；点击隐藏页时才加载，取消/切换不会卡死或显示旧 owner 内容。
@@ -350,3 +352,22 @@ dotnet test src/midora-desktop/Midora.Desktop.Tests/Midora.Desktop.Tests.csproj 
 ### 10.5 从 B3 前基线重新实施的复核（2026-09-21）
 
 工作区曾回退到 B3 实施前；本轮按本文件已确认的 D01～D07 重新恢复上述实现，没有使用 computer-use、没有运行本地发布，也没有提交或推送。复核后的自动验证结果为：Persistence 构建 0 警告/0 错误，Persistence Tests **245/245**；Application 全套 **1257/1257**；Desktop 构建 0 警告/0 错误，Desktop Tests **531/531**。`git diff --check` 未发现空白错误（仅有 Git 的换行符提示）。真实 WPF 冷启动、坏包注入及 50/100/200 Workspace 资源压力仍未运行，继续由 UAT-B3-01～06 验收。
+
+### 10.6 UAT-B3-01 首验修复（2026-12-14）
+
+- **反馈与复现：** 用户反馈 Tab 不恢复。修复前桌面会话实际写包测试中，无参数 Lane 的逻辑 Segment、收起下栏的事件乐器、八 Tab 组合三例均返回省略 `workspaceNavigation`；仅打开设置与诊断的对照组正常。问题已在 Save 阶段发生。
+- **需求追踪：** 按 §16.33、INV-124 与本任务 §7，显式 Save/Save Copy 把有效工作区纯值写入现有 presentation schema 4。空选择不用 `-1`，折叠状态与上次有效高度分别记录；Arrangement 用 `firstRow` 表示纵向轨道行，兼读原 `firstLane`。导航超预算仍按完整分区提示并省略。未改音乐 source、格式版本、编译、音频或保存事务。
+- **重开：** 不以创建选区的方式恢复活动 SubVoice。隐藏页仅从 owner 元数据生成与实际编辑器一致的标题、图标，不为此加载音符或提前创建编辑器。
+- **验证：** 新增 `WorkspaceNavigationRoundTripTests` 5/5，通过实际文件覆盖八 Tab 重排、活动页与第二个 SubVoice、视口、折叠高度、大行号、关闭重开和未激活即 Save Copy。单独运行隐藏 WPF 宿主验证真实 TabControl 绑定、活动 Segment 与懒激活 SubVoice 通过。桌面扩展回归 99/100（含上述 5 项），旧格式原地升级在 `File.Replace` 被拒绝访问；持久化 presentation 测试 20/20。另跑 WPF 组合测试两次均在先行的模板标记鼠标事件/捕获断言处失败（`TimelineObjectListIntegrationTests.TemplateMarkers.cs:65`），未执行到宿主导航用例。以上不替代用户复验。
+
+### 10.7 UAT-B3-05 故障隔离与恢复提示（2026-12-14）
+
+- **输入与故障基线：** 现有 Format 4 音乐和 presentation schema 4。实测缺少 `tabs`、`views` 或 `activeTab` 会阻断音乐打开；单个导航项反序列化失败会误清其他分区；读取端已生成的恢复诊断未到达桌面。
+- **需求追踪：** T-STATE-07c/08c、B3-D02、SRS §16.7、§16.33.5、§17.2、INV-091/124。严格拒绝损坏数据，局部舍弃非法描述、保留有效项，失效活动页回退 Arrangement；导航结构或预算不合法时仅隔离该分区。根级损坏沿用整份 presentation 回退。旧 schema 1/2/3 不要求导航。
+- **输出与非目标：** 读取阶段产生独立恢复 Warning，桌面按本次打开的实际恢复范围汇总并提供详情，不把警告加入编译诊断，不展示内部 ID。仅 presentation 记为待修复，打开不改写原件，Save Copy 不清除原件保护。禁止改变音乐语义、Undo、schema、保存事务、编译、音频及导出。
+- **诊断数据设计：** 现有包诊断增加只读 `RecoveredPresentationSections`（仅运行时，默认空），直接传递已规范化的恢复项名称；原诊断码、构造参数和文件格式不变。桌面只用受控名称生成说明，不解析异常字符串或显示损坏包输入。打开期间若另有错误，主提示仍为该错误，恢复说明附在完整消息中。
+- **修复：** 在反序列化前检查导航必填字段、数组类型和条数上限。重复字段依其所属层级拒绝；每个 Tab、活动项和视图各自校验。坏活动项切回 Arrangement，其他有效 Tab 照常保留。扩展注入还复现了空 profile、空 owner、空 Onion 预设、字段名含残缺 Unicode 等阻断，同样改为在相应边界隔离。只有视图根级损坏或校验和不符才走整份回退。
+- **复验：** Release 持久化 presentation 专项 **46/46**，桌面导航、生命周期和状态消息等专项 **49/49**。独立文件样本 **27/27**（正常包、旧 presentation schema 1/2/3、23 个异常变体）均能打开、保留 176 条逻辑音符、另存为 Format 4 并无恢复诊断重开，原件 SHA-256 不变。50 Tab 样本的单个无效 owner 保留 49 Tab，单项视图损坏保留 50 Tab；缺少导航必填字段只恢复 Arrangement，B2 配置与 All Tracks 模式保留。
+- **WPF 复核：** 用修复前生成的 21 份样本加载隐藏 WPF 宿主，**21/21**。实测 TabControl 数量、状态栏文本、详情和 Dismiss 按钮的可见/可用状态及取消提示后的清理；详情数据由桌面会话测试核对，未人工检查模态窗口的视觉排版。01～04 为用户确认，05 为本轮自动复验，06 沿用此前的长会话专项结果，不记为全量人工验收。
+- **保存保护：** Format 1～4 均通过取消、不可写目标、Save Copy 与重开；Format 1～3 在 Save Copy 后仍保护来源。原地升级在原子替换时被当前环境拒绝访问，三个原件和对应永久备份均与输入逐字节一致，迁移保护仍生效。未据此判定原地覆盖成功路径通过，亦未实际填满磁盘。
+- **扩展回归：** Persistence 109/118、Application 17/21、Desktop 47/48（筛选集与前述专项有交集）。与修复前对比没有新增失败：12 项原子替换被拒绝访问，另 2 项 schema 冻结哈希断言因工作树 CRLF 不符，按 LF 在内存复算与基线一致；未修改 schema 文件、基线或保存事务。

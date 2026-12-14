@@ -61,8 +61,7 @@ internal static class ProjectPresentationCodecV3
         int? declaredSchemaVersion = null)
     {
         ArgumentNullException.ThrowIfNull(project);
-        StrictJsonV1.ValidateInput(utf8);
-        using JsonDocument header = JsonDocument.Parse(utf8.ToArray());
+        using JsonDocument header = StrictJsonV1.ParseDocument(utf8);
         if (header.RootElement.ValueKind != JsonValueKind.Object
             || !header.RootElement.TryGetProperty("schemaVersion", out JsonElement version)
             || version.ValueKind != JsonValueKind.Number
@@ -70,7 +69,8 @@ internal static class ProjectPresentationCodecV3
             || declaredSchemaVersion is { } declared && schemaVersion != declared)
             throw new InvalidDataException("project-presentation.json schemaVersion is missing or differs from its manifest.");
         if (schemaVersion is 3 or 4)
-            return ProjectPresentationCodecV4.Read(utf8, project, declaredSchemaVersion);
+            return ProjectPresentationCodecV4.Read(header.RootElement, project, schemaVersion);
+        StrictJsonV1.ValidateNoDuplicateProperties(header.RootElement, "$");
         if (schemaVersion == 2)
             return new(ProjectPresentationCodecV2.Read(utf8, project), false, []);
         if (schemaVersion != 1)

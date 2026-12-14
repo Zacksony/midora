@@ -44,7 +44,12 @@ public sealed record MidoraPackageDiagnosticV1(
     MidoraPackageDiagnosticCategoryV1 Category,
     string Code,
     string Message,
-    string? PackagePath = null);
+    string? PackagePath = null)
+{
+    // A consumer must not have to parse a localized warning or echo
+    // untrusted JSON property names to explain which views were recovered.
+    public IReadOnlyList<string> RecoveredPresentationSections { get; internal init; } = [];
+}
 
 public sealed record MidoraProjectFileInformationV1(
     string CreatedWithSoftwareVersion,
@@ -957,8 +962,11 @@ public sealed class MidoraProjectPackageV1
                             MidoraPackageDiagnosticSeverityV1.Warning,
                             MidoraPackageDiagnosticCategoryV1.FileDamage,
                             "MIDORA-PERSIST-PRESENTATION-SECTION-RECOVERED",
-                            $"Some project presentation sections were reset to defaults: {string.Join(", ", parsedPresentation.RecoveredSections)}.",
-                            MidoraPackagePathsV1.ProjectPresentation));
+                            $"Some project presentation settings could not be restored: {string.Join(", ", parsedPresentation.RecoveredSections)}.",
+                            MidoraPackagePathsV1.ProjectPresentation)
+                        {
+                            RecoveredPresentationSections = parsedPresentation.RecoveredSections
+                        });
                         presentationModified = true;
                     }
                 }

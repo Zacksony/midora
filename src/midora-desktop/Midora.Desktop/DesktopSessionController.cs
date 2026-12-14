@@ -139,6 +139,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
     private string? _statusMessage;
     private string? _statusMessageDetails;
     private string? _statusMessageDetailsTitle;
+    private string? _workspaceRecoveryDetails;
     private bool _statusMessageIsError;
     private bool _isPlaybackStartPending;
     private long _displayCurrentTick;
@@ -425,8 +426,18 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         string? details = null,
         string? detailsTitle = null)
     {
+        if (!isError || string.IsNullOrWhiteSpace(message)) _workspaceRecoveryDetails = null;
+        PublishStatusMessage(message, isError, details, detailsTitle);
+    }
+
+    private void PublishStatusMessage(
+        string? message, bool isError, string? details = null, string? detailsTitle = null,
+        bool includeRecovery = true)
+    {
         StatusMessageIsError = isError;
         string? normalized = string.IsNullOrWhiteSpace(message) ? null : message.Trim();
+        if (includeRecovery && _workspaceRecoveryDetails is { } recovery && normalized is not null)
+            details = $"{details ?? normalized}\n\n{RecoveryTitle}\n{recovery}";
         StatusMessageDetails = normalized is null || string.IsNullOrWhiteSpace(details)
             ? null
             : details.Trim();
@@ -575,6 +586,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         CancellationToken cancellationToken = default)
     {
         ProjectOpenCandidate candidate = await _opening.OpenAsync(path, progress, cancellationToken);
+        var openDiagnostics = candidate.Diagnostics;
         ProjectContext? next = null;
         try
         {
@@ -584,6 +596,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
                 TakePreparedPlaybackBackend());
             candidate = null!;
             await ActivateAsync(next);
+            if (ReferenceEquals(next, _context)) ReportPresentationRecovery(openDiagnostics);
             next = null;
         }
         finally
@@ -2605,7 +2618,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
             AudioCacheWarning cacheWarning = next.Compilation.AudioCacheWarning;
             if (cacheWarning.Code != AudioCacheWarningCode.None)
             {
-                SetStatusMessage("Audio cache warning: " + cacheWarning.Message);
+                PublishStatusMessage("Audio cache warning: " + cacheWarning.Message, isError: false);
             }
         }
         catch (Exception exception) { (failures ??= []).Add(exception); }
@@ -3489,7 +3502,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
                 else if (refreshContext.Compilation.AudioCacheWarning is
                          { Code: not AudioCacheWarningCode.None } warning)
                 {
-                    SetStatusMessage("Audio cache warning: " + warning.Message);
+                    PublishStatusMessage("Audio cache warning: " + warning.Message, isError: false);
                 }
                 RefreshProperties();
             }

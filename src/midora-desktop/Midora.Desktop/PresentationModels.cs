@@ -2267,7 +2267,7 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
                 lane.Id == id || lane.Points.TryGetById(id, out _)));
         RangeStartTick = segment.ContentOffsetTick;
         RangeEndTick = segment.ContentEndTick;
-        Header = $"Segment: {TrackDisplayName(project, track)} @ {segment.ProjectStartTick}";
+        Header = SegmentHeader(project, track, segment);
         Context = $"Segment local ticks · Project start {segment.ProjectStartTick} · active {segment.ContentOffsetTick}–{segment.ContentEndTick}";
         IReadOnlySet<MidoraId> selectedIds = Selection.IdSet;
         LogicalNoteQuerySnapshot noteSnapshot = segment.Notes.CreateQuerySnapshot();
@@ -2435,7 +2435,7 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
         RangeStartTick = segment.ContentOffsetTick;
         RangeEndTick = segment.ContentEndTick;
         TabIconKind = WorkspaceTabIconKind.PureMidiTrack;
-        Header = $"MIDI Segment: {(string.IsNullOrWhiteSpace(track.Name) ? "Unnamed MIDI Track" : track.Name)} @ {segment.ProjectStartTick}";
+        Header = SegmentHeader(track, segment);
         Context = $"Direct MIDI · Project start {segment.ProjectStartTick} · active {segment.ContentOffsetTick}–{segment.ContentEndTick}";
         IReadOnlySet<MidoraId> selectedIds = Selection.IdSet;
         DirectMidiNoteQuerySnapshot noteSnapshot = segment.Notes.CreateQuerySnapshot();
@@ -2855,6 +2855,12 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
             .Select(static match => match.Value.Id)
             .ToArray();
     }
+
+    internal static string SegmentHeader(MidoraProject project, LogicalTrack track, Segment segment) =>
+        $"Segment: {TrackDisplayName(project, track)} @ {segment.ProjectStartTick}";
+
+    internal static string SegmentHeader(PureMidiTrack track, MidiSegment segment) =>
+        $"MIDI Segment: {(string.IsNullOrWhiteSpace(track.Name) ? "Unnamed MIDI Track" : track.Name)} @ {segment.ProjectStartTick}";
 
     internal static string TrackDisplayName(MidoraProject project, LogicalTrack track)
     {
@@ -3364,13 +3370,9 @@ public sealed class InstrumentWorkspaceViewModel(
     {
         if (SubVoices.Any(value => value.Id == id))
         {
+            // Restore the viewed voice, not an editing selection. Rebuild resolves
+            // the voice from ActiveSubVoiceId when the new editor has no selection.
             ActiveSubVoiceId = id;
-            Selection.Replace(id);
-            // Rebuild the materialized view immediately.  Merely changing the
-            // selected id leaves the render lanes, object-list source and
-            // snapshots for the default voice in place until the next project
-            // refresh, which makes restored tabs look correct only after a
-            // later edit.
             Rebuild(project, revision);
             return true;
         }
