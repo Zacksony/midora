@@ -13,6 +13,115 @@ namespace Midora.Desktop.Tests;
 
 public static partial class TimelineObjectListIntegrationTests
 {
+    // Use the real workspace, selection, and command builders without attaching
+    // a window or opening a Popup. Native placement/capture is a separate gate.
+    private static void VerifyClosedMenus(MainWindow window, DesktopSessionController session,
+        Segment logical, MidiSegment midi, EventInstrument instrument)
+    {
+        Check(session.OpenSegment(logical.Id), new(WorkspaceTimelineSelectionKind.LogicalNote, logical.Id),
+            logical.Notes[0].Id, logical.Notes[1].Id, logical.ParameterLanes[0].Points[0].Id);
+        Check(session.OpenSegment(midi.Id), new(WorkspaceTimelineSelectionKind.DirectMidiNote, midi.Id),
+            midi.Notes[0].Id, midi.Notes[1].Id, midi.ChannelEvents[0].Id);
+        var workspace = session.OpenInstrument(instrument.Id);
+        workspace.ActiveSectionIndex = 1;
+        var voice = instrument.SubVoices[0];
+        var notes = voice.Events.Where(e => e.Kind == TemplateEventKind.Note).Take(2).ToArray();
+        Check(workspace, new(WorkspaceTimelineSelectionKind.TemplateNote, instrument.Id, voice.Id),
+            notes[0].Id, notes[1].Id, voice.Events.Single(e => e.Kind == TemplateEventKind.ControlChange).Id);
+        Assert.Empty(session.Document!.History);
+        Assert.False(session.Document.IsModified);
+
+        void Check(WorkspaceViewModel owner, WorkspaceTimelineSelectionSource source,
+            MidoraId first, MidoraId second, MidoraId point)
+        {
+            CurrentTestStage = $"A3 detached menu: {source}";
+            var piano = new TimelineSurface { SurfaceMode = TimelineSurfaceMode.PianoRoll, DataContext = owner };
+            if (owner is InstrumentWorkspaceViewModel) piano.Tag = "SubVoiceNotes";
+            Set(piano, "<ContextTargetPosition>k__BackingField", new Point(piano.LaneHeaderWidth + 20, piano.TimelineRulerHeight + 20));
+            Set(piano, "<ContextTargetHasObject>k__BackingField", false);
+            foreach (bool mixed in new[] { false, true })
+            {
+                if (mixed) owner.Selection.AdoptMaterialized([first, second, point]);
+                else owner.Selection.ApplyRange([first, second], WorkspaceSelectionRangeMode.Replace, source);
+                var ids = owner.Selection.SharedIds;
+                var available = Complete((Task<IReadOnlySet<TimelineSelectionAction>>)Invoke(window,
+                    "ReadSelectionActionAvailabilityAsync", piano, CancellationToken.None)!);
+                foreach (var command in TimelineSelectionActions.All) Assert.Contains(command.Action, available);
+                var menu = new ContextMenu { PlacementTarget = piano };
+                if (mixed)
+                    PopulateBySelection(menu);
+                else
+                {
+                    Invoke(window, "OnTimelineContextMenuOpened", menu, new RoutedEventArgs(ContextMenu.OpenedEvent, menu));
+                    // A right-click on a sibling event lane resolves against the note
+                    // selection too. Call the async builder without waiting for Opened.
+                    var sibling = new TimelineSurface { SurfaceMode = TimelineSurfaceMode.EventLanes, DataContext = owner };
+                    var siblingMenu = new ContextMenu { PlacementTarget = sibling };
+                    PopulateBySelection(siblingMenu);
+                    AssertSiblingCommands(siblingMenu);
+                    Assert.False(siblingMenu.IsOpen);
+                }
+                AssertSelectionMenu(menu, mixed);
+                Assert.False(menu.IsOpen);
+                Assert.Null(PresentationSource.FromVisual(menu));
+                Assert.Same(ids, owner.Selection.SharedIds);
+            }
+            owner.Selection.Clear();
+            var blank = new ContextMenu { PlacementTarget = piano };
+            Invoke(window, "OnTimelineContextMenuOpened", blank, new RoutedEventArgs(ContextMenu.OpenedEvent, blank));
+            Assert.Contains(blank.Items.OfType<MenuItem>(), i => Equals(i.Header, "Paste"));
+            Assert.DoesNotContain(blank.Items.OfType<MenuItem>(), i => Equals(i.Header, "Copy") || ((string)i.Header).StartsWith("Scale"));
+            Assert.False(blank.IsOpen);
+            if (owner is InstrumentWorkspaceViewModel || source.Kind == WorkspaceTimelineSelectionKind.DirectMidiNote)
+            {
+                foreach (bool selected in new[] { true, false })
+                {
+                    var inst = window.InstrumentMenu(owner, selected);
+                    AssertInstrumentCommands(inst, selected);
+                    Assert.False(inst.IsOpen);
+                }
+            }
+
+            void PopulateBySelection(ContextMenu menu) =>
+                Complete((Task)Invoke(window, "PopulateObjectListMenuAsync", menu, owner, null, false, CancellationToken.None)!);
+        }
+    }
+
+    private static void AssertSiblingCommands(ContextMenu menu)
+    {
+        foreach (string command in new[] { "Copy", "Scale…", "Transpose…", "Humanize…", "Properties…" })
+            Assert.True(menu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, command)).IsEnabled);
+    }
+
+    private static void AssertInstrumentCommands(ContextMenu menu, bool selected)
+    {
+        foreach (string command in new[] { "Copy", "Cut", "Delete", "Flip Horizontal", "Scale…", "Quantize…", "Properties…" })
+            Assert.Equal(selected, menu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, command)).IsEnabled);
+    }
+
+    private static void AssertSelectionMenu(ContextMenu menu, bool mixed)
+    {
+        string[] headers = menu.Items.OfType<MenuItem>().Select(item => (string)item.Header).ToArray();
+        Assert.Contains("Paste", headers);
+        Assert.Contains("Copy", headers); Assert.Contains("Cut", headers);
+        if (mixed)
+        {
+            Assert.Contains("For Notes", headers); Assert.Contains("For Events", headers);
+            Assert.Contains("Delete All Selected", headers);
+            Assert.False(menu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "Copy")).IsEnabled);
+        }
+        else
+        {
+            Assert.Contains(headers, h => h.StartsWith("Delete"));
+            Assert.Contains(headers, h => h.StartsWith("Scale"));
+            Assert.Contains(headers, h => h.StartsWith("Properties"));
+        }
+        var noteCommands = mixed
+            ? menu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "For Notes")).Items : menu.Items;
+        foreach (string command in new[] { "Copy", "Cut", "Flip Horizontal", "Flip Vertical", "Scale", "Transpose", "Batch Edit", "Humanize", "Split", "Join", "Quantize", "Properties" })
+            Assert.Contains(noteCommands.OfType<MenuItem>(), item => ((string)item.Header).StartsWith(command) && item.IsEnabled);
+    }
+
     private static void VerifyA3Commands(MainWindow window, DesktopSessionController session,
         FrameworkElement content, WorkspaceViewModel workspace, TimelineSurface piano, bool mixed)
     {
@@ -58,25 +167,7 @@ public static partial class TimelineObjectListIntegrationTests
             menu.IsOpen = true;
             CurrentTestStage = $"A3 mixed={mixed}: blank menu wait";
             PumpUntil(() => menu.Items.OfType<MenuItem>().Any(item => Equals(item.Header, "Deselect All")));
-            string[] headers = menu.Items.OfType<MenuItem>().Select(item => (string)item.Header).ToArray();
-            Assert.Contains("Paste", headers);
-            Assert.Contains("Copy", headers); Assert.Contains("Cut", headers);
-            if (mixed)
-            {
-                Assert.Contains("For Notes", headers); Assert.Contains("For Events", headers);
-                Assert.Contains("Delete All Selected", headers);
-                Assert.False(menu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "Copy")).IsEnabled);
-            }
-            else
-            {
-                Assert.Contains(headers, h => h.StartsWith("Delete"));
-                Assert.Contains(headers, h => h.StartsWith("Scale"));
-                Assert.Contains(headers, h => h.StartsWith("Properties"));
-            }
-            var noteCommands = mixed
-                ? menu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "For Notes")).Items : menu.Items;
-            foreach (string command in new[] { "Copy", "Cut", "Flip Horizontal", "Flip Vertical", "Scale", "Transpose", "Batch Edit", "Humanize", "Split", "Join", "Quantize", "Properties" })
-                Assert.Contains(noteCommands.OfType<MenuItem>(), item => ((string)item.Header).StartsWith(command) && item.IsEnabled);
+            AssertSelectionMenu(menu, mixed);
             Assert.Same(ids, workspace.Selection.SharedIds);
         }
         finally
@@ -105,8 +196,7 @@ public static partial class TimelineObjectListIntegrationTests
             {
                 menu.IsOpen = true;
                 PumpUntil(() => menu.Items.OfType<MenuItem>().Any(item => Equals(item.Header, "Deselect All")));
-                foreach (string command in new[] { "Copy", "Scale…", "Transpose…", "Humanize…", "Properties…" })
-                    Assert.True(menu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, command)).IsEnabled);
+                AssertSiblingCommands(menu);
                 Assert.Same(ids, workspace.Selection.SharedIds);
             }
             finally
@@ -218,8 +308,7 @@ public static partial class TimelineObjectListIntegrationTests
                 Invoke(lane, "OnContextClick", lane, new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Right)
                     { RoutedEvent = Mouse.MouseUpEvent });
                 PumpUntil(() => lane.ContextMenu?.Items.OfType<MenuItem>().Any(item => Equals(item.Header, "Scale…")) == true);
-                foreach (string command in new[] { "Copy", "Cut", "Delete", "Flip Horizontal", "Scale…", "Quantize…", "Properties…" })
-                    Assert.Equal(selected, lane.ContextMenu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, command)).IsEnabled);
+                AssertInstrumentCommands(lane.ContextMenu, selected);
                 Assert.Same(ids, workspace.Selection.SharedIds);
                 lane.ContextMenu.IsOpen = false; Pump();
             }

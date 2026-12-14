@@ -32,7 +32,7 @@
 
 - [ ] locked restore、warnings-as-errors、deterministic Release build 通过。
 - [ ] Persistence、Compiler、Application、MIDI Import/Export、Playback、Audio Render 和 Desktop tests 全通过且无意外 Skip。
-- [ ] `Test-NonUIRelease.ps1` 使用固定 .NET SDK、BASS baseline 和真实 SF2 通过。
+- [ ] 经当次明确许可后单独完成 [交互验证](../eng/Testing/README.md)：WPF 实窗回归；`Test-NonUIRelease.ps1 -AllowRealtimeAudio` 使用固定 .NET SDK、BASS baseline 和真实 SF2，仍要求完整计数与零跳过。
 - [ ] Native AOT `win-x64` Worker 与主程序版本/协议匹配。
 - [ ] 大型 MIDI、完整 Midora 作品、连续播放/停止、Mute/Solo、预览、MIDI Export 与 Audio Render 完成人工验收。
 

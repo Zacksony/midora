@@ -18,7 +18,7 @@ public sealed class MusicSlotTests : IDisposable
         Directory.CreateDirectory(_fixture);
         _paths = MidoraProgramData.Resolve(_fixture);
         MidoraProgramData.EnsureReadyAndProbe(_paths);
-        _slot = new(_paths);
+        _slot = new(_paths, fixture: true);
     }
 
     public void Dispose() => Directory.Delete(_fixture, true);
@@ -37,7 +37,7 @@ public sealed class MusicSlotTests : IDisposable
         Assert.True(_slot.Query().Empty);
         var first = Copy();
         Assert.Equal(MusicOutcome.Copied, first.Outcome);
-        var peer = new MusicSlot(_paths);
+        var peer = new MusicSlot(_paths, fixture: true);
         using var old = peer.Acquire();
         var second = Copy(2);
         Assert.False(_slot.Clear(first.Change));
@@ -103,7 +103,7 @@ public sealed class MusicSlotTests : IDisposable
         foreach (var fault in new[] { MusicStage.Reserved, MusicStage.FirstPage, MusicStage.Flushed,
             MusicStage.Verified, MusicStage.Placed, MusicStage.BeforeSwitch })
         {
-            var test = new MusicSlot(_paths)
+            var test = new MusicSlot(_paths, fixture: true)
             {
                 Checkpoint = stage => { if (stage == fault) throw new IOException("Injected failure"); }
             };
@@ -113,7 +113,7 @@ public sealed class MusicSlotTests : IDisposable
         }
         Assert.Throws<InvalidOperationException>(() => _slot.Publish(frozen, () => false, default, () => deleted++));
         Assert.Equal(start.Change, _slot.Query().Change);
-        var lost = new MusicSlot(_paths)
+        var lost = new MusicSlot(_paths, fixture: true)
         {
             Checkpoint = stage => { if (stage == MusicStage.Switched) throw new IOException(); }
         };
@@ -144,7 +144,7 @@ public sealed class MusicSlotTests : IDisposable
         foreach (var cancelAt in new[] { MusicStage.FirstPage, MusicStage.BeforeSwitch, MusicStage.ReadComplete })
         {
             using var cancel = new CancellationTokenSource();
-            var slot = new MusicSlot(_paths) { Checkpoint = stage => { if (stage == cancelAt) cancel.Cancel(); } };
+            var slot = new MusicSlot(_paths, fixture: true) { Checkpoint = stage => { if (stage == cancelAt) cancel.Cancel(); } };
             if (cancelAt == MusicStage.ReadComplete)
                 Assert.Throws<OperationCanceledException>(() => slot.Paste(() => new Stage(), () => true,
                     _ => commits++, cancel.Token));
@@ -161,12 +161,12 @@ public sealed class MusicSlotTests : IDisposable
     {
         var sequence = new Sequence(4097);
         long bytes = MusicCodec.Size(sequence.Layout);
-        var limited = new MusicSlot(_paths, 2 * bytes);
+        var limited = new MusicSlot(_paths, 2 * bytes, fixture: true);
         var first = Copy();
         using var files = new MusicSlotFiles(_paths);
         using var held = _slot.Acquire();
         Assert.Throws<IOException>(() => _slot.Acquire());
-        Assert.Throws<IOException>(() => new MusicSlot(_paths, 2 * bytes - 1).Publish(sequence, () => true));
+        Assert.Throws<IOException>(() => new MusicSlot(_paths, 2 * bytes - 1, fixture: true).Publish(sequence, () => true));
         Assert.Equal(first.Change, _slot.Query().Change);
         var second = limited.Publish(sequence, () => true);
         Assert.Throws<IOException>(() => limited.Publish(sequence, () => true));
@@ -192,7 +192,7 @@ public sealed class MusicSlotTests : IDisposable
         Directory.CreateDirectory(foreign);
         var paths = MidoraProgramData.Resolve(foreign);
         MidoraProgramData.EnsureReadyAndProbe(paths);
-        var peer = new MusicSlot(paths);
+        var peer = new MusicSlot(paths, fixture: true);
         Assert.True(peer.Query().Empty);
         using var g = new MusicSlotFiles(paths);
         foreach (var original in Directory.GetFiles(f.Data))
@@ -271,7 +271,7 @@ public sealed class MusicSlotTests : IDisposable
     {
         using var f = new MusicSlotFiles(_paths);
         bool guarded = false;
-        var test = new MusicSlot(_paths)
+        var test = new MusicSlot(_paths, fixture: true)
         {
             Checkpoint = stage =>
             {

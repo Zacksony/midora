@@ -21,7 +21,6 @@ public sealed partial class WpfInteractionRegressionTests
     {
         AssertA1ScanPresetsWheelUsesTheActualRowTemplate();
         AssertA1ScanPresetsSourceSelectionWheelIsOneItem();
-        AssertA1PopupHoverDoesNotScrollBeforeTheScrollViewerHandlesTheRequest();
         foreach (double scale in new[] { 1, 1.25, 1.5, 2 })
         {
             NewProjectDialog dialog = new();
@@ -82,14 +81,21 @@ public sealed partial class WpfInteractionRegressionTests
     }
 
     [Fact]
-    public void A1CreatedLaneNavigationHandlesQueuedDesktopRefresh()
+    public void A1CreatedLaneNavigationHandlesQueuedDesktopRefresh() => CheckLaneNavigation(attachHost: false);
+
+    [InteractiveFact]
+    [Trait("Category", "Interactive")]
+    public void A1CreatedLaneMakesTheEventSurfaceVisibleInTheNativeTabHost() => CheckLaneNavigation(attachHost: true);
+
+    private static void CheckLaneNavigation(bool attachHost)
     {
+        if (attachHost) InteractiveDesktop.Require();
         RunOnSta(() =>
         {
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
-            using HwndSource host = new(new HwndSourceParameters("A1 Lane bindings")
+            using HwndSource? host = attachHost ? new(new HwndSourceParameters("A1 Lane bindings")
             { Width = 500, Height = 200, PositionX = -30000, PositionY = -30000,
-                WindowStyle = unchecked((int)0x80000000) });
+                WindowStyle = unchecked((int)0x80000000) }) : null;
             var session = new DesktopSessionController();
             try
             {
@@ -112,7 +118,7 @@ public sealed partial class WpfInteractionRegressionTests
                 lowerTabs.Items.Add(new TabItem { Content = eventSurface });
                 lowerTabs.SetBinding(System.Windows.Controls.Primitives.Selector.SelectedIndexProperty,
                     new Binding(nameof(workspace.ActiveLowerEditorIndex)) { Mode = BindingMode.TwoWay });
-                host.RootVisual = lowerTabs;
+                if (host is not null) host.RootVisual = lowerTabs;
                 lowerTabs.Measure(new Size(500, 200)); lowerTabs.Arrange(new Rect(0, 0, 500, 200)); lowerTabs.UpdateLayout();
                 var target = new MidiValueTarget(MidiValueKind.ControlChange, 7);
                 session.Execute(ProjectDomainEditCommands.CreateSubVoiceEventLane(instrument.Id, voice.Id, target));
@@ -122,7 +128,10 @@ public sealed partial class WpfInteractionRegressionTests
                 Assert.Equal(target, workspace.GetRenderLane(workspace.ActiveRenderLaneIndex)!.Target);
                 Assert.Equal(target, ((InstrumentRenderLane)laneCombo.SelectedItem).Target);
                 Assert.Equal(2, lowerTabs.SelectedIndex);
-                lowerTabs.UpdateLayout(); Assert.True(eventSurface.IsVisible);
+                lowerTabs.UpdateLayout();
+                Assert.Same(eventSurface, lowerTabs.SelectedContent);
+                if (host is not null) Assert.True(eventSurface.IsVisible);
+                else Assert.Null(PresentationSource.FromVisual(eventSurface));
                 Assert.Equal(old.Id, workspace.Selection.Primary);
                 Assert.True(workspace.IsLowerEditorVisible); Assert.Equal(2, workspace.ActiveLowerEditorIndex);
                 // The active projection must already be CC7, not the old selected CC11 point.
@@ -143,7 +152,11 @@ public sealed partial class WpfInteractionRegressionTests
                 Assert.False(session.ActivateCreatedSubVoiceEventLane(workspace, voice.Id, target));
                 Assert.Equal(old.Id, workspace.Selection.Primary);
             }
-            finally { host.RootVisual = null; PumpUntil(session.DisposeAsync().AsTask()); }
+            finally
+            {
+                if (host is not null) host.RootVisual = null;
+                PumpUntil(session.DisposeAsync().AsTask());
+            }
         });
     }
 
@@ -198,11 +211,13 @@ public sealed partial class WpfInteractionRegressionTests
         });
     }
 
-    [Theory]
+    [InteractiveTheory]
+    [Trait("Category", "Interactive")]
     [InlineData(false)]
     [InlineData(true)]
     public void A1SegmentAddedLaneFocusWinsOverModalPianoRestore(bool directMidi)
     {
+        InteractiveDesktop.Require();
         RunOnSta(() =>
         {
             Dispatcher dispatcher = Dispatcher.CurrentDispatcher;
@@ -355,6 +370,7 @@ public sealed partial class WpfInteractionRegressionTests
 
     private static void AssertA1PopupHoverDoesNotScrollBeforeTheScrollViewerHandlesTheRequest()
     {
+        InteractiveDesktop.Require();
         // A hidden native presentation source supplies real WPF Loaded/template
         // routing. No desktop input is injected or user's cursor/focus manipulated.
         using HwndSource source = new(new HwndSourceParameters("A1 popup routing")

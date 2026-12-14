@@ -110,10 +110,12 @@ public sealed class CoordinationFoundationTests
     {
         Guid instance = Guid.NewGuid();
         byte[] request = OwnerLocator.CreateRequest(OwnerLocator.Version);
-        byte[] reply = OwnerLocator.Respond(request, instance, () => true);
+        byte[] reply = OwnerLocator.Respond(request, instance, () => LocateStatus.Located);
         Assert.Equal(new LocateReply(LocateStatus.Located, instance), OwnerLocator.ParseReply(request, reply));
         Assert.Equal(LocateStatus.Busy,
-            OwnerLocator.ParseReply(request, OwnerLocator.Respond(request, instance, () => false)).Status);
+            OwnerLocator.ParseReply(request, OwnerLocator.Respond(request, instance, () => LocateStatus.Busy)).Status);
+        Assert.Equal(LocateStatus.ForegroundDenied, OwnerLocator.ParseReply(request,
+            OwnerLocator.Respond(request, instance, () => LocateStatus.ForegroundDenied)).Status);
         byte[] unknown = OwnerLocator.CreateRequest(255);
         Assert.Equal(LocateStatus.Incompatible, OwnerLocator.ParseReply(unknown,
             OwnerLocator.Respond(unknown, instance, () => throw new InvalidOperationException())).Status);

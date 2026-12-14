@@ -124,6 +124,7 @@ public sealed class ProjectOpenCandidate : IDisposable, IAsyncDisposable
 public sealed class ProjectOpenCoordinator
 {
     private readonly MidoraProjectPackageV1 _packages;
+    internal Action<uint>? OfferOwnerForeground { get; init; }
 
     public ProjectOpenCoordinator(MidoraProjectPackageV1 packages)
     {
@@ -132,7 +133,10 @@ public sealed class ProjectOpenCoordinator
 
     // Check before asking the user to close a different project. This is not
     // authority to load: OpenAsync must still reserve and verify the candidate.
-    public static async Task CheckAvailabilityAsync(string path, CancellationToken token = default)
+    public static Task CheckAvailabilityAsync(string path, CancellationToken token = default) =>
+        CheckAvailabilityAsync(path, token, null);
+
+    internal static async Task CheckAvailabilityAsync(string path, CancellationToken token, Action<uint>? offerForeground)
     {
         token.ThrowIfCancellationRequested();
         var point = ProjectFileVersion.Observe(path);
@@ -143,7 +147,7 @@ public sealed class ProjectOpenCoordinator
         }
         catch (ProjectClaimException occupied)
         {
-            throw await ProjectInUseException.LocateAsync(occupied, token).ConfigureAwait(false);
+            throw await ProjectInUseException.LocateAsync(occupied, token, offerForeground).ConfigureAwait(false);
         }
         if (point.File is null)
             throw new FileNotFoundException("The requested project does not exist.", path);
@@ -179,7 +183,7 @@ public sealed class ProjectOpenCoordinator
             }
             catch (ProjectClaimException occupied)
             {
-                throw await ProjectInUseException.LocateAsync(occupied, cancellationToken).ConfigureAwait(false);
+                throw await ProjectInUseException.LocateAsync(occupied, cancellationToken, OfferOwnerForeground).ConfigureAwait(false);
             }
             cancellationToken.ThrowIfCancellationRequested();
             ProjectOpenCandidate result = new(_packages, opened, path);

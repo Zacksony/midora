@@ -37,8 +37,6 @@ public sealed partial class WpfInteractionRegressionTests
         lane.Measure(new Size(700, 180)); lane.Arrange(new Rect(0, 0, 700, 180));
         Assert.NotNull(lane.Content);
 
-        // Off-screen native dialogs exercise the real modal dispatcher and
-        // explicit keyboard commit/cancel handlers, without computer-use.
         foreach (double dpi in new[] { 1d, 1.25, 1.5, 2d })
         {
             var longNames = new InstrumentCatalogResolver(InstrumentCatalogState.Default with
@@ -56,6 +54,12 @@ public sealed partial class WpfInteractionRegressionTests
             Assert.InRange(bottom.X, 1, 730); Assert.InRange(bottom.Y, 1, 650);
             Assert.InRange(Assert.IsType<ListBox>(measured.FindName("ProgramsList")).ActualHeight, 30, 450);
         }
+    }
+
+    private static void AssertInstrumentSelectionModalKeys()
+    {
+        InteractiveDesktop.Require();
+        var resolver = new InstrumentCatalogResolver(InstrumentCatalogState.Default, Array.Empty<ApplicationSoundFontPreference>());
         foreach (Key key in new[] { Key.Escape, Key.Enter })
         {
             int accepted = 0;

@@ -22,6 +22,7 @@ $projects = @(
 foreach ($project in $projects) {
     $name = [IO.Path]::GetFileNameWithoutExtension($project)
     & dotnet test (Join-Path $repositoryRoot $project) -c Release --no-restore --nologo `
+        -e MIDORA_INTERACTIVE_TESTS=0 -e MIDORA_REALTIME_AUDIO_TESTS=0 `
         --logger "trx;LogFileName=$name.trx" --results-directory $results
     if ($LASTEXITCODE -ne 0) { throw "Regression failed: $name. Results: $results" }
 }

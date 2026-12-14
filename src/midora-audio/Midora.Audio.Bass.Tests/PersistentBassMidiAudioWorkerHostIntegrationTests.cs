@@ -8,9 +8,12 @@ public sealed class PersistentBassMidiAudioWorkerHostIntegrationTests
 {
     private const int TestSampleRate = 48_000;
 
-    [Fact]
+    [RealtimeAudioFact]
+    [Trait("Category", "Interactive")]
+    [Trait("Device", "RealtimeAudio")]
     public void IndependentWorkersKeepTheirOwnExchangeAndPlaybackAcrossPeerFailure()
     {
+        InteractiveAudio.Require();
         string native = NativeAudioIntegrationEnvironment.RequireNativeDirectory();
         string? formal = Environment.GetEnvironmentVariable("MIDORA_TEST_NATIVE_AOT_REALTIME_WORKER");
         bool managed = string.IsNullOrEmpty(formal);
@@ -67,9 +70,12 @@ public sealed class PersistentBassMidiAudioWorkerHostIntegrationTests
         }
     }
 
-    [Fact]
+    [RealtimeAudioFact]
+    [Trait("Category", "Interactive")]
+    [Trait("Device", "RealtimeAudio")]
     public void MappedSfzConfigurationSurvivesPersistentFormalPlaybackPreparation()
     {
+        InteractiveAudio.Require();
         string nativeDirectory = NativeAudioIntegrationEnvironment.RequireNativeDirectory();
         string? configuredFormalWorker = Environment.GetEnvironmentVariable(
             "MIDORA_TEST_NATIVE_AOT_REALTIME_WORKER");
@@ -130,9 +136,12 @@ public sealed class PersistentBassMidiAudioWorkerHostIntegrationTests
         }
     }
 
-    [Fact]
+    [RealtimeAudioFact]
+    [Trait("Category", "Interactive")]
+    [Trait("Device", "RealtimeAudio")]
     public void OneWorkerProcessCompletesTwoFormalSilentPlaybackTasks()
     {
+        InteractiveAudio.Require();
         string soundFontPath = NativeAudioIntegrationEnvironment.RequireSoundFontPath();
         string nativeDirectory = NativeAudioIntegrationEnvironment.RequireNativeDirectory();
         string? configuredFormalWorker = Environment.GetEnvironmentVariable(
@@ -191,9 +200,12 @@ public sealed class PersistentBassMidiAudioWorkerHostIntegrationTests
         }
     }
 
-    [Fact]
+    [RealtimeAudioFact]
+    [Trait("Category", "Interactive")]
+    [Trait("Device", "RealtimeAudio")]
     public void PagedPersistentPlaybackResumesAfterSourceIsReenabled()
     {
+        InteractiveAudio.Require();
         string soundFontPath = NativeAudioIntegrationEnvironment.RequireSoundFontPath();
         string nativeDirectory = NativeAudioIntegrationEnvironment.RequireNativeDirectory();
         string? configuredFormalWorker = Environment.GetEnvironmentVariable(

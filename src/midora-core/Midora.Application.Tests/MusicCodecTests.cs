@@ -37,15 +37,17 @@ public sealed class MusicCodecTests
     }
 
     [Fact]
-    public void ExplicitCoverageWithoutLiveCommandAdapters()
+    public void OnlyExplicitTimelineKindsHaveAdapters()
     {
         var kinds = Enum.GetValues<ProjectObjectClipboardKind>();
         Assert.Equal(23, kinds.Length);
         foreach (var kind in kinds)
         {
             var capability = MusicCapability.Query(kind);
-            Assert.False(capability.Available);
-            Assert.NotEmpty(capability.MissingAdapter);
+            Assert.Equal(kind is ProjectObjectClipboardKind.LogicalNotes or ProjectObjectClipboardKind.DirectMidiNotes
+                or ProjectObjectClipboardKind.DirectMidiEvents or ProjectObjectClipboardKind.SubVoiceTimelineEvents,
+                capability.HasTimelineAdapter);
+            Assert.NotEmpty(capability.Scope);
             Assert.Contains(capability.FirstStage, new[] { "C2", "C3" });
         }
         Assert.Throws<NotSupportedException>(() => MusicCapability.Query((ProjectObjectClipboardKind)99));
@@ -64,7 +66,7 @@ public sealed class MusicCodecTests
         var version = MusicCodec.Write(stream, Scope, Id, sample, default);
         Assert.Equal(MusicCodec.Size(sample.Layout), stream.Length);
         using Verify check = new(sample);
-        Assert.Equal(sample.Layout, MusicCodec.Read(stream, Scope, version, check, default));
+        Assert.Equal(sample.Layout, MusicCodec.Read(stream, Scope, version, check, default, fixture: true));
         Assert.Equal((notes, 2, 1, blob), (check.Notes, check.Edges, check.Points, check.ByteCount));
     }
 
@@ -106,7 +108,7 @@ public sealed class MusicCodecTests
         BinaryPrimitives.WriteInt32LittleEndian(header[offset..], value);
         SHA256.HashData(header[..^32], header[^32..]);
         version = version with { Digest = SHA256.HashData(header) };
-        var exception = Record.Exception(() => MusicCodec.Read(a, Scope, version, null, default));
+        var exception = Record.Exception(() => MusicCodec.Read(a, Scope, version, null, default, fixture: true));
         Assert.True(exception is InvalidDataException or NotSupportedException);
     }
 
@@ -125,7 +127,7 @@ public sealed class MusicCodecTests
         using var a = new MemoryStream();
         var version = MusicCodec.Write(a, Scope, Id, new Sample(), default);
         BinaryPrimitives.WriteInt32LittleEndian(a.GetBuffer().AsSpan(MusicLimits.Header + offset), value);
-        Assert.Throws<InvalidDataException>(() => MusicCodec.Read(a, Scope, version, null, default));
+        Assert.Throws<InvalidDataException>(() => MusicCodec.Read(a, Scope, version, null, default, fixture: true));
     }
 
     [Fact]
@@ -136,7 +138,7 @@ public sealed class MusicCodecTests
         foreach (int delta in new[] { 1, -1 })
         {
             a.SetLength(version.Length + delta);
-            Assert.Throws<InvalidDataException>(() => MusicCodec.Read(a, Scope, version, null, default));
+            Assert.Throws<InvalidDataException>(() => MusicCodec.Read(a, Scope, version, null, default, fixture: true));
         }
     }
 
@@ -175,7 +177,7 @@ public sealed class MusicCodecTests
     {
         using var a = new MemoryStream();
         var version = MusicCodec.Write(a, Scope, Id, new Sample(nodes: depth, edges: depth - 1), default);
-        if (depth > 64) Assert.Throws<InvalidDataException>(() => MusicCodec.Read(a, Scope, version, null, default));
-        else Assert.Equal(depth, MusicCodec.Read(a, Scope, version, null, default).Nodes);
+        if (depth > 64) Assert.Throws<InvalidDataException>(() => MusicCodec.Read(a, Scope, version, null, default, fixture: true));
+        else Assert.Equal(depth, MusicCodec.Read(a, Scope, version, null, default, fixture: true).Nodes);
     }
 }

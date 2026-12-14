@@ -26,6 +26,8 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <Using Include="Midora.Testing" />
+    <Compile Include="../../../eng/Testing/InteractiveAudio.cs" Link="Testing/InteractiveAudio.cs" />
   </ItemGroup>
 
 </Project>

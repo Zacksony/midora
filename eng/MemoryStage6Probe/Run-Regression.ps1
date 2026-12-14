@@ -36,6 +36,12 @@ foreach ($project in $projects) {
     $arguments = @('test', (Join-Path $repositoryRoot $project), '-c', 'Release', '--no-restore', '--nologo',
         '-m:1', '-nodeReuse:false', '-p:UseSharedCompilation=false',
         "-p:OutDir=$output", '--logger', "trx;LogFileName=$name.trx", '--results-directory', $results)
+    $arguments += @('-e', 'MIDORA_INTERACTIVE_TESTS=0', '-e', 'MIDORA_REALTIME_AUDIO_TESTS=0')
+    if ($name -in @('Midora.Desktop.Tests', 'Midora.Desktop.Presentation.Tests')) {
+        # The zero-skips gate still applies to every case in the silent suite.
+        $arguments += @('--filter', 'Category!=Interactive')
+        Write-Output "Silent desktop suite: $name (Category!=Interactive)"
+    }
     if ($name -eq 'Midora.Audio.Bass.Tests') {
         # Managed gates only. Do not invoke native fixtures with legacy path fallback.
         $types = @('AudioFrameRingBufferTests', 'SharedAudioFrameRingBufferTests',

@@ -312,22 +312,28 @@ public static partial class ProjectDomainEditCommands
         MidoraId targetEventInstrumentId,
         MidoraId targetSubVoiceId,
         long editCursorTick) =>
+        PasteTemplateValues(snapshot.Events, targetEventInstrumentId, targetSubVoiceId, editCursorTick,
+            snapshot.SourceEventInstrumentId);
+
+    // Only a fully validated shared generation may omit the local source identity.
+    internal static IProjectEditCommand PasteTemplateValues(
+        IReadOnlyList<TemplateEventClipboardSnapshot> events, MidoraId targetEventInstrumentId,
+        MidoraId targetSubVoiceId, long editCursorTick, MidoraId? localSourceInstrument) =>
         Command("Paste subvoice timeline events", project =>
         {
-            ArgumentNullException.ThrowIfNull(snapshot);
-            if (editCursorTick < 0 || snapshot.Events.Count == 0)
+            if (editCursorTick < 0 || events.Count == 0)
             {
                 throw new ArgumentOutOfRangeException(
-                    editCursorTick < 0 ? nameof(editCursorTick) : nameof(snapshot));
+                    editCursorTick < 0 ? nameof(editCursorTick) : nameof(events));
             }
-            if (snapshot.SourceEventInstrumentId != targetEventInstrumentId)
+            if (localSourceInstrument is { } source && source != targetEventInstrumentId)
             {
                 throw new InvalidOperationException(
                     "SubVoice timeline events can only be pasted within the same Event Instrument.");
             }
             EventInstrument instrument = FindEventInstrument(project, targetEventInstrumentId);
             SubVoice voice = FindSubVoice(instrument, targetSubVoiceId);
-            return AppendBoundedTemplateEventPoints(instrument.Id, voice.Id, snapshot.Events.Select(value =>
+            return AppendBoundedTemplateEventPoints(instrument.Id, voice.Id, events.Select(value =>
             {
                 TemplateEventValue candidate = PrepareTemplateEventClipboardValue(value, editCursorTick).Value;
                 return new TemplateEventSnapshotValue(default, candidate.Kind, candidate.Tick, candidate.LengthTicks,

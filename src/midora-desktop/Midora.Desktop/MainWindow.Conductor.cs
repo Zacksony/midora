@@ -52,6 +52,7 @@ public partial class MainWindow
                 string header = item.Header as string ?? "";
                 item.IsEnabled = header == "Paste" ? _session.CanEditProject : workspace.Selection.Ids.Count > 0;
                 if (header is "Cut" or "Delete") item.IsEnabled &= _session.CanEditProject;
+                if (header is "Cut" or "Copy" or "Paste") DisableStructureClipboard(item);
                 if (header == "Properties…") item.IsEnabled &= workspace.Selection.Ids.Count == 1;
             }
         };

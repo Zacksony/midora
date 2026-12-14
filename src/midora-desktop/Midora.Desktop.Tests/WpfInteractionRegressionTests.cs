@@ -481,8 +481,19 @@ public sealed partial class WpfInteractionRegressionTests
         }
     }
 
-    [Fact]
-    public void ComboAndScrollBarThemesProvideDedicatedTemplatesAndChevronGeometry()
+    [SilentThemeFact]
+    public void ComboAndScrollBarThemesProvideDedicatedTemplatesAndChevronGeometry() =>
+        VerifyThemedControls(interactive: false);
+
+    [InteractiveFact]
+    [Trait("Category", "Interactive")]
+    public void ThemedWindowsExerciseRealPopupsFocusAndModalReturnTargets()
+    {
+        InteractiveDesktop.Require();
+        VerifyThemedControls(interactive: true);
+    }
+
+    private static void VerifyThemedControls(bool interactive)
     {
         RunOnSta(() =>
         {
@@ -693,8 +704,14 @@ public sealed partial class WpfInteractionRegressionTests
                 Assert.IsType<System.Windows.Media.SolidColorBrush>(palette["Brush.PianoKey.Black"]);
                 AssertSharedTaskProgressStyleResolvesInPropertiesBamlAndRealMainWindowOverlayMarkup(application);
                 TimelineGenerationDialogTests.VerifyThemeConstructionDraftAndValidation();
-                TimelineObjectListIntegrationTests.VerifyActualMainWindowTemplatesAndHandlers();
-                HostedWorkspaceLifecycleTests.VerifyLoadedTemplatesAndModalReturnTargets();
+                if (interactive)
+                {
+                    AssertA1PopupHoverDoesNotScrollBeforeTheScrollViewerHandlesTheRequest();
+                    AssertInstrumentSelectionModalKeys();
+                }
+                TimelineObjectListIntegrationTests.VerifyMenusAndTemplates(interactive);
+                if (interactive)
+                    HostedWorkspaceLifecycleTests.VerifyLoadedTemplatesAndModalReturnTargets();
             }
             finally
             {
@@ -1230,7 +1247,8 @@ public sealed partial class WpfInteractionRegressionTests
     {
         RunOnSta(() =>
         {
-            ComboBox combo = new() { IsDropDownOpen = true };
+            // Only the input routing state is needed here, not a native PART_Popup.
+            ComboBox combo = new() { Template = new ControlTemplate(typeof(ComboBox)), IsDropDownOpen = true };
             ComboBoxWheelSelectionGuard.SetIsEnabled(combo, true);
             StackPanel content = new();
             content.Children.Add(combo);

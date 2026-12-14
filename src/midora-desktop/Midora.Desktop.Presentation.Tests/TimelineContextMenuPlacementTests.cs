@@ -13,7 +13,8 @@ namespace Midora.Desktop.Presentation.Tests;
 
 public sealed class TimelineContextMenuPlacementTests
 {
-    [Theory]
+    [InteractiveTheory]
+    [Trait("Category", "Interactive")]
     [InlineData(TimelineSurfaceMode.PianoRoll, 1)]
     [InlineData(TimelineSurfaceMode.EventLanes, 1)]
     [InlineData(TimelineSurfaceMode.Velocity, 1)]
@@ -22,6 +23,7 @@ public sealed class TimelineContextMenuPlacementTests
     [InlineData(TimelineSurfaceMode.EventLanes, 1.5)]
     public void NativeRulerMenuDoesNotReuseTheContentClicksLocalOffsets(TimelineSurfaceMode mode, double scale) => Sta(() =>
     {
+        InteractiveDesktop.Require();
         var menu = new ContextMenu { Width = 120, Height = 40 };
         menu.Items.Add(new MenuItem { Header = "Context" });
         var surface = new TimelineSurface { Width = 452, Height = 280, SurfaceMode = mode, ContextMenu = menu,

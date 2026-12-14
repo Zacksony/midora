@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using Midora.Application;
 using Midora.Application.Coordination;
 using Midora.Common.Coordination;
 
@@ -67,7 +68,7 @@ internal sealed class Probe(Fixtures files)
         await ReleaseAll(peers);
         Report("PASS same-root exclusion, other-root independence (quota/slot keys only)");
         await RaceAsync(peers, barrier);
-        await OriginAsync(a, b);
+        await OriginAsync(a, b, barrier);
         await HandoffAsync(a, b, useReplace: true);
         File.Delete(files.Next);
         File.Delete(files.P);
@@ -127,6 +128,28 @@ internal sealed class Probe(Fixtures files)
         await Task.WhenAll(a.ExpectAsync("editor-close", "OK"), b.ExpectAsync("editor-close", "OK"));
         await Task.WhenAll(a.ExpectAsync("editor-open", "Opened"), b.ExpectAsync("editor-q", "Opened"));
         await Task.WhenAll(a.ExpectAsync("editor-q", "Located"), b.ExpectAsync("editor-open", "Located"));
+        // No desktop calls. Record the process the desktop would authorize, including
+        // a race caught only by OpenAsync, with two real, separate live owners.
+        List<uint> offered = [];
+        var opener = new ProjectOpenCoordinator(packages) { OfferOwnerForeground = offered.Add };
+        async Task VerifyOwner(string path, Peer expected, bool preflight)
+        {
+            offered.Clear();
+            try
+            {
+                if (preflight) await ProjectOpenCoordinator.CheckAvailabilityAsync(path, default, offered.Add);
+                else await using (await opener.OpenAsync(path)) { }
+                throw new InvalidOperationException("Duplicate project acquired.");
+            }
+            catch (ProjectInUseException occupied)
+            {
+                Check(occupied.Located && offered.Count == 1 && offered[0] == expected.ProcessId,
+                    "Foreground handoff did not target the pipe server.");
+            }
+        }
+        await VerifyOwner(files.P, a, preflight: true);
+        await VerifyOwner(files.Q, b, preflight: false);
+        Report("PASS process-specific foreground offers at preflight and final claim (recording only)");
         await a.ExpectAsync("editor-busy", "OK");
         await b.ExpectAsync("editor-open", "InUse");
         await a.ExpectAsync("editor-ready", "OK");
@@ -136,6 +159,7 @@ internal sealed class Probe(Fixtures files)
         Report("PASS real projects: concurrent creation/open/copy, reciprocal locate, busy owner, foreign overwrite denied");
 
         files.Link();
+        await VerifyOwner(files.Alias, a, preflight: true);
         await b.ExpectAsync("editor-alias", "Located");
         await a.ExpectAsync("editor-copy-alias", "Rejected");
         if (files.ShortAlias() is { } shortName)
@@ -194,7 +218,7 @@ internal sealed class Probe(Fixtures files)
         Report($"PASS 100 synchronized four-way claims seed={seed} wins={string.Join(',', wins)}");
     }
 
-    private async Task OriginAsync(Peer a, Peer b)
+    private async Task OriginAsync(Peer a, Peer b, EventWaitHandle barrier)
     {
         await a.ExpectAsync("p", Won);
         await b.ExpectAsync("q", Won);
@@ -202,6 +226,17 @@ internal sealed class Probe(Fixtures files)
         await b.ExpectAsync("p", Taken);
         await b.ExpectAsync("unreachable", $"Unreachable {Guid.Empty:N}");
         await b.ExpectAsync("p", Taken);
+        barrier.Reset();
+        await a.ExpectAsync("listen-for-offer", "Listening");
+        var handoff = await OwnerLocator.LocateAsync(WindowsStorageIdentity.Observe(files.P).Name,
+            TimeSpan.FromSeconds(3), default, offerForeground: pid =>
+            {
+                if (pid == a.ProcessId) barrier.Set();
+            });
+        Check(handoff.Status == LocateStatus.Located, "Server processed location before the foreground offer");
+        await a.ExpectAsync("served", "OK");
+        barrier.Reset();
+        Report("PASS target-specific offer precedes locator request (event barrier, no window)");
         foreach (var (mode, query, expected) in new[]
         {
             ("listen", "locate", "Located"),

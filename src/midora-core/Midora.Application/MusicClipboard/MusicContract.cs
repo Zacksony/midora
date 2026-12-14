@@ -3,9 +3,9 @@ using Midora.Domain;
 namespace Midora.Application.MusicClipboard;
 
 // Deliberately not wire tags: adding an enum member must require a new capability decision.
-internal readonly record struct MusicCapability(string FirstStage, string MissingAdapter)
+internal readonly record struct MusicCapability(string FirstStage, string Scope)
 {
-    internal bool Available => false; // No product adapters until C2.
+    internal bool HasTimelineAdapter => FirstStage == "C2";
 
     internal static MusicCapability Query(ProjectObjectClipboardKind kind) => kind switch
     {
@@ -40,12 +40,20 @@ internal readonly record struct MusicNote(long Tick, long Gate, byte Key, byte V
 internal readonly record struct MusicPoint(long Tick, double Value, int Node);
 internal readonly record struct MusicEdge(int From, int To);
 
-// Synthetic, typed, owner-independent projection. No path, external IDs or executable fields.
+// One closed layout per protocol. With Timeline set, all fixture-only fields
+// must be empty, and the descriptor alone determines the complete layout.
 internal readonly record struct MusicLayout(Guid Session, int Tpqn, long Anchor, long Start, long End,
-    int Notes, int Points = 0, int Nodes = 0, int Edges = 0, int BlobBytes = 0, string Label = "")
+    int Notes, int Points = 0, int Nodes = 0, int Edges = 0, int BlobBytes = 0, string Label = "",
+    MusicDescriptor? Timeline = null)
 {
     internal void Validate()
     {
+        if (Timeline is { } music)
+        {
+            music.Validate();
+            if (this != music.Layout) throw new InvalidDataException("Inconsistent timeline descriptor.");
+            return;
+        }
         if (Session == Guid.Empty || Tpqn is < MidoraProject.MinimumTicksPerQuarterNote
             or > MidoraProject.MaximumTicksPerQuarterNote || Start < 0 || End <= Start
             || Anchor < Start || Anchor >= End || Notes < 0 || Points < 0 || Nodes is < 0 or > 1_000_000

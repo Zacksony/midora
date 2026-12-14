@@ -14,6 +14,7 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Midora.Application.Tests" />
+    <InternalsVisibleTo Include="Midora.Desktop.Tests" />
     <InternalsVisibleTo Include="Midora.CoordinationProbe" />
     <InternalsVisibleTo Include="Midora" />
   </ItemGroup>

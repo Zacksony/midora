@@ -210,10 +210,12 @@ public sealed class TimelineA3GestureTests(ITestOutputHelper output)
         finally { Unload(surface); }
     });
 
-    [Theory]
+    [InteractiveTheory]
+    [Trait("Category", "Interactive")]
     [InlineData(0)] [InlineData(1)] [InlineData(2)]
     public void ColdRightClickShowsLocatingImmediatelyAndMenuCloseCancelsTheQuery(int iteration) => Sta(() =>
     {
+        InteractiveDesktop.Require();
         var source = new BlockedSource(); var surface = Surface(TimelineSurfaceMode.EventLanes, TimelineToolMode.Draw);
         _stage = "surface";
         surface.Snapshot = new(2 + iteration, "cold-a3", [], itemSource: source);
@@ -256,9 +258,11 @@ public sealed class TimelineA3GestureTests(ITestOutputHelper output)
         }
     });
 
-    [Fact]
+    [InteractiveFact]
+    [Trait("Category", "Interactive")]
     public void SourceChangeClosesAnAlreadyResolvedContextMenu() => Sta(() =>
     {
+        InteractiveDesktop.Require();
         var surface = Surface(TimelineSurfaceMode.EventLanes, TimelineToolMode.Draw);
         surface.Snapshot = new(1, "ready-menu", [], itemSource: new BlockedSource());
         using var host = new HwndSource(new HwndSourceParameters("A3 ready menu")
@@ -280,7 +284,8 @@ public sealed class TimelineA3GestureTests(ITestOutputHelper output)
         finally { surface.ContextMenu.IsOpen = false; Unload(surface); host.RootVisual = null; Pump(); }
     });
 
-    [Theory]
+    [InteractiveTheory]
+    [Trait("Category", "Interactive")]
     [InlineData(TimelineItemKind.DirectMidiNote, TimelineItemEditKind.Move, false)]
     [InlineData(TimelineItemKind.LogicalNote, TimelineItemEditKind.Move, true)]
     [InlineData(TimelineItemKind.TemplateNote, TimelineItemEditKind.ResizeStart, false)]
@@ -288,6 +293,7 @@ public sealed class TimelineA3GestureTests(ITestOutputHelper output)
     public void CapturedStationaryPointerScrollsAndSelectionChangeStopsIt(
         TimelineItemKind kind, TimelineItemEditKind edit, bool vertical) => Sta(() =>
     {
+        InteractiveDesktop.Require();
         var surface = Surface(TimelineSurfaceMode.PianoRoll, TimelineToolMode.Draw);
         var note = new TimelineRenderItem(new(1), kind, 1100, 1200, 50, .5, 0, TimelineItemState.None);
         surface.StartTick = 1000; surface.FirstLane = 48;

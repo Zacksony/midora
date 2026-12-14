@@ -12,7 +12,7 @@ internal enum MusicStage
 
 internal enum MusicOutcome { Copied, Cut, CopiedNotCut, PublicationUncertain }
 internal readonly record struct MusicPublication(MusicOutcome Outcome, Guid Change, Exception? Reason = null);
-internal readonly record struct MusicCurrent(Guid Change, bool Empty, long Bytes);
+internal readonly record struct MusicCurrent(Guid Change, bool Empty, long Bytes, MusicDescriptor? Timeline = null);
 
 // One service per application instance. All operations are synchronous on the task thread;
 // revision callbacks do not dispatch or wait. A callback committing an edit must itself be atomic.
@@ -51,14 +51,16 @@ internal sealed class MusicSlot
 
     private readonly MidoraProgramDataPaths _paths;
     private readonly long _quota;
+    private readonly bool _fixture;
     private int _busy, _collecting;
     internal Action<MusicStage>? Checkpoint { get; init; }
 
-    internal MusicSlot(MidoraProgramDataPaths paths, long quota = MusicLimits.Quota)
+    internal MusicSlot(MidoraProgramDataPaths paths, long quota = MusicLimits.Quota, bool fixture = false)
     {
         if (quota is < 0 or > MusicLimits.Quota) throw new ArgumentOutOfRangeException(nameof(quota));
         _paths = paths;
         _quota = quota;
+        _fixture = fixture;
     }
 
     private sealed class Transfer(MusicSlot slot) : IDisposable
@@ -77,7 +79,7 @@ internal sealed class MusicSlot
         return new Transfer(this);
     }
 
-    private static MusicVersion Inspect(MusicSlotFiles files, bool verifySnapshot = true)
+    private MusicVersion Inspect(MusicSlotFiles files, bool verifySnapshot = true)
     {
         FileStream file;
         try { file = files.Open(files.Index); }
@@ -85,7 +87,7 @@ internal sealed class MusicSlot
         {
             // A missing pointer is only a fresh slot if every placed file still has
             // its matching pre-publication reservation. Never guess the newest file.
-            new MusicStorageBudget(files, MusicLimits.Quota).CheckFreshSlot();
+            new MusicStorageBudget(files, MusicLimits.Quota, _fixture).CheckFreshSlot();
             return default;
         }
         using (file)
@@ -94,7 +96,8 @@ internal sealed class MusicSlot
             if (!version.Empty && verifySnapshot)
             {
                 using var snapshot = files.Open(files.Snapshot(version.Generation));
-                MusicCodec.ReadManifest(snapshot, files.Scope, version.Generation, out _, out var hash);
+                var layout = MusicCodec.ReadManifest(snapshot, files.Scope, version.Generation, out _, out var hash, _fixture);
+                version = version with { Timeline = layout.Timeline };
                 if (snapshot.Length != version.Length || !hash.AsSpan().SequenceEqual(version.Digest))
                     throw new InvalidDataException("The music clipboard manifest is damaged.");
             }
@@ -107,7 +110,7 @@ internal sealed class MusicSlot
         using var files = new MusicSlotFiles(_paths);
         using var gate = files.Enter();
         MusicVersion value = Inspect(files);
-        return new(value.Change, value.Empty, value.Length);
+        return new(value.Change, value.Empty, value.Length, value.Timeline);
     }
 
     internal int Collect()
@@ -121,7 +124,7 @@ internal sealed class MusicSlot
     {
         using var files = new MusicSlotFiles(_paths);
         using var gate = files.Enter();
-        var budget = new MusicStorageBudget(files, _quota);
+        var budget = new MusicStorageBudget(files, _quota, _fixture);
         int removed = budget.Collect(Inspect(files).Generation);
         retry = budget.NeedsRetry;
         return removed;
@@ -152,11 +155,26 @@ internal sealed class MusicSlot
     internal MusicPublication Publish(MusicSource frozen, Func<bool> sourceCurrent,
         CancellationToken cancel = default, Action? deleteSource = null)
     {
+        if (!_fixture || frozen.Layout.Timeline != null) throw new NotSupportedException("Not a clipboard fixture.");
+        return PublishCore(frozen, sourceCurrent, cancel, deleteSource);
+    }
+
+    internal MusicPublication Publish(FrozenMusic frozen, ProjectDocumentSession source, CancellationToken cancel = default,
+        Action? sealCancellation = null)
+    {
+        if (_fixture) throw new NotSupportedException("Timeline publication requires a formal slot.");
+        if (!frozen.IsCurrent(source)) throw new InvalidOperationException("The source project changed.");
+        return PublishCore(frozen, () => frozen.IsCurrent(source), cancel, null, sealCancellation);
+    }
+
+    private MusicPublication PublishCore(MusicSource frozen, Func<bool> sourceCurrent,
+        CancellationToken cancel, Action? deleteSource, Action? sealCancellation = null)
+    {
         using var transfer = Start();
         cancel.ThrowIfCancellationRequested();
         long size = MusicCodec.Size(frozen.Layout);
         using var files = new MusicSlotFiles(_paths);
-        var budget = new MusicStorageBudget(files, _quota);
+        var budget = new MusicStorageBudget(files, _quota, _fixture);
         Guid id = Guid.NewGuid();
         MusicVersion version;
         bool switching = false;
@@ -190,7 +208,7 @@ internal sealed class MusicSlot
             // Retain the no-write handle through rename. Recheck the file ID after
             // placement as well: sharing DELETE permits rename, not content mutation.
             using var verified = files.Open(files.Pending(id), moving: true);
-            MusicCodec.Read(verified, files.Scope, version, null, cancel);
+            MusicCodec.Read(verified, files.Scope, version, null, cancel, _fixture);
             var identity = WindowsStorageIdentity.Read(verified.SafeFileHandle);
             Checkpoint?.Invoke(MusicStage.Verified);
             cancel.ThrowIfCancellationRequested();
@@ -201,6 +219,10 @@ internal sealed class MusicSlot
             }
             Checkpoint?.Invoke(MusicStage.Placed);
             Checkpoint?.Invoke(MusicStage.BeforeSwitch);
+            // The foreground task may need to marshal to the dispatcher here.
+            // Never wait for it with the cross-process gate held.
+            cancel.ThrowIfCancellationRequested();
+            sealCancellation?.Invoke();
             using (files.Enter())
             {
                 var prior = Inspect(files);
@@ -278,17 +300,19 @@ internal sealed class MusicSlot
         finally { TryCollect(); }
     }
 
-    internal MusicRead Acquire()
+    internal MusicRead Acquire(Guid? expectedChange = null)
     {
         var transfer = Start();
         try
         {
             using var files = new MusicSlotFiles(_paths);
             using var gate = files.Enter();
-            var version = Inspect(files, verifySnapshot: false);
+            var version = Inspect(files, verifySnapshot: !_fixture);
             if (version.Empty) throw new InvalidOperationException("The music clipboard is empty.");
+            if (expectedChange.HasValue && version.Change != expectedChange)
+                throw new InvalidOperationException("The music clipboard changed. Retry paste.");
             return new MusicRead(transfer, files.Open(files.Snapshot(version.Generation)),
-                files.Scope, version, TryCollect);
+                files.Scope, version, TryCollect, _fixture, Checkpoint);
         }
         catch
         {
@@ -300,6 +324,7 @@ internal sealed class MusicSlot
     internal void Paste<T>(Func<T> prepare, Func<bool> targetCurrent, Action<T> commit,
         CancellationToken cancel = default) where T : MusicStaging
     {
+        if (!_fixture) throw new NotSupportedException("Use typed timeline staging.");
         cancel.ThrowIfCancellationRequested();
         using var read = Acquire();
         Checkpoint?.Invoke(MusicStage.Reading);
@@ -313,13 +338,37 @@ internal sealed class MusicSlot
 }
 
 internal sealed class MusicRead(IDisposable transfer, FileStream lease, byte[] scope,
-    MusicVersion version, Action release) : IDisposable
+    MusicVersion version, Action release, bool fixture, Action<MusicStage>? checkpoint) : IDisposable
 {
     private int _disposed;
     internal MusicLayout Decode(MusicStaging? staging = null, CancellationToken cancel = default)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
-        return MusicCodec.Read(lease, scope, version, staging, cancel);
+        if (!fixture) throw new NotSupportedException("Use typed timeline staging.");
+        return MusicCodec.Read(lease, scope, version, staging, cancel, fixture: true);
+    }
+
+    internal MusicTimelineStaging Stage(ProjectDocumentSession document, MusicEndpoint target, long tick,
+        CancellationToken cancel = default, bool playing = false)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        cancel.ThrowIfCancellationRequested();
+        var current = new MusicCurrent(version.Change, version.Empty, version.Length, version.Timeline);
+        long revision = document.PublicationRevision;
+        MusicTimelinePolicy.Paste(document, target, current, tick, playing).Require();
+        using var context = BulkEditPreparationContext.Enter(cancel, project: document.Project);
+        var result = new MusicTimelineStaging(context.Resources, target, tick, document.MusicSessionId, revision);
+        try
+        {
+            checkpoint?.Invoke(MusicStage.Reading);
+            MusicCodec.Read(lease, scope, version, result, context.Token);
+            result.Seal();
+            checkpoint?.Invoke(MusicStage.ReadComplete);
+            if (!result.IsCurrent(document)) throw new InvalidOperationException("The destination project changed.");
+            context.Token.ThrowIfCancellationRequested();
+            return result;
+        }
+        catch { result.Dispose(); throw; }
     }
 
     public void Dispose()

@@ -97,11 +97,18 @@ internal sealed class Participant(Fixtures files, int role) : IAsyncDisposable
                 _held.Clear();
                 return "OK";
             case "listen":
+            case "listen-for-offer":
             case "busy":
                 if (!_held.ContainsKey("p"))
                     throw new InvalidOperationException("No corresponding lease.");
                 _server = OwnerLocator.Listen(Observe(files.P).Name);
-                _service = OwnerLocator.ServeOnceAsync(_server, _instance, () => command == "listen", token);
+                _service = OwnerLocator.ServeOnceAsync(_server, _instance, () =>
+                {
+                    if (command == "busy") return LocateStatus.Busy;
+                    if (command != "listen-for-offer") return LocateStatus.Located;
+                    using var offered = EventWaitHandle.OpenExisting(files.Barrier);
+                    return offered.WaitOne(0) ? LocateStatus.Located : LocateStatus.ForegroundDenied;
+                }, token);
                 return "Listening";
             case "served":
                 try { await _service!; }

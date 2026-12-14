@@ -17,6 +17,7 @@ using System.Windows.Shell;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using Midora.Application;
+using Midora.Application.Coordination;
 using Midora.Desktop.Presentation.Controls;
 using Midora.Desktop.Presentation.Interaction;
 using Midora.Desktop.Presentation.Rendering;
@@ -114,11 +115,19 @@ public partial class MainWindow : Window
         CompressedMidoraIdSet? RetainedIds = null,
         long? FrozenSelectionRevision = null);
 
-    public MainWindow()
+    private readonly DesktopWindowLaunch? _independentWindows;
+
+    public MainWindow() : this(null) { }
+
+    internal MainWindow(DesktopWindowLaunch? independentWindows, Midora.Application.MusicClipboard.MusicSlot? slot = null)
     {
+        _independentWindows = independentWindows;
+        _musicSlot = slot;
         var startup = _preferenceStore.Load();
-        _session = new(startup.Preferences);
+        _session = new(startup.Preferences, ProjectWindowActivation.OfferForeground);
         InitializeComponent();
+        NewWindowMenuItem.Visibility = independentWindows is null ? Visibility.Collapsed : Visibility.Visible;
+        if (independentWindows is not null) InitializeMusicClipboard();
         DataContext = _session;
         _session.TryLocateProject = TryLocateProject;
         _session.PropertyChanged += OnClipboardSessionChanged;
@@ -184,48 +193,98 @@ public partial class MainWindow : Window
         }
     }
 
-    private bool TryLocateProject(ProjectPersistenceCoordinator owner)
+    internal async Task HandleInitialRequestAsync(ApplicationStartupRequest request)
     {
-        if (Dispatcher.HasShutdownStarted) return false;
-        using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+        if (_independentWindows is null)
+        {
+            await HandleStartupRequestAsync(request);
+            return;
+        }
+        if (DesktopWindowLaunch.ResolveProject(request) is not { } path) return;
+
+        // The preflight was not a reservation. Another process may have won
+        // between preflight and opening. Never close a pre-existing window.
+        bool located = await OpenProjectFileAsync(path);
+        if (located && _session.Document is null && CanReceiveWindowRequest())
+            Close();
+    }
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindowEnabled(IntPtr hWnd);
+
+    private bool CanReceiveWindowRequest() =>
+        !Dispatcher.HasShutdownStarted && !_closeApproved && !_closeRequestInProgress &&
+        !_operationInProgress && _session.ActiveForegroundTask is null &&
+        IsVisible && IsEnabled && !ComponentDispatcher.IsThreadModal &&
+        _windowSource is { IsDisposed: false } source && IsWindowEnabled(source.Handle);
+
+    private void OnNewWindowClick(object sender, RoutedEventArgs e)
+    {
+        if (_independentWindows is null) return;
+        if (!CanReceiveWindowRequest())
+        {
+            _session.SetStatusMessage("This window is busy. Try New Window again later.", isError: true);
+            return;
+        }
+        try
+        {
+            using var child = _independentWindows.Start();
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or Win32Exception
+            or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+        {
+            ShowError("New Window", $"Midora could not start a new window.\n\n{ex.Message}");
+        }
+    }
+
+    private LocateStatus TryLocateProject(ProjectPersistenceCoordinator owner, CancellationToken released)
+    {
+        if (Dispatcher.HasShutdownStarted || released.IsCancellationRequested) return LocateStatus.Busy;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(released);
+        deadline.CancelAfter(TimeSpan.FromMilliseconds(300));
+        CancellationToken token = deadline.Token;
         try
         {
             return Dispatcher.InvokeAsync(() =>
             {
-                if (deadline.IsCancellationRequested || !ReferenceEquals(_session.Persistence, owner) ||
-                    !IsEnabled || !IsVisible || _operationInProgress || _closeRequestInProgress)
-                    return false;
-                if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
-                Activate();
-                return true;
-            }, DispatcherPriority.Send, deadline.Token).Task.WaitAsync(deadline.Token).GetAwaiter().GetResult();
+                bool CanActivate() => !token.IsCancellationRequested && ReferenceEquals(_session.Persistence, owner)
+                    && !owner.IsOperationActive && CanReceiveWindowRequest();
+
+                return ProjectWindowActivation.TryActivate(CanActivate,
+                    () => { if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal; },
+                    () => ProjectWindowActivation.IsForeground(_windowSource?.Handle ?? IntPtr.Zero),
+                    () => Activate());
+            }, DispatcherPriority.Send, token).Task.WaitAsync(token).GetAwaiter().GetResult();
         }
-        catch (Exception ex) when (ex is OperationCanceledException or InvalidOperationException)
+        catch (Exception ex) when (ex is OperationCanceledException or InvalidOperationException or Win32Exception)
         {
-            return false;
+            return LocateStatus.Busy;
         }
     }
 
-    private async Task OpenProjectFileAsync(string candidate)
+    // True only when a different process has already handled the request.
+    private async Task<bool> OpenProjectFileAsync(string candidate)
     {
-        if (_operationInProgress || _closeRequestInProgress || !IsEnabled)
+        if (!CanReceiveWindowRequest())
         {
             _session.SetStatusMessage("The current window is busy. Try opening the project again later.", isError: true);
-            return;
+            return false;
         }
+        bool located = false;
         bool same = false;
         if (!await RunOperationAsync("Check Project", async token =>
             {
                 same = _session.Persistence?.OwnsFile(candidate) == true;
-                if (!same) await ProjectOpenCoordinator.CheckAvailabilityAsync(candidate, token);
-            }, canCancel: false, handledException: HandleLocatedProject)) return;
+                if (!same) await ProjectWindowActivation.CheckAvailabilityAsync(candidate, token);
+            }, canCancel: false, handledException: HandleLocatedProject)) return located;
         if (same)
         {
             Activate();
-            return;
+            return false;
         }
-        if (!StopPlaybackForProjectCommand("Open Project") || !await ConfirmCloseCurrentProjectAsync()) return;
-        if (!await RefreshSharedSettingsAsync()) return;
+        if (!StopPlaybackForProjectCommand("Open Project") || !await ConfirmCloseCurrentProjectAsync()) return false;
+        if (!await RefreshSharedSettingsAsync()) return false;
         Exception? audioInitializationFailure = null;
         if (await RunOperationAsync(
                 "Open Project",
@@ -241,16 +300,29 @@ public partial class MainWindow : Window
             RecordRecentProject(candidate);
             ReportAudioWorkerInitializationFailure(audioInitializationFailure);
         }
+        return located;
+
+        string? HandleLocatedProject(Exception exception)
+        {
+            if (exception is not ProjectInUseException occupied) return null;
+            if (!occupied.Located && !occupied.ForegroundDenied) return null;
+            located = true;
+            _session.Notice = occupied.Message;
+            if (occupied.ForegroundDenied)
+                MessageDialog.Show(this, occupied.Message, "Open Project", MessageBoxButton.OK, MessageBoxImage.Information);
+            return occupied.Message;
+        }
     }
 
-    private string? HandleLocatedProject(Exception exception)
+    internal Task ShutdownCleanup { get; private set; } = Task.CompletedTask;
+
+    protected override void OnClosed(EventArgs e)
     {
-        if (exception is not ProjectInUseException { Located: true }) return null;
-        _session.Notice = exception.Message;
-        return exception.Message;
+        ShutdownCleanup = FinishClosingAsync();
+        base.OnClosed(e);
     }
 
-    protected override async void OnClosed(EventArgs e)
+    private async Task FinishClosingAsync()
     {
         _session.TryLocateProject = null;
         _session.PropertyChanged -= OnClipboardSessionChanged;
@@ -267,9 +339,8 @@ public partial class MainWindow : Window
         StopSettingsRefresh();
         Interlocked.Exchange(ref _instrumentLoopCommitDelay, null)?.Cancel();
         Interlocked.Exchange(ref _timelineSelectionMaterialization, null)?.Cancel();
-        await _session.DisposeAsync();
-        SaveDesktopPreferences();
-        base.OnClosed(e);
+        try { await _session.DisposeAsync(); }
+        finally { SaveDesktopPreferences(); }
     }
 
     private async void OnNewProjectClick(object sender, RoutedEventArgs e)
@@ -756,9 +827,9 @@ public partial class MainWindow : Window
         }
         menu.IsOpen = true;
     }
-    private void OnCutClick(object sender, RoutedEventArgs e) => CutOrCopyProjectSelection(cut: true);
-    private void OnCopyClick(object sender, RoutedEventArgs e) => CutOrCopyProjectSelection(cut: false);
-    private void OnPasteClick(object sender, RoutedEventArgs e) => PasteProjectSelection();
+    private void OnCutClick(object sender, RoutedEventArgs e) => CutOrCopyProjectSelection(cut: true, sender);
+    private void OnCopyClick(object sender, RoutedEventArgs e) => CutOrCopyProjectSelection(cut: false, sender);
+    private void OnPasteClick(object sender, RoutedEventArgs e) => PasteProjectSelection(sender);
     private void OnSelectAllClick(object sender, RoutedEventArgs e) => SelectAllInFocusedScope();
     private void OnDuplicateClick(object sender, RoutedEventArgs e) => DuplicateFocusedSelection();
 
@@ -1545,6 +1616,7 @@ public partial class MainWindow : Window
                 IsEnabled = enabled
             };
             item.Click += handler;
+            if (gesture is "Ctrl+C" or "Ctrl+X" or "Ctrl+V") DisableStructureClipboard(item);
             SetTimelineCommandIcon(item);
             menu.Items.Add(item);
         }
@@ -1628,6 +1700,8 @@ public partial class MainWindow : Window
                 IsEnabled = enabled
             };
             item.Click += handler;
+            if (surface.SurfaceMode == TimelineSurfaceMode.Arrangement && gesture is "Ctrl+C" or "Ctrl+X" or "Ctrl+V")
+                DisableStructureClipboard(item);
             SetTimelineCommandIcon(item);
             menu.Items.Add(item);
             return item;
@@ -1846,7 +1920,7 @@ public partial class MainWindow : Window
             if (IsTimelineGenerationSource(backgroundSource))
                 Add(IsTimelineNoteGenerationSource(backgroundSource) ? "Batch Create Notes…" : "Batch Create Events…",
                     OnBatchCreateTimelineObjectsClick, enabled: canEdit);
-            Add("Paste", OnPasteClick, "Ctrl+V", canEdit);
+            BindTimelineClipboard(null, null);
             Separator();
             Add("Deselect All", OnDeselectAllTimelineObjectsClick, enabled: _session.ActiveWorkspace?.Selection.Ids.Count > 0);
             Add("Invert Selection", OnInvertTimelineSelectionClick, enabled: surface.Snapshot?.HasHitTestableItems == true);
@@ -1879,9 +1953,19 @@ public partial class MainWindow : Window
             Add("Open", OnOpenWorkspaceSelectionClick);
             Separator();
         }
-        Add("Cut", OnCutClick, "Ctrl+X", canEdit);
-        Add("Copy", OnCopyClick, "Ctrl+C");
-        Add("Paste", OnPasteClick, "Ctrl+V", canEdit);
+        BindTimelineClipboard(Add("Cut", OnCutClick, "Ctrl+X", canEdit), Add("Copy", OnCopyClick, "Ctrl+C"));
+        void BindTimelineClipboard(MenuItem? cut, MenuItem? copy)
+        {
+            var paste = Add("Paste", OnPasteClick, "Ctrl+V", canEdit);
+            if (!IsMusicCandidate || surface.SurfaceMode == TimelineSurfaceMode.Arrangement) return;
+            if (menu.Tag is TimelineSelectionAction)
+            {
+                PrepareFloatingCopy(surface, cut, copy);
+                return;
+            }
+            long? tick = surface.TryGetNavigationTick(contextPoint, out long local) ? local : null;
+            BindMusicMenu(cut, copy, paste, surface, tick is null ? null : Add("Paste Here", OnPasteClick), tick);
+        }
         Add("Duplicate", OnDuplicateClick, "Ctrl+D", canEdit);
         Separator();
         Add("Delete", OnDeleteWorkspaceSelectionClick, "Delete", canEdit);
@@ -10107,6 +10191,17 @@ public partial class MainWindow : Window
         }
         if ((Keyboard.Modifiers & ModifierKeys.Control) == 0) return;
         bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
+        if (IsMusicCandidate && EditMenu.IsSubmenuOpen && e.Key is Key.X or Key.C or Key.V)
+        {
+            e.Handled = true;
+            var item = e.Key == Key.X ? EditCut : e.Key == Key.C ? EditCopy : EditPaste;
+            if (item.IsEnabled && !e.IsRepeat)
+            {
+                EditMenu.IsSubmenuOpen = false;
+                item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, item));
+            }
+            return;
+        }
         if (IsTextEditingFocus())
         {
             return;
@@ -10300,8 +10395,14 @@ public partial class MainWindow : Window
         catch (Exception exception) { _session.SetStatusMessage($"Clipboard: {exception.Message}", isError: true); }
     }
 
-    private async void CutOrCopyProjectSelection(bool cut)
+    private async void CutOrCopyProjectSelection(bool cut, object? sender = null)
     {
+        if (IsMusicCandidate)
+        {
+            if (sender is null) RejectStructureClipboard();
+            else await InvokeMusicAsync(sender, cut ? MusicAction.Cut : MusicAction.Copy);
+            return;
+        }
         using IDisposable? objectListFocus = PreserveObjectListCommandFocus();
         if (IsArrangementHeaderShortcutContext()) { CopyArrangementHeader(cut); return; }
         if (CutOrCopySelectedLogicalTrack(cut)) return;
@@ -10432,6 +10533,7 @@ public partial class MainWindow : Window
         Func<ProjectObjectClipboardPayload> copy, IProjectEditCommand? delete = null,
         CompressedMidoraIdSet? retainedSelectionIds = null)
     {
+        if (IsMusicCandidate) { RejectStructureClipboard(); return false; }
         bool cut = delete is not null;
         TimelineSurface? sourceSurface = _lastTimelineCommandSurface;
         bool completed = await RunOperationAsync(cut ? "Cut Project Objects" : "Copy Project Objects",
@@ -10487,8 +10589,14 @@ public partial class MainWindow : Window
         return completed;
     }
 
-    private async void PasteProjectSelection()
+    private async void PasteProjectSelection(object? sender = null)
     {
+        if (IsMusicCandidate)
+        {
+            if (sender is null) RejectStructureClipboard();
+            else await InvokeMusicAsync(sender, MusicAction.Paste);
+            return;
+        }
         using IDisposable? objectListFocus = PreserveObjectListCommandFocus();
         if (IsArrangementHeaderShortcutContext()
             && TryGetArrangementHeaderContext(out ArrangementLaneDescriptor header)
@@ -10712,7 +10820,7 @@ public partial class MainWindow : Window
                         payload,
                         instrumentId,
                         ResolveInstrumentTargetLane(instrumentWorkspace).SubVoiceId,
-                        cursor,
+                        DesktopSessionController.MusicPasteTick(instrumentWorkspace),
                         ResolveInstrumentTargetLane(instrumentWorkspace).Target),
                 InstrumentWorkspaceViewModel instrumentWorkspace
                     when instrumentWorkspace.ObjectId is MidoraId instrumentId

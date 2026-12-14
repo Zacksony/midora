@@ -19,14 +19,24 @@ internal sealed class MusicParticipant(string root, EventWaitHandle barrier) : I
     internal string Execute(string command)
     {
         string[] parts = command.Split(' ');
-        MusicSlot slot = new(_paths);
+        MusicSlot slot = new(_paths, fixture: true);
         switch (parts[0])
         {
+            case "load":
+                return MusicLoadProbe.Measure(_paths, parts[1], int.Parse(parts[2]), parts[3] == "sparse", Pause);
+            case "send-timeline":
+            case "verify-timeline":
+                return TimelineProbe.Exchange(new MusicSlot(_paths), parts[1], parts[0] == "send-timeline");
+            case "cut":
+            case "paste":
+                MusicStage? stop = parts.Length > 2 ? Enum.Parse<MusicStage>(parts[2]) : null;
+                var formal = new MusicSlot(_paths) { Checkpoint = state => { if (state == stop) Pause(); } };
+                return TimelineProbe.Exchange(formal, parts[1], parts[0] == "cut", transaction: true);
             case "write":
                 return slot.Publish(new SyntheticMusic(parts[1]), () => true).Outcome.ToString();
             case "wait":
                 var stage = Enum.Parse<MusicStage>(parts[2]);
-                slot = new(_paths) { Checkpoint = state => { if (stage == state) Pause(); } };
+                slot = new(_paths, fixture: true) { Checkpoint = state => { if (stage == state) Pause(); } };
                 return slot.Publish(new SyntheticMusic(parts[1]), () => true).Outcome.ToString();
             case "read":
                 using (var read = slot.Acquire()) return Verify(read);
@@ -69,7 +79,7 @@ internal sealed class MusicParticipant(string root, EventWaitHandle barrier) : I
         long start = Stopwatch.GetTimestamp(), first = 0, flushed = 0, verified = 0, committed = 0;
         long allocated = GC.GetAllocatedBytesForCurrentThread();
         var sample = new SyntheticMusic(label, count, sparse, blob);
-        MusicSlot slot = new(_paths)
+        MusicSlot slot = new(_paths, fixture: true)
         {
             Checkpoint = stage =>
             {

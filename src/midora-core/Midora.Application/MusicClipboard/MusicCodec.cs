@@ -7,11 +7,12 @@ namespace Midora.Application.MusicClipboard;
 
 internal readonly record struct MusicVersion(Guid Change, Guid Generation, long Length, byte[] Digest)
 {
+    internal MusicDescriptor? Timeline { get; init; }
     internal bool Empty => Generation == Guid.Empty;
     internal static MusicVersion Cleared() => new(Guid.NewGuid(), Guid.Empty, 0, new byte[32]);
 }
 
-internal static class MusicCodec
+internal static partial class MusicCodec
 {
     private static readonly UTF8Encoding Utf8 = new(false, true);
     internal const int IndexBytes = 192;
@@ -67,6 +68,7 @@ internal static class MusicCodec
     }
 
     private static Section[] Sections(MusicLayout layout) =>
+        layout.Timeline is { } music ? [new(TimelineTag, music.Count, TimelineWidth)] :
         [new(1, layout.Edges, 8), new(2, layout.Notes, 24), new(3, layout.Points, 20), new(4, layout.BlobBytes, 1)];
 
     internal static long Size(MusicLayout layout)
@@ -79,6 +81,7 @@ internal static class MusicCodec
     private static byte[] Manifest(ReadOnlySpan<byte> scope, Guid generation, MusicLayout layout,
         ReadOnlySpan<byte> orderedHash)
     {
+        if (layout.Timeline is { } music) return TimelineManifest(scope, generation, music, orderedHash);
         byte[] bytes = new byte[Header];
         Span<byte> p = bytes;
         "MIDORAMS"u8.CopyTo(p);
@@ -122,7 +125,7 @@ internal static class MusicCodec
     }
 
     internal static MusicLayout ReadManifest(Stream file, ReadOnlySpan<byte> scope, Guid generation,
-        out byte[] orderedHash, out byte[] digest)
+        out byte[] orderedHash, out byte[] digest, bool fixture)
     {
         Span<byte> p = stackalloc byte[Header];
         Require(generation != Guid.Empty && file.Length is >= Header and <= Snapshot);
@@ -130,6 +133,14 @@ internal static class MusicCodec
         file.ReadExactly(p);
         Require(p[..8].SequenceEqual("MIDORAMS"u8) && scope.SequenceEqual(p[24..56])
             && generation == new Guid(p[56..72]));
+        if (!fixture)
+        {
+            orderedHash = p[272..304].ToArray();
+            MusicLayout timeline = ParseTimeline(p, file.Length);
+            Require(p.SequenceEqual(Manifest(scope, generation, timeline, orderedHash)));
+            digest = SHA256.HashData(p);
+            return timeline;
+        }
         if (I(p[8..]) != 1 || I(p[12..]) != 1 || I(p[16..]) != 1 || I(p[20..]) != 0x1001)
             throw Unsupported();
         for (int i = 0; i < 4; i++)
@@ -163,10 +174,10 @@ internal static class MusicCodec
     }
 
     internal static MusicLayout Read(Stream file, byte[] scope, MusicVersion version,
-        MusicStaging? staging, CancellationToken cancel)
+        MusicStaging? staging, CancellationToken cancel, bool fixture = false)
     {
         cancel.ThrowIfCancellationRequested();
-        var layout = ReadManifest(file, scope, version.Generation, out var hash, out var digest);
+        var layout = ReadManifest(file, scope, version.Generation, out var hash, out var digest, fixture);
         Require(file.Length == version.Length && digest.AsSpan().SequenceEqual(version.Digest));
         staging?.Begin(layout);
         Require(Transfer(file, layout, null, staging, cancel, null).AsSpan().SequenceEqual(hash)
@@ -183,7 +194,8 @@ internal static class MusicCodec
         using var ordered = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         Span<byte> descriptor = stackalloc byte[Entry];
         Span<byte> actual = stackalloc byte[Entry];
-        byte[] page = pool.Rent(layout.BlobBytes > 0 ? Page : Rows * 24);
+        using var timeline = layout.Timeline is { } music ? new TimelineTransfer(music, source, staging, cancel) : null;
+        byte[] page = pool.Rent(layout.BlobBytes > 0 ? Page : Rows * (timeline is null ? 24 : TimelineWidth));
         byte[]? depths = null;
         try
         {
@@ -213,7 +225,8 @@ internal static class MusicCodec
                     if (writing)
                     {
                         bytes.Clear();
-                        Encode(section, first, count, bytes, source!, cancel);
+                        if (timeline is null) Encode(section, first, count, bytes, source!, cancel);
+                        else timeline.Process(bytes, cancel);
                     }
                     else
                     {
@@ -232,11 +245,13 @@ internal static class MusicCodec
                     else
                     {
                         Require(actual[48..].SequenceEqual(descriptor[48..]));
-                        Decode(layout, section, first, count, bytes, depths, ref last, staging, cancel);
+                        if (timeline is null) Decode(layout, section, first, count, bytes, depths, ref last, staging, cancel);
+                        else timeline.Process(bytes, cancel);
                     }
                 }
             }
             cancel.ThrowIfCancellationRequested();
+            timeline?.Complete();
             return ordered.GetHashAndReset();
         }
         finally

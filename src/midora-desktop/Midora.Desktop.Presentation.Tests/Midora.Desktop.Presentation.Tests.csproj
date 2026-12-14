@@ -19,4 +19,9 @@
   <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
+  <ItemGroup>
+    <Using Include="Midora.Testing" />
+    <Compile Include="../../../eng/Testing/InteractiveDesktop.cs" Link="Testing/InteractiveDesktop.cs" />
+    <Compile Include="../../../eng/Testing/InteractiveDesktopTests.cs" Link="Testing/InteractiveDesktopTests.cs" />
+  </ItemGroup>
 </Project>

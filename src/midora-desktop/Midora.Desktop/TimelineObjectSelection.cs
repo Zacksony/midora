@@ -160,8 +160,9 @@ internal sealed record TimelineObjectSelection(
 
     /// <summary>One lazy pass into the existing compressed projection, not a second ID array.</summary>
     internal static PreparedWorkspaceSelectionProjection MergeResult(WorkspaceSelection selection,
-        IReadOnlyList<MidoraId> result, CompressedMidoraIdSet retained, CancellationToken token)
-        => selection.PrepareProjection(new JoinedIds(result, retained), null, null, token);
+        IReadOnlyList<MidoraId> result, CompressedMidoraIdSet retained, CancellationToken token,
+        WorkspaceTimelineSelectionSource? resultSource = null, WorkspaceTimelineSelectionSource? quantize = null)
+        => selection.PrepareProjection(new JoinedIds(result, retained), resultSource, quantize, token);
 
     private sealed class JoinedIds(IReadOnlyList<MidoraId> result, CompressedMidoraIdSet retained) : IReadOnlyList<MidoraId>
     {

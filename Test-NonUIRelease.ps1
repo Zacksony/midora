@@ -4,11 +4,18 @@ param(
     [string]$BassNativeDirectory,
     [Parameter(Mandatory)]
     [string]$SoundFontPath,
-    [string]$ArtifactsDirectory
+    [string]$ArtifactsDirectory,
+    [switch]$AllowRealtimeAudio
 )
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
+
+# This is an exact-count release gate, not a silent subset. Never silently
+# exclude the physical-device cases or inherit permission from the shell.
+if (-not $AllowRealtimeAudio) {
+    throw "The full release gate uses a real audio device and may play sound. Explicitly pass -AllowRealtimeAudio for this run. See eng/Testing/README.md."
+}
 
 function Invoke-DotNet {
     param([Parameter(Mandatory)] [string[]]$Arguments)
@@ -120,6 +127,8 @@ foreach ($project in $baseline.projects) {
     $resultName = ([System.IO.Path]::GetFileNameWithoutExtension($projectPath)) + ".trx"
     Invoke-DotNet -Arguments @(
         "test", $projectPath,
+        "-e", "MIDORA_INTERACTIVE_TESTS=0",
+        "-e", "MIDORA_REALTIME_AUDIO_TESTS=1",
         "-c", [string]$baseline.configuration,
         "--no-build",
         "--no-restore",

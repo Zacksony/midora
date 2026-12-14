@@ -14,6 +14,7 @@ internal sealed class Peer : IAsyncDisposable
 
     internal string Instance { get; private set; } = "";
     internal string Root { get; private set; } = "";
+    internal int ProcessId => _process.Id;
 
     internal Peer(Fixtures files, int role)
     {
@@ -60,9 +61,15 @@ internal sealed class Peer : IAsyncDisposable
             throw new InvalidOperationException($"role={_role} command={command} expected={expected} actual={actual}");
     }
 
-    internal async Task<string> ReadAsync()
+    internal (long Private, long Working) Memory()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        _process.Refresh();
+        return _process.HasExited ? default : (_process.PrivateMemorySize64, _process.WorkingSet64);
+    }
+
+    internal async Task<string> ReadAsync(int seconds = 12)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(seconds));
         try
         {
             return await _process.StandardOutput.ReadLineAsync(timeout.Token)

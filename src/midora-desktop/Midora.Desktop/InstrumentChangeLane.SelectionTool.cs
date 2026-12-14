@@ -52,7 +52,8 @@ public partial class InstrumentChangeLane
         bool editable = Host?.DataContext is DesktopSessionController { CanEditProject: true };
         foreach (var button in _instrumentToolbarButtons.Keys)
             button.IsEnabled = button.Tag is TimelineSelectionAction action
-                ? InstrumentAction(action) is not null && (editable || action is TimelineSelectionAction.Copy or TimelineSelectionAction.Properties or TimelineSelectionAction.DeselectAll)
+                ? !(Host is { IsMusicCandidate: true } && action is TimelineSelectionAction.Copy or TimelineSelectionAction.Cut)
+                    && InstrumentAction(action) is not null && (editable || action is TimelineSelectionAction.Copy or TimelineSelectionAction.Properties or TimelineSelectionAction.DeselectAll)
                 : button == _instrumentPinButton || editable;
         _instrumentToolbarButtons[_instrumentPinButton!] = _instrumentToolbarPinned ? "Follow viewport" : "Pin toolbar position";
         if (_instrumentToolbarPinned) _instrumentPinButton!.SetResourceReference(BackgroundProperty, "Brush.Red.Subtle");

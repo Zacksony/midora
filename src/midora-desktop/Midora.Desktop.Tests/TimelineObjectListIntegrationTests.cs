@@ -20,24 +20,30 @@ namespace Midora.Desktop.Tests;
 
 /// <summary>
 /// Invoked from the theme regression's one Application/STA. This deliberately loads
-/// MainWindow BAML, its real DataTemplates and code-behind connectors. The source
-/// is a hidden (never WS_VISIBLE) WPF presentation host, not desktop automation.
+/// MainWindow BAML and command handlers. Only the interactive variant attaches
+/// its templates to a native presentation source and opens real popups.
 /// </summary>
 public static partial class TimelineObjectListIntegrationTests
 {
     internal static string CurrentTestStage = "not started";
-    public static void VerifyActualMainWindowTemplatesAndHandlers()
+    internal static void VerifyMenusAndTemplates(bool interactive)
     {
+        if (interactive) InteractiveDesktop.Require();
         SynchronizationContext? previous = SynchronizationContext.Current;
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
-        try { VerifyOnDispatcher(); }
+        try
+        {
+            VerifyOnDispatcher(interactive);
+            if (!interactive) VerifyCandidateClipboard();
+        }
         finally { SynchronizationContext.SetSynchronizationContext(previous); }
     }
 
-    private static void VerifyOnDispatcher()
+    private static void VerifyOnDispatcher(bool interactive)
     {
         using PreferenceDirectory preferences = new();
         MainWindow window = new();
+        Assert.False(window.IsMusicCandidate);
         Set(window, "_preferenceStore", new ApplicationPreferencesStore(preferences.FilePath));
         var session = (DesktopSessionController)Field(window, "_session")!;
         ((DispatcherTimer)Field(window, "_playbackTimer")!).Stop();
@@ -51,6 +57,12 @@ public static partial class TimelineObjectListIntegrationTests
             activated = true;
             content = Assert.IsAssignableFrom<FrameworkElement>(window.Content);
             window.Content = null;
+            if (!interactive)
+            {
+                VerifyClosedMenus(window, session, fixture.Logical, fixture.Midi, fixture.Instrument);
+                Assert.Null(PresentationSource.FromVisual(window));
+                return;
+            }
             // The same template resource instances and binding root accompany
             // the original content when it is moved to the invisible test host.
             content.Resources.MergedDictionaries.Add(window.Resources);

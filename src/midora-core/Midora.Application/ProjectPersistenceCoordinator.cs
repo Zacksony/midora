@@ -103,7 +103,12 @@ public sealed class ProjectPersistenceCoordinator
     public void EnableLocation(Func<bool> tryActivate)
     {
         ArgumentNullException.ThrowIfNull(tryActivate);
-        var endpoint = new ProjectLocation(() => !IsOperationActive && tryActivate());
+        EnableWindowLocation(_ => tryActivate() ? LocateStatus.Located : LocateStatus.Busy);
+    }
+
+    internal void EnableWindowLocation(Func<CancellationToken, LocateStatus> tryActivate)
+    {
+        var endpoint = new ProjectLocation(token => IsOperationActive ? LocateStatus.Busy : tryActivate(token));
         _owner.Register(endpoint.Update);
     }
 

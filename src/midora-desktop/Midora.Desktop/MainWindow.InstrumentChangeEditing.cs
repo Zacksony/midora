@@ -23,6 +23,7 @@ public partial class MainWindow
     internal async void RunInstrumentAction(WorkspaceViewModel workspace, string action, Action? completed = null,
         long delta = 0, bool duplicate = false)
     {
+        if (IsMusicCandidate && action is "Copy" or "Cut" or "Paste") { RejectStructureClipboard(); return; }
         if (action == "Deselect All" && ReferenceEquals(workspace, _session.ActiveWorkspace))
         {
             PublishInstrumentSelection(workspace, CompressedMidoraIdSet.Empty);
@@ -131,6 +132,7 @@ public partial class MainWindow
         {
             var item = new MenuItem { Header = title ?? action, InputGestureText = gesture,
                 IsEnabled = (_session.CanEditProject || action is "Copy" or "Properties") && (action == "Paste" ? _projectClipboard?.Kind == ProjectObjectClipboardKind.InstrumentChanges : hasSelection) };
+            if (action is "Copy" or "Cut" or "Paste") DisableStructureClipboard(item);
             SetTimelineCommandIcon(item);
             item.Click += (_, _) => RunInstrumentAction(workspace, action, completed);
             menu.Items.Add(item);

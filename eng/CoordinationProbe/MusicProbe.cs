@@ -6,13 +6,16 @@ namespace Midora.CoordinationProbe;
 
 internal static class MusicProbe
 {
-    internal static async Task<int> RunAsync(Fixtures files)
+    internal static async Task<int> RunAsync(Fixtures files, bool timeline, bool transactions, bool load)
     {
         var paths = MidoraProgramData.Resolve(files.A);
         MidoraProgramData.EnsureReadyAndProbe(paths);
         using var barrier = new EventWaitHandle(false, EventResetMode.ManualReset, files.Barrier);
         try
         {
+            if (load) return await MusicLoadProbe.RunAsync(files, barrier);
+            if (timeline) return await TimelineProbe.RunAsync(files);
+            if (transactions) return await TimelineProbe.TransactionsAsync(files, barrier);
             await CrashAsync(files, barrier);
             await RacesAsync(files, barrier);
             ExerciseBounds(paths);
@@ -181,7 +184,7 @@ internal static class MusicProbe
 
     private static void ExerciseBounds(MidoraProgramDataPaths paths)
     {
-        MusicSlot slot = new(paths);
+        MusicSlot slot = new(paths, fixture: true);
         long start = Stopwatch.GetTimestamp();
         var result = slot.Publish(new DependencyStress(), () => true);
         if (result.Outcome != MusicOutcome.Copied) throw new IOException("Dependency stress failed.");

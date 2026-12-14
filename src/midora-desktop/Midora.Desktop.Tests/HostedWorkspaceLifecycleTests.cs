@@ -28,6 +28,7 @@ public static class HostedWorkspaceLifecycleTests
 
     public static void VerifyLoadedTemplatesAndModalReturnTargets()
     {
+        InteractiveDesktop.Require();
         SynchronizationContext? previous = SynchronizationContext.Current;
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
         try { VerifyOnDispatcher(); }

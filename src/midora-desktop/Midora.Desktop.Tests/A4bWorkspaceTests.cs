@@ -12,13 +12,21 @@ namespace Midora.Desktop.Tests;
 public sealed class A4bWorkspaceTests
 {
     [Fact]
-    public void AllTracksFitsOnceUsingMeasuredContentAndKeepsEditsAcrossViewRecreation() => Sta(() =>
+    public void AllTracksFitsOnceUsingMeasuredContentAndKeepsEditsAcrossViewRecreation() => CheckAllTracksFit(attachHost: false);
+
+    [InteractiveFact]
+    [Trait("Category", "Interactive")]
+    public void AllTracksKeepsItsFitAcrossNativeLoadAndUnload() => CheckAllTracksFit(attachHost: true);
+
+    private static void CheckAllTracksFit(bool attachHost) => Sta(() =>
     {
+        if (attachHost) InteractiveDesktop.Require();
         using var p = new MidoraProject(480);
         using var vm = new AllTracksWorkspaceViewModel(_ => { }); vm.Rebuild(p, 0);
-        using var host = new HwndSource(new HwndSourceParameters("A4b hidden layout")
-        { Width = 1200, Height = 700, WindowStyle = unchecked((int)0x80000000) });
-        var view = new AllTracksView { DataContext = vm }; host.RootVisual = view;
+        using var host = attachHost ? new HwndSource(new HwndSourceParameters("A4b hidden layout")
+        { Width = 1200, Height = 700, WindowStyle = unchecked((int)0x80000000) }) : null;
+        var view = new AllTracksView { DataContext = vm };
+        if (host is not null) host.RootVisual = view;
         Layout(view, 700); Pump();
         Assert.True(view.Timeline.TryGetPianoVerticalFit(out double expected));
         Assert.Equal(expected, vm.LaneHeight); Assert.Equal(0, vm.FirstLane);
@@ -26,11 +34,12 @@ public sealed class A4bWorkspaceTests
         vm.FirstLane = 34; vm.LaneHeight = 11;
         Layout(view, 900); Pump();
         Assert.Equal(34, vm.FirstLane); Assert.Equal(11, vm.LaneHeight);
-        host.RootVisual = null;
-        var replacement = new AllTracksView { DataContext = vm }; host.RootVisual = replacement;
+        if (host is not null) host.RootVisual = null;
+        var replacement = new AllTracksView { DataContext = vm };
+        if (host is not null) host.RootVisual = replacement;
         Layout(replacement, 500); Pump();
         Assert.Equal(34, vm.FirstLane); Assert.Equal(11, vm.LaneHeight);
-        host.RootVisual = null;
+        if (host is not null) host.RootVisual = null;
 
         using var restored = new AllTracksWorkspaceViewModel(_ => { });
         restored.RestoreVerticalView(50, 8);

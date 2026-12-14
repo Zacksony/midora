@@ -60,9 +60,11 @@ public sealed class TimelineA4bTests
         s.RaiseEvent(new RoutedEventArgs(FrameworkElement.UnloadedEvent));
     });
 
-    [Fact]
+    [InteractiveFact]
+    [Trait("Category", "Interactive")]
     public void CapturedTemplateDragCommitsOnceAndCancellationNeverCommits() => Sta(() =>
     {
+        InteractiveDesktop.Require();
         var s = new TimelineSurface { SurfaceMode = TimelineSurfaceMode.PianoRoll, Snapshot = new(1, "template", []),
             TickSpan = 800, RangeEndTick = 401, MinimumTemplateLength = 201, CanEdit = true, GridVisible = false,
             OperationStepTicks = 96, TemplateEditRevision = 7, DataContext = new object() };
@@ -157,12 +159,14 @@ public sealed class TimelineA4bTests
         Assert.False(TimelineSurface.TryGetTemplateMarkerBounds(TemplateTimelineMarker.LoopStart, 800, 1, null, long.MinValue, out _, out _));
     }
 
-    [Theory]
+    [InteractiveTheory]
+    [Trait("Category", "Interactive")]
     [InlineData(TemplateTimelineMarker.LoopStart, 200, 296)]
     [InlineData(TemplateTimelineMarker.LoopEnd, 400, 496)]
     [InlineData(TemplateTimelineMarker.PreRoll, 96, 192)]
     public void MarkerDragUsesDraftPreviewAndCommitsOnce(TemplateTimelineMarker marker, long oldTick, long expected) => Sta(() =>
     {
+        InteractiveDesktop.Require();
         var s = new TimelineSurface { SurfaceMode = TimelineSurfaceMode.PianoRoll, Snapshot = new(1, "template", []),
             TickSpan = 800, RangeEndTick = 700, MinimumTemplateLength = 400, CanEdit = true, GridVisible = false,
             TemplateLoopStartTick = 200, TemplateLoopEndTick = 400, TemplatePreRollTicks = 96, TemplateLoopEditingEnabled = true,

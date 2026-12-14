@@ -98,6 +98,13 @@ public static partial class ProjectDomainEditCommands
             key => source.EnumerateExactStart(key.Tick, key.Key), scope.Resources, scope.Token, static value => value.Id);
         try
         {
+            if (appended.Count == 0)
+            {
+                appended.Dispose();
+                var unchanged = ProjectTimelineOwnerRootReplacement.PrepareLogicalSegmentRevisionGate(
+                    project, target.Track, target.Segment, TrackChange(target.Track.Id));
+                return PublishBoundedNoteSelection(unchanged, [], [], static values => values, scope);
+            }
             Segment result = ProjectTimelineOwnerRootClone.CloneLogicalSegment(project, target.Segment, scope.Token);
             result.Notes.Clear();
             result.Notes.AdoptEditedSnapshot(project, source, EmptyBoundedChanges<LogicalNoteSnapshotValue>(scope), appended, scope.Token);

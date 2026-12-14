@@ -14,17 +14,23 @@ namespace Midora.Audio.Bass.Tests;
 [SupportedOSPlatform("windows")]
 public sealed class BassMidiAudioWorkerSessionPolicyTests
 {
-    [Fact]
+    [RealtimeAudioFact]
+    [Trait("Category", "Interactive")]
+    [Trait("Device", "RealtimeAudio")]
     public void ManagedRealtimeWorkerPausesAppliesHeldPreviewGenerationAndResumes()
     {
+        InteractiveAudio.Require();
         VerifyHeldPreviewWorkerRoundTrip(
             NativeAudioIntegrationEnvironment.RequireManagedWorkerPath(),
             allowManagedTestWorker: true);
     }
 
-    [Fact]
+    [RealtimeAudioFact]
+    [Trait("Category", "Interactive")]
+    [Trait("Device", "RealtimeAudio")]
     public void NativeAotRealtimeWorkerPausesAppliesHeldPreviewGenerationAndResumes()
     {
+        InteractiveAudio.Require();
         string? configured = Environment.GetEnvironmentVariable(
             "MIDORA_TEST_NATIVE_AOT_REALTIME_WORKER");
         if (string.IsNullOrWhiteSpace(configured) || !File.Exists(configured))
@@ -37,9 +43,12 @@ public sealed class BassMidiAudioWorkerSessionPolicyTests
             allowManagedTestWorker: false);
     }
 
-    [Fact]
+    [RealtimeAudioFact]
+    [Trait("Category", "Interactive")]
+    [Trait("Device", "RealtimeAudio")]
     public void NativeAotRealtimeWorkerOpensTransferredRecoverySpool()
     {
+        InteractiveAudio.Require();
         string? configured = Environment.GetEnvironmentVariable(
             "MIDORA_TEST_NATIVE_AOT_REALTIME_WORKER");
         if (string.IsNullOrWhiteSpace(configured) || !File.Exists(configured))
@@ -91,9 +100,12 @@ public sealed class BassMidiAudioWorkerSessionPolicyTests
         }
     }
 
-    [Fact]
+    [RealtimeAudioFact]
+    [Trait("Category", "Interactive")]
+    [Trait("Device", "RealtimeAudio")]
     public void NativeAotRealtimeWorkerConsumesAnAudibleNotePlanWithoutBuffering()
     {
+        InteractiveAudio.Require();
         string? configured = Environment.GetEnvironmentVariable(
             "MIDORA_TEST_NATIVE_AOT_REALTIME_WORKER");
         if (string.IsNullOrWhiteSpace(configured) || !File.Exists(configured))
@@ -167,9 +179,12 @@ public sealed class BassMidiAudioWorkerSessionPolicyTests
         }
     }
 
-    [Fact]
+    [RealtimeAudioFact]
+    [Trait("Category", "Interactive")]
+    [Trait("Device", "RealtimeAudio")]
     public void NativeAotRealtimeWorkerCoalescesRepeatedMonitoringAndResumesDeviceProgress()
     {
+        InteractiveAudio.Require();
         string? configured = Environment.GetEnvironmentVariable(
             "MIDORA_TEST_NATIVE_AOT_REALTIME_WORKER");
         if (string.IsNullOrWhiteSpace(configured) || !File.Exists(configured))
@@ -271,9 +286,12 @@ public sealed class BassMidiAudioWorkerSessionPolicyTests
         Assert.Equal(0, stopped.RenderingAllocatedBytes);
     }
 
-    [Fact]
+    [RealtimeAudioFact]
+    [Trait("Category", "Interactive")]
+    [Trait("Device", "RealtimeAudio")]
     public void NativeAotRealtimeWorkerStopSupersedesQueuedMonitoringBatch()
     {
+        InteractiveAudio.Require();
         string? configured = Environment.GetEnvironmentVariable(
             "MIDORA_TEST_NATIVE_AOT_REALTIME_WORKER");
         if (string.IsNullOrWhiteSpace(configured) || !File.Exists(configured))
@@ -324,9 +342,12 @@ public sealed class BassMidiAudioWorkerSessionPolicyTests
         Assert.Equal(0, session.Status.FaultCode);
     }
 
-    [Fact]
+    [RealtimeAudioFact]
+    [Trait("Category", "Interactive")]
+    [Trait("Device", "RealtimeAudio")]
     public void NativeAotDesktopPlaybackPipelineCompilesAndConsumesProjectNotes()
     {
+        InteractiveAudio.Require();
         string? configured = Environment.GetEnvironmentVariable(
             "MIDORA_TEST_NATIVE_AOT_REALTIME_WORKER");
         if (string.IsNullOrWhiteSpace(configured) || !File.Exists(configured))
@@ -380,9 +401,12 @@ public sealed class BassMidiAudioWorkerSessionPolicyTests
         }
     }
 
-    [Fact]
+    [RealtimeAudioFact]
+    [Trait("Category", "Interactive")]
+    [Trait("Device", "RealtimeAudio")]
     public void NativeAotDesktopPlaybackCompletesTwiceWithPlaybackSpanCache()
     {
+        InteractiveAudio.Require();
         string? configured = Environment.GetEnvironmentVariable(
             "MIDORA_TEST_NATIVE_AOT_REALTIME_WORKER");
         if (string.IsNullOrWhiteSpace(configured) || !File.Exists(configured))
@@ -439,12 +463,15 @@ public sealed class BassMidiAudioWorkerSessionPolicyTests
         }
     }
 
-    [Theory]
+    [RealtimeAudioTheory]
+    [Trait("Category", "Interactive")]
+    [Trait("Device", "RealtimeAudio")]
     [InlineData(true)]
     [InlineData(false)]
     public async Task NativeAotFreshPureMidiEditPipelineKeepsAudibleAndMutedCachePublicationHealthy(
         bool trackAudible)
     {
+        InteractiveAudio.Require();
         string? configured = Environment.GetEnvironmentVariable(
             "MIDORA_TEST_NATIVE_AOT_REALTIME_WORKER");
         if (string.IsNullOrWhiteSpace(configured) || !File.Exists(configured))

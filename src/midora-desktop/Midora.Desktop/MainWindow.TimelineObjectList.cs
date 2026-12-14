@@ -334,6 +334,9 @@ public partial class MainWindow
     {
         long revision = workspace.Selection.Revision;
         long documentRevision = _session.Document?.PublicationRevision ?? -1;
+        var pasteSurface = menu.PlacementTarget as TimelineSurface;
+        long? hereTick = IsMusicCandidate && menu.Tag is not TimelineSelectionAction &&
+            pasteSurface?.ContextTargetPosition is Point point && pasteSurface.TryGetNavigationTick(point, out long tick) ? tick : null;
         menu.Items.Clear();
         menu.Items.Add(new MenuItem { Header = "Reading selection…", IsEnabled = false });
         using CancellationTokenSource cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -382,7 +385,16 @@ public partial class MainWindow
                 OnBatchCreateTimelineObjectsClick(this, new());
             }, canEdit && eventCreation);
             if (selection.IsMixed || selection.InstrumentMembers.Count == 0)
-                Add(menu.Items, "Paste", () => OnPasteClick(this, new()), canEdit, "Ctrl+V");
+            {
+                if (!IsMusicCandidate) Add(menu.Items, "Paste", () => OnPasteClick(this, new()), canEdit, "Ctrl+V");
+                else if (menu.Tag is not TimelineSelectionAction)
+                {
+                    MenuItem? paste = null, here = null;
+                    paste = Add(menu.Items, "Paste", () => OnPasteClick(paste!, new()), canEdit, "Ctrl+V");
+                    if (hereTick.HasValue) here = Add(menu.Items, "Paste Here", () => OnPasteClick(here!, new()), canEdit);
+                    BindMusicMenu(null, null, paste, pasteSurface, here, hereTick, fromList: pasteSurface is null);
+                }
+            }
             Add(menu.Items, "Deselect All", () =>
             {
                 workspace.Selection.Clear(); _session.RefreshWorkspaceSelection(workspace);
@@ -411,8 +423,12 @@ public partial class MainWindow
                 bool tools = notes || selection.CanUseEventValueTools;
                 bool clipboard = notes || !selection.ContainsOpaque && (selection.EventSource is not null
                     || selection.Owner.Kind != ProjectTimelineOwnerKind.LogicalSegment);
-                Add(items, "Copy", () => Run(() => CopySubset(false)), clipboard, selection.IsMixed ? null : "Ctrl+C");
-                Add(items, "Cut", () => Run(() => CopySubset(true)), clipboard && canEdit, selection.IsMixed ? null : "Ctrl+X");
+                MenuItem? copyItem = null, cutItem = null;
+                copyItem = Add(items, "Copy", () => Run(() => CopySubset(false)), clipboard, selection.IsMixed ? null : "Ctrl+C");
+                cutItem = Add(items, "Cut", () => Run(() => CopySubset(true)), clipboard && canEdit, selection.IsMixed ? null : "Ctrl+X");
+                var binding = IsMusicCandidate ? MusicCommandContext.Capture(_session.Document, workspace) : null;
+                if (binding is { } captured)
+                    BindCopyItems(captured, workspace, cutItem, copyItem, selection, notes);
                 Add(items, "Delete", () => Run(async () => await ExecuteStagedProjectOperationAsync("Delete timeline objects",
                     ProjectDomainEditCommands.DeleteTimelineObjects(selection.Owner, ids), workspace,
                     _lastTimelineCommandSurface, retainedSelectionIds: retained.Count == 0 ? null : retained)), canEdit);
@@ -457,12 +473,17 @@ public partial class MainWindow
                     if (_session.Document is not { } document || _session.Project is not { } project
                         || !ids.TryGetMinimum(out var primary)) return;
                     SetContexts();
+                    if (IsMusicCandidate)
+                    {
+                        await InvokeMusicAsync(cut ? cutItem! : copyItem!, cut ? MusicAction.Cut : MusicAction.Copy, selection, notes);
+                        return;
+                    }
                     ClipboardTransferRequest request = ResolveWorkspaceClipboardRequest(document, project, workspace, ids, primary);
                     await RunClipboardTransferAsync(document, workspace, request.Copy,
                         cut ? ProjectDomainEditCommands.DeleteTimelineObjects(selection.Owner, ids) : null, retained);
                 }
             }
-            void Add(ItemCollection items, string text, Action action, bool enabled = true, string? gesture = null)
+            MenuItem Add(ItemCollection items, string text, Action action, bool enabled = true, string? gesture = null)
             {
                 MenuItem item = new() { Header = text, IsEnabled = enabled, InputGestureText = gesture ?? "" };
                 SetTimelineCommandIcon(item);
@@ -475,6 +496,7 @@ public partial class MainWindow
                     finally { _pendingObjectListCommandFocus = previous; }
                 };
                 items.Add(item);
+                return item;
             }
         }
         catch (OperationCanceledException) { }

@@ -1,3 +1,4 @@
+using Midora.Application.Coordination;
 using Midora.Domain;
 using Midora.Persistence;
 using Midora.Playback;
@@ -17,6 +18,29 @@ public sealed class ProjectFileCoordinationTests : IDisposable
         using var seed = new MidoraProject(192);
         await _packages.SaveCopyAsync(seed, PathP);
         return await Opener.OpenAsync(PathP);
+    }
+
+    [Fact]
+    public async Task ForegroundDenialNeverGrantsASecondWriterOrClaimsActivation()
+    {
+        await using (var candidate = await OpenAsync())
+        {
+            using var compilation = new ProjectCompilationSession(candidate.Project);
+            using var document = candidate.CreateDocumentSession(compilation);
+            var persistence = candidate.CreatePersistenceCoordinator(document);
+            persistence.EnableWindowLocation(_ => LocateStatus.ForegroundDenied);
+            bool offered = false;
+            var sameProcess = await Assert.ThrowsAsync<ProjectInUseException>(() =>
+                ProjectOpenCoordinator.CheckAvailabilityAsync(PathP, default, _ => offered = true));
+            Assert.True(sameProcess.ForegroundDenied);
+            Assert.False(offered);
+            var denied = await Assert.ThrowsAsync<ProjectInUseException>(() => Opener.OpenAsync(PathP));
+            Assert.True(denied.ForegroundDenied);
+            Assert.False(denied.Located);
+            Assert.Contains("taskbar", denied.Message);
+            Assert.True(persistence.OwnsFile(PathP));
+        }
+        await using var reopened = await Opener.OpenAsync(PathP);
     }
 
     [Fact]

@@ -6,7 +6,7 @@ using Midora.Common.Coordination;
 namespace Midora.Application.MusicClipboard;
 
 [SupportedOSPlatform("windows")]
-internal sealed class MusicStorageBudget(MusicSlotFiles files, long quota)
+internal sealed class MusicStorageBudget(MusicSlotFiles files, long quota, bool fixture)
 {
     private const int MaxFiles = 256;
     private const int TicketBytes = 128;
@@ -178,7 +178,7 @@ internal sealed class MusicStorageBudget(MusicSlotFiles files, long quota)
                 }
                 else
                 {
-                    MusicCodec.ReadManifest(owner, files.Scope, id, out _, out _);
+                    MusicCodec.ReadManifest(owner, files.Scope, id, out _, out _, fixture);
                 }
                 MusicSlotFiles.Unlink(owner);
                 removed++;

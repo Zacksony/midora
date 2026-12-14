@@ -6,6 +6,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Windows.Threading;
 using Midora.Application;
+using Midora.Application.Coordination;
 using Midora.Audio;
 using Midora.Compiler;
 using Midora.Desktop.Presentation.Interaction;
@@ -161,11 +162,11 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
 
     public DesktopSessionController() : this(new ApplicationPreferencesStore().Load().Preferences) { }
 
-    internal DesktopSessionController(ApplicationPreferences initial)
+    internal DesktopSessionController(ApplicationPreferences initial, Action<uint>? offerOwnerForeground = null)
     {
         _applicationPreferences = initial;
         _creation = new(_packages);
-        _opening = new(_packages);
+        _opening = new(_packages) { OfferOwnerForeground = offerOwnerForeground };
         // UI collection notifications publish an immutable roster for Onion refreshes.
         // A compile completion can overlap tab creation in a headless host; bindings
         // can also remove a tab re-entrantly during a presentation notification.
@@ -196,7 +197,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
     public ProjectDocumentSession? Document => _context?.Document;
     public MidoraProject? Project => Document?.Project;
     public ProjectPersistenceCoordinator? Persistence => _context?.Persistence;
-    internal Func<ProjectPersistenceCoordinator, bool>? TryLocateProject { get; set; }
+    internal Func<ProjectPersistenceCoordinator, CancellationToken, LocateStatus>? TryLocateProject { get; set; }
     public string WindowTitle => _context is null
         ? "Midora"
         : $"Midora — {ProjectDisplayName}{(Document!.IsModified ? " *" : string.Empty)}";
@@ -2629,7 +2630,8 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
                 // This is the ownership handoff. Callers must not dispose next
                 // merely because retiring old UI or later presentation failed.
                 AttachProjectContextToRefreshes(next);
-                next.Persistence.EnableLocation(() => TryLocateProject?.Invoke(next.Persistence) == true);
+                next.Persistence.EnableWindowLocation(token =>
+                    TryLocateProject?.Invoke(next.Persistence, token) ?? LocateStatus.Busy);
                 _mutedTrackIds.Clear();
                 _soloTrackIds.Clear();
                 _mutedSharedGroupIds.Clear();

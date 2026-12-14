@@ -15,4 +15,10 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5"><PrivateAssets>all</PrivateAssets><IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets></PackageReference>
   </ItemGroup>
   <ItemGroup><ProjectReference Include="..\Midora.Desktop\Midora.Desktop.csproj" /></ItemGroup>
+  <ItemGroup>
+    <Using Include="Midora.Testing" />
+    <Compile Include="../../../eng/Testing/InteractiveDesktop.cs" Link="Testing/InteractiveDesktop.cs" />
+    <Compile Include="../../../eng/Testing/InteractiveDesktopTests.cs" Link="Testing/InteractiveDesktopTests.cs" />
+    <Compile Include="../../../eng/CoordinationProbe/MusicSamples.cs" Link="Testing/MusicSamples.cs" />
+  </ItemGroup>
 </Project>

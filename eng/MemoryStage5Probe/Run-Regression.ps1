@@ -33,6 +33,7 @@ foreach ($project in $projects) {
     $arguments = @('test', (Join-Path $repositoryRoot $project), '-c', 'Release', '--no-restore', '--nologo',
         '-m:1', '-nodeReuse:false', '-p:UseSharedCompilation=false',
         "-p:OutDir=$output", '--logger', "trx;LogFileName=$name.trx", '--results-directory', $results)
+    $arguments += @('-e', 'MIDORA_INTERACTIVE_TESTS=0', '-e', 'MIDORA_REALTIME_AUDIO_TESTS=0')
     if ($name -eq 'Midora.Audio.Bass.Tests') {
         # Managed audio gates: no physical device, SoundFont, Worker publish or dist mutation.
         $types = @('AudioFrameRingBufferTests', 'SharedAudioFrameRingBufferTests',

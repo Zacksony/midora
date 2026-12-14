@@ -42,7 +42,7 @@ public interface IProjectClipboardPasteCommand : IProjectEditCommand
 
 public static partial class ProjectObjectClipboard
 {
-    private static ProjectClipboardPasteSelectionKinds DescribePasteSelection(
+    internal static ProjectClipboardPasteSelectionKinds DescribePasteSelection(
         ProjectObjectClipboardData data,
         MidiValueTarget? requestedMidiTarget,
         CancellationToken cancellationToken)
@@ -82,59 +82,64 @@ public static partial class ProjectObjectClipboard
                         DirectMidiData1: common!.Value.Data1);
                 }
             case SubVoiceTimelineEventsClipboardData template:
-                {
-                    bool hasNotes = false;
-                    bool hasEvents = false;
-                    bool unsupported = false;
-                    bool mixedTargets = false;
-                    bool requestedTargetSupported = requestedMidiTarget is not null;
-                    MidiValueTarget? common = null;
-                    int count = 0;
-                    foreach (TemplateEventClipboardSnapshot value in template.Events)
-                    {
-                        if ((count++ & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
-                        if (value.Kind == TemplateEventKind.Note)
-                        {
-                            hasNotes = true;
-                            if (hasEvents)
-                            {
-                                cancellationToken.ThrowIfCancellationRequested();
-                                return default;
-                            }
-                            continue;
-                        }
-                        hasEvents = true;
-                        if (hasNotes)
-                        {
-                            cancellationToken.ThrowIfCancellationRequested();
-                            return default;
-                        }
-                        bool foundTarget = false;
-                        bool foundRequestedTarget = false;
-                        TemplateEventSnapshotValue snapshot = new(
-                            default, value.Kind, value.TickOffset, value.LengthTicks,
-                            value.Number, value.Value, value.SecondaryValue,
-                            value.HasBankMsb, value.HasBankLsb, value.FollowPitchDelta);
-                        foreach (MidiValueTarget target in TemplateEventMidiTargets.Enumerate(snapshot))
-                        {
-                            foundTarget = true;
-                            foundRequestedTarget |= target == requestedMidiTarget;
-                            if (common is null) common = target;
-                            else if (common != target) mixedTargets = true;
-                        }
-                        unsupported |= !foundTarget;
-                        requestedTargetSupported &= foundRequestedTarget;
-                    }
-                    cancellationToken.ThrowIfCancellationRequested();
-                    if (unsupported || hasNotes && hasEvents) return default;
-                    return new(
-                        OnlyNotes: hasNotes,
-                        OnlyEventPoints: hasEvents,
-                        MidiTarget: hasEvents && requestedTargetSupported
-                            ? requestedMidiTarget : hasEvents && !mixedTargets ? common : null);
-                }
+                return DescribeTemplateSelection(template.Events, requestedMidiTarget, cancellationToken);
             default:
                 return default;
         }
+    }
+
+    internal static ProjectClipboardPasteSelectionKinds DescribeTemplateSelection(
+        IReadOnlyList<TemplateEventClipboardSnapshot> events, MidiValueTarget? requestedMidiTarget,
+        CancellationToken cancellationToken)
+    {
+        bool hasNotes = false;
+        bool hasEvents = false;
+        bool unsupported = false;
+        bool mixedTargets = false;
+        bool requestedTargetSupported = requestedMidiTarget is not null;
+        MidiValueTarget? common = null;
+        int count = 0;
+        foreach (TemplateEventClipboardSnapshot value in events)
+        {
+            if ((count++ & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
+            if (value.Kind == TemplateEventKind.Note)
+            {
+                hasNotes = true;
+                if (hasEvents)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return default;
+                }
+                continue;
+            }
+            hasEvents = true;
+            if (hasNotes)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return default;
+            }
+            bool foundTarget = false;
+            bool foundRequestedTarget = false;
+            TemplateEventSnapshotValue snapshot = new(
+                default, value.Kind, value.TickOffset, value.LengthTicks,
+                value.Number, value.Value, value.SecondaryValue,
+                value.HasBankMsb, value.HasBankLsb, value.FollowPitchDelta);
+            foreach (MidiValueTarget target in TemplateEventMidiTargets.Enumerate(snapshot))
+            {
+                foundTarget = true;
+                foundRequestedTarget |= target == requestedMidiTarget;
+                if (common is null) common = target;
+                else if (common != target) mixedTargets = true;
+            }
+            unsupported |= !foundTarget;
+            requestedTargetSupported &= foundRequestedTarget;
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        if (unsupported || hasNotes && hasEvents) return default;
+        return new(
+            OnlyNotes: hasNotes,
+            OnlyEventPoints: hasEvents,
+            MidiTarget: hasEvents && requestedTargetSupported
+                ? requestedMidiTarget : hasEvents && !mixedTargets ? common : null);
     }
 }

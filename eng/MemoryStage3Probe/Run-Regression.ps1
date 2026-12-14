@@ -30,6 +30,7 @@ foreach ($project in $projects) {
     $output = Join-Path $results ($name + '/bin/')
     $arguments = @('test', (Join-Path $repositoryRoot $project), '-c', 'Release', '--nologo',
         "-p:OutDir=$output", '--logger', "trx;LogFileName=$name.trx", '--results-directory', $results)
+    $arguments += @('-e', 'MIDORA_INTERACTIVE_TESTS=0', '-e', 'MIDORA_REALTIME_AUDIO_TESTS=0')
     if ($name -eq 'Midora.Audio.Bass.Tests') {
         # Managed protocol/ring/limiter/sample-write gates only. No device,
         # SoundFont, native DLL or Worker publication is required by this run.

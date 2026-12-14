@@ -123,6 +123,7 @@ public sealed class StagedProjectEdit : IDisposable
     public string Name { get; }
     public PreparedTimelineSelection? PreparedSelection { get; }
     internal PresentationCloneCapture? PresentationClone { get; init; }
+    internal bool TransferredToHistory { get; private set; }
 
     internal void TransferToHistory()
     {
@@ -133,6 +134,7 @@ public sealed class StagedProjectEdit : IDisposable
                 "The staged Project edit was already published or abandoned.");
         }
         _prepared = null;
+        TransferredToHistory = true;
     }
 
     public void Dispose()
@@ -238,6 +240,17 @@ public sealed class ProjectDocumentSession : IDisposable
     private long _currentStateId;
     private long _nextStateId = 1;
     private long _publicationRevision;
+    private bool _musicClosed;
+    internal Guid MusicSessionId { get; } = Guid.NewGuid();
+
+    // Never wait for an in-flight publication under the coordination gate. A
+    // revision alone can still be the old one while Apply/Undo is changing roots.
+    internal bool IsMusicRevision(long revision)
+    {
+        if (!Monitor.TryEnter(_sync)) return false;
+        try { return !_musicClosed && _publicationRevision == revision; }
+        finally { Monitor.Exit(_sync); }
+    }
     private long _baselineStateId;
     private bool _hasPersistentOrigin;
     private bool _notifying;
@@ -392,7 +405,12 @@ public sealed class ProjectDocumentSession : IDisposable
                 sourcePrepared = null;
                 prepared.AttachResources(resourceLease.Complete(preparationContext.Token));
                 ProjectEditExecution result = CommitPrepared(commandName, prepared);
-                if (result.Changed) prepared = null;
+                if (result.Changed)
+                {
+                    var committed = prepared;
+                    prepared = null;
+                    NotifyEditChanged(committed);
+                }
                 if (result.Changed && presentationClone is not null)
                     PresentationObjectsCloned?.Invoke(presentationClone.Resolve(Project));
                 return result;
@@ -509,6 +527,7 @@ public sealed class ProjectDocumentSession : IDisposable
         ArgumentNullException.ThrowIfNull(staged);
         lock (_sync)
         {
+            ObjectDisposedException.ThrowIf(_musicClosed, this);
             ThrowIfNotifying();
             if (!ReferenceEquals(staged.Owner, _stagedEditOwner))
                 throw new ArgumentException("The staged edit belongs to another Project document.", nameof(staged));
@@ -523,7 +542,13 @@ public sealed class ProjectDocumentSession : IDisposable
             try
             {
                 ProjectEditExecution result = CommitPrepared(staged.Name, prepared);
-                if (result.Changed) staged.TransferToHistory();
+                if (result.Changed)
+                {
+                    // An observer can throw after the history entry is live.
+                    // It must never cause the caller to dispose that entry.
+                    staged.TransferToHistory();
+                    NotifyEditChanged(prepared);
+                }
                 else staged.Dispose();
                 if (result.Changed && staged.PresentationClone is { } clone)
                     PresentationObjectsCloned?.Invoke(clone.Resolve(Project));
@@ -562,7 +587,6 @@ public sealed class ProjectDocumentSession : IDisposable
         _cursor++;
         _currentStateId = nextStateId;
         _publicationRevision = nextPublicationRevision;
-        NotifyEditChanged(prepared);
         return new(true, result);
     }
 
@@ -580,6 +604,7 @@ public sealed class ProjectDocumentSession : IDisposable
         {
             // Detach first: failed or reentrant cleanup cannot replay entries,
             // and no second full history array is required at close.
+            _musicClosed = true;
             List<HistoryEntry> entries = _entries;
             _entries = [];
             _cursor = 0;

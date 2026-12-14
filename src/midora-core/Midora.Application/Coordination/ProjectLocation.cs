@@ -8,20 +8,28 @@ namespace Midora.Application;
 public sealed class ProjectInUseException : IOException
 {
     public bool Located { get; }
+    internal bool ForegroundDenied { get; }
 
     private ProjectInUseException(LocateStatus status) : base(status switch
     {
         LocateStatus.Located => "The project is already open. Midora notified its existing window.",
+        LocateStatus.ForegroundDenied => "The project is already open, but Windows did not bring its window to the foreground. Switch to it using the taskbar.",
         LocateStatus.Busy => "The project is already open and its window is busy. Try again later.",
         LocateStatus.Incompatible => "The project is open in an incompatible version of Midora.",
         LocateStatus.Unreachable => "The project is in use, but its owner could not be reached. No second copy was opened.",
         _ => "Midora could not safely identify the project owner. The project was not opened."
-    }) => Located = status == LocateStatus.Located;
+    })
+    {
+        Located = status == LocateStatus.Located;
+        ForegroundDenied = status == LocateStatus.ForegroundDenied;
+    }
 
-    internal static async Task<ProjectInUseException> LocateAsync(ProjectClaimException conflict, CancellationToken token)
+    internal static async Task<ProjectInUseException> LocateAsync(ProjectClaimException conflict, CancellationToken token,
+        Action<uint>? offerForeground)
     {
         if (!OperatingSystem.IsWindows()) return new(LocateStatus.Indeterminate);
-        var reply = await OwnerLocator.LocateAsync(conflict.Key, TimeSpan.FromMilliseconds(650), token)
+        var reply = await OwnerLocator.LocateAsync(conflict.Key, TimeSpan.FromMilliseconds(650), token,
+                offerForeground: offerForeground)
             .ConfigureAwait(false);
         return new(reply.Status);
     }
@@ -29,7 +37,7 @@ public sealed class ProjectInUseException : IOException
 
 // One listener for each active name and physical identity. A stale listener is retired
 // before the underlying claim is given up. Failed location never releases ownership.
-internal sealed class ProjectLocation(Func<bool> tryActivate)
+internal sealed class ProjectLocation(Func<CancellationToken, LocateStatus> tryActivate)
 {
     private static readonly Guid Instance = Guid.NewGuid();
     private readonly Dictionary<CoordinationKey, Listener> _listeners = [];
@@ -59,10 +67,10 @@ internal sealed class ProjectLocation(Func<bool> tryActivate)
         private readonly object _gate = new();
         private NamedPipeServerStream? _server;
 
-        internal Listener(CoordinationKey key, Func<bool> activate) =>
+        internal Listener(CoordinationKey key, Func<CancellationToken, LocateStatus> activate) =>
             _serving = RunAsync(key, activate, _stop.Token);
 
-        private async Task RunAsync(CoordinationKey key, Func<bool> activate, CancellationToken token)
+        private async Task RunAsync(CoordinationKey key, Func<CancellationToken, LocateStatus> activate, CancellationToken token)
         {
             if (!OperatingSystem.IsWindows()) return;
             while (!token.IsCancellationRequested)
@@ -77,7 +85,7 @@ internal sealed class ProjectLocation(Func<bool> tryActivate)
                     }
                     using (server)
                         await OwnerLocator.ServeOnceAsync(server, Instance,
-                            () => !token.IsCancellationRequested && activate(), token).ConfigureAwait(false);
+                            () => token.IsCancellationRequested ? LocateStatus.Busy : activate(token), token).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
                     or OperationCanceledException or InvalidOperationException or TimeoutException)
