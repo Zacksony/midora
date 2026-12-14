@@ -27,12 +27,11 @@ Event Instrument 定义只属于当前 Project。
 ```text
 程序级全局 Event Instrument Library
 跨项目引用 Event Instrument
-跨项目复制粘贴 Event Instrument
 单独导出 Event Instrument 文件
 单独导入 Event Instrument 文件
 从模板库创建 Event Instrument
 ```
-未来可以扩展跨项目导入 / 导出、全局库或模板系统，但初版不得依赖这些能力成立。
+§20.6 的跨项目快照粘贴（C3 接入）建立属于目标项目的独立 Definition 和必要依赖，不是实时引用或单独文件导入/导出。
 ### 7.2.2 稳定 ID
 每个 Event Instrument 必须拥有内部稳定 ID。
 内部引用必须基于稳定 ID。
@@ -414,7 +413,7 @@ Event Instrument 名称与当前 Project 内其他 Event Instrument 冲突
 Event Instrument 名称经过去除首尾空白后为空
 被实际编译使用的 Event Instrument 定义非法
 被实际编译使用的 Event Instrument 中 Mapping Function Expression 无法通过 ABI v3 验证或绑定
-用户尝试跨项目导入 / 导出 Event Instrument，初版不支持
+用户尝试单独导入 / 导出 Event Instrument 文件，初版不支持
 用户尝试创建程序级全局 Event Instrument Library，初版不支持
 ```
 ### 7.20.2 打开项目警告
@@ -486,7 +485,7 @@ Event Instrument 颜色只作为 UI 主色，不影响 MIDI 语义
 | 创建或重命名 Event Instrument 时名称与现有名称冲突 | 操作失败 |
 | 被实际编译使用的 Event Instrument 定义非法 | 编译失败 |
 | 被实际编译使用的 Event Instrument 中 Mapping Function Expression 无法通过 ABI v3 验证或绑定 | 编译失败 |
-| 用户尝试跨项目导入 / 导出 Event Instrument | 操作失败 |
+| 用户尝试单独导入 / 导出 Event Instrument 文件 | 操作失败 |
 | 用户尝试创建程序级全局 Event Instrument Library | 操作失败 |
 | 删除仍被 Usage 引用的 Event Instrument | 操作失败，不修改 Project |
 | 无有效 SF2 时尝试 Event Instrument 预览 | 预览失败或入口禁用 |

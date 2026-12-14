@@ -98,7 +98,7 @@ public partial class MainWindow
     {
         if (values == _preferences.InstrumentAudition) return;
         var candidate = _preferences with { InstrumentAudition = values };
-        var result = _preferenceStore.Save(candidate);
+        var result = _preferenceStore.SaveAudition(_preferences.InstrumentAudition, values);
         if (result.Succeeded) _preferences = candidate;
         else _session.SetStatusMessage(result.Notice?.Message ?? "Preview preferences could not be saved.", isError: true);
     }

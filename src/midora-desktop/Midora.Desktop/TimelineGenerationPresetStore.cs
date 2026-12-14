@@ -70,6 +70,7 @@ public sealed record TimelineGenerationPreset(
 
 public sealed record TimelineGenerationPresetInfo(string Path, TimelineGenerationPreset Preset)
 {
+    internal string? Revision { get; init; }
     public string Name => Preset.Name;
     public string Preview
     {
@@ -125,7 +126,11 @@ public sealed class TimelineGenerationPresetStore
         List<TimelineGenerationPresetInfo> result = [];
         foreach (string path in Directory.EnumerateFiles(_directory, "*.json", SearchOption.TopDirectoryOnly).Order(StringComparer.OrdinalIgnoreCase))
         {
-            try { result.Add(new(path, NormalizeAndValidate(ToolPresetJson.Read<TimelineGenerationPreset>(path, JsonOptions), _notes))); }
+            try
+            {
+                using var guard = Midora.Common.Coordination.ResourceGate.ForFile(path);
+                result.Add(new(path, NormalizeAndValidate(ToolPresetJson.Read<TimelineGenerationPreset>(path, JsonOptions), _notes)) { Revision = ToolPresetJson.Revision(path) });
+            }
             catch (Exception exception) when (IsPresetFailure(exception))
             {
                 OmittedPresetCount++;
@@ -140,6 +145,8 @@ public sealed class TimelineGenerationPresetStore
         TimelineGenerationPreset normalized = NormalizeAndValidate(preset, _notes);
         Directory.CreateDirectory(_directory);
         string path = Path.Combine(_directory, normalized.Name + ".json");
+        using var guard = Midora.Common.Coordination.ResourceGate.ForFile(path);
+        string revision;
         if (Directory.EnumerateFiles(_directory, "*.json", SearchOption.TopDirectoryOnly).Any(existing =>
             string.Equals(Path.GetFileNameWithoutExtension(existing).Normalize(NormalizationForm.FormC), normalized.Name, StringComparison.OrdinalIgnoreCase)))
             throw new IOException($"A preset named '{normalized.Name}' already exists.");
@@ -152,10 +159,11 @@ public sealed class TimelineGenerationPresetStore
                 if (stream.Length > MaximumPresetFileBytes) throw new InvalidDataException("The preset exceeds its file size limit.");
                 stream.Flush(flushToDisk: true);
             }
+            revision = ToolPresetJson.Revision(temporary);
             File.Move(temporary, path, overwrite: false);
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
-        return new(path, normalized);
+        return new(path, normalized) { Revision = revision };
     }
 
     public void Delete(TimelineGenerationPresetInfo preset)
@@ -164,7 +172,7 @@ public sealed class TimelineGenerationPresetStore
         if (!string.Equals(Path.GetDirectoryName(path), Path.TrimEndingDirectorySeparator(_directory), StringComparison.OrdinalIgnoreCase)
             || !string.Equals(Path.GetExtension(path), ".json", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("The preset path is outside this tool's preset directory.");
-        File.Delete(path);
+        ToolPresetJson.Delete(path, preset.Revision);
     }
 
     public static TimelineGenerationPreset NormalizeAndValidate(TimelineGenerationPreset preset, bool notes)

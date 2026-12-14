@@ -27,6 +27,7 @@ public sealed record NoteSplitPreset(
 
 public sealed record NoteSplitPresetInfo(string Path, NoteSplitPreset Preset)
 {
+    internal string? Revision { get; init; }
     public string Name => Preset.Name;
 
     public string Preview => Preset.Mode switch
@@ -69,8 +70,9 @@ public sealed class NoteSplitPresetStore
         {
             try
             {
+                using var guard = Midora.Common.Coordination.ResourceGate.ForFile(path);
                 NoteSplitPreset preset = ReadAndValidateJson(path);
-                result.Add(new(path, NormalizeAndValidate(preset)));
+                result.Add(new(path, NormalizeAndValidate(preset)) { Revision = ToolPresetJson.Revision(path) });
             }
             catch (Exception exception) when (IsIsolatedPresetFailure(exception))
             {
@@ -86,6 +88,8 @@ public sealed class NoteSplitPresetStore
         NoteSplitPreset normalized = NormalizeAndValidate(preset);
         Directory.CreateDirectory(_directory);
         string path = Path.Combine(_directory, normalized.Name + ".json");
+        using var guard = Midora.Common.Coordination.ResourceGate.ForFile(path);
+        string revision;
         if (Directory.EnumerateFiles(_directory, "*.json", SearchOption.TopDirectoryOnly)
             .Any(existing => string.Equals(
                 Path.GetFileNameWithoutExtension(existing),
@@ -109,13 +113,14 @@ public sealed class NoteSplitPresetStore
                 JsonSerializer.Serialize(stream, normalized, JsonOptions);
                 stream.Flush(flushToDisk: true);
             }
+            revision = ToolPresetJson.Revision(temporary);
             File.Move(temporary, path, overwrite: false);
         }
         finally
         {
             if (File.Exists(temporary)) File.Delete(temporary);
         }
-        return new(path, normalized);
+        return new(path, normalized) { Revision = revision };
     }
 
     public void Delete(NoteSplitPresetInfo preset)
@@ -133,7 +138,7 @@ public sealed class NoteSplitPresetStore
         {
             throw new InvalidOperationException("The preset path is outside the Note Split preset directory.");
         }
-        File.Delete(path);
+        ToolPresetJson.Delete(path, preset.Revision);
     }
 
     public static NoteSplitPreset NormalizeAndValidate(NoteSplitPreset preset)

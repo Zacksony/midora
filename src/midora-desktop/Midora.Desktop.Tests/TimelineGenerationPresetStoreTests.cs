@@ -44,6 +44,12 @@ public sealed class TimelineGenerationPresetStoreTests
         }
         Assert.Throws<IOException>(() => store.Save(preset with { Name = "wave" }));
         Assert.Empty(Directory.EnumerateFiles(store.DirectoryPath, "*.tmp"));
+        var old = Assert.Single(store.Load());
+        var other = new TimelineGenerationPresetStore(notes, directory.Path);
+        other.Delete(saved);
+        saved = other.Save(preset);
+        Assert.Throws<IOException>(() => store.Delete(old));
+        Assert.Equal(saved, Assert.Single(store.Load()));
         store.Delete(saved);
         Assert.Empty(store.Load());
     }

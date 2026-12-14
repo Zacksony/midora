@@ -1110,7 +1110,8 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
         }
     }
 
-    public AudioCacheWarning ConfigureAudioCache(string rootPath, long maximumReusableBytes)
+    public AudioCacheWarning ConfigureAudioCache(string rootPath, long maximumReusableBytes,
+        Func<long>? currentLimit = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(rootPath);
         string normalizedRootPath;
@@ -1146,7 +1147,7 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
         AudioCacheWarning warning = default;
         try
         {
-            replacement = new AudioCacheSessionStore(normalizedRootPath, maximumReusableBytes);
+            replacement = new AudioCacheSessionStore(normalizedRootPath, maximumReusableBytes, currentLimit);
             warning = replacement.GetSnapshot().Warning;
         }
         catch (Exception exception) when (exception is IOException

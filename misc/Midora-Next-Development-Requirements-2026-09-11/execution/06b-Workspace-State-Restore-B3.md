@@ -371,3 +371,17 @@ dotnet test src/midora-desktop/Midora.Desktop.Tests/Midora.Desktop.Tests.csproj 
 - **WPF 复核：** 用修复前生成的 21 份样本加载隐藏 WPF 宿主，**21/21**。实测 TabControl 数量、状态栏文本、详情和 Dismiss 按钮的可见/可用状态及取消提示后的清理；详情数据由桌面会话测试核对，未人工检查模态窗口的视觉排版。01～04 为用户确认，05 为本轮自动复验，06 沿用此前的长会话专项结果，不记为全量人工验收。
 - **保存保护：** Format 1～4 均通过取消、不可写目标、Save Copy 与重开；Format 1～3 在 Save Copy 后仍保护来源。原地升级在原子替换时被当前环境拒绝访问，三个原件和对应永久备份均与输入逐字节一致，迁移保护仍生效。未据此判定原地覆盖成功路径通过，亦未实际填满磁盘。
 - **扩展回归：** Persistence 109/118、Application 17/21、Desktop 47/48（筛选集与前述专项有交集）。与修复前对比没有新增失败：12 项原子替换被拒绝访问，另 2 项 schema 冻结哈希断言因工作树 CRLF 不符，按 LF 在内存复算与基线一致；未修改 schema 文件、基线或保存事务。
+
+### 10.8 原地替换补验（2026-12-14）
+
+与 [C1a §4](../../Midora-C1-Foundation-Verification-2026-12-14.md) 同环境。按 §10.7 三组原始 TRX 的测试名称逐一比对，筛选集相同。原来因替换被拒绝的 **12/12** 项转为通过：Persistence 7 项、Application 4 项、Desktop 1 项。
+
+| Release 测试项目 | `dotnet test --filter`（类名子串，竖线表示或） | 本次通过 |
+|---|---|---|
+| Midora.Persistence.Tests | `ProjectPresentation\|PersistenceContract\|MidoraProjectPackageFaultInjection\|MidoraProjectPackageV1Tests\|MemoryStage4PackageTransactionTests` | 116/118 |
+| Midora.Application.Tests | `ProjectPersistenceCoordinatorTests\|ProjectOpenCoordinatorTests` | 21/21 |
+| Midora.Desktop.Tests | `WorkspaceNavigation\|WorkspaceLifecycle\|WorkspaceStateB1\|FormatMigrationDesktop\|OnionLifetime` | 48/48 |
+
+- 另跑完整 Persistence **269/271**，含上表的 118 项。仍失败的是 `PersistenceContractV2Tests` 的 V3/V4 Schema 冻结哈希断言。对照两份清单，`project-presentation-v3.schema.json` 和 `project-presentation-v4.schema.json` 在 Git 索引为 LF、工作树为 CRLF；仅在内存中将 CRLF 换为 LF 后全部吻合。未修改文件、哈希或断言，不将其计为测试通过。
+- 复跑留存的 B3 兼容性宿主：27/27 份样本的副本均可重开且无恢复诊断，源文件哈希不变。另用独立的 Format 1～4 小项目验证取消、不可写目标和 Save Copy；Format 1～3 确认后原地升级成功，永久备份哈希等于替换前文件。
+- 用本轮 .NET 10 Release 持久化组件分别重开升级结果、备份和 Format 4 对照包。再对三份旧格式的独立副本分别执行正式的准备、升级和重开：备份路径与计划一致，逐字节等于旧源，重开仍识别为旧格式并要求迁移；原路径均为 Format 4、无需迁移、零诊断。未触碰用户工程。这里验证的是已有保存流程，不是 C1b 的多进程写保护。

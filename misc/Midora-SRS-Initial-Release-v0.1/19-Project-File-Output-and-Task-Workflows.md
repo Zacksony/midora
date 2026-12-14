@@ -90,6 +90,7 @@ Stop
 ## 19.2 File 菜单与 Project 生命周期命令
 ### 19.2.1 File 菜单
 ```text
+New Window（C2）
 New Project
 Open Project
 Open MIDI as New Project
@@ -101,7 +102,7 @@ Exit
 ```
 初版没有传统 Save As。
 ### 19.2.2 通用 Project Switch Guard
-用于 New、Open Project、Open MIDI as New Project、Close 和 Exit：
+针对当前实例的 New、Open Project、Open MIDI as New Project、Close 和 Exit（New Window 及定位已有文件所有者不替换当前项目）。OPEN 启用后外部打开默认新窗，窗口内菜单/拖入仍替换本窗口，单次只接受一个 .midora/.mid/.midi，多文件整次拒绝，忙时明确拒绝不排队，不自动注册关联：
 ```text
 1. Stop active playback or preview
 2. Complete playback cleanup
@@ -123,7 +124,7 @@ Stop
 -> Save applied Project state
 -> Remain Stopped
 ```
-Save 只保存已经通过正式 Project command 提交的状态；模态 Mapping Function 对话框的本地缓冲不属于 Project，因此不会被保存或自动提交。
+Save 只保存已经通过正式 Project command 提交的状态；模态 Mapping Function 对话框的本地缓冲不属于 Project，因此不会被保存或自动提交。外改冲突按 §16.22 显示取消、Save Copy、确认备份后覆盖选项，说明备份版本与冻结路径。
 ### 19.2.4 Save Copy
 Save Copy：
 - 写出当前内存 Project 的副本；
@@ -826,7 +827,7 @@ Finalizing
 | Audio Render Progress | Task only | 否 | 否 | 否 | 否 | 否 | 否 | Task cancel | Task cancel |
 | Result Dialog | Dialog only | 否 | 否 | 否 | 否 | 否 | 否 | 否 | 先关闭 Result |
 ### 19.10.8 单一活动任务
-同一时刻只允许一个：
+每个实例同一时刻只允许一个；不得借此抢停其他实例：
 ```text
 Main Playback
 Segment Preview

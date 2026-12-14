@@ -1,10 +1,10 @@
 # 多实例、跨项目剪贴板与工作区恢复
 
-覆盖R01、R06、R07（均P2）以及文件打开R04（P3）。这两个大型专题应分别分阶段，不与几处UI小修合并成不可验收的大提交。本文区分 Q1/Q2 已决定的产品方向和仍待验证的实现设计；B1/B2 已实施，B3 已完成任务细化但未实施，多实例仍未开始。
+覆盖R01、R06、R07（均P2）以及文件打开R04（P3）。这两个大型专题应分别分阶段，不与几处UI小修合并成不可验收的大提交。本文区分 Q1/Q2 已决定的产品方向和仍待验证的实现设计；B1～B3 已实施，C1a～C1d 已交付文件型音乐单槽底层、内部原语、试验台、共享资源协调和[项目写保护](../Midora-C1-Foundation-Verification-2026-12-14.md#5-c1b项目文件所有权与保存)，多窗口未开放。
 
 共同入口：[需求总表](00-Overview-and-Delivery-Plan.md)、[决策与问答主文档](04-Decisions-and-Preparation.md)。源码行号基于 `0bb9670`。
 
-2026-09-20 补充入口：[主题05](execution/05-Workspace-State-and-Track-Navigation.md) 的 B1 已实施并通过用户验收，提交 `a6ac12a` 已推送；[实施证据](../Midora-B1-Workspace-State-Implementation-2026-09-18.md) 记录资源预算与验证。[B2 执行文档](execution/06-Workspace-State-Persistence-B2.md) 记录 schema 3 codec、Save/Copy、损坏隔离、Mute/Solo、保存省略诊断及 UAT-B2-01～06 全部通过。[B3 细化执行文档](execution/06b-Workspace-State-Restore-B3.md) 记录完整导航恢复、懒激活、焦点/竞态、自动门、UAT-B3-01～06 和待确认的版本/预算选择。以下旧基线源码线索保留历史上下文；B1/B2 已交付会话与批准白名单持久化，B3 代码仍未实施。
+2026-09-20 补充入口：[主题05](execution/05-Workspace-State-and-Track-Navigation.md) 的 B1 已实施并通过用户验收，提交 `a6ac12a` 已推送；[实施证据](../Midora-B1-Workspace-State-Implementation-2026-09-18.md) 记录资源预算与验证。[B2 执行文档](execution/06-Workspace-State-Persistence-B2.md) 记录 schema 3 codec、Save/Copy、损坏隔离、Mute/Solo、保存省略诊断及 UAT-B2-01～06 全部通过。后续更新（2026-12-14）：[B3 §10.7](execution/06b-Workspace-State-Restore-B3.md) 记录恢复修复、人工与自动验收边界；[C1 任务书](execution/06c-Multi-Instance-Foundation-C1.md) 补充当前启动和保存审计、文件所有权、共享目录、额度和剪贴板验证。下文行号保留原调查基线。
 
 2026-09-14 Q1/Q2 答复归并：用户已经逐项填写 Q1/Q2，并明确“同意”表示同意对应推荐；原回答保留在 `04`，本文不改写、不另建第二套回答。Q2 的用户修正优先于此前推荐，当前工具按 D-UI01.d 的最终共享 Draw 方案解释。相关产品边界已定，不再以旧 Q2 待答项阻塞实施规划；方向获批不等于协议/schema 已冻结、SRS 已更新、代码已实施或测试已通过。原答与前轮归并已提交推送至 `7227090`；本轮仅归并文档，不提交／推送，不运行发布。
 
@@ -18,7 +18,7 @@
 | `ProjectPersistenceCoordinator.cs:179` | 现有工作路径普通Save自动允许覆盖，不是跨进程冲突协调 |
 | `ApplicationPreferencesStore.cs:206` / `RecentProjectsService.cs:112` | 临时文件+原子Replace；没有等价的跨进程合并/CAS合同 |
 
-SRS §3.3/3.18.1/21.2、INV-019限制单实例；§16.17.2明确普通源文件打开后不长期加锁、不监控外部改动，下一次Save按内存覆盖。§16.34和INV-086/094还使启动回收依赖单实例scope。
+历史基线（C1a 前）：SRS §3.3/3.18.1/21.2、INV-019限制单实例；§16.17.2明确普通源文件打开后不长期加锁、不监控外部改动，下一次Save按内存覆盖。§16.34和INV-086/094还使启动回收依赖单实例scope。现行分阶段规定与实现边界见 [ADR-MI-001](../Midora-C1-Coordination-ADR-2026-12-14.md)。
 
 因此移除启动互斥就会引入同文件覆盖、共享偏好丢更新、一个实例回收另一个工作目录等风险。原子Replace只能防半文件，不能防两个用户会话互相覆盖。
 
@@ -70,7 +70,7 @@ D-MI01.a～d / D-MI02.a～c 已决定：无参exe开新空窗口，并提供 New
 
 旧的“OS Clipboard短描述符／登录会话rendezvous／跨目录IPC音乐传输”候选已被用户修正取代，不能继续作为当前实现方案。D-MI06.a 已确认音乐视图 Paste 读取独立音乐槽，文本框仍使用 Windows 文本剪贴板，其他软件复制文字不影响音乐槽。不能用某个外部文本或任意本地路径冒充可信音乐快照，不使用反射对象反序列化，不复用1MiB启动参数通道承载音乐内容。
 
-**Q2 已确认（D-MI06.a）：** 只保留最近一次成功 Midora Copy/Cut 的单个持久当前槽，不做历史库；完整快照和小型 current 索引放在 `<ProgramRoot>\Data\SharedClipboard`，未完成准备放在 `<ProgramRoot>\.tmp\SharedClipboard`，仅同 ProgramRoot、同用户共享。下次成功 Copy/Cut 原子替换当前槽，或由显式 Clear Clipboard 清除；失败 Copy 不改变旧当前项。已开始的 Paste 由在用 lease 保护，替换或清除后只有非当前且接收 lease 全释放的旧快照才可回收。当前槽不按年龄自动删除；资源预算或磁盘不足时保留旧项并让新 Copy/Cut 安全失败。两个新目录已获用户批准，但尚不在当前 SRS 路径白名单内，实施前须按定案同步；不能复用普通 session 清理器误删需跨重启保留的内容。
+**Q2 已确认（D-MI06.a）：** 只保留最近一次成功 Midora Copy/Cut 的单个持久当前槽，不做历史库；完整快照和小型 current 索引放在 `<ProgramRoot>\Data\SharedClipboard`，未完成准备放在 `<ProgramRoot>\.tmp\SharedClipboard`，仅同 ProgramRoot、同用户共享。下次成功 Copy/Cut 原子替换当前槽，或由显式 Clear Clipboard 清除；失败 Copy 不改变旧当前项。已开始的 Paste 由在用 lease 保护，替换或清除后只有非当前且接收 lease 全释放的旧快照才可回收。当前槽不按年龄自动删除；资源预算或磁盘不足时保留旧项并让新 Copy/Cut 安全失败。两个新目录已在 C1a 纳入 SRS §16.34，C1d 已接入存储，产品命令仍用原剪贴板；不能复用普通 session 清理器误删需跨重启保留的内容。
 
 文件协议至少约束：版本/feature标识、长度/记录数/嵌套/依赖数量、总字节、分块完整性、压缩解码预算、取消、名称/表达式验证、路径与用户scope校验及错误提示。版本标识和严格验证是工程责任，不表示批准跨exe互通；同目录原地升级后的旧文件处理政策见 D-MI06.b。旧自由C# Mapping内容不能因剪贴板交换重新获得执行权。
 

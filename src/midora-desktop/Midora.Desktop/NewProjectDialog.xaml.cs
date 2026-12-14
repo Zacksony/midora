@@ -46,6 +46,7 @@ public partial class NewProjectDialog : Window
         SaveFileDialog dialog = new()
         {
             Title = "Create Midora Project",
+            OverwritePrompt = false,
             Filter = "Midora Project (*.midora)|*.midora",
             AddExtension = true,
             DefaultExt = ".midora",
@@ -94,8 +95,7 @@ public partial class NewProjectDialog : Window
             PersistenceMode = saveNow
                 ? NewProjectPersistenceMode.CreateAndSave
                 : NewProjectPersistenceMode.CreateUnsaved,
-            TargetPath = saveNow ? PathBox.Text : null,
-            OverwriteAuthorized = saveNow && File.Exists(PathBox.Text)
+            TargetPath = saveNow ? PathBox.Text : null
         };
         return true;
     }

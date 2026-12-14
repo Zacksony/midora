@@ -591,15 +591,11 @@ Project Object Clipboard Context
 Read-only Information Clipboard Context
 ```
 ### 20.6.2 Project Object Payload
-Project 对象 Copy 可以同时写入：
-```text
-Midora Internal Object Payload
-Plain Text Summary
-```
-初版只使用当前 Windows Clipboard，不提供内部历史或多槽。
-### 20.6.3 Project 会话有效性
-Project Object Payload 只在当前来源 Project 会话有效。
-关闭或替换 Project 后失效，不支持跨 Project Paste。
+音乐对象使用同 ProgramRoot、同用户的单个文件型持久当前槽 (§16.34)，与 Windows 文本剪贴板独立；外部文字不替换音乐槽。不通过外部路径、文本令牌或启动参数传递音乐，不设历史槽。
+
+### 20.6.3 生命周期与版本
+
+一致、完整、兼容的快照在关闭/替换源项目、源进程退出或崩溃、Windows 注销或重启后仍有效。下一次成功 Copy/Cut 原子发布或显式 Clear 才替换当前引用。准备失败保旧；读者先锁定当时的代，替换/清空不打断读取。仅非当前且无读写者的已知代可回收。版本、数值契约、能力、长度和完整性独立校验；同目录升级不兼容时明确拒绝并提示重新复制，不自动删未知文件。
 ### 20.6.4 快照与 ID
 Clipboard 是 Copy 时的不可变快照。
 每次 Paste：
@@ -608,7 +604,7 @@ Clipboard 是 Copy 时的不可变快照。
 - 允许的外部引用保留原稳定 ID；
 - Context Reference 改为目标上下文；
 - Broken Reference 保留原 ID 和 Last Known Name。
-不按名称自动修复。
+不按名称自动修复。上述保留外部引用 ID 的规则只适用于可证明的同一源会话。跨项目须携带必要依赖，单份载荷内共享依赖只复制一次，每次 Paste 默认独立；不得凭数字或名称连接源项目。既有目标不私自改绑。跨项目 Track 复制保留所选共享子集与 Channel Mode，新 Root 默认 Auto，不自动加入目标同 Port.Channel。
 
 上述规则同样适用于 Cut 先写入的快照；Cut 后 Paste 创建新稳定 ID。只有 Header/brace 拖动这种单一原子 Move 保留原 stable ID；Cut、Paste 各自是独立 Undo，且 Undo Cut 后仍然 Paste 时不得制造 ID 冲突。
 ### 20.6.5 初版支持的普通对象
@@ -624,14 +620,7 @@ SubVoice timeline events
 Ordinary Conductor events
 Compatible ordered content
 ```
-以下高层定义使用显式 Duplicate 或专用命令，不进入普通 Clipboard：
-```text
-SubVoice Definition
-Logical Parameter Definition
-Mapping Function Definition
-Project Settings
-SoundFont
-```
+C2 首批只接同 TPQN 基础音符和适用事件；C3 覆盖现有可复制对象，包括已有 SubVoice、参数定义与映射、Mapping Step/Chain/Function、Envelope、曲线和乐器变化包装入口，保留必需依赖、raw 关联和 ABI v3 限制。不新增原先没有的入口，不复制 Project Settings、SoundFont 或整个项目。
 
 Logical Note 与 Direct MIDI Note 允许跨类型 Paste，只转换 relative tick、gate、key 和 NoteOn/instance velocity；Logical→Direct 的 NoteOff velocity 为 0，Direct→Logical 丢弃 NoteOff velocity。Segment 使用第 20.6.14 节的正式转换；独立 Parameter/Event 不做跨类型猜测转换。
 ### 20.6.6 Segment Payload
@@ -659,14 +648,16 @@ Whole Lane
 Lane Content
 ```
 ### 20.6.9 SubVoice
-跨 SubVoice Paste 初版仅限同一个 Event Instrument，并保持合法 Mapping Function 外部引用。
+现有同项目跨 SubVoice 粘贴仍按既有 owner 规则；跨项目须满足目标限制、重建合法依赖，不能让来源成为活引用。
 ### 20.6.10 Cut
-Cut = 成功写入 Clipboard 后删除源对象。
+Cut 可靠发布完整快照后才按冻结修订一次删除源对象。发布失败不删源；删除失败保源、提示仅已复制，不反向回滚公共槽。目标粘贴失败不撤销源 Cut。
 Cut + Paste 是 snapshot + Delete + Create，不保持对象身份；Definition/Logical Track/Pure MIDI Track 也遵循该规则。Header/brace Drag Move 才保持原对象及 owner stable IDs，并在一个失败原子 Undo 中完成；失败时保留原位置。
 Cut 和 Paste 分别形成独立 Undo；Clipboard 本身不受 Undo 影响。
 ### 20.6.11 Timeline 对齐
 Timeline Payload 最早 tick 对齐 Edit Cursor；`Paste Here` 使用右键位置。
 Paste 后 Clipboard 保留；不自动增加 Grid Step 偏移。
+
+C3 允许基础音符、可表达事件与不含复杂逻辑依赖的 Pure MIDI Segment/Track 跨 TPQN：默认保节拍，也可选原 Tick；精确比例换算起止，各一次 AwayFromZero，按边界推 Gate，复核最小长度、溢出与既有精确碰撞。复杂逻辑依赖仍限同 TPQN；不猜改表达式。
 ### 20.6.12 Code Editor
 C# Code Editor 只粘贴 Plain Text 到 Draft Buffer，不自动 Apply。
 外部文本、文件和未知格式不被 Workspace 猜测转换成 Midora 对象。
@@ -744,7 +735,7 @@ Resolve Broken Reference
 ### 20.7.8 Clipboard
 Paste 是否可用由以下共同决定：
 ```text
-Clipboard object type
+Clipboard object type, compatible protocol, capabilities and TPQN
 Target container
 Target timeline position
 Current Project state

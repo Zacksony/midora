@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using Midora.Common.Coordination;
 using System.Security.Cryptography;
 using System.Text;
 using System.Runtime.InteropServices;
@@ -152,10 +153,6 @@ public sealed class AudioRecoveryStorageUnavailableException : IOException
 
 public sealed class AudioCacheSessionStore : IDisposable
 {
-    private const string SessionPrefix = "session-";
-    private const string ManifestFileName = "session.manifest";
-    private const string ActiveLockFileName = "session.active.lock";
-    private const string ManifestMagic = "MIDORA_AUDIO_CACHE_SESSION_V1";
     private const uint EntryMagic = 0x4341434D; // MCAC, little-endian.
     private const uint EntryVersion = 1;
     private const int EntryHeaderSize = 4 + 4 + 8 + 32;
@@ -165,7 +162,8 @@ public sealed class AudioCacheSessionStore : IDisposable
     private readonly string _reusablePath;
     private readonly string _transientPath;
     private readonly long _maximumReusableBytes;
-    private readonly FileStream _activeLock;
+    private readonly OwnedWorkDirectory _owner;
+    private readonly ReusableAudioBudget _budget;
     private readonly AudioCachePackStore _packStore;
     private readonly AudioCacheStorageBenchmarkResult _storageBenchmark;
     private readonly Queue<PendingPublishBatch> _publishQueue = new();
@@ -183,15 +181,18 @@ public sealed class AudioCacheSessionStore : IDisposable
     private long _journalPublishedEntryCount;
     private long _journalPublishedLiveBytes;
     private AudioCacheRetentionState _retentionState;
+    private long? _retrySharedQuotaAt;
     private AudioCacheWarning _warning;
     private bool _disposed;
     private bool _publishStopRequested;
     private bool _compactionRequested;
     private int _activeReusableReadLeaseCount;
+    private int _outstandingSpools;
+    private bool _writerClosed;
     private bool _compactionStopped;
     private TimeSpan _compactionIdleDuration;
 
-    public AudioCacheSessionStore(string rootPath, long maximumReusableBytes)
+    public AudioCacheSessionStore(string rootPath, long maximumReusableBytes, Func<long>? currentLimit = null)
     {
         _rootPath = NormalizeLocalRoot(rootPath);
         if (maximumReusableBytes < 0)
@@ -208,30 +209,18 @@ public sealed class AudioCacheSessionStore : IDisposable
         }
 
         Directory.CreateDirectory(_rootPath);
-        _ = ClearInactiveSessionsCore(_rootPath, excludedSessionPath: null);
-        string sessionName = SessionPrefix + Guid.NewGuid().ToString("N");
-        _sessionPath = ValidateOwnedSessionPath(_rootPath, Path.Combine(_rootPath, sessionName));
+        _ = OwnedWorkDirectory.Clear(_rootPath, WorkArea.AudioCache);
+        _owner = OwnedWorkDirectory.Create(_rootPath, WorkArea.AudioCache);
+        _sessionPath = _owner.DirectoryPath;
+        _budget = new(_sessionPath, maximumReusableBytes, currentLimit);
+        if (_budget.Error is not null) ReportBudgetFailure();
         _reusablePath = Path.Combine(_sessionPath, "reusable");
         _transientPath = Path.Combine(_sessionPath, "transient");
-        FileStream? createdActiveLock = null;
         AudioCachePackStore? createdPackStore = null;
         try
         {
-            Directory.CreateDirectory(_sessionPath);
             Directory.CreateDirectory(_reusablePath);
             Directory.CreateDirectory(_transientPath);
-            File.WriteAllText(
-                Path.Combine(_sessionPath, ManifestFileName),
-                ManifestMagic + "\n" + sessionName + "\n",
-                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-            createdActiveLock = new FileStream(
-                Path.Combine(_sessionPath, ActiveLockFileName),
-                FileMode.CreateNew,
-                FileAccess.ReadWrite,
-                FileShare.None,
-                bufferSize: 1,
-                FileOptions.WriteThrough);
-            _activeLock = createdActiveLock;
             createdPackStore = new AudioCachePackStore(
                 _reusablePath,
                 maximumReusableBytes);
@@ -261,8 +250,8 @@ public sealed class AudioCacheSessionStore : IDisposable
         catch
         {
             createdPackStore?.Dispose();
-            createdActiveLock?.Dispose();
-            TryDeleteOwnedSession(_rootPath, _sessionPath);
+            _budget.Dispose();
+            _owner.Dispose();
             throw;
         }
     }
@@ -280,7 +269,7 @@ public sealed class AudioCacheSessionStore : IDisposable
         {
             string normalizedRoot = NormalizeLocalRoot(rootPath);
             return Directory.Exists(normalizedRoot)
-                ? ClearInactiveSessionsCore(normalizedRoot, excludedSessionPath: null)
+                ? OwnedWorkDirectory.Clear(normalizedRoot, WorkArea.AudioCache)
                 : 0;
         }
         catch (Exception exception) when (exception is IOException
@@ -297,6 +286,7 @@ public sealed class AudioCacheSessionStore : IDisposable
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            AllowSharedQuotaRetry();
             return new(
                 _rootPath,
                 _sessionPath,
@@ -320,48 +310,64 @@ public sealed class AudioCacheSessionStore : IDisposable
         }
     }
 
+    internal ReusableBudget ReadSharedBudget()
+    {
+        lock (_sync) return _budget.Inspect();
+    }
+
+    internal AudioCacheRootUsage MeasureRootUsage() =>
+        AudioCacheRootUsage.Sample(_rootPath, ReadSharedBudget());
+
+    // A peer may exit or release a reservation after the last miss. Allow a later
+    // preparation to try again, without doing any file I/O on snapshot reads.
+    private void AllowSharedQuotaRetry()
+    {
+        if (_retentionState != AudioCacheRetentionState.DisabledByQuota ||
+            _retrySharedQuotaAt is not long next || Environment.TickCount64 < next) return;
+        _retrySharedQuotaAt = null;
+        _retentionState = AudioCacheRetentionState.Enabled;
+        _warning = default;
+    }
+
+    private bool TryReserve(long bytes)
+    {
+        AllowSharedQuotaRetry();
+        if (_retentionState == AudioCacheRetentionState.Enabled && _budget.Reserve(bytes)) return true;
+        if (_budget.Error is not null) ReportBudgetFailure();
+        else if (_retentionState == AudioCacheRetentionState.Enabled)
+        {
+            DisableRetention(AudioCacheRetentionState.DisabledByQuota,
+                $"Shared reusable audio cache quota reached ({_budget.Last.Live} live + {_budget.Last.Reserved} reserved / {_budget.Last.Limit} bytes). New entries will be rendered without retention.");
+            if (_budget.Last.Live > _reusableBytes || _budget.Last.Reserved > _pendingPublishBytes)
+                _retrySharedQuotaAt = Environment.TickCount64 + 1000;
+        }
+        return false;
+    }
+
+    private void ReportBudgetFailure() =>
+        DisableRetention(AudioCacheRetentionState.DisabledByWriteFailure,
+            "Shared audio cache accounting is unavailable. New entries will be rendered without retention. " + _budget.Error);
+
+    private void Settle(long reserved = 0)
+    {
+        _reusableBytes = _packStore.LiveBytes;
+        _budget.Settle(_reusableBytes, reserved);
+        if (_budget.Error is not null) ReportBudgetFailure();
+    }
+
     public AudioCachePublishResult PublishReusable(string key, ReadOnlySpan<byte> payload)
     {
         ValidateKey(key);
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_packStore.Contains(key))
-            {
-                return new(true, true, _retentionState, _warning);
-            }
+            if (_packStore.Contains(key)) return new(true, true, _retentionState, _warning);
+            AllowSharedQuotaRetry();
             if (_retentionState != AudioCacheRetentionState.Enabled)
-            {
                 return new(false, false, _retentionState, _warning);
-            }
-            try
-            {
-                using MemoryStream source = new(payload.ToArray(), writable: false);
-                AudioCachePackPublishResult result = _packStore.Publish(
-                    key,
-                    source,
-                    payload.Length,
-                    segmentCompleted: true);
-                _reusableBytes = _packStore.LiveBytes;
-                if (result.QuotaFull)
-                {
-                    DisableRetention(
-                        AudioCacheRetentionState.DisabledByQuota,
-                        "Reusable audio cache live-byte quota is full; new entries will be rendered without retention.");
-                }
-                return new(result.Published, result.AlreadyPresent, _retentionState, _warning);
-            }
-            catch (Exception exception) when (exception is IOException
-                or UnauthorizedAccessException
-                or NotSupportedException)
-            {
-                DisableRetention(
-                    AudioCacheRetentionState.DisabledByWriteFailure,
-                    "Reusable audio Pack writes failed; new cache misses will be rendered without retention. "
-                        + exception.Message);
-                return new(false, false, _retentionState, _warning);
-            }
         }
+        using var source = new MemoryStream(payload.ToArray(), writable: false);
+        return PublishReusable(key, source, payload.Length);
     }
 
     public bool TryReadReusable(string key, out byte[] payload)
@@ -473,7 +479,9 @@ public sealed class AudioCacheSessionStore : IDisposable
             lock (_sync)
             {
                 ObjectDisposedException.ThrowIf(_disposed || _publishStopRequested, this);
+                AllowSharedQuotaRetry();
                 List<AudioCachePublishSlice> candidates = new(slices.Count);
+                long requested = 0;
                 HashSet<string> batchKeys = new(StringComparer.Ordinal);
                 foreach (AudioCachePublishSlice slice in slices)
                 {
@@ -498,7 +506,7 @@ public sealed class AudioCacheSessionStore : IDisposable
                     }
                     if (recordLength > _maximumReusableBytes
                         - _packStore.LiveBytes
-                        - _pendingPublishBytes)
+                        - _pendingPublishBytes - requested)
                     {
                         DisableRetention(
                             AudioCacheRetentionState.DisabledByQuota,
@@ -506,11 +514,12 @@ public sealed class AudioCacheSessionStore : IDisposable
                         break;
                     }
                     candidates.Add(slice);
-                    _pendingPublishBytes = checked(_pendingPublishBytes + recordLength);
+                    requested += recordLength;
                 }
                 accepted = candidates.ToArray();
-                if (accepted.Length != 0)
+                if (accepted.Length != 0 && TryReserve(requested))
                 {
+                    _pendingPublishBytes += requested;
                     PendingPublishBatch batch = new(spool, accepted);
                     foreach (AudioCachePublishSlice slice in accepted)
                     {
@@ -524,6 +533,7 @@ public sealed class AudioCacheSessionStore : IDisposable
                     _publishQueue.Enqueue(batch);
                     Monitor.PulseAll(_sync);
                 }
+                else accepted = [];
             }
         }
         catch
@@ -563,20 +573,26 @@ public sealed class AudioCacheSessionStore : IDisposable
             lock (_sync)
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
+                AllowSharedQuotaRetry();
                 if (_retentionState != AudioCacheRetentionState.Enabled)
                 {
                     return;
                 }
+                long reserved = 0;
                 try
                 {
                     AudioCachePackJournalAdoptionResult result =
-                        _packStore.AdoptJournalDirectory(fullDirectory, completedKeys);
-                    _reusableBytes = _packStore.LiveBytes;
+                        _packStore.AdoptJournalDirectory(fullDirectory, completedKeys, amount =>
+                        {
+                            if (!TryReserve(amount)) return false;
+                            reserved = amount;
+                            return true;
+                        });
                     _journalPublishedEntryCount = checked(
                         _journalPublishedEntryCount + result.PublishedEntryCount);
                     _journalPublishedLiveBytes = checked(
                         _journalPublishedLiveBytes + result.PublishedLiveBytes);
-                    if (result.QuotaFull)
+                    if (result.QuotaFull && _retentionState == AudioCacheRetentionState.Enabled)
                     {
                         DisableRetention(
                             AudioCacheRetentionState.DisabledByQuota,
@@ -593,6 +609,7 @@ public sealed class AudioCacheSessionStore : IDisposable
                         "A completed reusable audio Pack journal could not be adopted. "
                             + exception.Message);
                 }
+                finally { Settle(reserved); }
             }
         }
         finally
@@ -605,7 +622,9 @@ public sealed class AudioCacheSessionStore : IDisposable
     public AudioCachePublishResult PublishReusable(
         string key,
         Stream source,
-        long payloadLength)
+        long payloadLength) => PublishCore(key, source, payloadLength, queued: false);
+
+    private AudioCachePublishResult PublishCore(string key, Stream source, long payloadLength, bool queued)
     {
         ValidateKey(key);
         ArgumentNullException.ThrowIfNull(source);
@@ -625,11 +644,22 @@ public sealed class AudioCacheSessionStore : IDisposable
             {
                 return new(true, true, _retentionState, _warning);
             }
-            if (_retentionState != AudioCacheRetentionState.Enabled)
+            AllowSharedQuotaRetry();
+            if (!queued && _retentionState != AudioCacheRetentionState.Enabled)
             {
                 return new(false, false, _retentionState, _warning);
             }
 
+            long size;
+            try { size = AudioCachePackStore.ComputeRecordLength(payloadLength); }
+            catch (OverflowException)
+            {
+                DisableRetention(AudioCacheRetentionState.DisabledByQuota,
+                    "The reusable audio entry exceeds the storage limit. New entries will be rendered without retention.");
+                return new(false, false, _retentionState, _warning);
+            }
+            if (!queued && !TryReserve(size))
+                return new(false, false, _retentionState, _warning);
             try
             {
                 AudioCachePackPublishResult result = _packStore.Publish(
@@ -637,7 +667,6 @@ public sealed class AudioCacheSessionStore : IDisposable
                     source,
                     payloadLength,
                     segmentCompleted: true);
-                _reusableBytes = _packStore.LiveBytes;
                 if (result.QuotaFull)
                 {
                     DisableRetention(
@@ -656,6 +685,10 @@ public sealed class AudioCacheSessionStore : IDisposable
                         + exception.Message);
                 return new(false, false, _retentionState, _warning);
             }
+            finally
+            {
+                if (!queued) Settle(size);
+            }
         }
     }
 
@@ -665,8 +698,8 @@ public sealed class AudioCacheSessionStore : IDisposable
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            _packStore.Invalidate(key);
-            _reusableBytes = _packStore.LiveBytes;
+            try { _packStore.Invalidate(key); }
+            finally { Settle(); }
             _warning = new(
                 AudioCacheWarningCode.AudioCacheCorruptAndRebuilt,
                 "An invalid reusable audio PCM payload was isolated and will be rebuilt.");
@@ -680,8 +713,7 @@ public sealed class AudioCacheSessionStore : IDisposable
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            _packStore.RegisterGeneration(owner, key);
-            _reusableBytes = _packStore.LiveBytes;
+            RegisterReusableGenerations([new(owner, key)]);
         }
     }
 
@@ -692,8 +724,17 @@ public sealed class AudioCacheSessionStore : IDisposable
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            _packStore.RegisterGenerations(bindings);
-            _reusableBytes = _packStore.LiveBytes;
+            long reserved = 0;
+            try
+            {
+                _packStore.RegisterGenerations(bindings, bytes =>
+                {
+                    if (!TryReserve(bytes)) return false;
+                    reserved += bytes;
+                    return true;
+                });
+            }
+            finally { Settle(reserved); }
         }
     }
 
@@ -758,6 +799,7 @@ public sealed class AudioCacheSessionStore : IDisposable
                 }
                 _transientBytes = checked(_transientBytes + lengthBytes);
                 _peakTransientBytes = Math.Max(_peakTransientBytes, _transientBytes);
+                _outstandingSpools++;
                 return new AudioRecoverySpool(this, path, stream, lengthBytes);
             }
             catch (Exception exception) when (exception is IOException
@@ -790,7 +832,7 @@ public sealed class AudioCacheSessionStore : IDisposable
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            return ClearInactiveSessionsCore(_rootPath, _sessionPath);
+            return OwnedWorkDirectory.Clear(_rootPath, WorkArea.AudioCache, _sessionPath);
         }
     }
 
@@ -814,17 +856,34 @@ public sealed class AudioCacheSessionStore : IDisposable
                 return;
             }
             _disposed = true;
-            deferredSpools = _deferredPendingSpools.Values.ToArray();
-            _deferredPendingSpools.Clear();
+            deferredSpools = _deferredPendingSpools
+                .Where(entry => !_pendingReadLeaseCounts.ContainsKey(entry.Key))
+                .Select(entry => entry.Value).ToArray();
+            foreach (var spool in deferredSpools) _deferredPendingSpools.Remove(spool.Path);
         }
         foreach (AudioRecoverySpool spool in deferredSpools)
         {
             spool.Dispose();
         }
-        _packStore.Dispose();
-        _activeLock.Dispose();
-        TryDeleteOwnedSession(_rootPath, _sessionPath);
+        try { _packStore.Dispose(); }
+        finally
+        {
+            lock (_sync)
+            {
+                _writerClosed = true;
+                TryReleaseDirectory();
+            }
+        }
         GC.SuppressFinalize(this);
+    }
+
+    private void TryReleaseDirectory()
+    {
+        if (_writerClosed && _activeReusableReadLeaseCount == 0 && _outstandingSpools == 0)
+        {
+            _budget.Dispose();
+            _owner.Dispose();
+        }
     }
 
     private void RunPublishQueue()
@@ -905,8 +964,11 @@ public sealed class AudioCacheSessionStore : IDisposable
                 foreach (AudioCachePublishSlice slice in activeBatch.Slices)
                 {
                     source.Position = slice.PayloadOffset;
-                    _ = PublishReusable(slice.Key, source, slice.PayloadLength);
-                    CompletePendingPublish(slice);
+                    lock (_sync)
+                    {
+                        try { _ = PublishCore(slice.Key, source, slice.PayloadLength, queued: true); }
+                        finally { CompletePendingPublish(slice); }
+                    }
                 }
             }
             catch (Exception exception) when (exception is IOException
@@ -959,10 +1021,6 @@ public sealed class AudioCacheSessionStore : IDisposable
         List<AudioRecoverySpool>? release = null;
         lock (_sync)
         {
-            if (_disposed)
-            {
-                return;
-            }
             if (_activeReusableReadLeaseCount <= 0)
             {
                 throw new InvalidOperationException(
@@ -986,6 +1044,7 @@ public sealed class AudioCacheSessionStore : IDisposable
                     (release ??= []).Add(spool);
                 }
             }
+            TryReleaseDirectory();
             Monitor.PulseAll(_sync);
         }
         if (release is not null)
@@ -1003,10 +1062,9 @@ public sealed class AudioCacheSessionStore : IDisposable
         {
             if (_pendingPublishes.Remove(slice.Key))
             {
-                _pendingPublishBytes = Math.Max(
-                    0,
-                    _pendingPublishBytes
-                        - AudioCachePackStore.ComputeRecordLength(slice.PayloadLength));
+                long bytes = AudioCachePackStore.ComputeRecordLength(slice.PayloadLength);
+                _pendingPublishBytes -= bytes;
+                Settle(bytes);
             }
         }
     }
@@ -1210,6 +1268,8 @@ public sealed class AudioCacheSessionStore : IDisposable
             {
                 TryDeleteFile(path);
                 _transientBytes = Math.Max(0, _transientBytes - lengthBytes);
+                _outstandingSpools--;
+                TryReleaseDirectory();
             }
         }
     }
@@ -1218,6 +1278,7 @@ public sealed class AudioCacheSessionStore : IDisposable
 
     private void DisableRetention(AudioCacheRetentionState state, string message)
     {
+        _retrySharedQuotaAt = null;
         _retentionState = state;
         _warning = RetentionWarning(message);
     }
@@ -1226,6 +1287,7 @@ public sealed class AudioCacheSessionStore : IDisposable
     {
         if (_packStore.ConsumeCorruptionDetected())
         {
+            Settle();
             _warning = new(
                 AudioCacheWarningCode.AudioCacheCorruptAndRebuilt,
                 "A corrupt reusable audio Pack record was isolated and will be rebuilt.");
@@ -1288,151 +1350,6 @@ public sealed class AudioCacheSessionStore : IDisposable
         return string.Equals(result, root, StringComparison.OrdinalIgnoreCase)
             ? result
             : Path.TrimEndingDirectorySeparator(result);
-    }
-
-    private static string ValidateOwnedSessionPath(string rootPath, string candidate)
-    {
-        string fullPath = Path.GetFullPath(candidate);
-        string? parent = Path.GetDirectoryName(fullPath);
-        string name = Path.GetFileName(fullPath);
-        if (!string.Equals(parent, rootPath, StringComparison.OrdinalIgnoreCase)
-            || !name.StartsWith(SessionPrefix, StringComparison.Ordinal)
-            || !Guid.TryParseExact(name[SessionPrefix.Length..], "N", out _))
-        {
-            throw new InvalidDataException("The audio cache session path is outside the configured cache root.");
-        }
-        return fullPath;
-    }
-
-    private static bool HasValidManifest(string sessionPath)
-    {
-        try
-        {
-            string content = File.ReadAllText(
-                Path.Combine(sessionPath, ManifestFileName),
-                Encoding.UTF8);
-            string name = Path.GetFileName(sessionPath);
-            return string.Equals(
-                content,
-                ManifestMagic + "\n" + name + "\n",
-                StringComparison.Ordinal);
-        }
-        catch (Exception exception) when (exception is IOException
-            or UnauthorizedAccessException
-            or DecoderFallbackException)
-        {
-            return false;
-        }
-    }
-
-    private static bool IsSessionActive(string sessionPath)
-    {
-        string lockPath = Path.Combine(sessionPath, ActiveLockFileName);
-        try
-        {
-            using FileStream ignored = new(
-                lockPath,
-                FileMode.OpenOrCreate,
-                FileAccess.ReadWrite,
-                FileShare.None,
-                bufferSize: 1,
-                FileOptions.None);
-            return false;
-        }
-        catch (IOException)
-        {
-            return true;
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return true;
-        }
-    }
-
-    private static bool IsReparsePoint(string path)
-    {
-        try
-        {
-            return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
-        }
-        catch (Exception exception) when (exception is IOException
-            or UnauthorizedAccessException
-            or FileNotFoundException)
-        {
-            return true;
-        }
-    }
-
-    private static int ClearInactiveSessionsCore(
-        string rootPath,
-        string? excludedSessionPath)
-    {
-        int removed = 0;
-        IEnumerable<string> candidates;
-        try
-        {
-            candidates = Directory
-                .EnumerateDirectories(
-                    rootPath,
-                    SessionPrefix + "*",
-                    SearchOption.TopDirectoryOnly)
-                .ToArray();
-        }
-        catch (Exception exception) when (exception is IOException
-            or UnauthorizedAccessException
-            or DirectoryNotFoundException)
-        {
-            return 0;
-        }
-
-        foreach (string candidate in candidates)
-        {
-            try
-            {
-                string path = ValidateOwnedSessionPath(rootPath, candidate);
-                if ((excludedSessionPath is not null
-                        && string.Equals(
-                            path,
-                            excludedSessionPath,
-                            StringComparison.OrdinalIgnoreCase))
-                    || IsReparsePoint(path)
-                    || !HasValidManifest(path)
-                    || IsSessionActive(path))
-                {
-                    continue;
-                }
-                Directory.Delete(path, recursive: true);
-                removed++;
-            }
-            catch (Exception exception) when (exception is IOException
-                or UnauthorizedAccessException
-                or InvalidDataException
-                or DirectoryNotFoundException)
-            {
-                // Cleanup is best effort. A later session activation retries this child.
-            }
-        }
-        return removed;
-    }
-
-    private static void TryDeleteOwnedSession(string rootPath, string sessionPath)
-    {
-        try
-        {
-            string validated = ValidateOwnedSessionPath(rootPath, sessionPath);
-            if (Directory.Exists(validated)
-                && !IsReparsePoint(validated)
-                && HasValidManifest(validated))
-            {
-                Directory.Delete(validated, recursive: true);
-            }
-        }
-        catch (Exception exception) when (exception is IOException
-            or UnauthorizedAccessException
-            or InvalidDataException)
-        {
-            // Session cleanup is best effort. The next explicit Clear Inactive Cache can retry.
-        }
     }
 
     private static void TryDeleteFile(string path)

@@ -30,6 +30,12 @@ public sealed class NoteSplitPresetStoreTests
             StringComparison.Ordinal);
         Assert.Throws<IOException>(() => store.Save(preset));
         Assert.Empty(Directory.EnumerateFiles(store.DirectoryPath, "*.tmp"));
+        var old = Assert.Single(store.Load());
+        var other = new NoteSplitPresetStore(temporary.Path);
+        other.Delete(saved);
+        saved = other.Save(preset);
+        Assert.Throws<IOException>(() => store.Delete(old));
+        Assert.Equal(saved, Assert.Single(store.Load()));
     }
 
     [Fact]

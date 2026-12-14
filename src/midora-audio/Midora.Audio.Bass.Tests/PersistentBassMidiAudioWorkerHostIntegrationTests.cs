@@ -9,6 +9,65 @@ public sealed class PersistentBassMidiAudioWorkerHostIntegrationTests
     private const int TestSampleRate = 48_000;
 
     [Fact]
+    public void IndependentWorkersKeepTheirOwnExchangeAndPlaybackAcrossPeerFailure()
+    {
+        string native = NativeAudioIntegrationEnvironment.RequireNativeDirectory();
+        string? formal = Environment.GetEnvironmentVariable("MIDORA_TEST_NATIVE_AOT_REALTIME_WORKER");
+        bool managed = string.IsNullOrEmpty(formal);
+        string path = managed ? NativeAudioIntegrationEnvironment.RequireManagedWorkerPath() : formal!;
+        string folder = Path.Combine(AppContext.BaseDirectory, ".tmp", $"dual-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(folder);
+        string sfz = Path.Combine(folder, "silent.sfz");
+        string sample = Path.Combine(folder, "tone.wav");
+        var timeout = TimeSpan.FromSeconds(15);
+        PersistentBassMidiAudioWorkerHost Open() => new(path, native,
+            [new SoundFontConfiguration(sfz, new(11, 22, 33))], timeout, allowManagedTestWorker: managed);
+        try
+        {
+            WriteTestWave(sample);
+            File.WriteAllText(sfz, "<region> sample=tone.wav key=60 volume=-144");
+            using var first = Open();
+            using var survivor = Open();
+            Assert.NotEqual(first.ProcessId, survivor.ProcessId);
+            int survivorId = survivor.ProcessId;
+            var device = survivor.Probe(null, 50);
+            var plan = new MidiRenderPlan(device.ActualSampleRate, device.ActualSampleRate * 15L, ports: []);
+            using var session = new PersistentBassMidiAudioWorkerSession(
+                survivor, plan, new string('b', 64),
+                new BassMidiRendererSettings(500, InitialReleaseAudioRuntimePolicy.WorkFrameCount),
+                AudioMasterSettings.LimiterV2, 100, 50, null, timeout, audioCache: null,
+                bufferingRecoverySpoolPath: null, bufferingRecoveryMemoryFrameCapacity: 0,
+                playbackSpanCacheEnabled: false);
+            var before = WaitForProgress(session, 0, TimeSpan.FromSeconds(4));
+            first.BeginPitchAudition(null, 50, 60, 1);
+            first.EndPitchAudition();
+            _ = Midora.Common.MidoraOwnedTemporaryDirectoryLease.ClearInactiveDirectories(
+                Midora.Common.MidoraProgramData.Current.AudioWorkerExchangeDirectory);
+            first.Dispose();
+            var afterClose = WaitForProgress(session, before.PositionFrame, TimeSpan.FromSeconds(4));
+            using var replacement = Open();
+            using (var owned = System.Diagnostics.Process.GetProcessById(replacement.ProcessId))
+            {
+                Assert.False(replacement.HasExited);
+                owned.Kill();
+                Assert.True(owned.WaitForExit(5000));
+            }
+            Assert.True(replacement.HasExited);
+            _ = WaitForProgress(session, afterClose.PositionFrame, TimeSpan.FromSeconds(4));
+            Assert.Equal(survivorId, survivor.ProcessId);
+            session.Stop(flush: true, timeout);
+            Assert.Equal(0, session.Status.FaultCode);
+            Assert.False(survivor.HasExited);
+        }
+        finally
+        {
+            File.Delete(sample);
+            File.Delete(sfz);
+            Directory.Delete(folder);
+        }
+    }
+
+    [Fact]
     public void MappedSfzConfigurationSurvivesPersistentFormalPlaybackPreparation()
     {
         string nativeDirectory = NativeAudioIntegrationEnvironment.RequireNativeDirectory();

@@ -1158,7 +1158,9 @@ Maximum Reusable Audio Cache Bytes：默认 16 GiB，范围 0..Int64.MaxValue
 
 Audio Cache Root 不再是可编辑 Preference，固定为 `<ProgramRoot>\.tmp\AudioCache`。ProgramRoot 启动能力探测统一拒绝相对路径、UNC、网络/可移动卷、reparse-point root 与缺少必要事务能力的目录。程序只能管理 root 下由当前版本 manifest 标识的 `session-*` 子目录；不得递归删除 root 或未知文件。
 
-主应用成功取得单实例所有权后，以及新 audio-cache session 激活前，必须自动扫描并 best-effort 删除上次异常退出遗留的、当前版本 manifest 可识别且未持有活动独占锁的 `session-*` 直接子目录。删除失败不得阻止应用启动或建立新 session，后续 session 激活必须重试；仍活动、manifest 缺失/不匹配、路径不是 root 直接子项或属于 reparse point 的目录一律保留。自动清理不得扫描、删除或重建 root 本身，也不得把未知内容当作 Midora 缓存。
+主应用取得相应回收权后，以及新 audio-cache session 激活前，必须自动扫描并 best-effort 删除上次异常退出遗留的、当前版本 manifest 可识别且未持有活动独占锁的 `session-*` 直接子目录。删除失败不得阻止应用启动或建立新 session，后续 session 激活必须重试；仍活动、manifest 缺失/不匹配、路径不是 root 直接子项或属于 reparse point 的目录一律保留。自动清理不得扫描、删除或重建 root 本身，也不得把未知内容当作 Midora 缓存。
+
+同一 ProgramRoot 的所有实例合计使用一个 reusable 上限，已发布与在途预留共同限制新增，绝非每个进程各享一份。限额下调不得强删在读数据，超额时先停止新增并安全收敛。预留、核销和清理不得阻塞实时线程；并发实例各自限幅，不保证系统混音后的合计峰值。
 
 quota 为 `0` 时不保留 reusable entry，cache miss 每次实时渲染。配额满、空间不足或普通 reusable 写入失败时：
 ```text

@@ -36,7 +36,7 @@ public partial class MainWindow : Window
     private const string EventInstrumentDragFormat = "Midora.EventInstrumentId";
     private const int WmGetMinMaxInfo = 0x0024;
     private const uint MonitorDefaultToNearest = 0x00000002;
-    private readonly DesktopSessionController _session = new();
+    private readonly DesktopSessionController _session;
     private readonly ApplicationPreferencesStore _preferenceStore = new();
     private readonly InstrumentCatalogStore _instrumentCatalogStore = new();
     private readonly RecentProjectsService _recentProjects = new(new RecentProjectsStore());
@@ -116,8 +116,11 @@ public partial class MainWindow : Window
 
     public MainWindow()
     {
+        var startup = _preferenceStore.Load();
+        _session = new(startup.Preferences);
         InitializeComponent();
         DataContext = _session;
+        _session.TryLocateProject = TryLocateProject;
         _session.PropertyChanged += OnClipboardSessionChanged;
         SourceInitialized += OnSourceInitialized;
         StateChanged += OnWindowStateChanged;
@@ -149,7 +152,7 @@ public partial class MainWindow : Window
             e.Handled = true;
             ShowError("Timeline edit", "The requested Tick or duration exceeds the supported 64-bit range. The gesture was cancelled; no edit was applied.");
         }));
-        LoadDesktopPreferences();
+        LoadDesktopPreferences(startup);
         ReloadInstrumentCatalogSnapshot(reportNoticeInStatus: true);
         _playbackTimer = new(DispatcherPriority.Render)
         {
@@ -157,6 +160,7 @@ public partial class MainWindow : Window
         };
         _playbackTimer.Tick += OnPlaybackTimerTick;
         _playbackTimer.Start();
+        StartSettingsRefresh();
         if (_recentProjects.StartupNotice is not null)
         {
             _session.SetStatusMessage(_recentProjects.StartupNotice.Message, isError: true);
@@ -166,19 +170,62 @@ public partial class MainWindow : Window
     public async Task HandleStartupRequestAsync(ApplicationStartupRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        string? candidate = request.Arguments
-            .Select(argument => Path.IsPathFullyQualified(argument)
-                ? argument
-                : Path.GetFullPath(Path.Combine(request.WorkingDirectory, argument)))
-            .FirstOrDefault(path => string.Equals(
-                Path.GetExtension(path), ".midora", StringComparison.OrdinalIgnoreCase));
-        if (candidate is null) return;
-        if (!File.Exists(candidate))
+        try
         {
-            ShowError("Open Project", $"The requested Project does not exist.\n\n{candidate}");
+            string? candidate = request.Arguments
+                .FirstOrDefault(argument => string.Equals(
+                    Path.GetExtension(argument), ".midora", StringComparison.OrdinalIgnoreCase));
+            if (candidate is not null)
+                await OpenProjectFileAsync(Path.GetFullPath(candidate, request.WorkingDirectory));
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException)
+        {
+            ShowError("Open Project", ex.Message);
+        }
+    }
+
+    private bool TryLocateProject(ProjectPersistenceCoordinator owner)
+    {
+        if (Dispatcher.HasShutdownStarted) return false;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+        try
+        {
+            return Dispatcher.InvokeAsync(() =>
+            {
+                if (deadline.IsCancellationRequested || !ReferenceEquals(_session.Persistence, owner) ||
+                    !IsEnabled || !IsVisible || _operationInProgress || _closeRequestInProgress)
+                    return false;
+                if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+                Activate();
+                return true;
+            }, DispatcherPriority.Send, deadline.Token).Task.WaitAsync(deadline.Token).GetAwaiter().GetResult();
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    private async Task OpenProjectFileAsync(string candidate)
+    {
+        if (_operationInProgress || _closeRequestInProgress || !IsEnabled)
+        {
+            _session.SetStatusMessage("The current window is busy. Try opening the project again later.", isError: true);
+            return;
+        }
+        bool same = false;
+        if (!await RunOperationAsync("Check Project", async token =>
+            {
+                same = _session.Persistence?.OwnsFile(candidate) == true;
+                if (!same) await ProjectOpenCoordinator.CheckAvailabilityAsync(candidate, token);
+            }, canCancel: false, handledException: HandleLocatedProject)) return;
+        if (same)
+        {
+            Activate();
             return;
         }
         if (!StopPlaybackForProjectCommand("Open Project") || !await ConfirmCloseCurrentProjectAsync()) return;
+        if (!await RefreshSharedSettingsAsync()) return;
         Exception? audioInitializationFailure = null;
         if (await RunOperationAsync(
                 "Open Project",
@@ -188,7 +235,7 @@ public partial class MainWindow : Window
                     audioInitializationFailure =
                         await InitializeAudioWorkerForActiveProjectAsync(cancellationToken);
                 },
-                canCancel: false))
+                canCancel: false, handledException: HandleLocatedProject))
         {
             RecordRecentDirectory(RecentDirectoryPurpose.OpenProject, Path.GetDirectoryName(candidate));
             RecordRecentProject(candidate);
@@ -196,8 +243,16 @@ public partial class MainWindow : Window
         }
     }
 
+    private string? HandleLocatedProject(Exception exception)
+    {
+        if (exception is not ProjectInUseException { Located: true }) return null;
+        _session.Notice = exception.Message;
+        return exception.Message;
+    }
+
     protected override async void OnClosed(EventArgs e)
     {
+        _session.TryLocateProject = null;
         _session.PropertyChanged -= OnClipboardSessionChanged;
         ClearTimelineCommandTargets();
         _projectClipboard?.Dispose();
@@ -209,6 +264,7 @@ public partial class MainWindow : Window
             _windowSource = null;
         }
         _playbackTimer.Stop();
+        StopSettingsRefresh();
         Interlocked.Exchange(ref _instrumentLoopCommitDelay, null)?.Cancel();
         Interlocked.Exchange(ref _timelineSelectionMaterialization, null)?.Cancel();
         await _session.DisposeAsync();
@@ -226,12 +282,19 @@ public partial class MainWindow : Window
         };
         if (ShowModalDialog(dialog) != true || dialog.Request is null) return;
         NewProjectCreationRequest request = dialog.Request;
+        IReadOnlyList<MidoraPackageDiagnosticV1> diagnostics = [];
+        if (request.TargetPath is { } destination)
+        {
+            if (await ConfirmSaveDestinationAsync(destination) is not { } target) return;
+            request = request with { ConfirmedTarget = target, OverwriteAuthorized = target.Exists };
+        }
         Exception? audioInitializationFailure = null;
+        if (!await RefreshSharedSettingsAsync()) return;
         if (await RunOperationAsync(
                 "Create Project",
                 async cancellationToken =>
                 {
-                    await _session.CreateProjectAsync(request, cancellationToken);
+                    diagnostics = await _session.CreateProjectWithDiagnosticsAsync(request, cancellationToken);
                     audioInitializationFailure =
                         await InitializeAudioWorkerForActiveProjectAsync(cancellationToken);
                 },
@@ -241,6 +304,7 @@ public partial class MainWindow : Window
             {
                 RecordRecentDirectory(RecentDirectoryPurpose.SaveAndSaveCopy, Path.GetDirectoryName(targetPath));
                 RecordRecentProject(targetPath);
+                ReportSaveWarnings(diagnostics);
             }
             ReportAudioWorkerInitializationFailure(audioInitializationFailure);
         }
@@ -248,7 +312,6 @@ public partial class MainWindow : Window
 
     private async void OnOpenProjectClick(object sender, RoutedEventArgs e)
     {
-        if (!StopPlaybackForProjectCommand("Open Project") || !await ConfirmCloseCurrentProjectAsync()) return;
         OpenFileDialog dialog = new()
         {
             Title = "Open Midora Project",
@@ -257,24 +320,7 @@ public partial class MainWindow : Window
             Multiselect = false,
             InitialDirectory = ExistingRecentDirectory(RecentDirectoryPurpose.OpenProject)
         };
-        if (dialog.ShowDialog(this) != true) return;
-        Exception? audioInitializationFailure = null;
-        if (await RunOperationAsync(
-                "Open Project",
-                async cancellationToken =>
-                {
-                    await _session.OpenProjectAsync(
-                        dialog.FileName,
-                        cancellationToken: cancellationToken);
-                    audioInitializationFailure =
-                        await InitializeAudioWorkerForActiveProjectAsync(cancellationToken);
-                },
-                canCancel: false))
-        {
-            RecordRecentDirectory(RecentDirectoryPurpose.OpenProject, Path.GetDirectoryName(dialog.FileName));
-            RecordRecentProject(dialog.FileName);
-            ReportAudioWorkerInitializationFailure(audioInitializationFailure);
-        }
+        if (dialog.ShowDialog(this) == true) await OpenProjectFileAsync(dialog.FileName);
     }
 
     private async void OnSaveProjectClick(object sender, RoutedEventArgs e) => await SaveProjectAsync();
@@ -317,44 +363,75 @@ public partial class MainWindow : Window
             {
                 return false;
             }
-            string? backupPath = null;
+            MidoraProjectSaveResultV1? upgradeResult = null;
             bool upgraded = await RunOperationAsync(
                 "Upgrade and Save Project",
-                async () => backupPath = await _session.UpgradeLegacyProjectInPlaceAsync(upgradePlan));
-            if (upgraded && backupPath is not null)
+                async () => upgradeResult = await _session.SaveUpgradedProjectAsync(upgradePlan));
+            if (upgraded && upgradeResult?.PermanentLegacyBackupPath is { } backupPath)
             {
                 RecordRecentDirectory(
                     RecentDirectoryPurpose.SaveAndSaveCopy,
                     Path.GetDirectoryName(sourcePath));
                 RecordRecentProject(sourcePath);
                 _session.Notice = $"Project upgraded to Format {PersistenceContractV4.FileFormatVersion}. Original bytes preserved at: {backupPath}";
+                ReportSaveDiagnostics(upgradeResult);
             }
             return upgraded;
         }
+        ProjectSaveTarget? target = null;
         if (persistence?.CurrentProjectPath is null)
         {
             SaveFileDialog dialog = CreateProjectSaveDialog("Save Midora Project");
             if (dialog.ShowDialog(this) != true) return false;
             firstPath = dialog.FileName;
+            target = await ConfirmSaveDestinationAsync(firstPath);
+            if (target is null) return false;
         }
         MidoraProjectSaveResultV1? saveResult = null;
+        ProjectFileConflictException? conflict = null;
         bool saved = await RunOperationAsync(
             "Save Project",
-            async () => saveResult = await _session.SaveProjectAsync(
-                firstPath,
-                overwriteAuthorized: firstPath is not null && File.Exists(firstPath)));
+            async token => saveResult = await _session.SaveProjectAsync(
+                firstPath, target?.Exists == true, token, confirmedTarget: target),
+            canCancel: false, handledException: ex => (conflict = ex as ProjectFileConflictException)?.Message);
+        if (!saved && conflict is not null)
+        {
+            MessageBoxResult choice = MessageDialog.ShowFileConflict(this, conflict);
+            if (choice != MessageBoxResult.Yes)
+            {
+                if (choice == MessageBoxResult.No) await SaveCopyAsync();
+                // A copy does not commit the current document or authorize closing it.
+                return false;
+            }
+            saved = await RunOperationAsync("Back Up and Save Project",
+                async () => saveResult = await _session.SaveProjectAsync(confirmedConflict: conflict));
+        }
         if (saved && (firstPath ?? _session.Persistence?.CurrentProjectPath) is string path)
         {
             RecordRecentDirectory(RecentDirectoryPurpose.SaveAndSaveCopy, Path.GetDirectoryName(path));
             RecordRecentProject(path);
-            ReportOmittedPresentationSections(saveResult);
+            if (saveResult?.ExternalBackupPath is { } backup)
+                _session.Notice = $"Original disk version preserved at: {backup}";
+            ReportSaveDiagnostics(saveResult);
         }
         return saved;
     }
 
-    private void ReportOmittedPresentationSections(MidoraProjectSaveResultV1? result)
+    private void ReportSaveWarnings(IReadOnlyList<MidoraPackageDiagnosticV1> diagnostics)
     {
-        if (result?.OmittedPresentationSections is not { Count: > 0 } omitted)
+        string[] warnings = diagnostics.Where(x => x.Severity == MidoraPackageDiagnosticSeverityV1.Warning
+                && x.Category == MidoraPackageDiagnosticCategoryV1.SaveTransaction)
+            .Select(x => $"{x.Message}\n{x.PackagePath}").ToArray();
+        if (warnings.Length != 0)
+            MessageDialog.Show(this, string.Join("\n\n", warnings), "Project Saved",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+    }
+
+    private void ReportSaveDiagnostics(MidoraProjectSaveResultV1? result)
+    {
+        if (result is null) return;
+        ReportSaveWarnings(result.Diagnostics);
+        if (result.OmittedPresentationSections is not { Count: > 0 } omitted)
         {
             return;
         }
@@ -366,7 +443,23 @@ public partial class MainWindow : Window
             detailsTitle: "Presentation Save");
     }
 
-    private async void OnSaveCopyClick(object sender, RoutedEventArgs e)
+    private async Task<ProjectSaveTarget?> ConfirmSaveDestinationAsync(string path)
+    {
+        ProjectSaveTarget? target = null;
+        if (!await RunOperationAsync("Check Project Destination",
+            async token => target = await Task.Run(() => ProjectSaveTarget.InspectAsync(path, token), token),
+            canCancel: true) || target is null) return null;
+        if (!target.Exists) return target;
+        return MessageDialog.Show(this,
+            $"Replace the existing file?\n\n{target.Path}\n{target.Length:N0} bytes · {target.LastWriteTimeUtc?.ToLocalTime():G}" +
+            "\n\nIf the file changes before saving, it will not be overwritten.",
+            "Replace Project File", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes
+            ? target : null;
+    }
+
+    private async void OnSaveCopyClick(object sender, RoutedEventArgs e) => await SaveCopyAsync();
+
+    private async Task SaveCopyAsync()
     {
         if (!_session.HasProject) return;
         if (_session.HasDamagedProjectObjects)
@@ -377,15 +470,15 @@ public partial class MainWindow : Window
         if (!StopPlaybackForProjectCommand("Save Project Copy")) return;
         SaveFileDialog dialog = CreateProjectSaveDialog("Save Project Copy");
         if (dialog.ShowDialog(this) != true) return;
+        if (await ConfirmSaveDestinationAsync(dialog.FileName) is not { } target) return;
         MidoraProjectSaveResultV1? saveResult = null;
         if (await RunOperationAsync(
             "Save Project Copy",
             async () => saveResult = await _session.SaveCopyAsync(
-                dialog.FileName,
-                overwriteAuthorized: File.Exists(dialog.FileName))))
+                target.Path, target.Exists, confirmedTarget: target)))
         {
             RecordRecentDirectory(RecentDirectoryPurpose.SaveAndSaveCopy, Path.GetDirectoryName(dialog.FileName));
-            ReportOmittedPresentationSections(saveResult);
+            ReportSaveDiagnostics(saveResult);
         }
     }
 
@@ -401,20 +494,27 @@ public partial class MainWindow : Window
     private async Task OpenApplicationPreferencesAsync(ApplicationPreferencesPage initialPage)
     {
         if (!PrepareForModalSurface()) return;
-        if (!_session.CanStartForegroundTask)
+        if (!_session.CanReceiveSharedSettings)
         {
             _session.SetStatusMessage(
                 "Stop playback and wait for the current foreground task before changing Application Preferences.",
                 isError: true);
             return;
         }
+        var draft = _preferenceStore.Load();
+        if (draft.Notice is not null)
+        {
+            ShowError("Application Preferences", draft.Notice.Message);
+            return;
+        }
+        ReloadInstrumentCatalogSnapshot(reportNoticeInStatus: true);
         ApplicationPreferencesDialog dialog = new(
-            _preferences,
+            draft.Preferences,
             _instrumentCatalog,
-            TryPublishApplicationPreferences, initialPage) { Owner = this };
+            candidate => TryPublishApplicationPreferences(candidate, draft), initialPage) { Owner = this };
         if (ShowModalDialog(dialog) != true || dialog.Result is null) return;
 
-        ApplicationPreferences preferences = dialog.Result;
+        ApplicationPreferences preferences = dialog.Result with { DesktopUi = _preferences.DesktopUi };
         bool rebuildAudioWorker = _session.RequiresAudioWorkerRebuild(preferences);
         if (!rebuildAudioWorker)
         {
@@ -464,11 +564,12 @@ public partial class MainWindow : Window
         }
     }
 
-    private string? TryPublishApplicationPreferences(ApplicationPreferences preferences)
+    private string? TryPublishApplicationPreferences(ApplicationPreferences preferences, ApplicationPreferencesLoadResult draft)
     {
         try
         {
-            ApplicationPreferencesSaveResult saved = _preferenceStore.Save(preferences);
+            ApplicationPreferencesSaveResult saved = _preferenceStore.Save(preferences, draft);
+            if (saved.Succeeded) _appliedRevision = saved.Revision;
             return saved.Succeeded
                 ? null
                 : saved.Notice?.Message ?? "Application Preferences could not be saved.";
@@ -491,7 +592,13 @@ public partial class MainWindow : Window
             return;
         }
 
-        ReloadInstrumentCatalogSnapshot(reportNoticeInStatus: false);
+        var settingsDraft = _preferenceStore.Load();
+        if (settingsDraft.Notice is not null)
+        {
+            ShowError("Instrument Catalogs", settingsDraft.Notice.Message);
+            return;
+        }
+        var catalogDraft = ReloadInstrumentCatalogSnapshot(reportNoticeInStatus: false);
         if (_instrumentCatalogNotice is not null)
         {
             MessageDialog.Show(
@@ -508,8 +615,8 @@ public partial class MainWindow : Window
 
         InstrumentCatalogDialog dialog = new(
             _instrumentCatalog,
-            _preferences.SoundFonts,
-            TryPublishInstrumentCatalog)
+            settingsDraft.Preferences.SoundFonts,
+            candidate => TryPublishInstrumentCatalog(candidate, catalogDraft, settingsDraft))
         {
             Owner = this
         };
@@ -525,11 +632,12 @@ public partial class MainWindow : Window
         _session.SetStatusMessage("Instrument Catalogs were saved.");
     }
 
-    private string? TryPublishInstrumentCatalog(InstrumentCatalogState catalog)
+    private string? TryPublishInstrumentCatalog(InstrumentCatalogState catalog,
+        InstrumentCatalogLoadResult draft, ApplicationPreferencesLoadResult settingsDraft)
     {
         try
         {
-            InstrumentCatalogSaveResult saved = _instrumentCatalogStore.Save(catalog);
+            InstrumentCatalogSaveResult saved = _instrumentCatalogStore.Save(catalog, draft, _preferenceStore, settingsDraft);
             return saved.Succeeded
                 ? null
                 : saved.Notice?.Message ?? "Instrument Catalogs could not be saved.";
@@ -658,6 +766,7 @@ public partial class MainWindow : Window
     {
         try
         {
+            if (!await RefreshSharedSettingsAsync()) return;
             await _session.StartPlaybackAsync();
             _spaceStartedPlayback = true;
         }
@@ -3582,7 +3691,7 @@ public partial class MainWindow : Window
                 isError: true);
             return;
         }
-        RunSynchronous("Start Held Preview", () => _session.StartHeldEventInstrumentPreview(
+        BeginAudition("Start Held Preview", () => _session.StartHeldEventInstrumentPreview(
             new EventInstrumentPreviewRequest(
                 instrumentId,
                 subVoiceId,
@@ -3593,7 +3702,7 @@ public partial class MainWindow : Window
     }
 
     private void OnPreviewNoteReleased(object? sender, PianoKeyEventArgs e) =>
-        RunSynchronous("End Held Preview", _session.EndHeldPreviewGate);
+        EndAudition("End Held Preview", _session.EndHeldPreviewGate);
 
     private void OnAddLogicalParameterClick(object sender, RoutedEventArgs e)
     {
@@ -4827,6 +4936,7 @@ public partial class MainWindow : Window
                             value.Fraction);
                     }
                 });
+            if (!await RefreshSharedSettingsAsync()) return;
             bool succeeded = await RunOperationAsync(
                 "Open MIDI as New Project",
                 async cancellationToken =>
@@ -5959,7 +6069,7 @@ public partial class MainWindow : Window
 
     private void OnTimelineLanePreviewPressed(object? sender, TimelineLanePreviewEventArgs e)
     {
-        RunSynchronous(
+        BeginAudition(
             "Start Pitch Audition",
             () => _session.BeginPitchAudition(e.Pitch, e.Velocity));
     }
@@ -6072,15 +6182,15 @@ public partial class MainWindow : Window
     }
 
     private void OnTimelineLanePreviewReleased(object? sender, TimelineLanePreviewEventArgs e) =>
-        RunSynchronous("End Pitch Audition", _session.EndPitchAudition);
+        EndAudition("End Pitch Audition", _session.EndPitchAudition);
 
     private void OnTimelinePitchPreviewRequested(object? sender, TimelinePitchPreviewEventArgs e) =>
-        RunSynchronous(
+        BeginAudition(
             "Update Pitch Audition",
             () => _session.BeginPitchAudition(e.Pitch, e.Velocity));
 
     private void OnTimelinePitchPreviewReleased(object? sender, EventArgs e) =>
-        RunSynchronous("End Pitch Audition", _session.EndPitchAudition);
+        EndAudition("End Pitch Audition", _session.EndPitchAudition);
 
     private void OnTimelineNotePlacementStarted(object? sender, TimelineNotePlacementEventArgs e)
     {
@@ -6090,7 +6200,7 @@ public partial class MainWindow : Window
         {
             long templateStart = instrumentWorkspace.EditorSettings.SnapAbsolute(e.StartTick);
             _templateNotePlacement = (instrumentId, subVoiceId, templateStart, e.Pitch, e.Velocity);
-            RunSynchronous(
+            BeginAudition(
                 "Start Note Placement Audition",
                 () => _session.BeginPitchAudition(e.Pitch, e.Velocity));
             return;
@@ -6108,14 +6218,14 @@ public partial class MainWindow : Window
             && TimelineWorkspaceViewModel.FindMidiSegment(project, segmentId) is null) return;
         long start = workspace.EditorSettings.SnapAbsolute(e.StartTick);
         _notePlacement = (segmentId, start, e.Pitch, e.Velocity);
-        RunSynchronous(
+        BeginAudition(
             "Start Note Placement Audition",
             () => _session.BeginPitchAudition(e.Pitch, e.Velocity));
     }
 
     private void OnTimelineNotePlacementCompleted(object? sender, TimelineNotePlacementEventArgs e)
     {
-        RunSynchronous("End Note Placement Audition", _session.EndPitchAudition);
+        EndAudition("End Note Placement Audition", _session.EndPitchAudition);
         if (_templateNotePlacement is { } templatePlacement
             && _session.ActiveWorkspace is InstrumentWorkspaceViewModel instrumentWorkspace)
         {
@@ -6163,7 +6273,7 @@ public partial class MainWindow : Window
 
     private void OnTimelineNotePlacementCancelled(object? sender, EventArgs e)
     {
-        RunSynchronous("End Note Placement Audition", _session.EndPitchAudition);
+        EndAudition("End Note Placement Audition", _session.EndPitchAudition);
         _notePlacement = null;
         _templateNotePlacement = null;
     }
@@ -9256,6 +9366,7 @@ public partial class MainWindow : Window
     {
         if (_session.Project is null) return;
         if (!StopPlaybackForProjectCommand("Render Audio")) return;
+        if (!await RefreshSharedSettingsAsync()) return;
         if (_preferences.GetEnabledSoundFontPaths().Length == 0)
         {
             ShowUnavailable(
@@ -9281,6 +9392,7 @@ public partial class MainWindow : Window
             Owner = this
         };
         if (ShowModalDialog(dialog) != true || dialog.Options is null) return;
+        if (!await RefreshSharedSettingsAsync()) return;
         RecordRecentDirectory(
             RecentDirectoryPurpose.AudioRender,
             Directory.Exists(dialog.Options.OutputPath)
@@ -9539,8 +9651,15 @@ public partial class MainWindow : Window
                 _session.CompleteTask(task, "Needs input", handledDetail);
                 return false;
             }
-            _session.CompleteTask(task, "Failed", exception.Message);
-            ShowError(title, exception.Message);
+            string detail = exception.Message;
+            if (exception is MidoraPackageExceptionV1 package)
+            {
+                if (package.TargetPath is { } target) detail += $"\n\nProject: {target}";
+                if (package.BackupPath is { } backup) detail += $"\nBackup: {backup}";
+                if (package.TemporaryPath is { } temp) detail += $"\nTemporary file: {temp}";
+            }
+            _session.CompleteTask(task, "Failed", detail);
+            ShowError(title, detail);
             return false;
         }
         finally
@@ -9658,6 +9777,7 @@ public partial class MainWindow : Window
     private SaveFileDialog CreateProjectSaveDialog(string title) => new()
     {
         Title = title,
+        OverwritePrompt = false,
         Filter = "Midora Project (*.midora)|*.midora",
         AddExtension = true,
         DefaultExt = ".midora",
@@ -9684,18 +9804,9 @@ public partial class MainWindow : Window
             _session.SetStatusMessage($"The recent directory was not saved: {exception.Message}", isError: true);
             return;
         }
-        ApplicationRecentDirectories recent = _preferences.RecentDirectories;
-        ApplicationRecentDirectories updated = purpose switch
-        {
-            RecentDirectoryPurpose.OpenProject => recent with { OpenProject = normalized },
-            RecentDirectoryPurpose.SaveAndSaveCopy => recent with { SaveAndSaveCopy = normalized },
-            RecentDirectoryPurpose.SoundFont => recent with { SoundFont = normalized },
-            RecentDirectoryPurpose.MidiExport => recent with { MidiExport = normalized },
-            RecentDirectoryPurpose.AudioRender => recent with { AudioRender = normalized },
-            _ => throw new ArgumentOutOfRangeException(nameof(purpose))
-        };
+        ApplicationRecentDirectories updated = _preferences.RecentDirectories.With(purpose, normalized);
         ApplicationPreferences candidate = _preferences with { RecentDirectories = updated };
-        ApplicationPreferencesSaveResult saved = _preferenceStore.Save(candidate);
+        ApplicationPreferencesSaveResult saved = _preferenceStore.SaveRecentDirectory(purpose, normalized);
         if (saved.Succeeded)
         {
             _preferences = candidate;
@@ -9719,10 +9830,11 @@ public partial class MainWindow : Window
         }
     }
 
-    private void LoadDesktopPreferences()
+    private void LoadDesktopPreferences(ApplicationPreferencesLoadResult loaded)
     {
-        ApplicationPreferencesLoadResult loaded = _preferenceStore.Load();
         _preferences = loaded.Preferences;
+        _desktopBaseline = _preferences.DesktopUi;
+        _appliedRevision = loaded.Revision;
         DesktopUiPreferences ui = _preferences.DesktopUi;
         Width = ui.MainWindowWidth;
         Height = ui.MainWindowHeight;
@@ -9748,9 +9860,15 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ReloadInstrumentCatalogSnapshot(bool reportNoticeInStatus)
+    private InstrumentCatalogLoadResult ReloadInstrumentCatalogSnapshot(bool reportNoticeInStatus)
     {
         InstrumentCatalogLoadResult loaded = _instrumentCatalogStore.Load();
+        ApplyCatalogSnapshot(loaded, reportNoticeInStatus);
+        return loaded;
+    }
+
+    private void ApplyCatalogSnapshot(InstrumentCatalogLoadResult loaded, bool reportNoticeInStatus)
+    {
         _instrumentCatalog = loaded.Catalog;
         _instrumentCatalogCanPublish = loaded.CanPublish;
         _instrumentCatalogNotice = loaded.Notice;
@@ -9787,7 +9905,8 @@ public partial class MainWindow : Window
                 : currentUi.ProjectPanelWidth
         };
         _preferences = _preferences with { DesktopUi = ui };
-        ApplicationPreferencesSaveResult saved = _preferenceStore.Save(_preferences);
+        ApplicationPreferencesSaveResult saved = _preferenceStore.SaveDesktop(_desktopBaseline, ui);
+        if (saved.Succeeded) _desktopBaseline = ui;
         if (!saved.Succeeded && saved.Notice is not null)
         {
             _session.SetStatusMessage(saved.Notice.Message, isError: true);

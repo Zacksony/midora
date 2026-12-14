@@ -343,14 +343,23 @@ internal sealed class AudioCachePackStore : IDisposable
             _entries.Add(key, entry);
             _liveKeys.Add(key);
             _liveBytes = checked(_liveBytes + recordLength);
-            WriteIndexCheckpoint();
+            try { WriteIndexCheckpoint(); }
+            catch
+            {
+                // PCM already on disk is dead space, not a published hit.
+                _entries.Remove(key);
+                _liveKeys.Remove(key);
+                _liveBytes -= recordLength;
+                throw;
+            }
             return new(true, false, false);
         }
     }
 
     internal AudioCachePackJournalAdoptionResult AdoptJournalDirectory(
         string journalDirectory,
-        IReadOnlyCollection<string> completedKeys)
+        IReadOnlyCollection<string> completedKeys,
+        Func<long, bool>? reserve = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(journalDirectory);
         ArgumentNullException.ThrowIfNull(completedKeys);
@@ -405,7 +414,7 @@ internal sealed class AudioCachePackStore : IDisposable
             {
                 return new(0, 0, false);
             }
-            if (addedLiveBytes > _maximumLiveBytes - _liveBytes)
+            if (addedLiveBytes > _maximumLiveBytes - _liveBytes || reserve?.Invoke(addedLiveBytes) == false)
             {
                 return new(0, 0, true);
             }
@@ -415,7 +424,6 @@ internal sealed class AudioCachePackStore : IDisposable
                 .Select(static extent => extent.FileIndex)
                 .ToHashSet();
             Dictionary<int, int> adoptedGenerations = [];
-            long addedPhysicalBytes = 0;
             foreach (int fileIndex in referencedFiles.Order())
             {
                 string sourcePath = journalPaths[fileIndex];
@@ -424,8 +432,7 @@ internal sealed class AudioCachePackStore : IDisposable
                 string destinationPath = GetPackPath(generation);
                 File.Move(sourcePath, destinationPath);
                 adoptedGenerations.Add(fileIndex, generation);
-                addedPhysicalBytes = checked(
-                    addedPhysicalBytes + new FileInfo(destinationPath).Length);
+                _physicalBytes = checked(_physicalBytes + new FileInfo(destinationPath).Length);
             }
 
             foreach (JournalEntryBuilder builder in accepted)
@@ -446,8 +453,17 @@ internal sealed class AudioCachePackStore : IDisposable
                 _liveKeys.Add(builder.Key);
             }
             _liveBytes = checked(_liveBytes + addedLiveBytes);
-            _physicalBytes = checked(_physicalBytes + addedPhysicalBytes);
-            WriteIndexCheckpoint();
+            try { WriteIndexCheckpoint(); }
+            catch
+            {
+                foreach (var builder in accepted)
+                {
+                    _entries.Remove(builder.Key);
+                    _liveKeys.Remove(builder.Key);
+                }
+                _liveBytes -= addedLiveBytes;
+                throw;
+            }
             return new(accepted.Count, addedLiveBytes, false);
         }
     }
@@ -458,12 +474,14 @@ internal sealed class AudioCachePackStore : IDisposable
     }
 
     public void RegisterGenerations(
-        IReadOnlyList<AudioCacheGenerationBinding> bindings)
+        IReadOnlyList<AudioCacheGenerationBinding> bindings,
+        Func<long, bool>? reserveIncrease = null)
     {
         ArgumentNullException.ThrowIfNull(bindings);
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            long covered = _liveBytes;
             foreach (AudioCacheGenerationBinding binding in bindings)
             {
                 ArgumentException.ThrowIfNullOrWhiteSpace(binding.Owner);
@@ -486,10 +504,14 @@ internal sealed class AudioCachePackStore : IDisposable
                 {
                     _generationByOwner[binding.Owner] = binding.Key;
                 }
-                if (_entries.TryGetValue(binding.Key, out Entry current)
-                    && _liveKeys.Add(binding.Key))
+                if (_entries.TryGetValue(binding.Key, out Entry current) && !_liveKeys.Contains(binding.Key))
                 {
-                    _liveBytes = checked(_liveBytes + current.RecordLength);
+                    long increase = current.RecordLength - (covered - _liveBytes);
+                    if (current.RecordLength > _maximumLiveBytes - _liveBytes ||
+                        increase > 0 && reserveIncrease?.Invoke(increase) == false) continue;
+                    _liveKeys.Add(binding.Key);
+                    _liveBytes += current.RecordLength;
+                    covered = Math.Max(covered, _liveBytes);
                 }
             }
             WriteIndexCheckpoint();

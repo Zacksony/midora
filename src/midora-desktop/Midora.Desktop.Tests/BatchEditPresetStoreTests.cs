@@ -5,6 +5,28 @@ namespace Midora.Desktop.Tests;
 public sealed class BatchEditPresetStoreTests
 {
     [Fact]
+    public async Task OneSameNameWriterWinsAndRecreatedPresetDoesNotHonorAStaleDelete()
+    {
+        using TemporaryDirectory temporary = new();
+        var store = new BatchEditPresetStore(temporary.Path);
+        var other = new BatchEditPresetStore(temporary.Path);
+        var note = new BatchEditPreset(1, "Shared", BatchEditPresetKind.Note, "+4", "", "", "", "");
+        using Barrier start = new(2);
+        Task<bool> Save(BatchEditPresetStore writer) => Task.Run(() =>
+        {
+            Assert.True(start.SignalAndWait(TimeSpan.FromSeconds(10)));
+            try { writer.Save(note); return true; }
+            catch (IOException) { return false; }
+        });
+        Assert.Single(await Task.WhenAll(Save(store), Save(other)), success => success);
+        var old = Assert.Single(store.Load(note.Kind));
+        other.Delete(Assert.Single(other.Load(note.Kind)));
+        var latest = other.Save(note);
+        Assert.Throws<IOException>(() => store.Delete(old));
+        Assert.Equal(latest, Assert.Single(store.Load(note.Kind)));
+    }
+
+    [Fact]
     public void NoteAndEventPresetsUseIndependentFlatDirectoriesAndRejectNameCollisions()
     {
         using TemporaryDirectory temporary = new();

@@ -31,9 +31,9 @@ DAW、音频录制、音频轨、VST/VSTi 宿主
 MPE 或 MIDI 2.0 per-note controllers
 自由 SysEx / 任意 Meta payload 创建与字节编辑；不包括从 SMF 导入后按 opaque payload 保存、移动、删除和重新导出
 程序级全局 Event Instrument Library
-跨 Project Event Instrument 导入、导出或实时引用
-多 Project 同时打开
-多个可独立启动、显示 UI 或打开 Project 的 Midora 应用实例；不包括由唯一主实例管理的内部音频后端子进程
+独立 Event Instrument 文件导入、导出或跨 Project 实时引用（不含 §20.6 快照）
+单个 UI 进程内同时打开多个 Project；同文件多个可写会话
+跨安装根、跨用户或远程共享音乐剪贴板；多实例须先通过 §3.3 安全门
 传统 Save As、自动保存或崩溃恢复
 Pause、Scrubbing、Recording、Count-in、Legato、Tempo Ramp
 由 Compiler、Overlap 或 Channel Group 实施的语义级 Voice Steal；不包括第 13.12.9、15.7.2 节明确允许的 BASSMIDI sample voice 资源上限

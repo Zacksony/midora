@@ -52,6 +52,7 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Midora.Persistence.Tests" />
+    <InternalsVisibleTo Include="Midora.CoordinationProbe" />
     <InternalsVisibleTo Include="Midora.Application" />
   </ItemGroup>
   <ItemGroup>

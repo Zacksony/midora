@@ -30,6 +30,7 @@ public sealed record BatchEditPreset(
 
 public sealed record BatchEditPresetInfo(string Path, BatchEditPreset Preset)
 {
+    internal string? Revision { get; init; }
     public string Name => Preset.Name;
     public string Preview => Preset.Kind == BatchEditPresetKind.Note
         ? $"Velocity: {Display(Preset.Velocity)}\nKey Number: {Display(Preset.KeyNumber)}\nGate: {Display(Preset.Gate)}\nTick: {Display(Preset.Tick)}"
@@ -69,6 +70,7 @@ public sealed class BatchEditPresetStore
         {
             try
             {
+                using var guard = Midora.Common.Coordination.ResourceGate.ForFile(path);
                 BatchEditPreset preset = ToolPresetJson.Read<BatchEditPreset>(path, JsonOptions);
                 NumericExpressionProfile profile = kind == BatchEditPresetKind.Note ? NumericExpressionProfiles.BatchNote : NumericExpressionProfiles.BatchEvent;
                 bool legacyNote = kind == BatchEditPresetKind.Note && preset.SchemaVersion == 1;
@@ -81,7 +83,7 @@ public sealed class BatchEditPresetStore
                     continue;
                 }
                 ValidateExpressions(preset);
-                result.Add(new(path, preset));
+                result.Add(new(path, preset) { Revision = ToolPresetJson.Revision(path) });
             }
             catch (Exception exception) when (TimelineGenerationPresetStore.IsPresetFailure(exception))
             {
@@ -106,6 +108,8 @@ public sealed class BatchEditPresetStore
         string directory = GetDirectory(preset.Kind);
         Directory.CreateDirectory(directory);
         string path = Path.Combine(directory, name + ".json");
+        using var guard = Midora.Common.Coordination.ResourceGate.ForFile(path);
+        string revision;
         if (Directory.EnumerateFiles(directory, "*.json", SearchOption.TopDirectoryOnly)
             .Any(existing => string.Equals(
                 Path.GetFileNameWithoutExtension(existing),
@@ -123,13 +127,14 @@ public sealed class BatchEditPresetStore
                 if (stream.Length > ToolPresetJson.MaximumBytes) throw new InvalidDataException("The preset exceeds its file size limit.");
                 stream.Flush(flushToDisk: true);
             }
+            revision = ToolPresetJson.Revision(temporary);
             File.Move(temporary, path, overwrite: false);
         }
         finally
         {
             if (File.Exists(temporary)) File.Delete(temporary);
         }
-        return new(path, normalized);
+        return new(path, normalized) { Revision = revision };
     }
 
     public void Delete(BatchEditPresetInfo preset)
@@ -138,12 +143,12 @@ public sealed class BatchEditPresetStore
         string expectedRoot = Path.GetFullPath(GetDirectory(preset.Preset.Kind))
             .TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         string path = Path.GetFullPath(preset.Path);
-        if (!path.StartsWith(expectedRoot, StringComparison.OrdinalIgnoreCase)
+        if (!string.Equals(Path.GetDirectoryName(path), Path.TrimEndingDirectorySeparator(expectedRoot), StringComparison.OrdinalIgnoreCase)
             || !string.Equals(Path.GetExtension(path), ".json", StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException("The preset path is outside the Midora preset directory.");
         }
-        File.Delete(path);
+        ToolPresetJson.Delete(path, preset.Revision);
     }
 
     private string GetDirectory(BatchEditPresetKind kind) => Path.Combine(

@@ -6,4 +6,15 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Midora.Persistence" />
+    <InternalsVisibleTo Include="Midora.Application" />
+    <InternalsVisibleTo Include="Midora.Audio" />
+    <InternalsVisibleTo Include="Midora" />
+    <InternalsVisibleTo Include="Midora.Audio.Bass.Worker" />
+    <InternalsVisibleTo Include="Midora.Common.Tests" />
+    <InternalsVisibleTo Include="Midora.Application.Tests" />
+    <InternalsVisibleTo Include="Midora.CoordinationProbe" />
+    <InternalsVisibleTo Include="Midora.Persistence.Tests" />
+  </ItemGroup>
 </Project>

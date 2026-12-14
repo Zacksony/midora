@@ -3,6 +3,7 @@ using Midora.AudioDevice.BassWasapi.Internals;
 using Midora.AudioDevice.BassWasapi.Settings;
 using Midora.AudioDevice.Wave;
 using Midora.Common;
+using Midora.Common.Coordination;
 using Midora.Midi;
 using System.Globalization;
 using System.IO.Pipes;
@@ -161,6 +162,7 @@ public static class Program
         string exchangeDirectory = InitialReleaseAudioWorkerProtocolPolicy.RequireExistingDirectory(
             args[2],
             "persistent exchange");
+        using var exchangeReader = OwnedWorkDirectory.ProtectReader(exchangeDirectory, WorkArea.Temporary);
         string soundFontSetPath = InitialReleaseAudioWorkerProtocolPolicy.RequireExistingFile(
             args[3],
             "SoundFont set descriptor");
@@ -374,6 +376,7 @@ public static class Program
         string planPath = InitialReleaseAudioWorkerProtocolPolicy.RequireExistingFile(
             args[2],
             "render plan");
+        using var planReader = OwnedWorkDirectory.ProtectReader(Path.GetDirectoryName(planPath), WorkArea.Temporary);
         string soundFontPath = InitialReleaseAudioWorkerProtocolPolicy.RequireExistingFile(
             args[3],
             "SoundFont");
@@ -438,6 +441,7 @@ public static class Program
                 playbackSpanCacheStagingPath,
                 "playback-span cache staging");
         }
+        using var cacheReader = ProtectCache(cacheStagingPath ?? playbackSpanCacheStagingPath ?? bufferingRecoverySpoolPath);
         bool playbackSpanCacheHit = InitialReleaseAudioWorkerProtocolPolicy.ParseBoolean(
             args[20],
             "playbackSpanCacheHit");
@@ -1220,12 +1224,17 @@ public static class Program
         }
     }
 
+    private static IDisposable? ProtectCache(string? path) =>
+        path is null ? null : OwnedWorkDirectory.ProtectReader(
+            Path.GetDirectoryName(Path.GetDirectoryName(path)), WorkArea.AudioCache);
+
     private static int RunFileProbe(string[] args, SharedAudioWorkerControl control)
     {
         control.PublishState(AudioWorkerState.Preparing);
         string soundFontSetPath = InitialReleaseAudioWorkerProtocolPolicy.RequireExistingFile(
             args[2],
             "SoundFont set descriptor");
+        using var reader = OwnedWorkDirectory.ProtectReader(Path.GetDirectoryName(soundFontSetPath), WorkArea.Temporary);
         SoundFontConfiguration[] soundFonts = SoundFontSetFile.Read(soundFontSetPath);
         string nativeDirectory = InitialReleaseAudioWorkerProtocolPolicy.RequireExistingDirectory(
             args[3],
@@ -1258,6 +1267,7 @@ public static class Program
         string planPath = InitialReleaseAudioWorkerProtocolPolicy.RequireExistingFile(
             args[2],
             "render plan");
+        using var planReader = OwnedWorkDirectory.ProtectReader(Path.GetDirectoryName(planPath), WorkArea.Temporary);
         string soundFontSetPath = InitialReleaseAudioWorkerProtocolPolicy.RequireExistingFile(
             args[3],
             "SoundFont set descriptor");
@@ -1279,6 +1289,7 @@ public static class Program
                 cacheStagingPath,
                 "Unit PCM cache staging");
         }
+        using var cacheReader = ProtectCache(cacheStagingPath);
 
         MidiRenderPlan plan = MidiRenderPlanFile.Read(planPath);
         InitialReleaseAudioWorkerProtocolPolicy.ValidateFileSettings(
@@ -1407,6 +1418,7 @@ public static class Program
             string mapName = args[0];
             string controlPipeName = args[1];
             string planPath = args[2];
+            using var planReader = OwnedWorkDirectory.ProtectReader(Path.GetDirectoryName(planPath), WorkArea.Temporary);
             string soundFontPath = args[3];
             string nativeDirectory = args[4];
             BassMidiRendererSettings rendererSettings = new(

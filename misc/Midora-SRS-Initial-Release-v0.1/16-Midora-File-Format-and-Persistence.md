@@ -1046,14 +1046,10 @@ Project 成功打开并反序列化到内存后：
 ```
 Pure MIDI page pack 必须从 Zip entry 顺序流式复制到本次 Project session 私有的只读 backing file，再关闭原 `.midora`。不得为了满足本条而把完整 `.mpk` 解压到托管 byte array。session backing file 只承载已持久化 source bytes，Project 关闭时删除；它不属于 audio cache，也不改变 `.midora` 的唯一持久源身份。
 
-session backing root 固定为 `<ProgramRoot>\.tmp\SessionContent`。当前版本每个 Project session 使用一个带版本 manifest 和独占活动锁的 `session-*` 直接子目录；正常关闭在释放 pack/page cache 后删除自身目录。主应用取得单实例所有权后，以及创建新 backing session 前，必须 best-effort 回收 manifest 可识别且未持有活动锁的异常退出残留。裸 GUID、未知目录、manifest 缺失/不匹配、活动目录、越界路径与 reparse-point 必须保留；不得探测或迁移旧 `%LOCALAPPDATA%\Midora\SessionContent`。单个目录无法读取或删除不得阻止打开/导入 Project。
+session backing root 固定为 `<ProgramRoot>\.tmp\SessionContent`。当前版本每个 Project session 使用一个带版本 manifest 和独占活动锁的 `session-*` 直接子目录；正常关闭在释放 pack/page cache 后删除自身目录。主应用取得相应回收权后，以及创建新 backing session 前，必须 best-effort 回收 manifest 可识别且未持有活动锁的异常退出残留。裸 GUID、未知目录、manifest 缺失/不匹配、活动目录、越界路径与 reparse-point 必须保留；不得探测或迁移旧 `%LOCALAPPDATA%\Midora\SessionContent`。单个目录无法读取或删除不得阻止打开/导入 Project。
 
 打开 / 反序列化过程中可以短暂占用文件，以避免读到半修改状态。
-打开后如果外部程序修改原 `.midora` 文件：
-```text
-初版不主动监控。
-下次普通保存按当前内存 Project 覆盖目标路径。
-```
+多实例基础必须将写资格与磁盘版本分开：对实际文件和目标名字实施跨安装根的独立占位，不长期持有来源文件句柄。打开/成功保存时保留版本依据；不要求持续监控，但发布前必须检查同名替换、删除和原地改写，不能仅比较日期和长度。重复打开走 §3.3。
 ### 16.17.3 多余文件
 如果打开时发现 Zip 中存在未被 manifest 记录的额外文件：
 ```text
@@ -1306,7 +1302,7 @@ conductor-track 缺失 / 损坏并已回退默认值
 ---
 ## 16.22 普通保存事务
 ### 16.22.1 基本流程
-普通保存必须采用安全保存事务。
+普通保存必须采用安全保存事务。首次保存、新建立即保存、普通保存、副本与备份目的地都要防抢占。发布前复核授权、版本与所有权，原子替换交接新旧文件身份时不得产生双写窗口。普通外改冲突可取消、另存副本，或明确确认后先创建可见的磁盘当前版本永久原字节副本再覆盖；确认绑定具体版本与副本路径，二次变化须重新处理，不得自动改名。无法验证时安全失败。旧格式迁移仍执行更严格的来源保护，不可借此覆盖变化后的来源。永久副本不是下列临时备份，不得清理。
 总体流程：
 ```text
 0. 将原项目文件复制一份，使用唯一名称作为本次保存事务备份。
@@ -1393,10 +1389,7 @@ Project 标记为未修改。
 更新 manifest lastSavedWithSoftwareVersion。
 ```
 ### 16.22.8 目标路径异常
-如果保存时目标文件不存在：
-```text
-按原路径重新创建项目文件。
-```
+原本不存在的首次目标须以不覆盖方式创建；已打开文件消失视为外改，不能按空目标静默重建。
 如果目标路径目录不存在或不可访问：
 ```text
 保存失败，提示用户处理或保存副本。
@@ -1434,7 +1427,7 @@ Midora 初版不采用该语义。
 不进入 Undo / Redo。
 ```
 ### 16.23.3 保存副本事务
-保存副本使用与普通保存相同的安全写出流程：
+保存副本不能指向当前文件的任何别名或其他正在编辑的项目。仅短暂占用副本目标，不转移当前路径、来源保护与保存基线。使用与普通保存相同的安全写出流程：
 ```text
 临时目录构建
 临时 .midora 打包
@@ -1720,7 +1713,7 @@ BASSMIDI Stream 状态
 崩溃恢复文件
 保存事务失败残留作为崩溃恢复机制
 项目模板
-跨项目导入 Event Instrument
+直接从另一项目文件导入 Event Instrument（§20.6 独立音乐快照粘贴不属于此项）
 单独导出 Event Instrument 文件
 程序级全局 Event Instrument Library
 传统 Save As
@@ -2010,10 +2003,12 @@ B3 将当前 presentation entry 的 writer 升为 schema 4，增加独立 `works
 <ProgramRoot>\Data\Catalogs
 <ProgramRoot>\Data\Presets
 <ProgramRoot>\Data\Diagnostics
+<ProgramRoot>\Data\SharedClipboard
 <ProgramRoot>\.tmp\AudioCache
 <ProgramRoot>\.tmp\SessionContent
 <ProgramRoot>\.tmp\CompilerRuns
 <ProgramRoot>\.tmp\AudioWorkerExchange
+<ProgramRoot>\.tmp\SharedClipboard
 ```
 
 `.tmp` 只是可见目录名，不得设置 Windows Hidden 属性。Project、MIDI、SoundFont 与用户输出继续使用用户明确选择的外部绝对路径，不复制到 ProgramRoot。
@@ -2022,13 +2017,15 @@ B3 将当前 presentation entry 的 writer 升为 schema 4，增加独立 `works
 
 主窗口创建前必须确认 ProgramRoot 是 ready local fixed drive 上的普通非 reparse-point 目录，并验证上述树可创建，以及写入、flush-to-disk、同卷原子 replace、独占 file lock 和删除均可用。任一失败必须以明确启动错误 fail closed；不得 fallback 到 `%LOCALAPPDATA%`、`%TEMP%`、当前工作目录、用户 profile 或另一卷。
 
-当前版本不探测、不读取、不迁移、不删除旧 `%LOCALAPPDATA%\Midora`。两份 ProgramRoot 的 `Data`、`.tmp` 与单实例 scope 相互隔离；scope 至少包含当前 Windows 用户和规范化 ProgramRoot identity。
+当前版本不探测、不读取、不迁移、不删除旧 `%LOCALAPPDATA%\Midora` 。不同 ProgramRoot 的 Data 与 .tmp 隔离；同文件占位不得按安装根分割。SharedClipboard 两目录随 C1d 存储接入；仅同根同 Windows 用户共享，Data 存完整快照和单槽索引，.tmp 存未完成准备。未接入前不提前创建，不向外部目录回退。
 
 ### 16.34.3 `.tmp` owner/lease 与回收
 
 每个可回收工作目录必须是其固定 root 的直接子项，带当前版本 owner manifest 与由进程持续持有的独占 active lock。正常释放先关闭使用者，再释放 lock 并 best-effort 删除。启动及新 lease 前只允许删除：路径仍是直接子项、非 reparse point、manifest magic/name/purpose 全部匹配且 active lock 已可排他取得的目录。
 
 manifest 缺失/损坏、裸 GUID、未知文件、活动锁、越界或 reparse point 一律保留。逐项回收失败不得阻止其他合法 session，但 root 能力探测本身失败必须阻止启动。CompilerRuns 与 AudioWorkerExchange 使用同一通用 lease；AudioCache 与 SessionContent 可保留其专用内容协议，但必须满足同等 owner/lock/path 边界。
+
+能力探测不等于清理授权。创建、取得活动锁和清理须跨进程协调并在删除前复核，不能仅以 PID、年龄或单实例标志判定失活。持久音乐槽不适用会话回收；其准备区也须验证 owner、活动写入和路径边界，见 §20.6。
 
 ## 16.35 Format 4：Instrument Change 编辑关联
 

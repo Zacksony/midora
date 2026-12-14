@@ -1,5 +1,6 @@
 using Midora.Domain;
 using Midora.Persistence;
+using Midora.Application.Coordination;
 
 namespace Midora.Application;
 
@@ -32,6 +33,8 @@ public sealed class ProjectPersistenceCoordinator
     private string? _currentProjectPath;
     private MidoraProjectFileInformationV1? _fileInformation;
     private bool _operationActive;
+    private readonly ProjectFileSession _owner;
+    private ProjectFileConflictException? _conflict;
 
     public ProjectPersistenceCoordinator(
         ProjectDocumentSession document,
@@ -87,7 +90,21 @@ public sealed class ProjectPersistenceCoordinator
                 nameof(legacySourceIdentity));
         }
         _legacySourceIdentity = legacySourceIdentity;
+        _owner = ProjectFileSession.For(document.Project);
+        if ((_currentProjectPath ?? _protectedSourceProjectPath) is string workingPath &&
+            (_owner.Baseline is not { } baseline || !PathsEqual(workingPath, baseline.Path)))
+            throw new InvalidOperationException("A persisted document must be activated from a reserved project candidate.");
         document.PresentationObjectsCloned += _presentation.CopyForDuplicate;
+    }
+
+    public bool OwnsFile(string path) => _owner.Baseline is { } baseline &&
+        ProjectLocation.Matches(baseline, path);
+
+    public void EnableLocation(Func<bool> tryActivate)
+    {
+        ArgumentNullException.ThrowIfNull(tryActivate);
+        var endpoint = new ProjectLocation(() => !IsOperationActive && tryActivate());
+        _owner.Register(endpoint.Update);
     }
 
     public ProjectDocumentSession Document => _document;
@@ -178,7 +195,9 @@ public sealed class ProjectPersistenceCoordinator
     public async Task<MidoraProjectSaveResultV1> SaveProjectAsync(
         string? firstSaveTargetPath = null,
         bool overwriteAuthorized = false,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        ProjectSaveTarget? confirmedTarget = null,
+        ProjectFileConflictException? confirmedConflict = null)
     {
         OperationSnapshot operation = BeginOperation();
         try
@@ -211,29 +230,37 @@ public sealed class ProjectPersistenceCoordinator
                 effectiveOverwriteAuthorization = true;
             }
 
+            if (operation.LegacySourceIdentity is not null)
+                throw new InvalidOperationException("Use Upgrade Project Format to save a migrated Project.");
+            if (confirmedTarget is not null && operation.CurrentProjectPath is not null)
+                throw new InvalidOperationException("A file picker cannot authorize an in-place overwrite.");
+            if (confirmedConflict is not null &&
+                (!ReferenceEquals(confirmedConflict, _conflict) || confirmedConflict.Disk is null ||
+                 confirmedConflict.PermanentBackupPath is null || operation.CurrentProjectPath is null))
+                throw new InvalidOperationException("Review the current disk version and confirm again.");
+            _conflict = null;
             ProjectPresentationSaveSnapshotV3 presentation =
                 _presentation.CreateSaveSnapshot(_document.Project);
-            MidoraProjectSaveResultV1 result = await _packages.SaveProjectAsync(
+            MidoraProjectSaveResultV1 result = await _packages.SaveCoreAsync(
                 _document.Project,
                 presentation.State,
                 targetPath,
                 operation.FileInformation,
                 _document.Compilation.EditingTimeSession,
                 effectiveOverwriteAuthorization,
-                cancellationToken).ConfigureAwait(false);
+                true, null, cancellationToken, _owner, confirmedConflict?.Disk ?? confirmedTarget,
+                confirmedConflict?.PermanentBackupPath).ConfigureAwait(false);
             lock (_sync)
             {
                 _currentProjectPath = result.TargetPath;
                 _fileInformation = result.FileInformation;
             }
-            _document.MarkSaveSucceeded();
-            // Preserve presentation dirty state when the package intentionally
-            // omitted a damaged or over-budget section.
-            if (result.OmittedPresentationSections is not { Count: > 0 })
-            {
-                _presentation.MarkSaveSucceeded(presentation);
-            }
-            return result;
+            return CompletePublishedSave(result, presentation);
+        }
+        catch (ProjectFileConflictException conflict)
+        {
+            _conflict = conflict;
+            throw;
         }
         finally
         {
@@ -244,12 +271,14 @@ public sealed class ProjectPersistenceCoordinator
     public async Task<MidoraProjectSaveResultV1> SaveCopyAsync(
         string targetPath,
         bool overwriteAuthorized = false,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        ProjectSaveTarget? confirmedTarget = null)
     {
         string normalizedTarget = NormalizePath(targetPath, nameof(targetPath));
         OperationSnapshot operation = BeginOperation();
         try
         {
+            _conflict = null;
             RequireNoDamagedProjectObjects();
             if (operation.CurrentProjectPath is not null
                 && PathsEqual(operation.CurrentProjectPath, normalizedTarget))
@@ -263,14 +292,14 @@ public sealed class ProjectPersistenceCoordinator
 
             ProjectPresentationSaveSnapshotV3 presentation =
                 _presentation.CreateSaveSnapshot(_document.Project);
-            return await _packages.SaveCopyAsync(
+            return await _packages.SaveCoreAsync(
                 _document.Project,
                 presentation.State,
                 normalizedTarget,
                 operation.FileInformation,
                 _document.Compilation.EditingTimeSession,
                 overwriteAuthorized,
-                cancellationToken).ConfigureAwait(false);
+                false, null, cancellationToken, _owner, confirmedTarget).ConfigureAwait(false);
         }
         finally
         {
@@ -338,7 +367,7 @@ public sealed class ProjectPersistenceCoordinator
             && PathsEqual(targetPath, protectedSourceProjectPath))
         {
             throw new InvalidOperationException(
-                "A migrated Format 1 or Format 2 source can only be replaced by the explicit in-place upgrade operation.");
+                "A migrated source can only be replaced by the explicit in-place upgrade operation.");
         }
     }
 
@@ -395,13 +424,13 @@ public sealed class ProjectPersistenceCoordinator
             ProjectPresentationSaveSnapshotV3 presentation =
                 _presentation.CreateSaveSnapshot(_document.Project);
             MidoraProjectSaveResultV1 result = await _packages
-                .UpgradeLegacyProjectInPlaceAsync(
+                .SaveCoreAsync(
                     _document.Project,
                     presentation.State,
-                    plan,
+                    sourceIdentity.SourcePath,
                     fileInformation,
                     _document.Compilation.EditingTimeSession,
-                    cancellationToken)
+                    true, true, plan, cancellationToken, _owner)
                 .ConfigureAwait(false);
             lock (_sync)
             {
@@ -410,17 +439,37 @@ public sealed class ProjectPersistenceCoordinator
                 _protectedSourceProjectPath = null;
                 _legacySourceIdentity = null;
             }
-            _document.MarkSaveSucceeded();
-            if (result.OmittedPresentationSections is not { Count: > 0 })
-            {
-                _presentation.MarkSaveSucceeded(presentation);
-            }
-            return result;
+            return CompletePublishedSave(result, presentation);
         }
         finally
         {
             CompleteOperation();
         }
+    }
+
+    // The disk transaction and owner handoff are complete. An observer fault must
+    // neither undo a successful save nor skip the other independent dirty baseline.
+    private MidoraProjectSaveResultV1 CompletePublishedSave(
+        MidoraProjectSaveResultV1 result, ProjectPresentationSaveSnapshotV3 presentation)
+    {
+        void Notify(Action action, string part)
+        {
+            try { action(); }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                var warning = new MidoraPackageDiagnosticV1(
+                    MidoraPackageDiagnosticSeverityV1.Warning, MidoraPackageDiagnosticCategoryV1.SaveTransaction,
+                    "MIDORA-PERSIST-REFRESH-FAILED",
+                    $"The file was saved, but {part} could not be refreshed. Check the document before continuing. {ex.Message}",
+                    result.TargetPath);
+                result = result with { Diagnostics = [.. result.Diagnostics, warning] };
+            }
+        }
+
+        Notify(_document.MarkSaveSucceeded, "the document");
+        if (result.OmittedPresentationSections is not { Count: > 0 })
+            Notify(() => _presentation.MarkSaveSucceeded(presentation), "view state");
+        return result;
     }
 
     private readonly record struct OperationSnapshot(

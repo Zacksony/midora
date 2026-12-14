@@ -248,6 +248,22 @@ public sealed record DesktopUiPreferences(
     public bool BottomPanelVisible { get; init; } = true;
     public bool FollowPlayback { get; init; } = false;
 
+    internal DesktopUiPreferences ApplyChanges(DesktopUiPreferences before, DesktopUiPreferences after) => this with
+    {
+        MainWindowWidth = before.MainWindowWidth == after.MainWindowWidth ? MainWindowWidth : after.MainWindowWidth,
+        MainWindowHeight = before.MainWindowHeight == after.MainWindowHeight ? MainWindowHeight : after.MainWindowHeight,
+        MainWindowLeft = before.MainWindowLeft == after.MainWindowLeft ? MainWindowLeft : after.MainWindowLeft,
+        MainWindowTop = before.MainWindowTop == after.MainWindowTop ? MainWindowTop : after.MainWindowTop,
+        MainWindowMaximized = before.MainWindowMaximized == after.MainWindowMaximized ? MainWindowMaximized : after.MainWindowMaximized,
+        ProjectPanelWidth = before.ProjectPanelWidth == after.ProjectPanelWidth ? ProjectPanelWidth : after.ProjectPanelWidth,
+        BottomPanelHeight = before.BottomPanelHeight == after.BottomPanelHeight ? BottomPanelHeight : after.BottomPanelHeight,
+        TimelineSnapEnabled = before.TimelineSnapEnabled == after.TimelineSnapEnabled ? TimelineSnapEnabled : after.TimelineSnapEnabled,
+        TimelineGridDivisionsPerQuarter = before.TimelineGridDivisionsPerQuarter == after.TimelineGridDivisionsPerQuarter ? TimelineGridDivisionsPerQuarter : after.TimelineGridDivisionsPerQuarter,
+        ProjectPanelVisible = before.ProjectPanelVisible == after.ProjectPanelVisible ? ProjectPanelVisible : after.ProjectPanelVisible,
+        BottomPanelVisible = before.BottomPanelVisible == after.BottomPanelVisible ? BottomPanelVisible : after.BottomPanelVisible,
+        FollowPlayback = before.FollowPlayback == after.FollowPlayback ? FollowPlayback : after.FollowPlayback,
+    };
+
     public static DesktopUiPreferences Default { get; } = new(
         1440,
         900,
@@ -399,7 +415,8 @@ public enum ApplicationPreferenceUpdateStatus
     RejectedPlaybackNotStopped,
     RejectedApplicationBusy,
     RejectedInvalidValue,
-    FailedUsingDefaults
+    FailedUsingDefaults,
+    RejectedConflict
 }
 
 public sealed record ApplicationPreferenceNotice(string Code, string Message, Exception? Error = null);
@@ -432,7 +449,7 @@ public sealed class ApplicationPreferencesService
         StartupNotice = loaded.Notice;
         _session.ConfigureAudioCache(
             _current.AudioCache.RootPath,
-            _current.AudioCache.MaximumReusableBytes);
+            _current.AudioCache.MaximumReusableBytes, _store.CreateCacheLimitReader());
     }
 
     public ApplicationPreferenceNotice? StartupNotice { get; }
@@ -641,7 +658,11 @@ public sealed class ApplicationPreferencesService
             {
                 ApplicationPreferences candidate = update(_current);
                 candidate.Validate();
-                saved = _store.Save(candidate);
+                saved = !realtimeMayChange && !audioCacheMayChange && !playbackMayChange && !appearanceMayChange
+                    ? _store.Merge(update)
+                    : _store.Save(candidate);
+                if (!saved.Succeeded && saved.Notice?.Code is "PreferenceConflict" or "PreferenceFileMissing" or "PreferenceReadFailed")
+                    return new(ApplicationPreferenceUpdateStatus.RejectedConflict, saved.Notice);
                 if (saved.Succeeded)
                 {
                     realtimeChanged = realtimeMayChange
@@ -683,7 +704,7 @@ public sealed class ApplicationPreferencesService
             if (audioCacheChanged)
             {
                 AudioCachePreferences cache = Current.AudioCache;
-                _session.ConfigureAudioCache(cache.RootPath, cache.MaximumReusableBytes);
+                _session.ConfigureAudioCache(cache.RootPath, cache.MaximumReusableBytes, _store.CreateCacheLimitReader());
                 AudioCachePreferencesChanged?.Invoke(this, EventArgs.Empty);
             }
             if (playbackChanged)

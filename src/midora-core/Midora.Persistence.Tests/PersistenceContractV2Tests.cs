@@ -213,6 +213,16 @@ public sealed class PersistenceContractV2Tests
         await using var legacyOpened = await packages.OpenAsync(legacyPath);
         Assert.Equal(3, legacyOpened.SourceFileFormatVersion); Assert.True(legacyOpened.RequiresFormatUpgrade);
         Assert.Empty(legacyOpened.Project.EventInstruments.SelectMany(i => i.SubVoices).SelectMany(v => v.InstrumentChanges.Values));
+
+        byte[] frozen = await File.ReadAllBytesAsync(legacyPath);
+        await using var candidate = await packages.OpenForEditingAsync(legacyPath, default);
+        var plan = await packages.PrepareLegacyProjectUpgradeAsync(candidate.LegacySourceIdentity!);
+        var upgraded = await packages.SaveCoreAsync(candidate.Project, candidate.Presentation, legacyPath,
+            candidate.FileInformation, null, true, true, plan, default, ProjectFileSession.For(candidate.Project));
+        Assert.Equal(frozen, await File.ReadAllBytesAsync(upgraded.PermanentLegacyBackupPath!));
+        await Assert.ThrowsAsync<ProjectClaimException>(() => packages.OpenForEditingAsync(legacyPath, default));
+        await using var currentFormat = await packages.OpenAsync(legacyPath);
+        Assert.Equal(4, currentFormat.SourceFileFormatVersion);
     }
 
     [Fact]

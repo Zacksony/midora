@@ -4,7 +4,7 @@
 > 规格版本：**v0.1**  
 > 适用产品范围：**Midora 初版**
 
-本章定义 Project 的组成、身份、单实例应用边界、默认状态、元数据、保存与打开入口、修改状态、撤销/重做以及与编译和输出系统的总体关系。文件包内部事务由第 16 章进一步规定。
+本章定义 Project 的组成、身份、实例与项目边界、默认状态、元数据、保存与打开入口、修改状态、撤销/重做以及与编译和输出系统的总体关系。文件包内部事务由第 16 章进一步规定。
 
 ## 3.1 Project 的定义
 Midora Project 是用户在 Midora 中进行完整工作的最高层单位。
@@ -32,20 +32,11 @@ Midora Project 是用户在 Midora 中进行完整工作的最高层单位。
 - Definition 顺序、Usage/Root membership 与混排 Track 顺序彼此独立；Definition/Root 不保存第二套 child order。
 - Conductor Track 必须存在，且创建新项目时至少包含默认 Tempo 与默认拍号。
 ---
-## 3.3 单项目 / 单实例规则
-初版 Midora 只允许同时打开一个 Project。
-初版不支持：
-```text
-多项目同时打开
-单窗口多项目标签页
-多窗口分别打开不同项目
-跨项目实时引用
-跨项目资源锁定
-跨项目播放上下文
-多个可独立启动并打开 Project 的 Midora 应用实例同时运行
-```
-整个系统只允许一个用户可启动、可显示 UI、可打开 Project 的 Midora 应用实例。
-当用户第二次启动 Midora 时，不应创建新的独立进程实例，而应将启动请求转发给已有进程。具体转发机制、文件参数处理和操作系统级互斥实现属于实现设计细则。
+## 3.3 单进程单项目与多实例边界
+
+多实例启用后，每个 UI 进程只有一个持久主窗口，同时至多持有一个活动 Project。无参数启动和 New Window 创建独立空窗口；当前窗口 New/Open 替换本窗口项目。各实例可独立播放、试听，互不停止；不做单窗口多项目、跨项目实时引用或共享播放上下文。音频子进程不计作项目窗口。
+
+同一实际项目文件至多一个可写会话，包括不同安装根与路径别名；重复打开定位已有窗口，忙、不可达或身份不确定不得强行接管或排队。独立编辑先 Save Copy。候选打开失败或取消保留原会话。C1 工程门通过且 C2 接入前，用户启动仍只按当前单实例协议转发，不能仅删除互斥。
 
 允许主应用实例启动一个内部音频后端子进程。该子进程：
 ```text
@@ -390,16 +381,7 @@ All-Tracks overlay mode: raw | compiled
 从已有项目保存为模板
 模板库
 ```
-初版不做跨项目导入 / 导出 Event Instrument。
-初版不支持：
-```text
-从另一个 .midora 项目复制 Event Instrument
-单独导出 Event Instrument 文件
-单独导入 Event Instrument 文件
-跨项目复制粘贴 Event Instrument
-程序级全局 Event Instrument Library
-```
-未来可以扩展项目模板、事件乐器导入导出或项目间复制功能，但初版不得依赖这些功能成立。
+不提供独立 Event Instrument 文件导入、导出、从未打开的项目抽取或程序级全局乐器库。第 20.6 节的项目间不可变对象快照复制不属于实时引用或独立文件导入。
 ---
 ## 3.15 项目与编译的关系
 Project 是编译器完整输入。编译读取正式 Project Settings/Metadata（仅适用字段）、Conductor、Arrangement 与 Definition/Usage/Root indexes、Logical/Pure MIDI Track、两类 Segment、Direct/Opaque MIDI、Reset Defaults、Event Instrument、Mapping 与 Lifecycle/Overlap policies。编译不得读取 Application Playback/SoundFont Preferences 或当前 Export/Render Dialog Draft。
@@ -411,8 +393,8 @@ Project 是编译器完整输入。编译读取正式 Project Settings/Metadata�
 MIDI 导出消费 canonical/SMF projection 及本次导出 Draft；不读取 SoundFont 或 Application Playback Preferences。导出模式、范围、Track 选择、Routing、Readme 与 Warning-as-error 开关不保存为 Project defaults。无 Enabled SoundFont 时仍允许 MIDI 导出。
 ## 3.18 规则、限制与失败条件
 ### 3.18.1 强制规则
-1. 初版只允许同时打开一个 Project。
-2. 初版只允许一个可独立启动、显示 UI 和打开 Project 的 Midora 应用实例；第二次启动应转发到已有实例。允许一个不提供 UI、不能独立打开 Project 的内部音频后端子进程。
+1. 每个 UI 实例至多一个活动 Project。
+2. 按 §3.3 分阶段开放多实例，项目文件唯一可写；每实例管理自身无 UI、不能打开 Project 的音频后端子进程。
 3. 每个 Project 必须有且只有一个 Conductor Track。
 4. Conductor Track 不可删除。
 5. 新 Project 的 Conductor Track 默认 Tempo 为 120 BPM，默认拍号为 4/4。
@@ -422,7 +404,7 @@ MIDI 导出消费 canonical/SMF projection 及本次导出 Draft；不读取 Sou
 9. SoundFont 使用程序级有序 Enabled SF2/SFZ 列表，不属于 Project。
 10. 无 Enabled SoundFont 时不能播放、预览或音频渲染，但允许 MIDI 导出。
 14. 初版不提供项目模板。
-15. 初版不做跨项目导入 / 导出 Event Instrument。
+15. Event Instrument 独立文件导入/导出与项目间快照复制按 §3.14 区分。
 16. 初版不保存 UI 视图状态。
 17. 初版不做自动保存。
 18. 初版不做崩溃恢复。

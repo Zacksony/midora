@@ -178,12 +178,15 @@ public sealed partial class DesktopSessionController
         _workspaceRecoveryDetails = string.Join(Environment.NewLine, reasons.Select(reason => "• " + reason))
             + Environment.NewLine + Environment.NewLine
             + "This warning concerns view settings, not music. Opening the project did not change the original file.";
-        if (StatusMessage is { } current)
+        if (StatusMessage is { } current &&
+            (StatusMessageIsError || !current.StartsWith(AudioCacheWarningPrefix, StringComparison.Ordinal)))
         {
             PublishStatusMessage(current, StatusMessageIsError, StatusMessageDetails, StatusMessageDetailsTitle ?? "Open Project");
             return;
         }
-        PublishStatusMessage(summary, isError: false, details: _workspaceRecoveryDetails,
+        string details = StatusMessage is { } cacheWarning
+            ? $"{_workspaceRecoveryDetails}\n\n{cacheWarning}" : _workspaceRecoveryDetails;
+        PublishStatusMessage(summary, isError: false, details: details,
             detailsTitle: RecoveryTitle, includeRecovery: false);
     }
 

@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows;
 using Midora.Application;
+using Midora.Application.MusicClipboard;
 using Midora.Audio.Bass;
 using Midora.Common;
 
@@ -44,6 +45,9 @@ public partial class App : System.Windows.Application
             _instance = result.PrimaryInstance
                 ?? throw new InvalidOperationException("The primary Midora instance was not created.");
             _instanceRequests = new CancellationTokenSource();
+            MusicSlot.Current.EnsureStorageReady();
+            var lifetime = _instanceRequests.Token;
+            _ = Task.Run(() => MusicSlot.Current.MaintainAfterStartupAsync(lifetime));
 
             ApplicationPreferences startupPreferences =
                 new ApplicationPreferencesStore().Load().Preferences;

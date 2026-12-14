@@ -24,6 +24,8 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Midora.Application.Tests" />
     <InternalsVisibleTo Include="Midora.Audio.Bass" />
+    <InternalsVisibleTo Include="Midora.Application" />
+    <InternalsVisibleTo Include="Midora.CoordinationProbe" />
   </ItemGroup>
 
 </Project>

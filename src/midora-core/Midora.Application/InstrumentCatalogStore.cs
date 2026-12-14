@@ -1,3 +1,5 @@
+using Midora.Common.Coordination;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Midora.Common;
@@ -7,7 +9,10 @@ namespace Midora.Application;
 public sealed record InstrumentCatalogLoadResult(
     InstrumentCatalogState Catalog,
     ApplicationPreferenceNotice? Notice,
-    bool CanPublish);
+    bool CanPublish)
+{
+    internal string? Revision { get; init; }
+}
 
 public sealed record InstrumentCatalogSaveResult(
     bool Succeeded,
@@ -17,7 +22,7 @@ public sealed class InstrumentCatalogStore
 {
     public const int CurrentSchemaVersion = 1;
     private readonly string _filePath;
-    private bool _publicationBlockedByReadFailure;
+    private InstrumentCatalogLoadResult? _baseline;
 
     public InstrumentCatalogStore(string? filePath = null)
     {
@@ -30,7 +35,9 @@ public sealed class InstrumentCatalogStore
         MidoraProgramData.Current.CatalogsDirectory,
         "instrument-catalogs.json");
 
-    public InstrumentCatalogLoadResult Load()
+    public InstrumentCatalogLoadResult Load() => _baseline = ReadCurrent();
+
+    private InstrumentCatalogLoadResult ReadCurrent()
     {
         try
         {
@@ -46,17 +53,14 @@ public sealed class InstrumentCatalogStore
                     $"Unsupported Instrument Catalog schema version {dto.SchemaVersion}.");
             }
             InstrumentCatalogState state = FromDto(dto).Normalize();
-            _publicationBlockedByReadFailure = false;
-            return new(state, null, CanPublish: true);
+            return new(state, null, CanPublish: true) { Revision = Convert.ToHexString(SHA256.HashData(json)) };
         }
         catch (FileNotFoundException)
         {
-            _publicationBlockedByReadFailure = false;
             return new(InstrumentCatalogState.Default, null, CanPublish: true);
         }
         catch (DirectoryNotFoundException)
         {
-            _publicationBlockedByReadFailure = false;
             return new(InstrumentCatalogState.Default, null, CanPublish: true);
         }
         catch (Exception exception) when (exception is IOException
@@ -67,7 +71,6 @@ public sealed class InstrumentCatalogStore
             or NotSupportedException
             or OverflowException)
         {
-            _publicationBlockedByReadFailure = true;
             return new(
                 InstrumentCatalogState.Default,
                 new ApplicationPreferenceNotice(
@@ -78,10 +81,15 @@ public sealed class InstrumentCatalogStore
         }
     }
 
-    public InstrumentCatalogSaveResult Save(InstrumentCatalogState catalog)
+    public InstrumentCatalogSaveResult Save(InstrumentCatalogState catalog) =>
+        Save(catalog, _baseline ?? new(InstrumentCatalogState.Default, null, true), null, null);
+
+    public InstrumentCatalogSaveResult Save(InstrumentCatalogState catalog, InstrumentCatalogLoadResult draft,
+        ApplicationPreferencesStore? preferences, ApplicationPreferencesLoadResult? settingsDraft)
     {
         ArgumentNullException.ThrowIfNull(catalog);
-        if (_publicationBlockedByReadFailure)
+        ArgumentNullException.ThrowIfNull(draft);
+        if (!draft.CanPublish)
         {
             InvalidOperationException exception = new(
                 "Publishing is blocked because the active Instrument Catalog file did not load successfully.");
@@ -124,7 +132,23 @@ public sealed class InstrumentCatalogStore
                 stream.Write(json);
                 stream.Flush(flushToDisk: true);
             }
+            // Never hold either gate during scanning, normalisation or staging.
+            using var settings = preferences is null ? null : ResourceGate.ForFile(preferences.FilePath);
+            if (preferences is not null && ApplicationPreferencesStore.CheckDraft(
+                preferences.ReadCurrent(), settingsDraft ?? throw new ArgumentNullException(nameof(settingsDraft))) is { } conflict)
+                return new(false, conflict);
+            using var gate = ResourceGate.ForFile(_filePath);
             if (File.Exists(_filePath))
+            {
+                using var current = new FileStream(_filePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                if (current.Length > InstrumentCatalogLimits.MaximumCatalogFileBytes
+                    || Convert.ToHexString(SHA256.HashData(current)) != draft.Revision)
+                    return new(false, new("InstrumentCatalogConflict",
+                        "Instrument Catalogs changed on disk. Reopen the editor to load the latest version."));
+            }
+            else if (draft.Revision is not null)
+                return new(false, new("InstrumentCatalogMissing", "Instrument Catalogs were removed. Reopen the editor."));
+            if (draft.Revision is not null)
             {
                 File.Replace(temporaryPath, _filePath, destinationBackupFileName: null);
             }
@@ -133,6 +157,7 @@ public sealed class InstrumentCatalogStore
                 File.Move(temporaryPath, _filePath);
             }
             temporaryPath = null;
+            _baseline = new(normalized, null, true) { Revision = Convert.ToHexString(SHA256.HashData(json)) };
             return new(true, null);
         }
         catch (Exception exception) when (exception is IOException
@@ -169,7 +194,7 @@ public sealed class InstrumentCatalogStore
             path,
             FileMode.Open,
             FileAccess.Read,
-            FileShare.Read,
+            FileShare.Read | FileShare.Delete,
             bufferSize: 64 * 1024,
             FileOptions.SequentialScan);
         if (stream.Length > InstrumentCatalogLimits.MaximumCatalogFileBytes)

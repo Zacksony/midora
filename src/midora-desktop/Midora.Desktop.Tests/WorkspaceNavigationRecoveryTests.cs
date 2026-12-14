@@ -3,6 +3,7 @@ using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Midora.Application;
 using Midora.Desktop.Presentation.Interaction;
 using Midora.Domain;
 using Midora.Persistence;
@@ -13,6 +14,32 @@ namespace Midora.Desktop.Tests;
 [Collection(DesktopSharedPresentationStateCollection.Name)]
 public sealed class WorkspaceNavigationRecoveryTests
 {
+    [Fact]
+    public async Task RecoveryAndCacheWarningsRemainVisibleTogether()
+    {
+        DirectoryInfo directory = Directory.CreateTempSubdirectory("midora-warning-");
+        try
+        {
+            string path = Path.Combine(directory.FullName, "source.midora");
+            await CreatePackage(path, "missing");
+            await using var session = new DesktopSessionController();
+            var defaults = ApplicationPreferences.Default;
+            await session.ApplyApplicationPreferencesAsync(defaults with
+            {
+                AudioCache = defaults.AudioCache with { MaximumReusableBytes = 0 }
+            });
+            await session.OpenProjectAsync(path);
+            Assert.Contains("Workspace warning", session.StatusMessage);
+            Assert.Equal("Workspace Recovery", session.StatusMessageDetailsTitle);
+            Assert.Contains("Only Arrangement", session.StatusMessageDetails);
+            Assert.Contains("Audio cache warning", session.StatusMessageDetails);
+            session.SetStatusMessage("Playback failed", isError: true);
+            Assert.True(session.StatusMessageIsError);
+            Assert.Contains("Only Arrangement", session.StatusMessageDetails);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     [Theory]
     [InlineData("stale", 2, "active tab")]
     [InlineData("missing", 1, "Only Arrangement")]

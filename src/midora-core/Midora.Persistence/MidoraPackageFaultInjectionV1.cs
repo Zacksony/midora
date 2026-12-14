@@ -10,7 +10,9 @@ internal enum MidoraPackageFaultPointV1
     BeforeSelfValidation,
     BeforePublish,
     BeforeBackupCleanup,
-    BeforeStagingDirectoryCleanup
+    BeforeStagingDirectoryCleanup,
+    BeforeAtomicReplace,
+    AfterPublish
 }
 
 internal interface IMidoraPackageFaultInjectorV1

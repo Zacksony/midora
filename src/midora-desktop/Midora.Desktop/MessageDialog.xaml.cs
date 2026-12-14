@@ -58,6 +58,27 @@ public partial class MessageDialog : Window
         MessageBoxImage image) =>
         Show(System.Windows.Application.Current?.MainWindow, message, title, buttons, image);
 
+    internal static MessageBoxResult ShowFileConflict(MainWindow owner, Midora.Persistence.ProjectFileConflictException conflict)
+    {
+        _ = owner.PrepareForModalSurface();
+        string description = $"{conflict.Message}\n\n{conflict.TargetPath}";
+        if (conflict.Disk is { } disk && conflict.PermanentBackupPath is { } backup)
+            description += $"\n{disk.Length:N0} bytes · {disk.LastWriteTimeUtc?.ToLocalTime():G}" +
+                $"\n\nBack Up and Overwrite will preserve this disk version at:\n{backup}";
+        var dialog = new MessageDialog(description, "Project File Changed", MessageBoxButton.OK,
+            MessageBoxImage.Warning) { Owner = owner, Width = 620 };
+        dialog.ButtonPanel.Children.Clear();
+        dialog.AddButton("Cancel", MessageBoxResult.Cancel, isDefault: false, isCancel: true);
+        dialog.AddButton("Save Copy...", MessageBoxResult.No, isDefault: false, isCancel: false);
+        if (conflict.Disk is not null && conflict.PermanentBackupPath is not null)
+        {
+            dialog.AddButton("Back Up and Overwrite", MessageBoxResult.Yes, isDefault: false, isCancel: false, primary: true);
+            ((Button)dialog.ButtonPanel.Children[^1]).Width = 198;
+        }
+        _ = dialog.ShowDialog();
+        return dialog._result;
+    }
+
     private void BuildButtons(MessageBoxButton buttons)
     {
         switch (buttons)

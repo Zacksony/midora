@@ -1,4 +1,6 @@
+using System.Security.Cryptography;
 using System.Text.Json;
+using Midora.Common.Coordination;
 using System.Text.Json.Serialization;
 using Midora.Common;
 using Midora.Domain;
@@ -7,11 +9,17 @@ namespace Midora.Application;
 
 public sealed record ApplicationPreferencesLoadResult(
     ApplicationPreferences Preferences,
-    ApplicationPreferenceNotice? Notice);
+    ApplicationPreferenceNotice? Notice)
+{
+    internal string? Revision { get; init; }
+}
 
 public sealed record ApplicationPreferencesSaveResult(
     bool Succeeded,
-    ApplicationPreferenceNotice? Notice);
+    ApplicationPreferenceNotice? Notice)
+{
+    internal string? Revision { get; init; }
+}
 
 public sealed class ApplicationPreferencesStore
 {
@@ -19,6 +27,7 @@ public sealed class ApplicationPreferencesStore
     private const int PreviousSchemaVersion = 2;
     private const int MaximumFileBytes = 1024 * 1024;
     private readonly string _filePath;
+    private ApplicationPreferencesLoadResult? _baseline;
 
     public ApplicationPreferencesStore(string? filePath = null)
     {
@@ -27,10 +36,42 @@ public sealed class ApplicationPreferencesStore
 
     public string FilePath => _filePath;
 
+    // Called only inside reusable-admission transactions, never by the renderer.
+    // All participating preferences writers replace rather than mutate in place.
+    public Func<long> CreateCacheLimitReader()
+    {
+        StorageIdentity? previous = null;
+        long limit = AudioCachePreferences.DefaultMaximumReusableBytes;
+        return () =>
+        {
+            StorageIdentity? identity;
+            try
+            {
+                using var handle = File.OpenHandle(_filePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                identity = WindowsStorageIdentity.Read(handle);
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                identity = null;
+            }
+            if (identity is null && previous is not null)
+                throw new IOException("The shared cache configuration was removed.");
+            if (identity == previous) return limit;
+            var committed = ReadCurrent();
+            if (committed.Notice is not null || committed.Revision is null)
+                throw new IOException("Cannot verify the shared cache configuration.");
+            previous = identity;
+            return limit = committed.Preferences.AudioCache.MaximumReusableBytes;
+        };
+    }
+
     public static string GetDefaultFilePath() =>
         MidoraProgramData.Current.PreferencesFilePath;
 
-    public ApplicationPreferencesLoadResult Load()
+    public ApplicationPreferencesLoadResult Load() => _baseline = ReadCurrent();
+
+    // Reading for a notification must never advance an open editor's write token.
+    internal ApplicationPreferencesLoadResult ReadCurrent()
     {
         try
         {
@@ -39,7 +80,7 @@ public sealed class ApplicationPreferencesStore
                 _filePath,
                 FileMode.Open,
                 FileAccess.Read,
-                FileShare.Read,
+                FileShare.Read | FileShare.Delete,
                 bufferSize: 16 * 1024,
                 FileOptions.SequentialScan))
             {
@@ -121,7 +162,7 @@ public sealed class ApplicationPreferencesStore
                 InstrumentAudition = dto.InstrumentAudition ?? InstrumentAuditionPreferences.Default
             };
             preferences.Validate();
-            return new(preferences, null);
+            return new(preferences, null) { Revision = Convert.ToHexString(SHA256.HashData(json)) };
         }
         catch (FileNotFoundException)
         {
@@ -147,10 +188,91 @@ public sealed class ApplicationPreferencesStore
         }
     }
 
-    public ApplicationPreferencesSaveResult Save(ApplicationPreferences preferences)
+    public ApplicationPreferencesSaveResult Save(ApplicationPreferences preferences) =>
+        Save(preferences, _baseline ?? new(ApplicationPreferences.Default, null));
+
+    public ApplicationPreferencesSaveResult Save(ApplicationPreferences preferences, ApplicationPreferencesLoadResult draft)
     {
         ArgumentNullException.ThrowIfNull(preferences);
+        ArgumentNullException.ThrowIfNull(draft);
         preferences.Validate();
+        return Commit(draft, _ => preferences);
+    }
+
+    public ApplicationPreferencesSaveResult SaveRecentDirectory(RecentDirectoryPurpose purpose, string? path) =>
+        Merge(current => current with
+        {
+            RecentDirectories = current.RecentDirectories.With(purpose, ApplicationPreferences.NormalizeDirectory(path))
+        });
+
+    public ApplicationPreferencesSaveResult SaveAudition(InstrumentAuditionPreferences before, InstrumentAuditionPreferences after) =>
+        Merge(current => current with
+        {
+            InstrumentAudition = new(
+                before.Automatic == after.Automatic ? current.InstrumentAudition.Automatic : after.Automatic,
+                before.Key == after.Key ? current.InstrumentAudition.Key : after.Key,
+                before.Velocity == after.Velocity ? current.InstrumentAudition.Velocity : after.Velocity,
+                before.DurationMilliseconds == after.DurationMilliseconds ? current.InstrumentAudition.DurationMilliseconds : after.DurationMilliseconds)
+        });
+
+    public ApplicationPreferencesSaveResult SaveDesktop(DesktopUiPreferences before, DesktopUiPreferences after) =>
+        Merge(current => current with { DesktopUi = current.DesktopUi.ApplyChanges(before, after) });
+
+    internal ApplicationPreferencesSaveResult Merge(Func<ApplicationPreferences, ApplicationPreferences> update) =>
+        Commit(null, update);
+
+    private ApplicationPreferencesSaveResult Commit(ApplicationPreferencesLoadResult? expected,
+        Func<ApplicationPreferences, ApplicationPreferences> update)
+    {
+        // Automatic edits can be replayed on a newer snapshot, explicit drafts cannot.
+        for (int attempt = 0; ; attempt++)
+        {
+            var result = TryCommit(expected, update);
+            if (expected is not null || result.Notice?.Code != "PreferenceConflict" || attempt == 3)
+                return result;
+        }
+    }
+
+    private ApplicationPreferencesSaveResult TryCommit(ApplicationPreferencesLoadResult? expected,
+        Func<ApplicationPreferences, ApplicationPreferences> update)
+    {
+        try
+        {
+            // A blocked parent is a storage error, not a missing preference revision.
+            Directory.CreateDirectory(Path.GetDirectoryName(_filePath)!);
+            var current = ReadCurrent();
+            if (current.Notice?.Error is IOException io)
+                return new(false, new("PreferenceWriteFailed", "Application Preferences are inaccessible. Retry when available.", io));
+            if (current.Notice is not null || expected?.Notice is not null)
+                return new(false, new("PreferenceReadFailed",
+                    "Cannot save over unreadable Application Preferences. Check the file and reopen settings.",
+                    current.Notice?.Error ?? expected?.Notice?.Error));
+            if (current.Revision is null && (expected ?? _baseline)?.Revision is not null)
+                return new(false, new("PreferenceFileMissing", "Application Preferences were removed. Reopen settings before saving."));
+            if (expected is not null && current.Revision != expected.Revision)
+                return new(false, new("PreferenceConflict",
+                    "Another instance changed Application Preferences. Your draft is still open. Reopen settings to edit the latest version."));
+            var candidate = update(current.Preferences);
+            candidate.Validate();
+            var original = _baseline;
+            var result = Publish(candidate, current.Revision);
+            if (expected is null && original?.Revision != current.Revision)
+                _baseline = original; // An automatic edit cannot rebase an older full draft.
+            return result;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            return new(false, new("PreferenceWriteFailed", "Application Preferences could not be saved.", ex));
+        }
+    }
+
+    internal static ApplicationPreferenceNotice? CheckDraft(ApplicationPreferencesLoadResult current,
+        ApplicationPreferencesLoadResult expected) =>
+        current.Notice ?? expected.Notice ?? (current.Revision == expected.Revision ? null :
+            new("PreferenceConflict", "Application Preferences changed. Reopen Instrument Catalogs and repeat the scan if necessary."));
+
+    private ApplicationPreferencesSaveResult Publish(ApplicationPreferences preferences, string? revision)
+    {
         string? temporaryPath = null;
         try
         {
@@ -212,6 +334,10 @@ public sealed class ApplicationPreferencesStore
             byte[] json = JsonSerializer.SerializeToUtf8Bytes(
                 dto,
                 ApplicationPreferencesJsonContextV1.Default.ApplicationPreferencesJsonV1);
+            if (json.Length > MaximumFileBytes)
+                throw new IOException("Application Preferences exceed the file size limit.");
+            var next = new ApplicationPreferencesLoadResult(preferences, null)
+                { Revision = Convert.ToHexString(SHA256.HashData(json)) };
             temporaryPath = Path.Combine(
                 directory,
                 $".{Path.GetFileName(_filePath)}.{Guid.NewGuid():N}.tmp");
@@ -226,7 +352,22 @@ public sealed class ApplicationPreferencesStore
                 stream.Write(json);
                 stream.Flush(flushToDisk: true);
             }
+            // Do not hold the gate for JSON conversion, JIT or a durable flush.
+            using var gate = ResourceGate.ForFile(_filePath);
             if (File.Exists(_filePath))
+            {
+                using var existing = new FileStream(_filePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                if (revision is null || existing.Length > MaximumFileBytes ||
+                    Convert.ToHexString(SHA256.HashData(existing)) != revision)
+                    return new(false, new("PreferenceConflict",
+                        "Another instance changed Application Preferences. Your draft is still open. Reopen settings to edit the latest version."));
+            }
+            else if (revision is not null)
+                return new(false, new("PreferenceFileMissing", "Application Preferences were removed. Reopen settings before saving."));
+            using var budget = string.Equals(_filePath, GetDefaultFilePath(), StringComparison.OrdinalIgnoreCase)
+                && Directory.Exists(MidoraProgramData.Current.AudioCacheDirectory)
+                ? Midora.Audio.ReusableAudioBudget.Enter(MidoraProgramData.Current.AudioCacheDirectory) : null;
+            if (revision is not null)
             {
                 File.Replace(temporaryPath, _filePath, destinationBackupFileName: null);
             }
@@ -235,7 +376,8 @@ public sealed class ApplicationPreferencesStore
                 File.Move(temporaryPath, _filePath);
             }
             temporaryPath = null;
-            return new(true, null);
+            _baseline = next;
+            return new(true, null) { Revision = next.Revision };
         }
         catch (Exception exception) when (exception is IOException
             or UnauthorizedAccessException
@@ -246,7 +388,7 @@ public sealed class ApplicationPreferencesStore
                 false,
                 new ApplicationPreferenceNotice(
                     "PreferenceWriteFailed",
-                    "Application Preferences could not be saved; safe defaults are in use.",
+                    "Application Preferences could not be saved; the previous file remains active.",
                     exception));
         }
         finally

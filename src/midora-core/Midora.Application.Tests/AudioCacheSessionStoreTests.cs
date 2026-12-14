@@ -8,6 +8,88 @@ namespace Midora.Application.Tests;
 public sealed class AudioCacheSessionStoreTests
 {
     [Fact]
+    public void LoweringSharedLimitBlocksNewRetentionWithoutRevokingAnActiveLease()
+    {
+        using TemporaryDirectory directory = new();
+        long limit = 1000;
+        using var first = new AudioCacheSessionStore(directory.Path, 1000, () => limit);
+        using var second = new AudioCacheSessionStore(directory.Path, 1000, () => limit);
+        string key = AudioCacheSessionStore.ComputeKey([1]);
+        Assert.True(first.PublishReusable(key, new byte[408]).Published);
+        using var lease = Assert.IsType<ReusableAudioReadLease>(first.AcquireReusableReadLease([key]));
+        limit = 400;
+        var denied = second.PublishReusable(AudioCacheSessionStore.ComputeKey([2]), [1]);
+        Assert.Equal(AudioCacheRetentionState.DisabledByQuota, denied.RetentionState);
+        Assert.Equal(new ReusableBudget(600, 0, 400), second.ReadSharedBudget());
+        Assert.Equal(200, second.MeasureRootUsage().OverLimitBytes);
+        Assert.True(first.TryReadReusable(key, out _));
+        first.Dispose();
+        Assert.Equal(0, second.ClearInactiveSessions());
+        Assert.True(File.Exists(lease.Entries[key].Extents[0].Path));
+        lease.Dispose();
+        Assert.False(Directory.Exists(first.SessionPath));
+        Assert.Equal(0, second.ReadSharedBudget().Live);
+        limit = 0;
+        using var third = new AudioCacheSessionStore(directory.Path, 1000, () => limit);
+        Assert.False(third.PublishReusable(key, [7]).Published);
+        using var recovery = third.CreateRecoverySpool(4096);
+        Assert.Equal(0, third.ReadSharedBudget().Reserved);
+    }
+
+    [Fact]
+    public void InvalidationAndGenerationReactivationMustPayForLiveBytesExactlyOnce()
+    {
+        using TemporaryDirectory root = new();
+        using var a = new AudioCacheSessionStore(root.Path, 1000);
+        using var b = new AudioCacheSessionStore(root.Path, 1000);
+        string x = AudioCacheSessionStore.ComputeKey([1]), y = AudioCacheSessionStore.ComputeKey([2]);
+        a.RegisterReusableGeneration("owner", x);
+        Assert.True(a.PublishReusable(x, new byte[408]).Published);
+        a.RegisterReusableGeneration("owner", y);
+        Assert.Equal(0, b.ReadSharedBudget().Live);
+        Assert.True(a.GetSnapshot().DeadReusableBytes > 0);
+        Assert.True(b.PublishReusable(x, new byte[408]).Published);
+        a.RegisterReusableGeneration("owner", x);
+        Assert.Equal(600, a.ReadSharedBudget().Live);
+        Assert.Equal(AudioCacheRetentionState.DisabledByQuota, a.GetSnapshot().RetentionState);
+        b.InvalidateReusable(x);
+        b.InvalidateReusable(x);
+        Assert.Equal(new ReusableBudget(0, 0, 1000), b.ReadSharedBudget());
+    }
+
+    [Fact]
+    public void ShortWriteAndDuplicateQueueValidationDoNotLeakReservations()
+    {
+        using TemporaryDirectory root = new();
+        using var a = new AudioCacheSessionStore(root.Path, 1000);
+        using var b = new AudioCacheSessionStore(root.Path, 1000);
+        string key = AudioCacheSessionStore.ComputeKey([1]);
+        using var stream = new MemoryStream([7]);
+        Assert.False(a.PublishReusable(key, stream, 108).Published);
+        Assert.Equal(0, b.ReadSharedBudget().Reserved);
+        using var spool = b.CreateRecoverySpool(108);
+        Assert.Throws<ArgumentOutOfRangeException>(() => b.QueueReusableBatch(spool,
+            [new(key, 0, 108), new(key, 0, 109)]));
+        Assert.Equal(0, b.GetSnapshot().WriterBacklogBytes);
+        Assert.Equal(new ReusableBudget(0, 0, 1000), b.ReadSharedBudget());
+    }
+
+    [Fact]
+    public void UnverifiableBudgetDisablesRetentionNotRecoveryOrPlayback()
+    {
+        using TemporaryDirectory root = new();
+        using var cache = new AudioCacheSessionStore(root.Path, 1000, () => throw new IOException("unavailable"));
+        var failed = cache.PublishReusable(AudioCacheSessionStore.ComputeKey([1]), [7]);
+        Assert.Equal(AudioCacheRetentionState.DisabledByWriteFailure, failed.RetentionState);
+        Assert.Contains("accounting", failed.Warning.Message);
+        using var spool = cache.CreateRecoverySpool(0);
+        cache.Dispose();
+        Assert.True(File.Exists(spool.Path));
+        spool.Dispose();
+        Assert.False(Directory.Exists(cache.SessionPath));
+    }
+
+    [Fact]
     public void ReusableEntryPublishesAtomicallyAndRoundTrips()
     {
         using TemporaryDirectory root = new();

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Midora.Common;
+using Midora.Common.Coordination;
 
 namespace Midora.Application;
 
@@ -55,7 +56,7 @@ public sealed class RecentProjectsStore
                 _filePath,
                 FileMode.Open,
                 FileAccess.Read,
-                FileShare.Read,
+                FileShare.Read | FileShare.Delete,
                 bufferSize: 16 * 1024,
                 FileOptions.SequentialScan))
             {
@@ -120,6 +121,7 @@ public sealed class RecentProjectsStore
                 ?? throw new InvalidOperationException(
                     "The Recent Projects path has no parent directory.");
             Directory.CreateDirectory(directory);
+            using var gate = ResourceGate.ForFile(_filePath);
             RecentProjectsJsonV1 dto = new()
             {
                 SchemaVersion = CurrentSchemaVersion,
@@ -266,6 +268,8 @@ public sealed class RecentProjectsService
         {
             lock (_sync)
             {
+                var current = _store.Load();
+                if (current.Notice is null) _paths = current.Paths.ToArray();
                 return Array.AsReadOnly(_paths
                     .Select(path => new RecentProjectEntry(path, File.Exists(path)))
                     .ToArray());
@@ -276,49 +280,41 @@ public sealed class RecentProjectsService
     public RecentProjectsUpdateResult RecordSuccessfulProjectActivation(string projectPath)
     {
         string path = RecentProjectsStore.NormalizeProjectPath(projectPath);
-        lock (_sync)
-        {
-            if (_paths.Length != 0
-                && string.Equals(_paths[0], path, StringComparison.OrdinalIgnoreCase))
-            {
-                return new(RecentProjectsUpdateStatus.NoChange);
-            }
-            string[] candidate = _paths
-                .Where(existing => !string.Equals(
-                    existing,
-                    path,
-                    StringComparison.OrdinalIgnoreCase))
-                .Prepend(path)
-                .Take(RecentProjectsStore.MaximumEntries)
-                .ToArray();
-            return Persist(candidate);
-        }
+        return Update(paths => paths.Where(existing => !string.Equals(existing, path, StringComparison.OrdinalIgnoreCase))
+            .Prepend(path).Take(RecentProjectsStore.MaximumEntries).ToArray());
     }
 
     public RecentProjectsUpdateResult Remove(string projectPath)
     {
         string path = RecentProjectsStore.NormalizeProjectPath(projectPath);
-        lock (_sync)
-        {
-            string[] candidate = _paths
-                .Where(existing => !string.Equals(
-                    existing,
-                    path,
-                    StringComparison.OrdinalIgnoreCase))
-                .ToArray();
-            return candidate.Length == _paths.Length
-                ? new(RecentProjectsUpdateStatus.NoChange)
-                : Persist(candidate);
-        }
+        return Update(paths => paths.Where(existing =>
+            !string.Equals(existing, path, StringComparison.OrdinalIgnoreCase)).ToArray());
     }
 
-    public RecentProjectsUpdateResult Clear()
+    public RecentProjectsUpdateResult Clear() => Update(_ => []);
+
+    private RecentProjectsUpdateResult Update(Func<IReadOnlyList<string>, string[]> intent)
     {
         lock (_sync)
         {
-            return _paths.Length == 0
-                ? new(RecentProjectsUpdateStatus.NoChange)
-                : Persist([]);
+            try
+            {
+                using var gate = ResourceGate.ForFile(_store.FilePath);
+                var current = _store.Load();
+                if (current.Notice is not null)
+                    return new(RecentProjectsUpdateStatus.Failed,
+                        new("RecentProjectsWriteFailed", "Cannot safely update unreadable Recent Projects.", current.Notice.Error));
+                var candidate = intent(current.Paths);
+                if (!candidate.SequenceEqual(current.Paths, StringComparer.OrdinalIgnoreCase))
+                    return Persist(candidate);
+                _paths = current.Paths.ToArray();
+                return new(RecentProjectsUpdateStatus.NoChange);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+            {
+                return new(RecentProjectsUpdateStatus.Failed,
+                    new("RecentProjectsWriteFailed", "Cannot update Recent Projects.", ex));
+            }
         }
     }
 

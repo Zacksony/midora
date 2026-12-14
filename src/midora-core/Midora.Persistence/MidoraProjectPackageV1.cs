@@ -3,6 +3,7 @@ using System.Globalization;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
+using Midora.Common.Coordination;
 using Midora.Domain;
 
 namespace Midora.Persistence;
@@ -95,7 +96,10 @@ public sealed record MidoraProjectSaveResultV1(
     MidoraProjectFileInformationV1 FileInformation,
     IReadOnlyList<MidoraPackageDiagnosticV1> Diagnostics,
     string? PermanentLegacyBackupPath = null,
-    IReadOnlyList<string>? OmittedPresentationSections = null);
+    IReadOnlyList<string>? OmittedPresentationSections = null)
+{
+    public string? ExternalBackupPath { get; internal init; }
+}
 
 public class MidoraPackageExceptionV1 : IOException
 {
@@ -177,9 +181,24 @@ public sealed class MidoraProjectPackageV1
 
     public async Task<MidoraProjectOpenResultV1> OpenAsync(
         string packagePath,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        await ReadPackageAsync(packagePath, false, cancellationToken).ConfigureAwait(false);
+
+    internal Task<MidoraProjectOpenResultV1> OpenForEditingAsync(
+        string path, CancellationToken cancellationToken) =>
+        ReadPackageAsync(path, true, cancellationToken);
+
+    private async Task<MidoraProjectOpenResultV1> ReadPackageAsync(
+        string packagePath, bool forEditing, CancellationToken cancellationToken)
     {
         string path = NormalizeFilePath(packagePath, nameof(packagePath));
+        using ProjectClaims reservation = new();
+        ProjectCoordinates coordinates = default;
+        if (forEditing)
+        {
+            coordinates = ProjectFileVersion.Observe(packagePath);
+            reservation.Acquire(path, coordinates.Keys);
+        }
         if (!File.Exists(path))
         {
             throw new MidoraPackageExceptionV1(
@@ -188,6 +207,7 @@ public sealed class MidoraProjectPackageV1
                 targetPath: path);
         }
 
+        MidoraProjectOpenResultV1? pending = null;
         try
         {
             _faultInjector.ThrowIfRequested(MidoraPackageFaultPointV1.BeforeContainerOpen, path);
@@ -198,23 +218,25 @@ public sealed class MidoraProjectPackageV1
                 FileShare.Read,
                 bufferSize: 128 * 1024,
                 FileOptions.Asynchronous | FileOptions.SequentialScan);
-            MidoraProjectOpenResultV1 opened = await OpenCoreAsync(path, cancellationToken)
+            if (forEditing)
+                ProjectFileVersion.VerifyPath(path, coordinates, ProjectFileVersion.Identity(sourceLease));
+            pending = await OpenCoreAsync(path, cancellationToken, source: sourceLease)
                 .ConfigureAwait(false);
-            if (!opened.RequiresFormatUpgrade)
+            if (forEditing || pending.RequiresFormatUpgrade)
             {
-                return opened;
+                var version = await ProjectFileVersion.ReadAsync(sourceLease, cancellationToken).ConfigureAwait(false);
+                if (forEditing)
+                {
+                    ProjectFileVersion.VerifyPath(path, coordinates, version.Id);
+                    ProjectFileSession.For(pending.Project).Open(new(path, coordinates, version), reservation);
+                }
+                if (pending.RequiresFormatUpgrade)
+                    pending = pending with { LegacySourceIdentity = new(path, pending.SourceFileFormatVersion,
+                        version.Length, version.LastWriteTimeUtc, version.Sha256) };
             }
-
-            sourceLease.Position = 0;
-            byte[] digest = await SHA256.HashDataAsync(sourceLease, cancellationToken)
-                .ConfigureAwait(false);
-            MidoraLegacyProjectSourceIdentityV3 identity = new(
-                path,
-                opened.SourceFileFormatVersion,
-                sourceLease.Length,
-                File.GetLastWriteTimeUtc(path),
-                Convert.ToHexStringLower(digest));
-            return opened with { LegacySourceIdentity = identity };
+            var result = pending;
+            pending = null;
+            return result;
         }
         catch (MidoraPackageExceptionV1)
         {
@@ -238,6 +260,7 @@ public sealed class MidoraProjectPackageV1
                 targetPath: path,
                 innerException: exception);
         }
+        finally { pending?.Dispose(); }
     }
 
     public Task<MidoraProjectSaveResultV1> SaveProjectAsync(
@@ -371,7 +394,7 @@ public sealed class MidoraProjectPackageV1
             cancellationToken);
     }
 
-    private async Task<MidoraProjectSaveResultV1> SaveCoreAsync(
+    internal async Task<MidoraProjectSaveResultV1> SaveCoreAsync(
         MidoraProject project,
         ProjectPresentationStateV3 presentation,
         string targetPath,
@@ -380,7 +403,10 @@ public sealed class MidoraProjectPackageV1
         bool overwriteAuthorized,
         bool updateCurrentProject,
         MidoraLegacyProjectUpgradePlanV3? legacyUpgrade,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ProjectFileSession? session = null,
+        ProjectSaveTarget? authorization = null,
+        string? externalBackup = null)
     {
         ArgumentNullException.ThrowIfNull(project);
         ArgumentNullException.ThrowIfNull(presentation);
@@ -388,12 +414,19 @@ public sealed class MidoraProjectPackageV1
         string? directory = Path.GetDirectoryName(target);
         if (directory is null || !Directory.Exists(directory))
         {
+            if (updateCurrentProject && session?.Baseline is not null && legacyUpgrade is null && authorization is null)
+                throw new ProjectFileConflictException(target, null, null);
             throw new MidoraPackageExceptionV1(
                 MidoraPackageStageV1.Preflight,
                 "The target directory does not exist.",
                 targetPath: target);
         }
-        bool targetExisted = File.Exists(target);
+        if (legacyUpgrade is not null) ValidateLegacyUpgradePlan(legacyUpgrade);
+        using var saving = session?.BeginSave(!updateCurrentProject);
+        using var publication = new ProjectPublication(session, target, updateCurrentProject,
+            authorization, legacyUpgrade?.PermanentBackupPath ?? externalBackup, legacyUpgrade is not null);
+        await publication.BeginAsync(overwriteAuthorized, cancellationToken).ConfigureAwait(false);
+        bool targetExisted = publication.Exists;
         MidoraLegacyProjectSourceIdentityV3? legacySourceIdentity = legacyUpgrade?.SourceIdentity;
         if (legacyUpgrade is not null
             && (!PathsEqual(target, legacySourceIdentity!.SourcePath)
@@ -404,13 +437,8 @@ public sealed class MidoraProjectPackageV1
                 "The legacy in-place upgrade source identity is invalid.",
                 targetPath: target);
         }
-        if (targetExisted && !overwriteAuthorized)
-        {
-            throw new MidoraPackageExceptionV1(
-                MidoraPackageStageV1.Preflight,
-                "The target exists but overwrite was not explicitly authorized.",
-                targetPath: target);
-        }
+        if (externalBackup is not null && (legacyUpgrade is not null || authorization?.Version is null))
+            throw new InvalidOperationException("No confirmed disk version for backup.");
         DateTimeOffset savedAtUtc = _timeProvider.GetUtcNow().ToUniversalTime();
         _ = editingTimeSession?.SnapshotTotalEditingTimeMilliseconds();
         ProjectMetadataSnapshot metadata = project.Metadata.Snapshot() with { ModifiedAtUtc = savedAtUtc };
@@ -455,13 +483,16 @@ public sealed class MidoraProjectPackageV1
 
         string transactionId = Guid.NewGuid().ToString("N");
         string temporaryDirectory = Path.Combine(directory, $".midora-save-{transactionId}");
-        string temporaryPackage = Path.Combine(directory, $".{Path.GetFileName(target)}.midora-temp-{transactionId}");
+        string stem = TruncateByTextElement(Path.GetFileName(target), 192);
+        string temporaryPackage = Path.Combine(directory, $".{stem}.midora-temp-{transactionId}");
+        string displaced = Path.Combine(directory, $".{stem}.midora-replaced-{transactionId}.bak");
         string? backupPath = targetExisted && legacyUpgrade is null
-            ? Path.Combine(directory, $".{Path.GetFileName(target)}.midora-backup-{transactionId}.bak")
+            ? Path.Combine(directory, $".{stem}.midora-backup-{transactionId}.bak")
             : null;
         string? permanentLegacyBackupPath = null;
         FileStream? legacySourceLease = null;
         bool publishAttempted = false;
+        StorageIdentity? directoryId = null;
         List<MidoraPackageDiagnosticV1> cleanupDiagnostics = [];
         PackageContentV1? content = null;
 
@@ -478,7 +509,7 @@ public sealed class MidoraProjectPackageV1
                 try
                 {
                     _faultInjector.ThrowIfRequested(MidoraPackageFaultPointV1.BeforeBackup, backupPath);
-                    File.Copy(target, backupPath, overwrite: false);
+                    await publication.BackupAsync(backupPath, cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
                 {
@@ -497,7 +528,7 @@ public sealed class MidoraProjectPackageV1
                 _faultInjector.ThrowIfRequested(
                     MidoraPackageFaultPointV1.BeforeContentWrite,
                     temporaryDirectory);
-                Directory.CreateDirectory(temporaryDirectory);
+                directoryId = WindowsStorageIdentity.CreateStagingDirectory(temporaryDirectory);
                 File.SetAttributes(
                     temporaryDirectory,
                     File.GetAttributes(temporaryDirectory) | FileAttributes.Hidden);
@@ -527,7 +558,7 @@ public sealed class MidoraProjectPackageV1
                 _faultInjector.ThrowIfRequested(
                     MidoraPackageFaultPointV1.BeforeZipWrite,
                     temporaryPackage);
-                await WriteZipAsync(temporaryDirectory, temporaryPackage, cancellationToken)
+                await WriteZipAsync(temporaryDirectory, temporaryPackage, publication, cancellationToken)
                     .ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is IOException
@@ -550,6 +581,7 @@ public sealed class MidoraProjectPackageV1
                 _faultInjector.ThrowIfRequested(
                     MidoraPackageFaultPointV1.BeforeSelfValidation,
                     temporaryPackage);
+                await publication.PrepareAsync(temporaryPackage, cancellationToken).ConfigureAwait(false);
                 reopened = await OpenCoreAsync(
                     temporaryPackage,
                     cancellationToken,
@@ -603,24 +635,26 @@ public sealed class MidoraProjectPackageV1
                 sourceLease.Dispose();
                 legacySourceLease = null;
             }
+            if (externalBackup is not null)
+                await CreateExternalBackupAsync(target, externalBackup, authorization!.Version!, cancellationToken)
+                    .ConfigureAwait(false);
+            await publication.ProtectPermanentCopyAsync(cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
 
             publishAttempted = true;
             try
             {
-                _faultInjector.ThrowIfRequested(MidoraPackageFaultPointV1.BeforePublish, target);
-                if (!targetExisted && File.Exists(target))
-                {
-                    throw new IOException(
-                        "The target appeared after preflight; overwrite authorization and backup were not frozen for it.");
-                }
-                if (File.Exists(target))
-                {
-                    File.Replace(temporaryPackage, target, destinationBackupFileName: null);
-                }
-                else
-                {
-                    File.Move(temporaryPackage, target);
-                }
+                await publication.PublishAsync(temporaryPackage, displaced, _faultInjector, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                publishAttempted = false;
+                throw;
+            }
+            catch (MidoraPackageExceptionV1 exception) when (exception.Stage == MidoraPackageStageV1.Publish)
+            {
+                throw;
             }
             catch (Exception exception) when (exception is IOException
                 or UnauthorizedAccessException
@@ -630,17 +664,20 @@ public sealed class MidoraProjectPackageV1
                     MidoraPackageStageV1.Publish,
                     "The validated temporary package could not atomically replace or create the target.",
                     target,
-                    backupPath: permanentLegacyBackupPath ?? backupPath,
+                    backupPath: permanentLegacyBackupPath ?? externalBackup ?? backupPath,
                     temporaryPath: temporaryPackage,
                     innerException: exception);
             }
 
+            TryDeleteFile(publication.VerifiedPreimage, publication.OriginalId, cleanupDiagnostics);
             TryDeleteFile(
                 backupPath,
+                publication.BackupId,
                 cleanupDiagnostics,
                 MidoraPackageFaultPointV1.BeforeBackupCleanup);
             TryDeleteDirectory(
                 temporaryDirectory,
+                directoryId,
                 cleanupDiagnostics,
                 MidoraPackageFaultPointV1.BeforeStagingDirectoryCleanup);
             if (updateCurrentProject)
@@ -652,21 +689,17 @@ public sealed class MidoraProjectPackageV1
                 outputFileInformation,
                 saveDiagnostics.Concat(cleanupDiagnostics).ToArray(),
                 permanentLegacyBackupPath,
-                preparedPresentation.OmittedSections);
+                preparedPresentation.OmittedSections) { ExternalBackupPath = externalBackup };
         }
         catch
         {
             legacySourceLease?.Dispose();
-            if (publishAttempted)
+            if (!publishAttempted)
             {
-                TryDeleteDirectory(temporaryDirectory, cleanupDiagnostics);
+                TryDeleteFile(temporaryPackage, publication.StagingId, cleanupDiagnostics);
+                TryDeleteFile(backupPath, publication.BackupId, cleanupDiagnostics);
             }
-            else
-            {
-                TryDeleteFile(temporaryPackage, cleanupDiagnostics);
-                TryDeleteDirectory(temporaryDirectory, cleanupDiagnostics);
-                TryDeleteFile(backupPath, cleanupDiagnostics);
-            }
+            TryDeleteDirectory(temporaryDirectory, directoryId, cleanupDiagnostics);
             throw;
         }
     }
@@ -674,15 +707,17 @@ public sealed class MidoraProjectPackageV1
     private async Task<MidoraProjectOpenResultV1> OpenCoreAsync(
         string path,
         CancellationToken cancellationToken,
-        string? trustedStagingContentRoot = null)
+        string? trustedStagingContentRoot = null,
+        FileStream? source = null)
     {
-        await using FileStream stream = new(
+        await using FileStream? owned = source is not null ? null : new(
             path,
             FileMode.Open,
             FileAccess.Read,
             FileShare.Read,
             bufferSize: 128 * 1024,
             FileOptions.Asynchronous | FileOptions.RandomAccess);
+        FileStream stream = source ?? owned!;
         using ZipArchive archive = OpenZipArchive(stream, path);
         Dictionary<string, ZipArchiveEntry> entries = ValidateContainer(archive, path);
         if (!entries.TryGetValue(MidoraPackagePathsV1.Manifest, out ZipArchiveEntry? manifestEntry))
@@ -1390,7 +1425,7 @@ public sealed class MidoraProjectPackageV1
         try
         {
             ValidateZipEncryptionFlags(stream);
-            return new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: false);
+            return new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: true);
         }
         catch (InvalidDataException exception)
         {
@@ -2059,6 +2094,7 @@ public sealed class MidoraProjectPackageV1
     private static async Task WriteZipAsync(
         string contentRoot,
         string packagePath,
+        ProjectPublication publication,
         CancellationToken cancellationToken)
     {
         await using FileStream output = new(
@@ -2068,30 +2104,34 @@ public sealed class MidoraProjectPackageV1
             FileShare.None,
             bufferSize: 128 * 1024,
             FileOptions.Asynchronous | FileOptions.SequentialScan);
-        using ZipArchive archive = new(output, ZipArchiveMode.Create, leaveOpen: true);
-        string[] contentPaths = Directory.GetFiles(contentRoot, "*", SearchOption.AllDirectories)
-            .Select(path => Path.GetRelativePath(contentRoot, path).Replace(Path.DirectorySeparatorChar, '/'))
-            .ToArray();
-        foreach (string entryName in GetStableEntryOrder(contentPaths))
+        publication.RegisterTemporary(output);
+        using (ZipArchive archive = new(output, ZipArchiveMode.Create, leaveOpen: true))
         {
-            CompressionLevel compressionLevel =
-                entryName.StartsWith("midi-content/", StringComparison.Ordinal)
-                && entryName.EndsWith(".mpk", StringComparison.OrdinalIgnoreCase)
-                    ? CompressionLevel.NoCompression
-                    : CompressionLevel.Optimal;
-            ZipArchiveEntry entry = archive.CreateEntry(entryName, compressionLevel);
-            entry.LastWriteTime = CanonicalZipTimestamp;
-            await using Stream target = entry.Open();
-            string sourcePath = Path.Combine(contentRoot, entryName.Replace('/', Path.DirectorySeparatorChar));
-            await using FileStream source = new(
-                sourcePath,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.Read,
-                bufferSize: 128 * 1024,
-                FileOptions.Asynchronous | FileOptions.SequentialScan);
-            await source.CopyToAsync(target, cancellationToken).ConfigureAwait(false);
+            string[] contentPaths = Directory.GetFiles(contentRoot, "*", SearchOption.AllDirectories)
+                .Select(path => Path.GetRelativePath(contentRoot, path).Replace(Path.DirectorySeparatorChar, '/'))
+                .ToArray();
+            foreach (string entryName in GetStableEntryOrder(contentPaths))
+            {
+                CompressionLevel compressionLevel =
+                    entryName.StartsWith("midi-content/", StringComparison.Ordinal)
+                    && entryName.EndsWith(".mpk", StringComparison.OrdinalIgnoreCase)
+                        ? CompressionLevel.NoCompression
+                        : CompressionLevel.Optimal;
+                ZipArchiveEntry entry = archive.CreateEntry(entryName, compressionLevel);
+                entry.LastWriteTime = CanonicalZipTimestamp;
+                await using Stream target = entry.Open();
+                string sourcePath = Path.Combine(contentRoot, entryName.Replace('/', Path.DirectorySeparatorChar));
+                await using FileStream source = new(
+                    sourcePath,
+                    FileMode.Open,
+                    FileAccess.Read,
+                    FileShare.Read,
+                    bufferSize: 128 * 1024,
+                    FileOptions.Asynchronous | FileOptions.SequentialScan);
+                await source.CopyToAsync(target, cancellationToken).ConfigureAwait(false);
+            }
         }
+        output.Flush(flushToDisk: true);
     }
 
     private static async Task<FileStream> OpenAndVerifyLegacySourceAsync(
@@ -2194,9 +2234,15 @@ public sealed class MidoraProjectPackageV1
                 backupPath: candidate);
         }
 
-        string temporary = Path.Combine(
-            directory,
-            $".{Path.GetFileName(candidate)}.{Guid.NewGuid():N}.tmp");
+        return await CopyPermanentBackupAsync(source, candidate, identity.Length, identity.Sha256,
+            identity.SourcePath, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<string> CopyPermanentBackupAsync(FileStream source, string candidate,
+        long length, string sha256, string sourcePath, CancellationToken cancellationToken)
+    {
+        string temporary = Path.Combine(Path.GetDirectoryName(candidate)!, $".midora-original-{Guid.NewGuid():N}.tmp");
+        StorageIdentity? created = null;
         try
         {
             source.Position = 0;
@@ -2208,19 +2254,23 @@ public sealed class MidoraProjectPackageV1
                 bufferSize: 128 * 1024,
                 FileOptions.Asynchronous | FileOptions.WriteThrough))
             {
+                created = ProjectFileVersion.Identity(output);
                 await source.CopyToAsync(output, 128 * 1024, cancellationToken)
                     .ConfigureAwait(false);
                 await output.FlushAsync(cancellationToken).ConfigureAwait(false);
                 output.Flush(flushToDisk: true);
             }
-            if (new FileInfo(temporary).Length != identity.Length
-                || !await FileHasSha256Async(temporary, identity.Sha256, cancellationToken)
+            if (new FileInfo(temporary).Length != length
+                || !await FileHasSha256Async(temporary, sha256, cancellationToken)
                     .ConfigureAwait(false))
             {
                 throw new InvalidDataException(
-                    "The permanent legacy backup failed exact-byte verification.");
+                    "The permanent backup failed exact-byte verification.");
             }
+            if (ProjectFileVersion.Observe(temporary).File != created)
+                throw ProjectFileVersion.Changed(temporary);
             File.Move(temporary, candidate, overwrite: false);
+            created = null;
             return candidate;
         }
         catch (Exception exception) when (exception is IOException
@@ -2230,8 +2280,8 @@ public sealed class MidoraProjectPackageV1
         {
             throw new MidoraPackageExceptionV1(
                 MidoraPackageStageV1.Backup,
-                "The permanent exact-byte legacy backup could not be created at the confirmed path.",
-                targetPath: identity.SourcePath,
+                "The permanent exact-byte backup could not be created at the confirmed path.",
+                targetPath: sourcePath,
                 backupPath: candidate,
                 temporaryPath: temporary,
                 innerException: exception);
@@ -2240,7 +2290,8 @@ public sealed class MidoraProjectPackageV1
         {
             try
             {
-                File.Delete(temporary);
+                if (created.HasValue && ProjectFileVersion.Observe(temporary).File == created)
+                    File.Delete(temporary);
             }
             catch (Exception exception) when (exception is IOException
                 or UnauthorizedAccessException)
@@ -2248,6 +2299,33 @@ public sealed class MidoraProjectPackageV1
                 // Best effort: the permanent backup or primary failure remains authoritative.
             }
         }
+    }
+
+    internal static string PlanExternalBackup(string path)
+    {
+        string directory = Path.GetDirectoryName(path)!;
+        string stem = Path.GetFileNameWithoutExtension(path).Normalize(NormalizationForm.FormC);
+        for (int index = 1; index < int.MaxValue; index++)
+        {
+            string suffix = index == 1 ? "" : string.Create(CultureInfo.InvariantCulture, $" ({index})");
+            string tail = $" - External version{suffix}.midora";
+            string prefix = TruncateByTextElement(stem, 255 - tail.Length).TrimEnd(' ', '.');
+            string candidate = Path.Combine(directory, (prefix.Length == 0 ? "Project" : prefix) + tail);
+            if (!File.Exists(candidate) && !Directory.Exists(candidate)) return candidate;
+        }
+        throw new IOException("No permanent backup name is available.");
+    }
+
+    private static async Task CreateExternalBackupAsync(string path, string candidate,
+        ProjectFileVersion disk, CancellationToken token)
+    {
+        if (!PathsEqual(Path.GetDirectoryName(path)!, Path.GetDirectoryName(candidate)!))
+            throw ProjectFileVersion.Changed(path);
+        await using var source = ProjectFileVersion.Open(path);
+        if (ProjectFileVersion.Identity(source) != disk.Id)
+            throw ProjectFileVersion.Changed(path);
+        await CopyPermanentBackupAsync(source, candidate, disk.Length, disk.Sha256, path, token)
+            .ConfigureAwait(false);
     }
 
     private static async Task<string> PlanPermanentLegacyBackupPathAsync(
@@ -2703,16 +2781,19 @@ public sealed class MidoraProjectPackageV1
 
     private void TryDeleteFile(
         string? path,
+        StorageIdentity? expected,
         ICollection<MidoraPackageDiagnosticV1> diagnostics,
         MidoraPackageFaultPointV1? faultPoint = null)
     {
-        if (path is null || !File.Exists(path)) return;
+        if (path is null || expected is null || !File.Exists(path)) return;
         try
         {
             if (faultPoint.HasValue)
             {
                 _faultInjector.ThrowIfRequested(faultPoint.Value, path);
             }
+            if (ProjectFileVersion.Observe(path).File != expected)
+                throw new IOException("The transaction file was replaced. Left the current file untouched.");
             File.Delete(path);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -2723,19 +2804,23 @@ public sealed class MidoraProjectPackageV1
 
     private void TryDeleteDirectory(
         string path,
+        StorageIdentity? expected,
         ICollection<MidoraPackageDiagnosticV1> diagnostics,
         MidoraPackageFaultPointV1? faultPoint = null)
     {
-        if (!Directory.Exists(path)) return;
+        if (expected is null || !Directory.Exists(path)) return;
         try
         {
             if (faultPoint.HasValue)
             {
                 _faultInjector.ThrowIfRequested(faultPoint.Value, path);
             }
+            if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint) ||
+                WindowsStorageIdentity.DirectoryId(path) != expected)
+                throw new IOException("The staging directory was replaced. Left the current directory untouched.");
             Directory.Delete(path, recursive: true);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         {
             diagnostics.Add(CleanupWarning(path, exception.Message));
         }

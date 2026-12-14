@@ -21,6 +21,7 @@ public sealed record NewProjectCreationRequest
         NewProjectPersistenceMode.CreateUnsaved;
     public string? TargetPath { get; init; }
     public bool OverwriteAuthorized { get; init; }
+    public ProjectSaveTarget? ConfirmedTarget { get; init; }
 }
 
 public sealed class NewProjectCreationResult : IDisposable, IAsyncDisposable
@@ -90,11 +91,18 @@ public sealed class ProjectCreationCoordinator
 
         try
         {
-            MidoraProjectSaveResultV1 save = await _packages.SaveProjectAsync(
+            MidoraProjectSaveResultV1 save = await _packages.SaveCoreAsync(
                 project,
+                ProjectPresentationStateV3.Empty,
                 input.TargetPath!,
+                fileInformation: null,
+                editingTimeSession: null,
                 overwriteAuthorized: input.OverwriteAuthorized,
-                cancellationToken: cancellationToken).ConfigureAwait(false);
+                updateCurrentProject: true,
+                legacyUpgrade: null,
+                cancellationToken: cancellationToken,
+                session: ProjectFileSession.For(project),
+                authorization: request.ConfirmedTarget).ConfigureAwait(false);
             return new(
                 project,
                 ProjectDocumentOrigin.Persisted,

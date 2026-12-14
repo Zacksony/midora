@@ -8,7 +8,7 @@
 
 ## 17.1 全局界面架构
 ### 17.1.1 单主窗口
-初版只有一个持久主窗口。
+每个 UI 实例只有一个持久主窗口。以下多窗口限制指同一实例，跨进程 New Window 依 §3.3 开放。
 允许：
 ```text
 One persistent Main Window
@@ -125,7 +125,7 @@ Reset Defaults
 ```
 `Global Event Scope Defaults` 在初版只是持久化兼容所需的不可编辑空 marker，不属于用户可修改 Project 内容，也不提供独立设置入口。
 ### 17.2.2 Application Preferences
-保存于当前 portable ProgramRoot 的 `Data/Preferences`，由该程序副本下的 Project 共享：
+同一 ProgramRoot 的实例共享 Preferences（含 SoundFonts）、Catalog、Presets 和 Recent。提交需核对版本；旧草稿冲突保留输入并明确提示，不得整份覆盖。自动写只合并所改字段，Recent 按实际激活、移除、清空意图合并。不同安装根独立。Application Preferences 保存于本副本 `Data/Preferences` ：
 ```text
 Normal window bounds and maximized state
 Major splitters

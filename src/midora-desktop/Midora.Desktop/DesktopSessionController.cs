@@ -105,8 +105,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         new(MidoraSoftwareVersion.InformationalVersion, instrumentChangeStorage: BoundedInstrumentChangeStorageLoader.Instance);
     private readonly ProjectCreationCoordinator _creation;
     private readonly ProjectOpenCoordinator _opening;
-    private ApplicationPreferences _applicationPreferences =
-        new ApplicationPreferencesStore().Load().Preferences;
+    private ApplicationPreferences _applicationPreferences;
     private InstrumentCatalogResolver _instrumentCatalogResolver = new(
         InstrumentCatalogState.Default,
         Array.Empty<InstrumentCatalogSoundFontEntry>());
@@ -142,6 +141,10 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
     private string? _workspaceRecoveryDetails;
     private bool _statusMessageIsError;
     private bool _isPlaybackStartPending;
+    private bool _pitchAuditionActive;
+
+    internal bool CanReceiveSharedSettings => CanStartForegroundTask && !_isPlaybackStartPending
+        && !_pitchAuditionActive && _context?.Tasks?.IsBusy != true;
     private long _displayCurrentTick;
     private TempoChange[] _orderedTempoChanges = [];
     private int _activeTempoIndex = -1;
@@ -156,8 +159,11 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
     internal long WorkspaceSelectionRefreshCount { get; private set; }
     internal int WorkspaceSelectionHistoryStateCount => _workspaceSelectionHistory.Count;
 
-    public DesktopSessionController()
+    public DesktopSessionController() : this(new ApplicationPreferencesStore().Load().Preferences) { }
+
+    internal DesktopSessionController(ApplicationPreferences initial)
     {
+        _applicationPreferences = initial;
         _creation = new(_packages);
         _opening = new(_packages);
         // UI collection notifications publish an immutable roster for Onion refreshes.
@@ -190,6 +196,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
     public ProjectDocumentSession? Document => _context?.Document;
     public MidoraProject? Project => Document?.Project;
     public ProjectPersistenceCoordinator? Persistence => _context?.Persistence;
+    internal Func<ProjectPersistenceCoordinator, bool>? TryLocateProject { get; set; }
     public string WindowTitle => _context is null
         ? "Midora"
         : $"Midora — {ProjectDisplayName}{(Document!.IsModified ? " *" : string.Empty)}";
@@ -430,6 +437,22 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         PublishStatusMessage(message, isError, details, detailsTitle);
     }
 
+    private const string AudioCacheWarningPrefix = "Audio cache warning: ";
+
+    private void PublishAudioCacheWarning(string message)
+    {
+        string warning = AudioCacheWarningPrefix + message;
+        if (_workspaceRecoveryDetails is { } recovery && StatusMessageDetailsTitle == RecoveryTitle)
+        {
+            // Refreshes may report the same warning repeatedly. Rebuild from the
+            // original recovery text, not the previous combined details.
+            StatusMessageDetails = $"{recovery}\n\n{warning}";
+            return;
+        }
+        if (StatusMessageIsError) return;
+        PublishStatusMessage(warning, isError: false);
+    }
+
     private void PublishStatusMessage(
         string? message, bool isError, string? details = null, string? detailsTitle = null,
         bool includeRecovery = true)
@@ -552,9 +575,15 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
 
     public async Task CreateProjectAsync(
         NewProjectCreationRequest request,
+        CancellationToken cancellationToken = default) =>
+        _ = await CreateProjectWithDiagnosticsAsync(request, cancellationToken);
+
+    internal async Task<IReadOnlyList<MidoraPackageDiagnosticV1>> CreateProjectWithDiagnosticsAsync(
+        NewProjectCreationRequest request,
         CancellationToken cancellationToken = default)
     {
         NewProjectCreationResult result = await _creation.CreateAsync(request, cancellationToken);
+        var diagnostics = result.Diagnostics;
         ProjectContext? next = null;
         try
         {
@@ -566,6 +595,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
             result = null!;
             await ActivateAsync(next);
             next = null;
+            return diagnostics;
         }
         finally
         {
@@ -585,11 +615,14 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         IProgress<ProjectOpenCandidateProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (Persistence?.OwnsFile(path) == true) return;
         ProjectOpenCandidate candidate = await _opening.OpenAsync(path, progress, cancellationToken);
         var openDiagnostics = candidate.Diagnostics;
         ProjectContext? next = null;
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             next = ProjectContext.FromOpenCandidate(
                 candidate,
                 _applicationPreferences,
@@ -729,18 +762,18 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
     public async Task<MidoraProjectSaveResultV1> SaveProjectAsync(
         string? firstSavePath = null,
         bool overwriteAuthorized = false,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        ProjectSaveTarget? confirmedTarget = null,
+        ProjectFileConflictException? confirmedConflict = null)
     {
-        if (Persistence is null)
+        if (Persistence is not { } persistence)
         {
             throw new InvalidOperationException("No Project is open.");
         }
         CaptureWorkspacePresentationForSave();
         MidoraProjectSaveResultV1 result = await Task.Run(
-            () => Persistence.SaveProjectAsync(
-                firstSavePath,
-                overwriteAuthorized,
-                cancellationToken),
+            () => persistence.SaveProjectAsync(
+                firstSavePath, overwriteAuthorized, cancellationToken, confirmedTarget, confirmedConflict),
             cancellationToken);
         RefreshAll();
         return result;
@@ -748,20 +781,24 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
 
     public async Task<string> UpgradeLegacyProjectInPlaceAsync(
         MidoraLegacyProjectUpgradePlanV3 plan,
+        CancellationToken cancellationToken = default) =>
+        (await SaveUpgradedProjectAsync(plan, cancellationToken)).PermanentLegacyBackupPath
+        ?? throw new InvalidOperationException("The legacy upgrade completed without reporting its permanent backup.");
+
+    internal async Task<MidoraProjectSaveResultV1> SaveUpgradedProjectAsync(
+        MidoraLegacyProjectUpgradePlanV3 plan,
         CancellationToken cancellationToken = default)
     {
-        if (Persistence is null)
+        if (Persistence is not { } persistence)
         {
             throw new InvalidOperationException("No Project is open.");
         }
         CaptureWorkspacePresentationForSave();
         MidoraProjectSaveResultV1 result = await Task.Run(
-            () => Persistence.UpgradeLegacyProjectInPlaceAsync(plan, cancellationToken),
+            () => persistence.UpgradeLegacyProjectInPlaceAsync(plan, cancellationToken),
             cancellationToken);
         RefreshAll();
-        return result.PermanentLegacyBackupPath
-            ?? throw new InvalidOperationException(
-                "The legacy upgrade completed without reporting its permanent backup.");
+        return result;
     }
 
     public Task<MidoraLegacyProjectUpgradePlanV3> PrepareLegacyProjectUpgradeAsync(
@@ -779,15 +816,16 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
     public async Task<MidoraProjectSaveResultV1> SaveCopyAsync(
         string path,
         bool overwriteAuthorized,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        ProjectSaveTarget? confirmedTarget = null)
     {
-        if (Persistence is null)
+        if (Persistence is not { } persistence)
         {
             throw new InvalidOperationException("No Project is open.");
         }
         CaptureWorkspacePresentationForSave();
         return await Task.Run(
-            () => Persistence.SaveCopyAsync(path, overwriteAuthorized, cancellationToken),
+            () => persistence.SaveCopyAsync(path, overwriteAuthorized, cancellationToken, confirmedTarget),
             cancellationToken);
     }
 
@@ -1046,9 +1084,14 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         }
         (_context?.Playback ?? throw new InvalidOperationException("Realtime Preview is unavailable."))
             .BeginPitchAudition(pitch, velocity);
+        _pitchAuditionActive = true;
     }
 
-    public void EndPitchAudition() => _context?.Playback?.EndPitchAudition();
+    public void EndPitchAudition()
+    {
+        try { _context?.Playback?.EndPitchAudition(); }
+        finally { _pitchAuditionActive = false; }
+    }
 
     public void StartHeldSegmentPitchRulerPreview(
         MidoraId trackId,
@@ -2488,6 +2531,8 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
     {
         ProjectContext? previous = _context;
         if (previous is null) return;
+        if (previous.Persistence.IsOperationActive)
+            throw new InvalidOperationException("Wait for the current project save to finish.");
         Task refreshesIdle = DetachProjectContextFromRefreshes(previous);
         Unsubscribe(previous);
         await refreshesIdle;
@@ -2562,6 +2607,8 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
     {
         ArgumentNullException.ThrowIfNull(next);
         ProjectContext? previous = _context;
+        if (previous?.Persistence.IsOperationActive == true)
+            throw new InvalidOperationException("Wait for the current project save to finish.");
         if (previous is not null)
         {
             Task refreshesIdle = DetachProjectContextFromRefreshes(previous);
@@ -2582,6 +2629,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
                 // This is the ownership handoff. Callers must not dispose next
                 // merely because retiring old UI or later presentation failed.
                 AttachProjectContextToRefreshes(next);
+                next.Persistence.EnableLocation(() => TryLocateProject?.Invoke(next.Persistence) == true);
                 _mutedTrackIds.Clear();
                 _soloTrackIds.Clear();
                 _mutedSharedGroupIds.Clear();
@@ -2618,7 +2666,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
             AudioCacheWarning cacheWarning = next.Compilation.AudioCacheWarning;
             if (cacheWarning.Code != AudioCacheWarningCode.None)
             {
-                PublishStatusMessage("Audio cache warning: " + cacheWarning.Message, isError: false);
+                PublishAudioCacheWarning(cacheWarning.Message);
             }
         }
         catch (Exception exception) { (failures ??= []).Add(exception); }
@@ -3502,7 +3550,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
                 else if (refreshContext.Compilation.AudioCacheWarning is
                          { Code: not AudioCacheWarningCode.None } warning)
                 {
-                    PublishStatusMessage("Audio cache warning: " + warning.Message, isError: false);
+                    PublishAudioCacheWarning(warning.Message);
                 }
                 RefreshProperties();
             }
@@ -3520,6 +3568,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         {
             if (!ReferenceEquals(_context, context)) return Task.CompletedTask;
             _context = null;
+            _pitchAuditionActive = false;
             ResetPendingModelRefreshCore();
             if (_activeModelRefreshPasses == 0) return Task.CompletedTask;
             return (_modelRefreshIdleCompletion ??= new(
@@ -3809,7 +3858,8 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
                 ?? new ApplicationPreferencesStore().Load().Preferences;
             compilation.ConfigureAudioCache(
                 preferences.AudioCache.RootPath,
-                preferences.AudioCache.MaximumReusableBytes);
+                preferences.AudioCache.MaximumReusableBytes,
+                new ApplicationPreferencesStore().CreateCacheLimitReader());
             BassWasapiChildPlaybackBackend? backend = preparedPlaybackBackend;
             try
             {

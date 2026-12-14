@@ -49,6 +49,7 @@ public static class HostedWorkspaceLifecycleTests
         HwndSource? host = null;
         try
         {
+            VerifySettingsHandoff(window, session, directory);
             MidoraProject project = new(192);
             EventInstrument instrument = EventInstrumentLibrary.Create(project, "Hosted lifecycle");
             ProjectDomainEditCommands.CreateLogicalTrack("Logical", instrument.Id).Prepare(project).Apply(project);
@@ -377,6 +378,35 @@ public static class HostedWorkspaceLifecycleTests
         typeof(MainWindow).GetProperty("_lastTimelineCommandSurface", Private)!.SetValue(window, source);
     private static object? GetCommandHint(MainWindow window) =>
         typeof(MainWindow).GetProperty("_lastTimelineCommandSurface", Private)!.GetValue(window);
+    private static void VerifySettingsHandoff(MainWindow window, DesktopSessionController session, string directory)
+    {
+        var remote = new ApplicationPreferencesStore(Path.Combine(directory, "preferences.json"));
+        var initial = ApplicationPreferences.Default;
+        bool Refresh()
+        {
+            var result = (Task<bool>)Invoke(window, "RefreshSharedSettingsAsync")!;
+            Complete(result);
+            return result.GetAwaiter().GetResult();
+        }
+        var task = session.BeginTask("Render", true, DesktopTaskLockLevel.FullApplication);
+        var latest = initial;
+        foreach (int value in new[] { 301, 302, 303 })
+        {
+            latest = initial with { RealtimeAudio = initial.RealtimeAudio with { RenderAheadMilliseconds = value } };
+            Assert.True(remote.Save(latest).Succeeded);
+            Assert.False(Refresh());
+            Assert.True(session.RequiresAudioWorkerRebuild(latest));
+        }
+        session.CompleteTask(task, "Succeeded");
+        Assert.True(Refresh());
+        Assert.False(session.RequiresAudioWorkerRebuild(latest));
+        Assert.True(Refresh());
+        Assert.False(session.RequiresAudioWorkerRebuild(latest));
+        Assert.True(remote.Save(initial).Succeeded);
+        Assert.True(Refresh());
+        Assert.False(session.RequiresAudioWorkerRebuild(initial));
+    }
+
     private static object? Invoke(object instance, string name, params object?[] args)
     {
         try { return instance.GetType().GetMethod(name, Private)!.Invoke(instance, args); }

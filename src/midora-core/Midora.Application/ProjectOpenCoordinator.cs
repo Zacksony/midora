@@ -130,6 +130,25 @@ public sealed class ProjectOpenCoordinator
         _packages = packages ?? throw new ArgumentNullException(nameof(packages));
     }
 
+    // Check before asking the user to close a different project. This is not
+    // authority to load: OpenAsync must still reserve and verify the candidate.
+    public static async Task CheckAvailabilityAsync(string path, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        var point = ProjectFileVersion.Observe(path);
+        try
+        {
+            using var check = new ProjectClaims();
+            check.Acquire(path, point.Keys);
+        }
+        catch (ProjectClaimException occupied)
+        {
+            throw await ProjectInUseException.LocateAsync(occupied, token).ConfigureAwait(false);
+        }
+        if (point.File is null)
+            throw new FileNotFoundException("The requested project does not exist.", path);
+    }
+
     public async Task<ProjectOpenCandidate> OpenAsync(
         string candidatePath,
         IProgress<ProjectOpenCandidateProgress>? progress = null,
@@ -154,13 +173,21 @@ public sealed class ProjectOpenCoordinator
         MidoraProjectOpenResultV1? opened = null;
         try
         {
-            opened = await _packages.OpenAsync(path, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                opened = await _packages.OpenForEditingAsync(candidatePath, cancellationToken).ConfigureAwait(false);
+            }
+            catch (ProjectClaimException occupied)
+            {
+                throw await ProjectInUseException.LocateAsync(occupied, cancellationToken).ConfigureAwait(false);
+            }
             cancellationToken.ThrowIfCancellationRequested();
             ProjectOpenCandidate result = new(_packages, opened, path);
             opened = null;
             try
             {
                 progress?.Report(new(ProjectOpenCandidateStage.CandidateReady, path));
+                cancellationToken.ThrowIfCancellationRequested();
                 return result;
             }
             catch

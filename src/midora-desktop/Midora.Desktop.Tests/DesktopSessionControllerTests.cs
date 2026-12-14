@@ -18,6 +18,39 @@ namespace Midora.Desktop.Tests;
 public sealed class DesktopSessionControllerTests
 {
     [Fact]
+    public async Task SharedSettingsRespectBusyPeriodAndApplyOnlyTheLatestCommittedInputs()
+    {
+        var initial = ApplicationPreferences.Default;
+        await using DesktopSessionController session = new(initial);
+        var path = Path.Combine(AppContext.BaseDirectory, ".tmp", $"prefs-{Guid.NewGuid():N}.json");
+        var remote = new ApplicationPreferencesStore(path);
+        var reader = new ApplicationPreferencesStore(path);
+        try
+        {
+            var task = session.BeginTask("Render", true, DesktopTaskLockLevel.FullApplication);
+            Assert.False(session.CanReceiveSharedSettings);
+            foreach (int milliseconds in new[] { 301, 302, 303 })
+            {
+                Assert.True(remote.Save(initial with
+                {
+                    RealtimeAudio = initial.RealtimeAudio with { RenderAheadMilliseconds = milliseconds }
+                }).Succeeded);
+                Assert.False(session.RequiresAudioWorkerRebuild(initial));
+            }
+            session.CompleteTask(task, "Succeeded");
+            Assert.True(session.CanReceiveSharedSettings);
+            var latest = reader.Load().Preferences;
+            Assert.Equal(303, latest.RealtimeAudio.RenderAheadMilliseconds);
+            Assert.True(session.RequiresAudioWorkerRebuild(latest));
+            await session.ApplyApplicationPreferencesAsync(latest);
+            Assert.False(session.RequiresAudioWorkerRebuild(latest));
+            Assert.True(remote.SaveRecentDirectory(RecentDirectoryPurpose.OpenProject, AppContext.BaseDirectory).Succeeded);
+            Assert.False(session.RequiresAudioWorkerRebuild(reader.Load().Preferences));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public async Task AudioWorkerRebuildDetectionIgnoresUiPreferencesAndTracksAudioInputs()
     {
         ApplicationPreferences baseline = new ApplicationPreferencesStore().Load().Preferences;

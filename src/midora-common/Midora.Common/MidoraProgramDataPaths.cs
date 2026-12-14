@@ -27,6 +27,9 @@ public sealed record MidoraProgramDataPaths(
     public string RecentProjectsFilePath =>
         Path.Combine(RecentDirectory, "recent-projects-v1.json");
 
+    internal string SharedClipboardDirectory => Path.Combine(DataRoot, "SharedClipboard");
+    internal string SharedClipboardPreparation => Path.Combine(TemporaryRoot, "SharedClipboard");
+
     public string SingleInstanceScope
     {
         get
@@ -101,7 +104,9 @@ public static class MidoraProgramData
             paths.AudioCacheDirectory,
             paths.SessionContentDirectory,
             paths.CompilerRunsDirectory,
-            paths.AudioWorkerExchangeDirectory
+            paths.AudioWorkerExchangeDirectory,
+            paths.SharedClipboardDirectory,
+            paths.SharedClipboardPreparation
         ];
         foreach (string directory in directories)
         {
@@ -121,10 +126,8 @@ public static class MidoraProgramData
 
         ProbeTransactionalDirectory(paths.DataRoot);
         ProbeTransactionalDirectory(paths.TemporaryRoot);
-        _ = MidoraOwnedTemporaryDirectoryLease.ClearInactiveDirectories(
-            paths.CompilerRunsDirectory);
-        _ = MidoraOwnedTemporaryDirectoryLease.ClearInactiveDirectories(
-            paths.AudioWorkerExchangeDirectory);
+        ProbeTransactionalDirectory(paths.SharedClipboardDirectory);
+        ProbeTransactionalDirectory(paths.SharedClipboardPreparation);
     }
 
     private static void ProbeTransactionalDirectory(string root)

@@ -39,6 +39,10 @@ public sealed class MidoraProgramDataPathsTests
         Assert.True(Directory.Exists(paths.DiagnosticsDirectory));
         Assert.True(Directory.Exists(paths.AudioCacheDirectory));
         Assert.True(Directory.Exists(paths.AudioWorkerExchangeDirectory));
+        Assert.Equal(Path.Combine(paths.DataRoot, "SharedClipboard"), paths.SharedClipboardDirectory);
+        Assert.Equal(Path.Combine(paths.TemporaryRoot, "SharedClipboard"), paths.SharedClipboardPreparation);
+        Assert.Empty(Directory.GetFileSystemEntries(paths.SharedClipboardDirectory));
+        Assert.Empty(Directory.GetFileSystemEntries(paths.SharedClipboardPreparation));
         Assert.Equal(
             FileAttributes.None,
             File.GetAttributes(paths.TemporaryRoot) & FileAttributes.Hidden);

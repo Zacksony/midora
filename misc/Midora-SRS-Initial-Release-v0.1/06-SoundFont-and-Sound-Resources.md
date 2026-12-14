@@ -125,6 +125,8 @@ Application Preferences 的 SoundFonts 区域必须使用暗色基线样式展�
 
 Apply/Cancel 继续服从程序设置事务：Apply 成功后先保存完整列表；若 SoundFont、映射、实时音频或音频缓存配置变化，则显示不可取消的 `Saving Settings` 模态任务，销毁旧 Worker、重建音频服务并立即加载全部 Enabled SoundFont，成功后保留新 Worker 供后续音频操作直接复用。Cancel 不改变设置、Worker 或缓存。仅非音频设置变化时不得显示该加载任务。
 
+多实例下上述立即重建适用于提交配置的实例；同根其他实例的在途任务保留冻结设置，停止/空闲后接收最新已提交版本，仅音频相关变更才按需重建。通知不得中断其他实例的预览、播放或渲染。
+
 以下属于任务级 Error，不进入 Compiler Diagnostics：
 
 ```text
