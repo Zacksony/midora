@@ -8,6 +8,9 @@ namespace Midora.Application.MusicClipboard;
 internal readonly record struct MusicEndpoint(Kind Family, MidoraId Owner, MidoraId Instrument = default,
     MusicLane? Lane = null)
 {
+    // Conductor is a document singleton. It has no stable owner ID.
+    internal static MusicEndpoint Markers => new(Kind.ConductorEvents, default);
+
     internal MusicOwner Resolve(MidoraProject project)
     {
         if (Owner == default) return default;
@@ -60,11 +63,25 @@ internal static class MusicTimelinePolicy
     internal static MusicDecision Read(MusicCurrent current)
     {
         if (current.Empty) return new("The music clipboard is empty.");
-        if (current.Change == Guid.Empty || current.Timeline is not { } music)
-            return new("No compatible music timeline is available.");
-        try { music.Validate(); }
+        if (current.Change == Guid.Empty || (current.Timeline == null) == (current.Objects == null))
+            return new("No compatible music selection is available.");
+        try
+        {
+            MusicLayout layout;
+            if (current.Objects is { } objects)
+            {
+                objects.Validate();
+                layout = objects.Layout;
+            }
+            else
+            {
+                var music = current.Timeline.GetValueOrDefault();
+                music.Validate();
+                layout = music.Layout;
+            }
+            if (MusicCodec.Size(layout) != current.Bytes) return new("Inconsistent music clipboard length.");
+        }
         catch (InvalidDataException ex) { return new(ex.Message); }
-        if (MusicCodec.Size(music.Layout) != current.Bytes) return new("Inconsistent music clipboard length.");
         return default;
     }
 
@@ -74,11 +91,20 @@ internal static class MusicTimelinePolicy
         if (playing) return new("Cannot paste during playback.");
         var read = Read(current);
         if (!read.Allowed) return read;
-        var music = current.Timeline!.Value;
         var result = CheckEndpoint(doc, target, out var owner);
         if (!result.Allowed) return result;
-        if (music.Tpqn != doc.Project.TicksPerQuarterNote)
+        if ((current.Objects?.Tpqn ?? current.Timeline?.Tpqn) != doc.Project.TicksPerQuarterNote)
             return new("The source and destination TPQN must match. No timing conversion was made.");
+        if (current.Objects is { } markers)
+        {
+            if (target != MusicEndpoint.Markers) return new(MusicCapability.Query(Kind.ConductorEvents).Rejection);
+            if (tick < 0 || tick > long.MaxValue - markers.LastOffset)
+                return new("The last marker would exceed the tick range.");
+            var next = doc.Project.NextStableId;
+            return next <= 0 || next > long.MaxValue - markers.Count
+                ? new("Not enough destination IDs for these markers.") : default;
+        }
+        var music = current.Timeline!.Value;
         bool notes = music.Family is Kind.LogicalNotes or Kind.DirectMidiNotes;
         if (notes ? target.Family is not (Kind.LogicalNotes or Kind.DirectMidiNotes) : target.Family != music.Family)
             return new("This music selection cannot be pasted into that type of editor.");
@@ -88,9 +114,10 @@ internal static class MusicTimelinePolicy
             return new("The pasted timeline would exceed the tick range.");
         if (owner.Voice != null)
         {
-            if (doc.MusicSessionId == music.Session && music.Instrument != target.Instrument.Value)
+            bool local = current.IsLocal(doc);
+            if (local && music.Instrument != target.Instrument.Value)
                 return new("Within this project, paste into the same Event Instrument.");
-            if (doc.MusicSessionId != music.Session && tick + music.Span > owner.TemplateLength)
+            if (!local && tick + music.Span > owner.TemplateLength)
                 return new("The selection would extend the destination template.");
         }
         long first = doc.Project.NextStableId;
@@ -104,9 +131,12 @@ internal static class MusicTimelinePolicy
     private static MusicDecision CheckEndpoint(ProjectDocumentSession doc, MusicEndpoint endpoint, out MusicOwner owner)
     {
         owner = default;
-        if (!Enum.IsDefined(endpoint.Family) || !MusicCapability.Query(endpoint.Family).HasTimelineAdapter)
-            return new("This object type cannot be shared as an independent timeline.");
+        if (!Enum.IsDefined(endpoint.Family)) return new("Unknown music selection.");
         if (!doc.IsMusicRevision(doc.PublicationRevision)) return new("The project is no longer available.");
+        var capability = MusicCapability.Query(endpoint.Family);
+        if (capability.Adapter == MusicAdapter.OrdinaryMarkersV3)
+            return endpoint == MusicEndpoint.Markers ? default : new(capability.Rejection);
+        if (!capability.HasTimelineAdapter) return new(capability.Rejection);
         if (endpoint.Lane is { } lane && (!lane.ValidFor(endpoint.Family) || lane.Shape == MusicShape.Multiple))
             return new("Invalid timeline lane.");
         owner = endpoint.Resolve(doc.Project);

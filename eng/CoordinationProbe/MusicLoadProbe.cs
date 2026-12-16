@@ -23,10 +23,11 @@ internal static class MusicLoadProbe
     [DllImport("kernel32.dll")]
     private static extern bool GlobalMemoryStatusEx(ref Status status);
 
-    internal static async Task<int> RunAsync(Fixtures files, EventWaitHandle barrier)
+    internal static async Task<int> RunAsync(Fixtures files, EventWaitHandle barrier, bool markers)
     {
         var paths = MidoraProgramData.Resolve(files.A);
         MusicSlot slot = new(paths);
+        string command = markers ? "music-marker-load" : "music-load";
         using MusicSlotFiles storage = new(paths);
         using var parent = Process.GetCurrentProcess();
         foreach (var (count, workers) in new[] { (0,1), (1,1), (4095,1), (4096,1), (4097,4), (400000,2), (1000000,1) })
@@ -38,11 +39,12 @@ internal static class MusicLoadProbe
                 await Task.WhenAll(peers.Select(p => p.ReadyAsync()));
                 foreach (var shape in count == 0 ? new[] { "dense" } : new[] { "dense", "sparse" })
                 {
-                    foreach (var mode in count == 0 ? new[] { "empty" } : new[] { "local", "copy", "paste", "copy", "paste", "cut" })
+                    foreach (var mode in count == 0 ? new[] { "empty" } : markers
+                        ? new[] { "copy", "paste", "copy", "paste", "cut" } : new[] { "local", "copy", "paste", "copy", "paste", "cut" })
                     {
                         barrier.Reset();
                         var active = peers.Take(mode is "local" or "cut" ? 1 : workers).ToArray();
-                        await Task.WhenAll(active.Select(p => p.ExpectAsync($"music-load {mode} {count} {shape}", "ARMED")));
+                        await Task.WhenAll(active.Select(p => p.ExpectAsync($"{command} {mode} {count} {shape}", "ARMED")));
                         var replies = Task.WhenAll(active.Select(p => p.ReadAsync(70)));
                         long maxPrivate = 0, maxWorking = 0;
                         barrier.Set();

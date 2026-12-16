@@ -296,7 +296,8 @@ public static partial class ProjectDomainEditCommands
         });
 
     internal static IProjectEditCommand PasteConductorEventsClipboard(
-        IReadOnlyList<ConductorEventClipboardSnapshot> snapshots, long editCursorTick) =>
+        IReadOnlyCollection<ConductorEventClipboardSnapshot> snapshots, long editCursorTick,
+        bool preserveMarkerText = false) =>
         ConductorMutation("Paste conductor events", incoming: _ =>
         {
             ArgumentNullException.ThrowIfNull(snapshots);
@@ -308,7 +309,7 @@ public static partial class ProjectDomainEditCommands
                 return new ConductorRequest((ConductorKind)value.Kind, value.Tick, value.BeatsPerMinute,
                     value.Primary, value.Secondary, value.Flag, value.Text);
             });
-        }, incomingCount: snapshots?.Count);
+        }, incomingCount: snapshots?.Count, preserveMarkerText: preserveMarkerText);
 
     private static ConductorClipboardValue ValidateConductorClipboardValue(
         ConductorEventClipboardSnapshot snapshot,

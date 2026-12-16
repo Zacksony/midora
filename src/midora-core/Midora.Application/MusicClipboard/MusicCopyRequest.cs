@@ -33,6 +33,7 @@ internal sealed class MusicCopyRequest
 
     private IProjectEditCommand Delete() => _source.Family switch
     {
+        Kind.ConductorEvents => ProjectDomainEditCommands.DeleteConductorEvents(_ids),
         Kind.LogicalNotes => ProjectDomainEditCommands.DeleteLogicalNotes(_source.Owner, _ids),
         Kind.DirectMidiNotes => ProjectDomainEditCommands.DeleteDirectMidiNotes(_source.Owner, _ids),
         Kind.DirectMidiEvents => ProjectDomainEditCommands.DeleteDirectMidiEvents(_source.Owner, _ids),
@@ -51,8 +52,10 @@ internal sealed class MusicCopyRequest
         scope.Token.ThrowIfCancellationRequested();
         CheckSource();
         progress?.Report(new(TimelineEditPreparationPhase.ResolvingSelection, 0, _ids.Count));
-        using var frozen = FrozenMusic.Capture(_document, _source, _ids, scope.Token,
-            scope.ProgressInRange(0, _cut ? 0.4 : 0.8), _cut);
+        var preparation = scope.ProgressInRange(0, _cut ? 0.4 : 0.8);
+        using FrozenMusicPayload frozen = _source == MusicEndpoint.Markers
+            ? FrozenMarkers.Capture(_document, _ids, scope.Token, preparation)
+            : FrozenMusic.Capture(_document, _source, _ids, scope.Token, preparation, _cut);
         CheckSource();
         StagedProjectEdit? deletion = null;
         try

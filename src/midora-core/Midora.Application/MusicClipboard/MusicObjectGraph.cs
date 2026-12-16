@@ -1,0 +1,112 @@
+using Midora.Domain;
+
+namespace Midora.Application.MusicClipboard;
+
+// Stable type codes, never ProjectObjectClipboardKind ordinals. Only the Marker
+// shape has a public wire reader today. A range of timeline leaves costs one run.
+internal enum MusicType { Marker = 0x3001, Definition = 0x3101, Step = 0x3102, Function = 0x3103 }
+internal enum MusicRole { Root = 1, Owned = 2, Dependency = 3, Missing = 4 }
+internal enum MusicField { Function = 1 }
+internal readonly record struct MusicRun(int First, int Count, MusicType Type, int Owner, MusicRole Role);
+internal readonly record struct MusicLink(int From, MusicField Field, int To, MusicType Expected);
+internal readonly record struct MusicIdentity(Guid Session, MusicType Type, MidoraId Owner, MidoraId Id);
+
+// No caller-supplied allocation instructions. Local addresses are dense and
+// one-based. Resolve only after the typed reader has verified the entire snapshot.
+internal readonly record struct MusicAllocation
+{
+    private readonly long _first;
+    private readonly int _count;
+    internal MusicAllocation(long first, int count)
+    {
+        if (count <= 0 || first <= 0 || first > long.MaxValue - count)
+            throw new InvalidOperationException("Not enough destination IDs.");
+        _first = first;
+        _count = count;
+    }
+
+    internal MidoraId Resolve(int key) => key > 0 && key <= _count
+        ? new(_first + (key - 1)) : throw new InvalidDataException("Unknown music identity.");
+    internal long Next => _first + _count;
+}
+
+internal readonly record struct MusicGraph(int Roots, int Identities, int Missing)
+{
+    internal MusicAllocation Plan(long first) => new(first, Identities);
+
+    // Structural runs are small. Leaves (including millions of markers) never
+    // appear in a per-record hash table. A typed reader must still constrain the
+    // permitted root/field set, including eligibility for repairable references.
+    internal static MusicGraph Validate(ReadOnlySpan<MusicRun> runs, ReadOnlySpan<MusicLink> links,
+        BoundedEditResources? resources = null, CancellationToken cancel = default)
+    {
+        if (runs.Length is 0 or > 65536 || links.Length > 262144)
+            throw Invalid();
+        using var memory = resources?.ReserveWorking(runs.Length);
+        Span<bool> reached = runs.Length <= 128 ? stackalloc bool[runs.Length] : new bool[runs.Length];
+        reached.Clear();
+        int roots = 0, count = 0, missing = 0;
+        for (int i = 0; i < runs.Length; i++)
+        {
+            if ((i & 255) == 0) cancel.ThrowIfCancellationRequested();
+            var run = runs[i];
+            if (run.First != count + 1 || run.Count <= 0 || run.Count > 100_000_000 - count
+                || (run.Type != MusicType.Marker && run.Count != 1)) throw Invalid();
+            switch (run.Role)
+            {
+                case MusicRole.Root when run.Owner == 0 && count == roots
+                    && run.Type is MusicType.Marker or MusicType.Definition or MusicType.Step:
+                    roots += run.Count;
+                    reached[i] = true;
+                    break;
+                case MusicRole.Owned when run.Type is MusicType.Step or MusicType.Function:
+                    if (Find(runs[..i], run.Owner, MusicType.Definition) < 0) throw Invalid();
+                    reached[i] = true; // A root definition owns even its unused contents.
+                    break;
+                case MusicRole.Dependency when run.Owner == 0 && run.Type == MusicType.Function:
+                    break;
+                case MusicRole.Missing when run.Owner == 0 && run.Type == MusicType.Function:
+                    missing++;
+                    break;
+                default: throw Invalid();
+            }
+            count += run.Count;
+        }
+
+        int previous = 0;
+        for (int i = 0; i < links.Length; i++)
+        {
+            if ((i & 255) == 0) cancel.ThrowIfCancellationRequested();
+            var link = links[i];
+            // Only this acyclic edge is defined so far. An absent target is
+            // always corruption; a reserved Missing identity is an actual node.
+            if (link.From <= previous || link.Field != MusicField.Function || link.Expected != MusicType.Function)
+                throw Invalid();
+            int source = Find(runs, link.From, MusicType.Step);
+            int target = Find(runs, link.To, link.Expected);
+            if (source < 0 || target < 0 || (runs[target].Role == MusicRole.Owned
+                && runs[source].Owner != runs[target].Owner)) throw Invalid();
+            if (runs[target].Role == MusicRole.Missing && runs[source].Role != MusicRole.Owned) throw Invalid();
+            reached[target] = true;
+            previous = link.From;
+        }
+        if (roots == 0 || reached.Contains(false)) throw Invalid();
+        return new(roots, count, missing);
+    }
+
+    private static int Find(ReadOnlySpan<MusicRun> runs, int key, MusicType type)
+    {
+        int lo = 0, hi = runs.Length - 1;
+        while (lo <= hi)
+        {
+            int mid = (lo + hi) / 2;
+            var run = runs[mid];
+            if (key < run.First) hi = mid - 1;
+            else if (key >= run.First + run.Count) lo = mid + 1;
+            else return run.Type == type ? mid : -1;
+        }
+        return -1;
+    }
+
+    private static InvalidDataException Invalid() => new("Invalid music object ownership or reference.");
+}

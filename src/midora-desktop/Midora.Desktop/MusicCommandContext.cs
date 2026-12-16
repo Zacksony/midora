@@ -71,7 +71,8 @@ internal readonly record struct MusicCommandContext(Guid Session, long Publicati
         if (document.MusicSessionId != Session || document.PublicationRevision != Publication) return new(Changed);
         var read = MusicTimelinePolicy.Read(current);
         if (!read.Allowed) return read;
-        var shape = current.Timeline!.Value.Lane.Shape;
+        if (current.Timeline is not { } timeline) return new("This selection requires the Conductor.");
+        var shape = timeline.Lane.Shape;
         bool notes = shape is MusicShape.Direct or MusicShape.Logical or MusicShape.TemplateNote;
         MusicLane? lane = null;
         if (Lane is { } explicitTarget)

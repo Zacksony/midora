@@ -66,6 +66,7 @@ public partial class MainWindow
     private static string MusicDescription(MusicCurrent current)
     {
         if (current.Empty) return "Empty";
+        if (current.Objects is { } markers) return $"{markers.Count} marker(s) · TPQN {markers.Tpqn}";
         if (current.Timeline is not { } data) return "Unknown content";
         string family = data.Family switch
         {
@@ -322,7 +323,7 @@ public partial class MainWindow
                 if (bound?.Observed is not { Empty: false } before) return;
                 bool cleared = await RunOperationAsync("Clear Music Clipboard", async _ =>
                 {
-                    if (!await Task.Run(() => SharedMusic.Clear(before.Change)))
+                    if (!await Task.Run(() => SharedMusic.Clear(before)))
                         throw new InvalidOperationException(MusicCommandContext.Stale);
                 }, canCancel: false, handledException: MusicFailure);
                 if (cleared) _session.SetStatusMessage("Music clipboard cleared. System text was not changed.");

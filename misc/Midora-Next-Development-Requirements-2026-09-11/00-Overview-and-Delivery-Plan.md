@@ -2,9 +2,9 @@
 
 日期：2026-09-11。源码审计基线：`0bb96707d78af10c2c4f6ed8e6117849c26da970`。
 
-状态（2026-12-14 更新）：**Q1 95 项、Q2 9 项均已回答并归并；A1～A4b 及已归档追加修订获验收；B1、B2 已实施并通过人工验收；B3 已实施；C1a～C1d 已实施，工程门保留未验证项，C2a 仅在独立开发宿主启用多窗口，C2b、C2c 已实现正式音乐传输服务和编辑事务，C2d 隔离候选已通过两项人工验收** 。当前证据以 [执行索引](execution/00-Execution-Plan.md) 为准，以下 2026-09-11 源码线索保留历史上下文。
+状态（2026-12-15 更新）：**Q1 95 项、Q2 9 项均已回答并归并；A1～A4b 及已归档追加修订获验收；B1、B2 已实施并通过人工验收；B3 已实施；C1a～C1d 已实施，工程门保留未验证项，C2a 仅在独立开发宿主启用多窗口，C2b、C2c 已实现正式音乐传输服务和编辑事务，C2d 隔离候选已通过两项人工验收；C3a 已实施，下一步 C3b** 。当前证据以 [执行索引](execution/00-Execution-Plan.md) 为准，以下 2026-09-11 源码线索保留历史上下文。
 
-> 当前交接：[B3 §10.7～10.8](execution/06b-Workspace-State-Restore-B3.md) 区分用户确认、自动复验和原地替换补验。[C1a/b/c/d 实测](../Midora-C1-Foundation-Verification-2026-12-14.md) 包括跨根定位、项目写保护、外改与替换失败、共享设置与额度、独立 Worker。[C1d 持久音乐槽与综合验证](execution/06c-Multi-Instance-Foundation-C1.md) 已交付内部服务。[C2 细分](execution/06d-Multi-Instance-and-Basic-Clipboard-C2.md) 按 [D-MI07.a](04-Decisions-and-Preparation.md#d-mi07-a) 方案 A 开发；[C2a 窗口验证](../Midora-C2a-Window-Verification-2026-12-14.md) 与 [C2b 音乐传输验证](../Midora-C2b-Music-Verification-2026-12-14.md) 已记录；[C2c 事务验证](../Midora-C2c-Clipboard-Transactions-Verification-2026-12-14.md) 已完成内部命令接入；[C2d 候选验证](../Midora-C2d-Candidate-Verification-2026-12-14.md) 已交付，[UAT-C2](execution/06d-Multi-Instance-and-Basic-Clipboard-C2.md#uat-c2) 两项均已通过，含重复打开时的前台定位补验。日常入口仍保持单实例。
+> 当前交接：[B3 §10.7～10.8](execution/06b-Workspace-State-Restore-B3.md) 区分用户确认、自动复验和原地替换补验。[C1a/b/c/d 实测](../Midora-C1-Foundation-Verification-2026-12-14.md) 包括跨根定位、项目写保护、外改与替换失败、共享设置与额度、独立 Worker。[C1d 持久音乐槽与综合验证](execution/06c-Multi-Instance-Foundation-C1.md) 已交付内部服务。[C2 细分](execution/06d-Multi-Instance-and-Basic-Clipboard-C2.md) 按 [D-MI07.a](04-Decisions-and-Preparation.md#d-mi07-a) 方案 A 开发；[C2a 窗口验证](../Midora-C2a-Window-Verification-2026-12-14.md) 与 [C2b 音乐传输验证](../Midora-C2b-Music-Verification-2026-12-14.md) 已记录；[C2c 事务验证](../Midora-C2c-Clipboard-Transactions-Verification-2026-12-14.md) 已完成内部命令接入；[C2d 候选验证](../Midora-C2d-Candidate-Verification-2026-12-14.md) 已交付，[UAT-C2](execution/06d-Multi-Instance-and-Basic-Clipboard-C2.md#uat-c2) 两项均已通过，含重复打开时的前台定位补验。日常入口仍保持单实例。 [C3 细分](execution/06e-Complex-Clipboard-and-TPQN-C3.md) 承接复杂对象与跨 TPQN，[8 项已答](04-Decisions-and-Preparation.md#c3-questions)。
 
 归并日期：2026-09-14。Q1 原答归档为 `3619dee`；本轮已先提交并推送 `7227090`，保留 Q1 归并文档及 Q2 全部原答。其后的 Q2 整理改动留工作区，未再次提交。
 
@@ -145,7 +145,7 @@ R28 必须先固定目标 Tab 身份。R30 尚未做时预留 profile 扩展点�
 
 1. [C1 执行计划](execution/06c-Multi-Instance-Foundation-C1.md)：按已定同ProgramRoot文件型方案，落实对象矩阵／TPQN／源退出及跨重启生命周期；按已确认的D-MI06.a/b单槽／升级策略，冻结协议、安全预算、共享存储／清理／文件写保护。不同ProgramRoot配置及音乐clipboard均隔离。
 2. [C2 执行计划](execution/06d-Multi-Instance-and-Basic-Clipboard-C2.md)：启动与定位 → 正式载荷 → 复制／剪切／粘贴事务 → 窗口接线，首批仅同 TPQN 的基础音符／适用事件，联合验收一次。
-3. C3：已批准覆盖全部现有可复制对象，落实复杂依赖闭包、共享Root/Usage、新Root默认Auto；基础对象／适用Pure MIDI支持跨TPQN换算，复杂逻辑依赖仍限同TPQN。首个同TPQN基础切片不代表最终范围已完成。
+3. [C3 执行计划](execution/06e-Complex-Clipboard-and-TPQN-C3.md)：六个内部增量合并一轮人工验收。已批准覆盖全部现有可复制对象，落实复杂依赖闭包、共享Root/Usage、新Root默认Auto；基础对象／适用Pure MIDI支持跨TPQN换算，复杂逻辑依赖仍限同TPQN。首个同TPQN基础切片不代表最终范围已完成。
 4. C4：真实双 / 多进程、源退出、传输中断、损坏输入、并发保存、缓存回收和百万级取消 / 性能门。
 
 C1 未通过不得仅删除 Mutex 发布“多实例支持”。

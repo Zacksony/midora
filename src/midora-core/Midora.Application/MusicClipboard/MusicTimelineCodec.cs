@@ -135,25 +135,25 @@ internal static partial class MusicCodec
                     _sink?.Append(row, cancel);
                 }
             }
-            // One update per page, never from the coordination gate. Encoding,
-            // read-back and destination decoding are separate passes.
-            if (BulkEditPreparationContext.Current is { } scope)
-            {
-                bool decoding = _sink is not null;
-                bool writing = _reader is not null;
-                var phase = writing ? TimelineEditPreparationPhase.WritingStorage
-                    : TimelineEditPreparationPhase.ReadingSelection;
-                var update = new TimelineEditPreparationProgress(phase, _seen, _music.Count)
-                {
-                    Detail = writing ? "Writing music clipboard" : decoding
-                        ? "Receiving music clipboard" : "Verifying music clipboard"
-                };
-                scope.Report(update.InWorkRange(decoding ? 0 : writing ? 0.8 : 0.9, decoding ? 0.2 : 0.09));
-            }
+            ReportTransfer(_seen, _music.Count, _reader != null, _sink != null);
         }
 
         internal void Complete() => Require(_seen == _music.Count && _span == _music.Span
             && _lane == _music.Lane && _reader?.MoveNext() != true);
         public void Dispose() => _reader?.Dispose();
+    }
+
+    // One update per page, never from the coordination gate.
+    private static void ReportTransfer(int seen, int count, bool writing, bool decoding)
+    {
+        if (BulkEditPreparationContext.Current is not { } scope) return;
+        var phase = writing ? TimelineEditPreparationPhase.WritingStorage
+            : TimelineEditPreparationPhase.ReadingSelection;
+        var update = new TimelineEditPreparationProgress(phase, seen, count)
+        {
+            Detail = writing ? "Writing music clipboard" : decoding
+                ? "Receiving music clipboard" : "Verifying music clipboard"
+        };
+        scope.Report(update.InWorkRange(decoding ? 0 : writing ? 0.8 : 0.9, decoding ? 0.2 : 0.09));
     }
 }

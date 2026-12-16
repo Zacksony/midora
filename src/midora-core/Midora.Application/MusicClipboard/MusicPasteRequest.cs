@@ -13,7 +13,7 @@ internal sealed class MusicPasteRequest
     private readonly long _revision;
     private readonly MusicEndpoint _target;
     private readonly long _tick;
-    private readonly Guid _change;
+    private readonly MusicCurrent _observed;
     private readonly MidiValueTarget? _templateLane;
     private int _started;
 
@@ -33,7 +33,7 @@ internal sealed class MusicPasteRequest
         _target = target;
         _templateLane = templateLane;
         _tick = tick;
-        _change = observed.Change;
+        _observed = observed;
     }
 
     internal PreparedMusicPaste Prepare(MusicSlot slot, CancellationToken cancel = default,
@@ -49,24 +49,46 @@ internal sealed class MusicPasteRequest
             { Detail = "Verifying music clipboard" });
         using var data = ReadGeneration(slot, scope.Token);
         CheckDestination();
-        var command = Command(data, scope.Token);
+        var allocation = (data as MusicMarkerStaging)?.Plan(_document.Project.NextStableId);
+        var command = data switch
+        {
+            MusicMarkerStaging markers => new PasteCommand(
+                ProjectDomainEditCommands.PasteConductorEventsClipboard(markers, _tick, preserveMarkerText: true),
+                new(Kind.ConductorEvents), new()),
+            MusicTimelineStaging timeline => Command(timeline, scope.Token),
+            _ => throw new NotSupportedException()
+        };
         var edit = _document.PrepareEdit(command, scope.Token, scope.ProgressInRange(0.2, 0.77));
         try
         {
-            if (edit.PreparedSelection is null)
-                throw new InvalidOperationException("The paste did not produce a selection.");
-            prepareSelection?.Invoke(edit, command);
+            var result = MusicPasteResult.Resolve(edit, MusicCapability.Query(command.PasteTarget.Kind).Effect);
+            if (allocation is { } plan)
+            {
+                int key = 0;
+                foreach (var id in result.Ids)
+                {
+                    if ((key & 255) == 0) scope.Token.ThrowIfCancellationRequested();
+                    if (id != plan.Resolve(++key)) throw new InvalidOperationException("Unexpected marker ID.");
+                }
+                if (key != ((MusicMarkerStaging)data).Count)
+                    throw new InvalidOperationException("Incomplete marker selection.");
+            }
+            // A fully colliding timeline paste still projects its empty survivor
+            // set, even though it publishes no edit and creates no history.
+            if (edit.PreparedSelection != null) prepareSelection?.Invoke(edit, command);
             scope.Checkpoint(1, 1, TimelineEditPreparationPhase.Ready);
             CheckDestination();
-            return new(_document, edit, data.NonzeroReleaseVelocitiesLost, cancel);
+            return new(_document, edit, result, (data as MusicTimelineStaging)?.NonzeroReleaseVelocitiesLost ?? 0, cancel);
         }
         catch { edit.Dispose(); throw; }
     }
 
-    private MusicTimelineStaging ReadGeneration(MusicSlot slot, CancellationToken token)
+    private MusicStaging ReadGeneration(MusicSlot slot, CancellationToken token)
     {
-        using var read = slot.Acquire(_change);
-        return read.Stage(_document, _target, _tick, token);
+        using var read = slot.Acquire(_observed);
+        return _target == MusicEndpoint.Markers
+            ? read.StageMarkers(_document, _target, _tick, token)
+            : read.Stage(_document, _target, _tick, token);
     }
 
     private void CheckDestination()
@@ -117,13 +139,33 @@ internal sealed class MusicPasteRequest
     }
 }
 
+internal readonly record struct MusicPasteResult(MusicPasteEffect Effect, IReadOnlyList<MidoraId> Ids)
+{
+    internal static MusicPasteResult Resolve(StagedProjectEdit edit, MusicPasteEffect expected,
+        IReadOnlyList<MidoraId>? roots = null)
+    {
+        var timeline = edit.PreparedSelection;
+        if (expected == MusicPasteEffect.Survivors && timeline is null)
+            throw new InvalidOperationException("The timeline paste did not produce a selection.");
+        if (!edit.Prepared.HasChanges) return new(MusicPasteEffect.Unchanged, []);
+        return expected switch
+        {
+            MusicPasteEffect.Survivors when roots is null => new(expected, timeline!.ResultSelectionIds),
+            MusicPasteEffect.NewRoots when roots is { Count: > 0 } && timeline is null => new(expected, roots),
+            MusicPasteEffect.RetainOwner when roots is { Count: 1 } && timeline is null => new(expected, roots),
+            _ => throw new InvalidOperationException("The prepared edit does not match its music paste result.")
+        };
+    }
+}
+
 internal sealed class PreparedMusicPaste(ProjectDocumentSession document, StagedProjectEdit edit,
-    int nonzeroReleaseVelocitiesLost, CancellationToken cancellation) : IDisposable
+    MusicPasteResult result, int nonzeroReleaseVelocitiesLost, CancellationToken cancellation) : IDisposable
 {
     private StagedProjectEdit? _edit = edit;
     internal int NonzeroReleaseVelocitiesLost => nonzeroReleaseVelocitiesLost;
-    internal IReadOnlyList<MidoraId> ResultIds => (_edit ??
-        throw new ObjectDisposedException(nameof(PreparedMusicPaste))).PreparedSelection!.ResultSelectionIds;
+    internal MusicPasteEffect Effect => result.Effect;
+    internal IReadOnlyList<MidoraId> ResultIds => _edit != null
+        ? result.Ids : throw new ObjectDisposedException(nameof(PreparedMusicPaste));
 
     internal ProjectEditExecution Commit(ProjectDocumentSession? current,
         Func<StagedProjectEdit, ProjectEditExecution>? execute = null)

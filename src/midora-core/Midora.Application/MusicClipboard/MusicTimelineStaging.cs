@@ -24,7 +24,7 @@ internal sealed class MusicTimelineStaging(BoundedEditResources resources, Music
             NonzeroReleaseVelocitiesLost++;
         _rows.Add(row, cancel);
     }
-    internal void Seal() => _rows.Seal();
+    internal override void Seal(CancellationToken cancel) => _rows.Seal();
     public override void Dispose() => _rows.Dispose();
 
     private IReadOnlyList<T> Project<T>(Kind kind, Func<MusicRow, T> convert)

@@ -4,7 +4,7 @@ using Template = Midora.Domain.TemplateEventKind;
 
 namespace Midora.Application.MusicClipboard;
 
-internal sealed class FrozenMusic : MusicSource, IDisposable
+internal sealed class FrozenMusic : FrozenMusicPayload
 {
     // Tie is private sort scratch (formal source ordinal or template ID). It is
     // never written to the shared slot; only the resulting within-tick rank is.
@@ -19,13 +19,13 @@ internal sealed class FrozenMusic : MusicSource, IDisposable
     private FrozenMusic(MusicDescriptor music, BoundedEditRecordStore<Candidate> records) : base(music.Layout) =>
         _records = records;
 
-    internal bool IsCurrent(ProjectDocumentSession document) => Layout.Session == document.MusicSessionId
+    internal override bool IsCurrent(ProjectDocumentSession document) => Layout.Session == document.MusicSessionId
         && document.IsMusicRevision(Layout.Timeline!.Value.Revision) && !_records.IsDisposed;
 
     internal IEnumerable<MusicRow> Rows(CancellationToken cancel) =>
         _records.ReadValues(cancel).Select(static value => value.Row);
 
-    public void Dispose() => _records.Dispose();
+    public override void Dispose() => _records.Dispose();
 
     internal static FrozenMusic Capture(ProjectDocumentSession doc, MusicEndpoint source,
         IReadOnlyCollection<MidoraId> ids, CancellationToken cancel = default,

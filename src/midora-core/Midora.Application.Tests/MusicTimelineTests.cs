@@ -502,7 +502,9 @@ public sealed partial class MusicTimelineTests : IDisposable
                 Assert.True(active.Wait(TimeSpan.FromSeconds(10)));
             }
         };
-        var task = Task.Run(() =>
+        // Publication blocks at the barrier; the simulated editor must be able
+        // to take the document lock even when parallel tests fill the pool.
+        var task = Task.Factory.StartNew(() =>
         {
             Assert.True(start.Wait(TimeSpan.FromSeconds(10)));
             a.Doc.Execute(new ProjectPropertyEditCommand<string>("Rename", p => p.Tracks[0].Name, (p, value) =>
@@ -511,7 +513,7 @@ public sealed partial class MusicTimelineTests : IDisposable
                 active.Set();
                 if (!finish.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Publication waited on the document.");
             }, "New", ProjectChangeSet.Everything));
-        });
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         try { Assert.Throws<InvalidOperationException>(() => slot.Publish(frozen, a.Doc)); }
         finally { finish.Set(); await task; }
         Assert.Equal(previous, _slot.Query());

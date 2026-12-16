@@ -1,8 +1,8 @@
 # 多实例、持久音乐剪贴板与文件打开：执行边界
 
-更新：2026-12-14。状态：**[C1 执行计划](06c-Multi-Instance-Foundation-C1.md) 已实施 C1a 基础、C1b 项目文件所有权/安全保存、C1c 共享资源及 C1d 持久音乐槽底层，综合门见实测 §7；[C2 任务与验收](06d-Multi-Instance-and-Basic-Clipboard-C2.md) 已实施 C2a 隔离工程宿主、C2b 正式音乐载荷、C2c 编辑事务、C2d 候选接线并通过两项人工验收；C3～C4、OPEN 仍为后续轮廓** 。普通入口仍不开放多实例。
+更新：2026-12-15。状态：**[C1 执行计划](06c-Multi-Instance-Foundation-C1.md) 已实施 C1a 基础、C1b 项目文件所有权/安全保存、C1c 共享资源及 C1d 持久音乐槽底层，综合门见实测 §7；[C2 任务与验收](06d-Multi-Instance-and-Basic-Clipboard-C2.md) 已实施 C2a 隔离工程宿主、C2b 正式音乐载荷、C2c 编辑事务、C2d 候选接线并通过两项人工验收；[C3 计划](06e-Complex-Clipboard-and-TPQN-C3.md) 已实施 C3a、下一步 C3b；C4、OPEN 仍为后续轮廓** 。普通入口仍不开放多实例。
 
-入口：[执行总计划](00-Execution-Plan.md)。需求／源码依据：[03](../03-Multi-Instance-and-Workspace-State.md)；唯一原答：[04](../04-Decisions-and-Preparation.md) D-MI01～06、D-OPEN01。本文件保留 C1～C4 的父任务与验收编号，不重开Q1/Q2，不承诺未经实测的协议吞吐。
+入口：[执行总计划](00-Execution-Plan.md)。需求／源码依据：[03](../03-Multi-Instance-and-Workspace-State.md)；唯一原答：[04](../04-Decisions-and-Preparation.md) D-MI01～07、D-OPEN01；[D-MI08～09](../04-Decisions-and-Preparation.md#c3-questions) 8 项已答。本文件保留 C1～C4 的父任务与验收编号，不重开Q1/Q2，不承诺未经实测的协议吞吐。
 
 ## 1. 追踪与不扩大范围
 
@@ -40,6 +40,8 @@ C1完成是设计、实现和自动证据齐备，不是仅写完协议文档。
 
 [06d｜C2](06d-Multi-Instance-and-Basic-Clipboard-C2.md) 保留 T-MI-07／08：核销 C1 关键门后，按窗口与定位、正式对象协议、事务、窗口联调四步推进。[D-MI07.a](../04-Decisions-and-Preparation.md#d-mi07-a) 已选 A。[C2a 验证](../../Midora-C2a-Window-Verification-2026-12-14.md) 仅针对隔离宿主；[C2b 验证](../../Midora-C2b-Music-Verification-2026-12-14.md) 覆盖独立进程基础值传输；[C2c 验证](../../Midora-C2c-Clipboard-Transactions-Verification-2026-12-14.md) 覆盖正式事务、碰撞、选择和双端历史。[C2d 验证](../../Midora-C2d-Candidate-Verification-2026-12-14.md) 覆盖隔离候选、共享命令与负载，样例见 [§9](06d-Multi-Instance-and-Basic-Clipboard-C2.md#uat-c2)。普通入口尚未切换到共享槽。
 
+[06e｜C3](06e-Complex-Clipboard-and-TPQN-C3.md) 将下列 T-MI-09～11 拆成 C3a 快照身份、C3b 事件与参数、C3c 乐器依赖、C3d Segment／Track、C3e 时间换算、C3f 统一入口六个增量。[对象矩阵](06e-Complex-Clipboard-and-TPQN-C3.md#matrix-c3) 和 [验证门](06e-Complex-Clipboard-and-TPQN-C3.md#gates-c3) 分项追踪，现有命令与建议扩展分开；未答项不默认采用推荐。
+
 | ID | 范围／决定 | 前置 | 交付及证据 | 批次 |
 |---|---|---|---|---|
 | T-MI-07 | 无参数新窗口、New Window、窗口内New/Open仍替换当前；D-MI01 | T-MI-06 | 启动路由、未保存确认、模态/前台忙时明确拒绝不排队；各实例关闭隔离 | C2 |
@@ -62,12 +64,12 @@ R04可先接单实例既有路由，待多实例正式接通后再验新增窗�
 
 ## 5. 人工验收批次轮廓
 
-2026-12-14 用户已确认 C2 两项通过，含重复打开时的前台定位补验。两项合为[一次双窗口验收](06d-Multi-Instance-and-Basic-Clipboard-C2.md#uat-c2)，具体样本、步骤及结果以该页为准；其余批次在实施前再细化。
+2026-12-14 用户已确认 C2 两项通过，含重复打开时的前台定位补验。两项合为[一次双窗口验收](06d-Multi-Instance-and-Basic-Clipboard-C2.md#uat-c2)，具体样本、步骤及结果以该页为准；[C3](06e-Complex-Clipboard-and-TPQN-C3.md#uat-c3) 同样一轮两项，样例与复位步骤在实施后交付；C4、OPEN 后续再细化。
 
 - [x] UAT-C2-01：打开两个项目窗口，重复打开同一项目时定位已有窗口；同TPQN复制音符/事件至另一窗口；目标碰撞与选中结果正确，两窗口Undo分别作用于自身。
 - [x] UAT-C2-02：复制后关源项目／窗口，目标仍可粘贴；外部复制文字不改变音乐槽，文本框仍能粘贴文字。
-- [ ] UAT-C3-01：使用提供的对象矩阵样本，复制Track和Definition/SubVoice等代表性完整对象；共享子集保留且目标独立，不错误按名称合并。
-- [ ] UAT-C3-02：基础音符跨不同TPQN，节拍比例与保留Tick两种方式符合预期；复杂逻辑依赖不同TPQN明确拒绝，不部分粘贴。
+- [ ] [UAT-C3-01](06e-Complex-Clipboard-and-TPQN-C3.md#uat-c3)：使用提供的对象矩阵样本，复制Track和Definition/SubVoice等代表性完整对象；目标独立、共享子集另由 E10 自动验证，不错误按名称合并。
+- [ ] [UAT-C3-02](06e-Complex-Clipboard-and-TPQN-C3.md#uat-c3)：基础音符跨不同TPQN，节拍比例与保留Tick两种方式符合预期；复杂逻辑依赖不同TPQN明确拒绝，不部分粘贴。
 - [ ] UAT-C4-01：在独立测试副本上验证重启后的当前音乐槽和显式Clear；同项目文件重复打开定位已有可写窗口；出现冲突时提示可理解。
 - [ ] UAT-OPEN-01：拖入单项目/MIDI与多文件，确认成功路由和整批拒绝；当前有未保存修改时保留确认流程。
 
@@ -75,4 +77,4 @@ R04可先接单实例既有路由，待多实例正式接通后再验新增窗�
 
 ## 6. 后续细化门
 
-[06c §7～10](06c-Multi-Instance-Foundation-C1.md) 已列出协议字段与字节上限试验值、23 类载荷、故障注入点及 14 项工程门。[C1a～d 试验台与能力记录](../../Midora-C1-Foundation-Verification-2026-12-14.md) 记录并发试验、补验和未覆盖边界；已测项目 I/O、共享资源、独立 Worker、试验音乐槽与持租约竞争；不等于正式音乐载荷和双窗口联调，尚未签收全门或冻结正式预算。进入 C3 前仍须补逐对象依赖与命令能力清单，含 R27 包装。各阶段遵守[共同验证门](00-Execution-Plan.md)。
+[06c §7～10](06c-Multi-Instance-Foundation-C1.md) 已列出协议字段与字节上限试验值、23 类载荷、故障注入点及 14 项工程门。[C1a～d 试验台与能力记录](../../Midora-C1-Foundation-Verification-2026-12-14.md) 记录并发试验、补验和未覆盖边界；已测项目 I/O、共享资源、独立 Worker、试验音乐槽与持租约竞争；不等于正式音乐载荷和双窗口联调，尚未签收全门或冻结正式预算。[C3 §3](06e-Complex-Clipboard-and-TPQN-C3.md#matrix-c3) 已列逐对象依赖与命令能力计划，含 R27 包装；[C3a](06e-Complex-Clipboard-and-TPQN-C3.md#c3a-report) 已接通普通 Marker；其余对象分步接入。各阶段遵守[共同验证门](00-Execution-Plan.md)。

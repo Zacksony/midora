@@ -22,6 +22,15 @@ internal sealed class MusicParticipant(string root, EventWaitHandle barrier) : I
         MusicSlot slot = new(_paths, fixture: true);
         switch (parts[0])
         {
+            case "marker":
+                MusicStage? pauseAt = parts.Length > 3 ? Enum.Parse<MusicStage>(parts[3]) : null;
+                return MarkerProbe.Exchange(new MusicSlot(_paths)
+                {
+                    Checkpoint = state => { if (state == pauseAt) Pause(); }
+                }, parts[1], parts[2]);
+            case "marker-load":
+                Pause();
+                return MarkerProbe.Measure(_paths, parts[1], int.Parse(parts[2]), parts[3] == "sparse");
             case "load":
                 return MusicLoadProbe.Measure(_paths, parts[1], int.Parse(parts[2]), parts[3] == "sparse", Pause);
             case "send-timeline":

@@ -1,6 +1,6 @@
 # 下一批开发：主题执行计划与验收批次总索引
 
-更新：2026-12-14。状态：**A1～A4b 及已归档追加修订、B1、B2 已验收；B3 已实施，人工与自动证据分列；[C1](06c-Multi-Instance-Foundation-C1.md) 已实施 C1a～d、未签收总门；[C2](06d-Multi-Instance-and-Basic-Clipboard-C2.md) 隔离候选已通过两项人工验收；逻辑参数写入约束继续延期** 。A2b/A3/A4a/A4b 实际工程门分别见 §10/§11/§12/§13；B1 见 §15；B2 见 [06](06-Workspace-State-Persistence-B2.md)；B3 见 [06b](06b-Workspace-State-Restore-B3.md)。当前交接见 §16。
+更新：2026-12-15。状态：**A1～A4b 及已归档追加修订、B1、B2 已验收；B3 已实施，人工与自动证据分列；[C1](06c-Multi-Instance-Foundation-C1.md) 已实施 C1a～d、未签收总门；[C2](06d-Multi-Instance-and-Basic-Clipboard-C2.md) 隔离候选已通过两项人工验收；[C3](06e-Complex-Clipboard-and-TPQN-C3.md) 已完成 C3a 内部命令；逻辑参数写入约束继续延期** 。A2b/A3/A4a/A4b 实际工程门分别见 §10/§11/§12/§13；B1 见 §15；B2 见 [06](06-Workspace-State-Persistence-B2.md)；B3 见 [06b](06b-Workspace-State-Restore-B3.md)。当前交接见 §16。
 
 本目录按用户要求将32项需求拆为9份主题执行文档，临近实施时补齐具体代码落点、样本、验证入口及预算冻结方式。**工程子任务数不等于用户验收轮数** 。A1～A4b 的归档见 §8～13；B1 的前序文档细化见 §14，实施交接见 §15。本轮不提交、推送、发布或使用 computer-use。
 
@@ -25,7 +25,7 @@
 | [03 Lane Tabs与事件显示](03-Lane-Tabs-and-Event-Display.md) | R28、R12、R29 | P1/P2 | R28/A2b 全部人工通过；A4a 原清单大体通过，Lines 范围／开关返修验收通过；样例已自动验证，逻辑参数约束强化延期，证据/缺测见 §12 |
 | [04 手势与浮动工具](04-Gestures-and-Selection-Tools.md) | R18、R19、R20、R21 | P1；R20为P2 | A3 主清单及局部返修全部验收通过，见 04 §5。R20因关联而合并，不改变优先级 |
 | [05 工作区状态与轨道导航](05-Workspace-State-and-Track-Navigation.md) | R06、R07、R30 | P2；R30为P3 | B1、B2 已验收；B2 任务记录见 [06](06-Workspace-State-Persistence-B2.md)；B3 细化见 [06b](06b-Workspace-State-Restore-B3.md)；R30 独立 TRACK |
-| [06 多实例与共享剪贴板](06-Multi-Instance-and-Clipboard.md) | R01、R04 | P2；R04为P3 | [06c C1](06c-Multi-Instance-Foundation-C1.md) 四个内部增量，无独立人工轮；[06d C2](06d-Multi-Instance-and-Basic-Clipboard-C2.md) 四个内部增量、一次双窗口验收；C3～C4、R04 独立 OPEN 后续细化 |
+| [06 多实例与共享剪贴板](06-Multi-Instance-and-Clipboard.md) | R01、R04 | P2；R04为P3 | [06c C1](06c-Multi-Instance-Foundation-C1.md) 四个内部增量，无独立人工轮；[06d C2](06d-Multi-Instance-and-Basic-Clipboard-C2.md) 四个内部增量、一次双窗口验收；[06e C3](06e-Complex-Clipboard-and-TPQN-C3.md) 六个内部增量、一轮两项验收；C4、R04 独立 OPEN 后续细化 |
 | [07 模板、标尺与编译反馈](07-Template-Timeline-and-Compile-Feedback.md) | R15、R22、R31、R32 | P2；R22为P3 | A4b 及新增手柄/编译提示、Template 标签/圆角柔化全部验收通过，见 §13 |
 | [08 连续跟随与琴键染色](08-Playback-Follow-and-Key-Highlights.md) | R10、R11 | P3 | 后续独立性能门；FOLLOW、KEYCOLOR |
 | [09 窗口、菜单、快捷键与动效](09-Window-Menus-and-Effects.md) | R02、R03、R08、R09 | P3；R02为P4 | 条件化后续；WINDOW、MENU、HOTKEY、FX |
@@ -64,7 +64,7 @@
 | B2/B3保存与恢复 | B1；B2 的 schema 3 codec、预算、原子保存合同；B3 的 schema 4 导航、懒激活与恢复 | 不能持久化 runtime 资源；音乐加载不被坏视图区阻塞；回归现有迁移副本保护。B2 已实施并完成 UAT；B3 已完成 schema/导航实现，真实 WPF、损坏注入和资源压力门仍见 [06b](06b-Workspace-State-Restore-B3.md)。 |
 | [C1 多实例基础](06c-Multi-Instance-Foundation-C1.md) | D-MI01～06、启动/保存/共享资源审计、B2/B3 保存合同 | T-MI-01～06 分四步；同文件、临时目录、配置与额度、单槽并发通过后才能在 C2 开放多窗口。 |
 | [C2 独立窗口与基础共享](06d-Multi-Instance-and-Basic-Clipboard-C2.md) | 已核对 C1 证据，D-MI07.a 已选 A | T-MI-07／08，C2a～d，16 项工程检查＋UAT-C2-01／02 同一轮。C2a～C2d 已实施，01／02 均已通过。 |
-| C3 复杂对象与跨 TPQN | C2 正式对象合同、复杂包装接口接 R27 | T-MI-09～11，逐对象补齐能力并验并发与失败后态，不能推迟到 C4。 |
+| [C3 复杂对象与跨 TPQN](06e-Complex-Clipboard-and-TPQN-C3.md) | C2 正式对象合同、复杂包装接口接 R27 | T-MI-09～11：快照 → 事件与参数 → 乐器 → 片段与轨道 → 换算 → 统一入口；逐对象补齐能力并验并发与失败后态，不能推迟到 C4。 |
 | C4综合稳定性 | C2/C3能力完整 | 长会话/跨进程/大规模最终组合，不代替前面切片测试。 |
 | TRACK、OPEN | 各自轨头/统一打开入口；未来状态/多实例适配点明确 | 可独立交付，不为了依赖圈把R30或R04擅自升优先级。 |
 | FOLLOW、KEYCOLOR | 各自冷/热对照性能门 | 五类跟随与三类琴键矩阵分开，组合再测；性能不合格可暂缓。 |
@@ -190,10 +190,12 @@ Event 工具 profile/numeric contract 升至 v2，Mapping ABI、Project Format�
 [B1 实施记录](../../Midora-B1-Workspace-State-Implementation-2026-09-18.md) 集中列出自动验证、同机 `caf8cec` 对照、状态预算与 UAT 工程；人工 UAT-B1-01～06 已全部通过。B2 已在 [06-B2 执行文档](06-Workspace-State-Persistence-B2.md) 中实施并记录自动测试，且 UAT-B2-01～06 已全部通过；B3 仅完成任务细化，代码实施和 UAT 尚未开始，不自动发布。
 > B3 状态更正（2026-09-20）：本轮已重新落地 schema 4 工作区导航、活动页恢复和轻量懒激活；Persistence/Desktop 构建与测试已通过。上文仍使用“未落地”的历史措辞时，以 [B3 实施记录](06b-Workspace-State-Restore-B3.md#10-b3-实施记录2026-09-20) 为准；真实 WPF、损坏注入和资源压力门仍待运行。
 
-## 16. B3 → C1 → C2 交接（2026-12-14）
+## 16. B3 → C1 → C2 → C3 交接（2026-12-14）
 
 以 [B3 §10.7～10.8](06b-Workspace-State-Restore-B3.md) 为准：01～04 用户确认，05 返修后自动复验，06 沿用长会话专项；不记为六项全人工验收。已有保存流程的原地升级及永久备份已补验，C1b 已复测接入写保护后的交接。
 
 [06c](06c-Multi-Instance-Foundation-C1.md) 已列出 C1a～d 的 6 项父任务、14 项工程验收和转入 C2 的条件。C1a 已完成规格、内部原语与试验台；[验证记录](../../Midora-C1-Foundation-Verification-2026-12-14.md) §4 已补齐两条命名管道及两项 Replace 成功路径。§5 记录 C1b 正式项目候选、写保护、外改和恢复边界。§6 记录 C1c 配置冲突、独占回收、Worker 和额度试验。§7 记录 C1d 文件协议、故障验证与 C2 交接；C1 不新增整软件人工轮，未向用户开放多实例或共享音乐槽。
 
-[06d C2 任务细分](06d-Multi-Instance-and-Basic-Clipboard-C2.md) 按 [D-MI07.a](../04-Decisions-and-Preparation.md#d-mi07-a) 方案 A 推进。[C2a 实测](../../Midora-C2a-Window-Verification-2026-12-14.md) 记录前置核对与真实窗口、Worker 验证。[C2b 实测](../../Midora-C2b-Music-Verification-2026-12-14.md) 记录正式载荷、目标矩阵和独立进程收发。[C2c 实测](../../Midora-C2c-Clipboard-Transactions-Verification-2026-12-14.md) 记录正式事务与双端历史。[C2d 实测](../../Midora-C2d-Candidate-Verification-2026-12-14.md) 记录隔离候选与多进程负载。普通入口仍转发，[UAT-C2](06d-Multi-Instance-and-Basic-Clipboard-C2.md#uat-c2) 两项均已通过。2026-12-14 用户确认重复打开同一项目时的前台切换修复有效。下一步细化 C3（T-MI-09～11），不将人工验收等同于全部工程门通过。
+[06d C2 任务细分](06d-Multi-Instance-and-Basic-Clipboard-C2.md) 按 [D-MI07.a](../04-Decisions-and-Preparation.md#d-mi07-a) 方案 A 推进。[C2a 实测](../../Midora-C2a-Window-Verification-2026-12-14.md) 记录前置核对与真实窗口、Worker 验证。[C2b 实测](../../Midora-C2b-Music-Verification-2026-12-14.md) 记录正式载荷、目标矩阵和独立进程收发。[C2c 实测](../../Midora-C2c-Clipboard-Transactions-Verification-2026-12-14.md) 记录正式事务与双端历史。[C2d 实测](../../Midora-C2d-Candidate-Verification-2026-12-14.md) 记录隔离候选与多进程负载。普通入口仍转发，[UAT-C2](06d-Multi-Instance-and-Basic-Clipboard-C2.md#uat-c2) 两项均已通过。2026-12-14 用户确认重复打开同一项目时的前台切换修复有效。不将人工验收等同于全部工程门通过。
+
+[06e C3 任务细分](06e-Complex-Clipboard-and-TPQN-C3.md) 已按 `5aae1e2` 核对 [23 类对象](06e-Complex-Clipboard-and-TPQN-C3.md#matrix-c3)。[04 §17](../04-Decisions-and-Preparation.md#c3-questions) 8 项已逐题确认。[C3a 实测](06e-Complex-Clipboard-and-TPQN-C3.md#c3a-report) 覆盖普通 Marker 与原四类对照；下一步 C3b 独立事件与参数。[E01～16](06e-Complex-Clipboard-and-TPQN-C3.md#gates-c3) 逐步复验，[UAT-C3-01／02](06e-Complex-Clipboard-and-TPQN-C3.md#uat-c3) 合并一轮。普通入口切换另核对 C1 安全门和仓库约束。

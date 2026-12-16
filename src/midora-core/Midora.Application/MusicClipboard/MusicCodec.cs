@@ -8,6 +8,7 @@ namespace Midora.Application.MusicClipboard;
 internal readonly record struct MusicVersion(Guid Change, Guid Generation, long Length, byte[] Digest)
 {
     internal MusicDescriptor? Timeline { get; init; }
+    internal MusicObjectDescriptor? Objects { get; init; }
     internal bool Empty => Generation == Guid.Empty;
     internal static MusicVersion Cleared() => new(Guid.NewGuid(), Guid.Empty, 0, new byte[32]);
 }
@@ -68,6 +69,7 @@ internal static partial class MusicCodec
     }
 
     private static Section[] Sections(MusicLayout layout) =>
+        layout.Objects is { } objects ? ObjectSections(objects) :
         layout.Timeline is { } music ? [new(TimelineTag, music.Count, TimelineWidth)] :
         [new(1, layout.Edges, 8), new(2, layout.Notes, 24), new(3, layout.Points, 20), new(4, layout.BlobBytes, 1)];
 
@@ -78,9 +80,32 @@ internal static partial class MusicCodec
         return Total(sections.Sum(s => s.PageCount), sections.Sum(s => s.Bytes));
     }
 
+    private static void WriteSectionDirectory(Span<byte> p, Section[] sections, ReadOnlySpan<byte> orderedHash)
+    {
+        Put(p[120..], sections.Sum(s => s.PageCount));
+        Put(p[128..], sections.Sum(s => s.Bytes));
+        long offset = Header;
+        int index = 0;
+        foreach (Section section in sections)
+        {
+            Span<byte> d = p.Slice(136 + index++ * 32, 32);
+            Put(d, section.Tag);
+            Put(d[4..], 1);
+            Put(d[8..], section.Count);
+            Put(d[12..], section.PageCount);
+            Put(d[16..], offset);
+            long length = section.Bytes + (long)section.PageCount * Entry;
+            Put(d[24..], length);
+            offset += length;
+        }
+        Put(p[264..], offset);
+        orderedHash.CopyTo(p[272..304]);
+    }
+
     private static byte[] Manifest(ReadOnlySpan<byte> scope, Guid generation, MusicLayout layout,
         ReadOnlySpan<byte> orderedHash)
     {
+        if (layout.Objects is { } objects) return ObjectManifest(scope, generation, objects, orderedHash);
         if (layout.Timeline is { } music) return TimelineManifest(scope, generation, music, orderedHash);
         byte[] bytes = new byte[Header];
         Span<byte> p = bytes;
@@ -98,24 +123,8 @@ internal static partial class MusicCodec
         Put(p[104..], layout.Start);
         Put(p[112..], layout.End);
         Section[] sections = Sections(layout);
-        Put(p[120..], sections.Sum(s => s.PageCount));
         Put(p[124..], layout.Notes + layout.Points);
-        Put(p[128..], sections.Sum(s => s.Bytes));
-        long offset = Header;
-        foreach (Section section in sections)
-        {
-            Span<byte> d = p.Slice(136 + (section.Tag - 1) * 32, 32);
-            Put(d, section.Tag);
-            Put(d[4..], 1);
-            Put(d[8..], section.Count);
-            Put(d[12..], section.PageCount);
-            Put(d[16..], offset);
-            long length = section.Bytes + (long)section.PageCount * Entry;
-            Put(d[24..], length);
-            offset += length;
-        }
-        Put(p[264..], offset);
-        orderedHash.CopyTo(p[272..304]);
+        WriteSectionDirectory(p, sections, orderedHash);
         int n = Utf8.GetByteCount(layout.Label);
         Require(n <= 512);
         Put(p[304..], n);
@@ -136,10 +145,10 @@ internal static partial class MusicCodec
         if (!fixture)
         {
             orderedHash = p[272..304].ToArray();
-            MusicLayout timeline = ParseTimeline(p, file.Length);
-            Require(p.SequenceEqual(Manifest(scope, generation, timeline, orderedHash)));
+            MusicLayout formal = I(p[8..]) == 3 ? ParseObjects(p, file.Length) : ParseTimeline(p, file.Length);
+            Require(p.SequenceEqual(Manifest(scope, generation, formal, orderedHash)));
             digest = SHA256.HashData(p);
-            return timeline;
+            return formal;
         }
         if (I(p[8..]) != 1 || I(p[12..]) != 1 || I(p[16..]) != 1 || I(p[20..]) != 0x1001)
             throw Unsupported();
@@ -195,7 +204,11 @@ internal static partial class MusicCodec
         Span<byte> descriptor = stackalloc byte[Entry];
         Span<byte> actual = stackalloc byte[Entry];
         using var timeline = layout.Timeline is { } music ? new TimelineTransfer(music, source, staging, cancel) : null;
-        byte[] page = pool.Rent(layout.BlobBytes > 0 ? Page : Rows * (timeline is null ? 24 : TimelineWidth));
+        using var objects = layout.Objects is { } data ? new ObjectTransfer(data, source, staging, cancel) : null;
+        Section[] sections = Sections(layout);
+        int pageBytes = sections.Max(s => Math.Min(s.Count, s.Capacity) * s.Width);
+        using var working = BulkEditPreparationContext.Current?.Resources.ReserveWorking(pageBytes);
+        byte[] page = pool.Rent(pageBytes);
         byte[]? depths = null;
         try
         {
@@ -206,7 +219,7 @@ internal static partial class MusicCodec
             }
             MusicEdge last = default;
             int ordinal = 0;
-            foreach (var section in Sections(layout))
+            foreach (var section in sections)
             {
                 for (int first = 0; first < section.Count; first += section.Capacity)
                 {
@@ -225,7 +238,8 @@ internal static partial class MusicCodec
                     if (writing)
                     {
                         bytes.Clear();
-                        if (timeline is null) Encode(section, first, count, bytes, source!, cancel);
+                        if (objects != null) objects.Process(section.Tag, bytes, cancel);
+                        else if (timeline is null) Encode(section, first, count, bytes, source!, cancel);
                         else timeline.Process(bytes, cancel);
                     }
                     else
@@ -245,13 +259,15 @@ internal static partial class MusicCodec
                     else
                     {
                         Require(actual[48..].SequenceEqual(descriptor[48..]));
-                        if (timeline is null) Decode(layout, section, first, count, bytes, depths, ref last, staging, cancel);
+                        if (objects != null) objects.Process(section.Tag, bytes, cancel);
+                        else if (timeline is null) Decode(layout, section, first, count, bytes, depths, ref last, staging, cancel);
                         else timeline.Process(bytes, cancel);
                     }
                 }
             }
             cancel.ThrowIfCancellationRequested();
             timeline?.Complete();
+            objects?.Complete();
             return ordered.GetHashAndReset();
         }
         finally

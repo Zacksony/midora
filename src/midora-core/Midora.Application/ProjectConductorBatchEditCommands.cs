@@ -80,7 +80,7 @@ public static partial class ProjectDomainEditCommands
     private static ITimelineSelectionResultEditCommand ConductorMutation(string name,
         IReadOnlyCollection<MidoraId>? selectedIds = null, Func<ConductorRow, ConductorRow?>? transform = null,
         Func<CancellationToken, IEnumerable<ConductorRequest>>? incoming = null, bool duplicate = false,
-        string? replacementText = null, long? incomingCount = null) =>
+        string? replacementText = null, long? incomingCount = null, bool preserveMarkerText = false) =>
         ResultCommand(name, (project, publish, token, progress) =>
         {
             bool smallKnownEdit = (selectedIds?.Count ?? 0) <= 256
@@ -229,8 +229,9 @@ public static partial class ProjectDomainEditCommands
                     {
                         token.ThrowIfCancellationRequested();
                         ReportCandidate();
-                        string normalized = request.Kind == ConductorKind.Marker
-                            ? ProjectTextRules.NormalizeShortText(request.Text ?? string.Empty, true, nameof(incoming)) : string.Empty;
+                        string normalized = request.Kind != ConductorKind.Marker ? string.Empty : preserveMarkerText
+                            ? ProjectTextRules.ValidateShortTextContent(request.Text ?? string.Empty, nameof(incoming))
+                            : ProjectTextRules.NormalizeShortText(request.Text ?? string.Empty, true, nameof(incoming));
                         int offset = text.Count;
                         foreach (char character in normalized) text.Add(character, token);
                         var value = new ConductorRow(request.Kind, Allocate(), request.Tick, request.Bpm,

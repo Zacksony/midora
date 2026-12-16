@@ -11,6 +11,22 @@ namespace Midora.Desktop.Tests;
 public sealed partial class ClipboardSelectionRoutingTests
 {
     [Fact]
+    public async Task MusicMenuRejectsOrdinaryMarkersInNoteEditorWithoutReadingPages()
+    {
+        using var storage = new PrivateSlot();
+        await using var f = await Fixture.CreateAsync();
+        var document = f.Session.Document!;
+        var view = f.Session.OpenSegment(f.LogicalSegmentId);
+        var context = MusicCommandContext.Capture(document, view)!.Value;
+        var markers = new MusicObjectDescriptor(Guid.NewGuid(), 0, document.Project.TicksPerQuarterNote, 10, 0, 2, 2);
+        MusicCurrent state = new(Guid.NewGuid(), false, MusicCodec.Size(markers.Layout), Objects: markers);
+        Assert.True(MusicTimelinePolicy.Read(state).Allowed);
+        Assert.False(context.Paste(document, state, false, out _).Allowed);
+        Assert.True(context.Matches(document, view));
+        Assert.True(storage.Slot.Query().Empty);
+    }
+
+    [Fact]
     public async Task MusicMenuPinsCursorOwnerAndSelectionButDoesNotRetainData()
     {
         using var storage = new PrivateSlot();
