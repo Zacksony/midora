@@ -1,10 +1,10 @@
 # C3｜复杂音乐对象、跨 TPQN 与统一粘贴入口
 
-细化日期：2026-12-14。源码基线：`5aae1e2`。**状态：C3a 已实施，见 [§11 工程记录](#c3a-report)；C3b～f 待实施，人工验收尚未开始。** 承接 R01（P2）及 T-MI-09～11。普通入口仍是单实例；两项 [C2 人工验收](06d-Multi-Instance-and-Basic-Clipboard-C2.md#uat-c2) 仅代表隔离候选。
+细化日期：2026-12-14。源码基线：`5aae1e2`。**状态：[C3a](#c3a-report)、[C3b](#c3b-report)、[C3c](#c3c-report)、[C3d](#c3d-report)、[C3e](#c3e-report) 已实施；[C3f](#c3f-report) 已完成隔离候选、交付样例；[UAT-C3-01／02 均通过](#c3-accepted)，普通入口不切换。** 承接 R01（P2）及 T-MI-09～11。普通入口仍是单实例；两项 [C2 人工验收](06d-Multi-Instance-and-Basic-Clipboard-C2.md#uat-c2) 仅代表隔离候选。
 
 [总计划](00-Execution-Plan.md) · [父任务](06-Multi-Instance-and-Clipboard.md) · [原需求 §2](../03-Multi-Instance-and-Workspace-State.md) · [C1～C2 设计与交接](../../Midora-C1-Coordination-ADR-2026-12-14.md) · [R27 包装](02-Instrument-Changes.md)
 
-> **用户入口：** [04 §17，C3 修订 1 共 8 题](../04-Decisions-and-Preparation.md#c3-questions) 已逐题确认。C3f 后只安排 [一次人工验收，两项主检查](#uat-c3)，不用逐类验证 23 个枚举。C3a 无单独人工验收。
+> **用户入口：** [04 §17，C3 修订 1 共 8 题](../04-Decisions-and-Preparation.md#c3-questions) 已逐题确认。C3a～f 已合并完成 [一次人工验收，两项主检查](#uat-c3)，不用逐类验证 23 个枚举。追加任务和问卷见 [§17](#c3-accepted)。
 
 ## 1. 交付目标与边界
 
@@ -175,7 +175,7 @@
 
 ## 9. 工程验证与预算
 
-遵守 [共同验证门 §5](00-Execution-Plan.md) 和 [测试分组](../../../eng/Testing/README.md)。**下表是验证要求，实测范围另见 [§11](#c3a-report)。** 每步运行对应 Release 构建、单测、负例和独立进程收发；跨进程用真实 ProgramRoot、独立文档和正式命令，不伪造同会话。WPF／音频相关测试显式传 `-e MIDORA_INTERACTIVE_TESTS=0 -e MIDORA_REALTIME_AUDIO_TESTS=0`。不弹窗口、菜单、写系统剪贴板、发按键或播放；实窗／真实音频单列，须当次另获授权。已跳过、未测及基线异常不能记为通过。
+遵守 [共同验证门 §5](00-Execution-Plan.md) 和 [测试分组](../../../eng/Testing/README.md)。**下表是验证要求，实测范围另见 [§11](#c3a-report)、[§12](#c3b-report)、[§13](#c3c-report)、[§14](#c3d-report)、[§15](#c3e-report)、[§16](#c3f-report)。** 每步运行对应 Release 构建、单测、负例和独立进程收发；跨进程用真实 ProgramRoot、独立文档和正式命令，不伪造同会话。WPF／音频相关测试显式传 `-e MIDORA_INTERACTIVE_TESTS=0 -e MIDORA_REALTIME_AUDIO_TESTS=0`。不弹窗口、菜单、写系统剪贴板、发按键或播放；实窗／真实音频单列，须当次另获授权。已跳过、未测及基线异常不能记为通过。
 
 | 工程门 | 必测样本／断言 | 建议扩展位置 |
 |---|---|---|
@@ -196,6 +196,8 @@
 | E15 | 目标保存／重开、Undo/Redo、Full/Incremental、source trace、同 Tick MIDI 与 SMF 顺序；比较等价目标手工构造结果，不拿不同项目音色比字节 | Application、Persistence、Compiler、MIDI 相关套件 |
 | E16 | 普通入口与隔离候选差异、启动所有权、系统前台定位退路、实例退出、旧本地复制回归及 C1 各门复核 | MusicCandidateSampleTests、Desktop 原回归、C2a §1、C2d §3 |
 
+<a id="budget-c3"></a>
+
 ### 9.1 性能和停止条件
 
 - 区分三种预算。[现有音乐槽常量](../../../src/midora-core/Midora.Application/MusicClipboard/MusicContract.cs) 为页上限 1 MiB、最多 524,288 页、快照 16 GiB、共享配额 32 GiB、余量 64 MiB；不能据此声称复杂图已实测到上限。单次编辑按 INV-096：4,096 记录／页、每 256 条检查取消，working 和 resident staging 各 64 MiB，owned spill 16 GiB，候选和结果各不超过一亿条。新目录、引用、字节串、排序和校验均独立计账并纳入总量，不能每个子对象重置预算。正式额度调整须先有证据。
@@ -213,14 +215,14 @@
 
 <a id="uat-c3"></a>
 
-### 10.2 UAT-C3｜一轮两项（待实施后提供样例）
+### 10.2 UAT-C3｜一轮两项（隔离候选，2026-12-17 用户确认两项均通过）
 
-交付时提供明确的构建入口、可丢弃的 `A-480`、`B-480`、`C-960` 三份项目、预置选择位置、预期名称／数量和复位方法。两窗口即可：先 A→B，再将目标换成 C。避免要求手造复杂依赖、配置音色库、查看内部 ID、开多个安装根或人为触发系统故障。下列按已答路径准备，交付样例后才交验。
+[启动、样例和复位步骤见 §16.1](#c3f-uat)。只使用同一目录的 `Midora.C2Candidate.exe` 和 File → New Window；两窗口先 A→B，再将目标换成 C。不要用普通 Midora.exe 或 dist 验收，不需音色库。自动验证不替代以下两项。
 
-- [ ] **UAT-C3-01｜同 TPQN 的整轨与依赖。** A、B 中预置同名但不同内容的乐器、相同 Fixed 通道。① 在 A 复制有绑定的逻辑轨，B 粘贴两次，编辑第一次副本的乐器，观察 A、B 的同名原件和第二次副本都不随动；副本内部两处引用仍共同指向本次复制的资源。② 粘贴一条 A 的 Fixed MIDI 轨，检查保留颜色和通道模式、默认独立 Auto，现有 Fixed 轨不变；Inst. 仍显示一行。③ 复制一件 Definition 或单个 SubVoice，关源再粘贴；检查不增加轨道。清槽后 Undo／Redo，保存到样例副本并重开。多根共享子集由 E10 自动验，不要求多选轨道头。
-- [ ] **UAT-C3-02｜跨 TPQN 与失败原子性。** 重开 A，在两窗口 A→C 使用 §7 第一组相对起止，目标落点 1,000，无 Snap 干扰。① 默认粘贴，核对起点 1,000／1,480、长度 240／120。② Undo 后按保留原 Tick 再贴，核对起点 1,000／1,240、长度 120／60。③ 换成带 Loop、映射的完整逻辑轨，确认明确拒绝、没有新增轨道或乐器，也没有消耗目标 Undo；同一快照仍能贴到 B。
+- [x] **UAT-C3-01｜同 TPQN 的整轨与依赖。** A、B 中预置同名但不同内容的乐器、相同 Fixed 通道。① 在 A 复制有绑定的逻辑轨，B 粘贴两次，编辑第一次副本的乐器，观察 A、B 的同名原件和第二次副本都不随动；副本内部两处引用仍共同指向本次复制的资源。② 粘贴一条 A 的 Fixed MIDI 轨，检查保留颜色和通道模式、默认独立 Auto，现有 Fixed 轨不变；Inst. 仍显示一行。③ 复制一件 Definition 或单个 SubVoice，关源再粘贴；检查不增加轨道。清槽后 Undo／Redo，保存到样例副本并重开。多根共享子集由 E10 自动验，不要求多选轨道头。
+- [x] **UAT-C3-02｜跨 TPQN 与失败原子性。** 重开 A，在两窗口 A→C 使用 §7 第一组相对起止，目标落点 1,000，无 Snap 干扰。① 默认粘贴，核对起点 1,000／1,480、长度 240／120。② Undo 后按保留原 Tick 再贴，核对起点 1,000／1,240、长度 120／60。③ 换成带 Loop、映射的完整逻辑轨，确认明确拒绝、没有新增轨道或乐器，也没有消耗目标 Undo；同一快照仍能贴到 B。
 
-**记录模板：** 每个增量追加基线、完成／未完成任务、构建与复跑命令、样本、性能、工程门证据、用户原反馈和下一步。返修只重验失败项及受影响邻项。未运行的自动用例和上述两个未勾选项均不得代签。
+**记录模板：** 每个增量追加基线、完成／未完成任务、构建与复跑命令、样本、性能、工程门证据、用户原反馈和下一步。返修只重验失败项及受影响邻项。未运行的自动用例、未经用户确认的人工项不得代签。
 
 <a id="c3a-report"></a>
 
@@ -269,3 +271,278 @@ dotnet run --project eng/CoordinationProbe -c Release --no-restore -- --marker-l
 - 首次应用全套 1,425 通过、1 失败：`BusySourceDuringFinalCheckCannotBlockOrPublish` 在测试屏障等待模拟编辑线程 10 秒超时，尚未进入产品的最终修订检查。将测试里的并发编辑改成独立长任务，不依赖线程池恰有空闲，超时、预期拒绝和保旧断言不变；补入三项边界测试后重跑得到上述全套结果。桌面回归发现的全碰撞空选择刷新遗漏也已修复并复验。
 - 四个探针命令均退出 0。`--transactions` 同时覆盖 Marker 和 C2 历史；`--timeline` 验 Direct／Logical／Channel／模板音符／模板点关源收发；`--music` 是 **C1 合成对照**（含四进程 100 轮竞争），不能代替正式对象压力数据。参与者被按计划终止属于故障注入，不是正常退出证据。
 - **未测／后续：** 没有物理填满磁盘、写满 16 GiB 音乐槽快照、跨真实用户或重启、旧发布版本换装、真实窗口及音频验证。未签收 C1 全门或 C3 整体。下一步 [C3b](#c3b) 接 Conductor 其余类型、独立消息／包装和参数；结构依赖、跨 TPQN、统一入口按 C3c～f 推进。C3a 无单独人工清单，§10.2 两项留到 C3f。
+
+<a id="c3b-report"></a>
+
+## 12. C3b｜独立事件、Inst. 与逻辑参数（2026-12-16）
+
+**交付边界：** 基线 `ae268b6`，落实 [T-MI-09d～f](#c3b)、[D-MI08.c](../04-Decisions-and-Preparation.md#d-mi08-c)／[08.d](../04-Decisions-and-Preparation.md#d-mi08-d)／[08.e](../04-Decisions-and-Preparation.md#d-mi08-e) 及 [ADR §14](../../Midora-C1-Coordination-ADR-2026-12-14.md)。对象矩阵 01～09 已有同 TPQN 应用命令。普通入口不变；隔离的 C2 桌面只允许原时间线命令，不能剪切本窗口还不能粘贴的内容。配对由回调实际决定，未冒充已交付弹窗；C3f 统一接线后再做 §10.2 的人工验收。
+
+### 12.1 工程门
+
+| 门 | 实现与边界 | 证据 |
+|---|---|---|
+| E04 | 纯 Marker 沿用原 v3，混合 Conductor 按相对时间、种类及源顺序冻结；保留 decimal Tempo、同 Tick 重名 Marker，拒绝 End 与剪掉必需起点。未配对 On／Off 和同选 Channel 数据仍是 raw，不能变成 Gate。opaque 保持类型、原始字节、order，跨页接收到有界存储后按块写最终数据，不按来路长度直接分配数组。修复编辑 opaque 时丢失无关 Inst. 关联。 | [各类事件](../../../src/midora-core/Midora.Application.Tests/MusicTimelineTests.Events.cs)、[重签非法长度、尾页损坏、取消与回收](../../../src/midora-core/Midora.Application.Tests/MusicTimelineTests.EventGuards.cs) |
+| E05 | 完整组为独立值，按目标重建 CC0→CC32→PC 或完整 Bank→Program，验证同 Tick NoteOn 前序、再次粘贴与最终幸存成员。部分选择只传原始行，Cut 后解组、不删除其他行；完整组与散点混选须分区。父对象复用 raw 序号映射，检查来源、成员目标／时间及唯一归属；坏关联不静默跳过。完整 Inst. 不要求同一源 Definition，同文档允许扩长和 Undo；跨文档不得扩长。普通模板值仍走 C2b。 | [独立组和父对象](../../../src/midora-core/Midora.Application.Tests/InstrumentChangeTests.cs)、[父对象关联](../../../src/midora-core/Midora.Application/InstrumentChangeCopies.cs)、[Format 4 两类包装保存、重开和 Full Compile](../../../src/midora-core/Midora.Application.Tests/MusicTimelineTests.EventGuards.cs) |
+| E06 | 整 Lane 含空 Lane，禁止覆盖；点只入明确的已有 Lane。同文档精确参数，跨文档即使同名同号且只有一个候选也不自动选。按类型、实际值、完整数值／标签表筛选，不 Clamp；同一来源参数和目标 Definition 只问一次、不能合并来源。仅接受 Step，独立参数断裂时拒绝；完整结构的可修复缺失留 C3c/d。 | [配对](../../../src/midora-core/Midora.Application/MusicClipboard/MusicParameters.cs)、[取消、目标修订、配对期间清槽、撤销重做](../../../src/midora-core/Midora.Application.Tests/MusicTimelineTests.Pairing.cs) |
+
+[冻结](../../../src/midora-core/Midora.Application/MusicClipboard/MusicEventWriter.cs) 与 [暂存](../../../src/midora-core/Midora.Application/MusicClipboard/MusicEventStaging.cs) 共用本次编辑预算。传输先验整代，再释放租约、配对、准备原命令、复核文档修订。只有提交产生历史；失败不写编译诊断。父对象本轮核对既有复制与关联重建，不代表整 SubVoice／Segment 已跨项目接通。
+
+### 12.2 静默复验
+
+- Release 应用层全套 **1,454／1,454**（4 分 13 秒，含新增专项 25 项），桌面剪贴板路由 **39／39**，包装持久化 **11／11**。均无失败、无跳过。未执行可见窗口或音频测试。
+- [进程探针](../../../eng/CoordinationProbe/MusicEventProbe.cs) 新增 Conductor、opaque、raw、两种 Inst.、点和整 Lane 七组跨进程收发。每组覆盖源剪切、撤销重做、关源、目标粘贴、清槽后撤销重做。`--transactions` 同时复跑原 Marker 及 C2、九个读写屏障故障注入；`--timeline` 复跑原四类五场景；`--music` 为 C1 的合成竞争对照。三个命令均退出 0。
+
+```powershell
+dotnet test src/midora-core/Midora.Application.Tests/Midora.Application.Tests.csproj -c Release --no-restore -e MIDORA_INTERACTIVE_TESTS=0 -e MIDORA_REALTIME_AUDIO_TESTS=0
+dotnet test src/midora-desktop/Midora.Desktop.Tests/Midora.Desktop.Tests.csproj -c Release --no-restore -e MIDORA_INTERACTIVE_TESTS=0 -e MIDORA_REALTIME_AUDIO_TESTS=0 --filter "FullyQualifiedName~ClipboardSelectionRoutingTests|FullyQualifiedName~MusicCandidateIntegrationTests|FullyQualifiedName~MusicCandidateSampleTests"
+dotnet test src/midora-core/Midora.Persistence.Tests/Midora.Persistence.Tests.csproj -c Release --no-restore -e MIDORA_INTERACTIVE_TESTS=0 -e MIDORA_REALTIME_AUDIO_TESTS=0 --filter "FullyQualifiedName~InstrumentChangesPersistenceTests"
+dotnet run --project eng/CoordinationProbe -c Release --no-restore -- --transactions
+dotnet run --project eng/CoordinationProbe -c Release --no-build --no-restore -- --timeline
+dotnet run --project eng/CoordinationProbe -c Release --no-build --no-restore -- --music
+dotnet run --project eng/CoordinationProbe -c Release --no-build --no-restore -- --parameter-load
+```
+
+### 12.3 参数点负载
+
+[负载入口](../../../eng/CoordinationProbe/MusicLoadProbe.cs) 与 §11.2 同一保护和采样方式。TPQN 480，密集 Tick = i，稀疏 Tick = i × 480，值为 i % 128，粘贴落点 7。0 点拒绝；1、4,095、4,096、4,097、40 万、百万两种分布均测。4,097 用 4 个参与者、40 万用 2 个、其他用 1 个；两次复制／粘贴及一次单写者剪切。计时不含造样及初始选区。每次核对历史数量，粘贴后逐点比对时间、值和 Step，复制后检查暂存释放、每种分布清槽回收。区间为并发进程各自的测值，不是百分位。
+
+| 数量与分布 | Copy 首轮→重复（ms） | Paste 首轮→重复（ms） | Cut（ms） | 进程树采样峰值：私有／工作集（MiB） |
+|---|---:|---:|---:|---:|
+| 40 万密集 | 1087～1219 → 419～512 | 5279～5281 → 2723～2892 | 5447 | 784／870 |
+| 40 万稀疏 | 348～358 → 316～318 | 2334～2418 → 2445～2490 | 4361 | 779／856 |
+| 百万密集 | 1420 → 919 | 8323 → 5450 | 12376 | 748／774 |
+| 百万稀疏 | 1071 → 700 | 5969 → 5538 | 11333 | 716／739 |
+
+- 上表取最终单独复跑，退出 0。40 万与百万快照分别为 12,809,040／32,020,800 B。百万点四次 Paste 自命令开始到读完为 167～314 ms，到准备完成为 5,450～8,313 ms；主要耗时在读完之后的目标编辑准备。Cut 在槽提交前还需准备源端整批删除。不是只计共享文件 I/O，也不是实际窗口延迟。未触发 §9.1 停止条件。
+- 百万 Copy／Paste／Cut 的工作预算峰值 3／8／3 MiB，临时溢写峰值 0／386／203 MiB；含适用的撤销重做累计托管分配 102／1,033～1,040／681～688 MiB，强制 GC 后进程托管存活约 127～208／107／176 MiB，句柄 288～305。分配量不是峰值；存活包含项目、选区及适用历史。最初 1 点 Copy 的资源断言发现选取路径保留了索引，已让小来源、整 Lane 和密集选择顺序读取；稀疏大源仍使用有界索引。另将粘贴的枚举定义校验移到每批一次，逐点查有序表。
+- 样本是百万整数 Step 点，不代表百万包装、极长 opaque、真实磁盘满、极端结构图、实际音频、所有 SMF 导出或各窗口体验。未写满 16 GiB，也未签收 C1 全部安全门或 C3 整体。下一步 **C3c｜乐器与内部结构**，含依赖去重、表达式与映射、完整 SubVoice／Definition；C3d 实施 Segment 与整轨，C3e 处理跨 TPQN。
+
+<a id="c3c-report"></a>
+
+## 13. C3c｜乐器及内部结构（2026-12-16）
+
+### 13.1 实现与边界
+
+已接通 **T-MI-09g～i，矩阵 15～23** 的同 TPQN 应用命令。沿用共享音乐槽，不接系统剪贴板，不开放普通多实例，未把新结构提前交给只能处理基础载荷的 C2 桌面候选。未改 Project 格式、音频或编译输出规则。详见 [ADR §15～15.1](../../Midora-C1-Coordination-ADR-2026-12-14.md)、[来源冻结](../../../src/midora-core/Midora.Application/ProjectMusicStructureCapture.cs)、[目标事务](../../../src/midora-core/Midora.Application/ProjectMusicStructurePaste.cs)。
+
+| 入口 | 结果和拒绝条件 |
+|---|---|
+| Event Instrument、SubVoice | 整件复制包含所有自有资源、路由、配置、显式包装，不带 Track 或 Usage；声部只带自身与实际引用（含禁用步骤），摘要给出未随行的外部路由数。跨项目按实际内容边界检查目标模板，不裁剪、不改隔离或模板。 |
+| 参数定义、Envelope、Mapping Function | 枚举项重建；独立 Envelope 需要隔离。函数复制及接收均按 ABI v3 解析和推导 Context，旧 ABI、伪造依赖、超限或非法表达式拒绝；[仅检查](../../../src/midora-core/Midora.Compiler/CSharpMappingDraftCompiler.cs) 不生成、缓存或运行委托。 |
+| Parameter Mapping、Mapping Chain、Mapping Step | 替换映射不换目标参数、声部及 MIDI 路由；替换链不换所属对象；步骤在指定位置插入。非空替换须确认，强制映射不可剪切。跨项目同次粘贴共享一份依赖，重复粘贴另建，不能靠同号、同名自动绑定。 |
+| Value Curve 内容 | 目标一致才可粘贴，保留 Step／Linear 与相对时间；同文档继续校验来源乐器，跨项目不自动扩模板。按正式曲线命令返回幸存点。 |
+
+确认由应用回调承担：非空替换、缺失引用和省略路由不默认批准。合法缺失按类型保留共享关系、分配不被占用的新号，不造占位对象；传输损坏仍拒绝。先查页与依赖，再在独立目录准备，提交时一次替换，失败不消耗正式 ID。仅克隆待编辑的乐器，新建 Definition 时不复制已有乐器或轨道。短系列共用元数据预算，长事件、曲线、包装使用有界页；[包装](../../../src/midora-core/Midora.Application/MusicClipboard/MusicStructureCodec.Voices.cs) 以成员序号验证原值，不能重复生成消息。
+
+**规格差异：** §10.14.5 旧文仍不支持跨乐器复制 SubVoice；按 §20.6 及用户已确认的 D-MI08.b 提供上述受限独立副本。本轮只记差异，未改 SRS。
+
+### 13.2 静默工程证据
+
+- E07／08：[整件与声部](../../../src/midora-core/Midora.Application.Tests/MusicTimelineTests.Structure.cs)、[路由和依赖](../../../src/midora-core/Midora.Application.Tests/MusicTimelineTests.StructureCommands.cs)、[负例](../../../src/midora-core/Midora.Application.Tests/MusicTimelineTests.StructureGuards.cs)、[预算与边界](../../../src/midora-core/Midora.Application.Tests/MusicTimelineTests.StructureLimits.cs) 共 **29／29**。含修改后重签页摘要的非法正文，禁用步骤，4,097 个步骤引用同一函数、128 条短曲线，已有包装与重开，声部恰好容纳与越界 1 Tick，取消、临时预算不足和分配中途 ID 耗尽回滚。绑定轨道的单声部样本在粘贴前／后、Undo、Redo 分别得到 1／2／1／2 个 Note On，正式会话与 Full 指纹、事件数组一致。
+- Release 应用层全套运行 **1,480／1,480**，之后增加枚举项校验及最后 3 个用例，改后另跑剪贴板及相关回归 **312／312**（含上述 29 项）。编译器全套 **576／576**、桌面路由 **39／39**、包装持久化 **11／11**。分批统计，不累加。各批无失败、无跳过。
+- [独立进程](../../../eng/CoordinationProbe/MusicStructureProbe.cs) 九类均经源 Cut／Undo／Redo、退出源进程、目标 Paste、清槽、Undo／Redo；`--transactions` 同时复验旧类型、Marker 竞争及故障屏障。`--music`、`--timeline`、`--transactions` 均退出 0。沿用 §12.2 的 Release 命令，另加：
+
+```powershell
+dotnet test src/midora-core/Midora.Compiler.Tests/Midora.Compiler.Tests.csproj -c Release --no-restore -e MIDORA_INTERACTIVE_TESTS=0 -e MIDORA_REALTIME_AUDIO_TESTS=0
+dotnet test src/midora-core/Midora.Application.Tests/Midora.Application.Tests.csproj -c Release --no-restore -e MIDORA_INTERACTIVE_TESTS=0 -e MIDORA_REALTIME_AUDIO_TESTS=0 --filter FullyQualifiedName~MusicTimelineTests.Structure
+dotnet test src/midora-core/Midora.Application.Tests/Midora.Application.Tests.csproj -c Release --no-restore -e MIDORA_INTERACTIVE_TESTS=0 -e MIDORA_REALTIME_AUDIO_TESTS=0 --no-build --filter "FullyQualifiedName~Clipboard|FullyQualifiedName~MusicTimelineTests|FullyQualifiedName~MusicSlot|FullyQualifiedName~MusicCodec|FullyQualifiedName~ProjectMappingFunctionEditCommandsTests|FullyQualifiedName~InstrumentChangeTests"
+dotnet run --project eng/CoordinationProbe -c Release --no-restore -- --structure-load
+```
+
+### 13.3 E14 的整件乐器负载子集
+
+[负载驱动](../../../eng/CoordinationProbe/MusicLoadProbe.cs) 独立复测，真实同 TPQN 共享槽。单声部 Note Gate 120，Key 循环，密集间距 1 Tick、稀疏间距 480 Ticks。0 为拒绝空选，另有 1、4,095、4,096、4,097（4 个参与进程）、40 万（2 个）、100 万（1 个）。每种非空规模依次 Copy→Paste→Copy→Paste→Cut；同轮 Cut 只有 1 个工作进程。Paste 重做后逐条对照 Tick、Key、Velocity、Gate；各组清槽回收后检查工作目录与代文件。未触发 6 GiB／可用不足 2 GiB 保护线。
+
+| 音符／分布 | Copy 首／再 | Paste 首／再 | Cut | 进程树私有／工作集峰值 MiB |
+|---|---:|---:|---:|---:|
+| 40 万密集 | 1,238／660 | 2,163／1,103 | 528 | 309／410 |
+| 40 万稀疏 | 570／474 | 895／859 | 522 | 313／420 |
+| 百万密集 | 1,703／1,032 | 3,312／2,106 | 867 | 330／387 |
+| 百万稀疏 | 963／903 | 1,869／1,974 | 931 | 343／402 |
+
+时间为毫秒，命令起至完成；双进程取每轮较慢者。每种仅两轮，稀疏复用同一组进程，非全冷启动或统计分位数。百万快照 32,021,024 B；四次 Paste 至完整读取 446～491 ms，至准备完成 1,869～3,306 ms，之后提交约 0～6.1 ms，单次命令 Undo／Redo 各 ≤1 ms（计时分辨率 0.1 ms）。单进程累计托管分配 455～456 MiB，不等于峰值或泄漏；进程 GC 后 55 MiB，句柄 292～293，编辑 spill／working 计账峰值 134／5 MiB。进程树为协调者加参与者约 40 ms 间隔采样，非完整 Desktop。并行回归期间另一次百万密集首贴约 4.24 s，不能把独立复测时间当作上限。
+
+未测百万异构依赖、真实磁盘写满、16 GiB 极限、WPF 实窗、音频或全面 SMF 逐字节对照。未签收 C1 全门或 C3 整体。下一步 **C3d｜同 TPQN Segment 与整轨**；C3e 处理允许的跨 TPQN 值，C3f 接统一入口后再做 §10.2 两项人工检查。
+
+<a id="c3d-report"></a>
+
+## 14. C3d｜同 TPQN 的片段与整轨（2026-12-16）
+
+### 14.1 交付边界
+
+依据 §6 T-MI-09j～l、D-MI08.a/c/d、SRS §20.6、§24.8 和 [ADR §16](../../Midora-C1-Coordination-ADR-2026-12-14.md)。本轮接通共享音乐槽的应用命令。**23 类均有应用层适配器，不等于桌面入口全部开放** 。不改项目格式、编译规则和音频。候选窗口仍不能剪切本轮才支持的类型；跨 TPQN 留 C3e，窗口、快捷键与确认流程统一留 C3f。
+
+| 范围 | 已实现行为 |
+|---|---|
+| [三种 Segment](../../../src/midora-core/Midora.Application/ProjectMusicArrangementCapture.cs) | 最早起点对齐指定 Tick；以主段所在轨确定有符号轨距。保留段长度、裁剪偏移、隐藏内容、空 Lane、原始 MIDI 重复、Note On／Off 各自顺序与释放力度、opaque 原始字节和显式包装。目标不足、未绑定、重叠、越界均整批拒绝。 |
+| [参数与转换](../../../src/midora-core/Midora.Application/ProjectMusicArrangementPaste.cs) | 跨文档单段依来源参数与目标 Definition 显式配对；按全部实际点值及完整 Enum 数值／标签表筛选，不据同名同号推断。明确缺失的参数保留断裂关系，不能误连。两类段互转只迁移共同音符，合并预审损失；包装单列，成员不重复计数。 |
+| [完整 Track](../../../src/midora-core/Midora.Application/MusicClipboard/MusicArrangement.cs) | 以项目 0 为基准，按全局顺序复制所选子集。跨文档只借轨道头定位，插入连续组之后；空白追加，也可粘入空项目。分别重建 Definition、Usage；MIDI 每个源 Root 新建一个 Auto，保留颜色与 Channel Mode。不连续而不能无损转 Auto 的 Fixed 集合拒绝。原会话保持原有明确共享、空白与 Fixed 规则。 |
+| [事务](../../../src/midora-core/Midora.Application/MusicClipboard/MusicPasteRequest.cs) | 单次选择一个根，复用有界分页和不可变历史；目录和配对顺序跟随源轨、片段与 Lane。目标在私有状态准备，确认后仍复核修订。剪切先冻结并验证，发布成功后才允许删除。拒绝、取消不占用目标 ID、不留空组；来源退出、清槽后仍能撤销和重做。 |
+
+### 14.2 正确性及复验
+
+- [E09／E10 专项](../../../src/midora-core/Midora.Application.Tests/MusicTimelineTests.Arrangement.cs) **23／23**。包括主段非最早与负轨距、空目标、裁剪外点、整组转换损失与过期确认、同名同号与重复粘贴、同一 Definition 不同 Usage、共享子集、空壳、Fixed 冲突与非连续集合、断裂参数和同会话凭据。4,097 音符下取消、溢写预算不足及 ID 分配中途耗尽，均检查资源和目标回滚。已覆盖重算摘要后损坏的正文、非法枚举中间值拒绝剪切、存盘重开；逻辑和 MIDI 整轨粘贴前／后、Undo、Redo 各与 Full 对照正式事件和指纹。
+- 应用层首次全套 1,501 通过、2 失败：项目定位回调 2 次而非 3 次（ProjectFileCoordinationTests），以及 SubVoice 复制测试结束删除临时锁失败（NoteCopyPitchBoundaryTests）。未改这两个类及断言；单独复跑两类 **34／34**，增加同名乐器用例后不与其他套件并跑的全套 **1,504／1,504**（3 分 57 秒），未再复现。没有确证根因。最后补参数流式校验与两条负例后，另跑应用层剪贴板／转换等相关回归 **356／356**（含上述专项）。编译器全套 **576／576**，桌面剪贴板及转换路由 **49／49**，包装持久化 **11／11**。分批且有重叠，不累加；这些测试均无跳过。
+- [进程探针](../../../eng/CoordinationProbe/MusicArrangementProbe.cs)：`--transactions` 44 条 PASS，其中新增 5 类分别走独立进程 Cut、Undo、Redo、源退出、目标 Paste、清槽、Undo、Redo。旧 `--music`、`--timeline` 分别 16、5 条 PASS。中断注入只针对自建子进程，探针使用隔离目录，不触碰系统剪贴板。
+
+```powershell
+dotnet test src/midora-core/Midora.Application.Tests/Midora.Application.Tests.csproj -c Release --no-restore -e MIDORA_INTERACTIVE_TESTS=0 -e MIDORA_REALTIME_AUDIO_TESTS=0
+dotnet test src/midora-core/Midora.Application.Tests/Midora.Application.Tests.csproj -c Release --no-restore -e MIDORA_INTERACTIVE_TESTS=0 -e MIDORA_REALTIME_AUDIO_TESTS=0 --filter "FullyQualifiedName~Clipboard|FullyQualifiedName~MusicTimelineTests|FullyQualifiedName~MusicSlot|FullyQualifiedName~MusicCodec|FullyQualifiedName~SegmentConversion|FullyQualifiedName~InstrumentChangeTests"
+dotnet test src/midora-core/Midora.Compiler.Tests/Midora.Compiler.Tests.csproj -c Release --no-restore -e MIDORA_INTERACTIVE_TESTS=0 -e MIDORA_REALTIME_AUDIO_TESTS=0
+dotnet test src/midora-core/Midora.Persistence.Tests/Midora.Persistence.Tests.csproj -c Release --no-restore -e MIDORA_INTERACTIVE_TESTS=0 -e MIDORA_REALTIME_AUDIO_TESTS=0 --filter "FullyQualifiedName~InstrumentChangesPersistenceTests"
+dotnet test src/midora-desktop/Midora.Desktop.Tests/Midora.Desktop.Tests.csproj -c Release --no-restore -e MIDORA_INTERACTIVE_TESTS=0 -e MIDORA_REALTIME_AUDIO_TESTS=0 --filter "FullyQualifiedName~ClipboardSelectionRoutingTests|FullyQualifiedName~MusicCandidateIntegrationTests|FullyQualifiedName~MusicCandidateSampleTests|FullyQualifiedName~SegmentConversionRoutingTests"
+dotnet run --project eng/CoordinationProbe -c Release --no-restore -- --transactions
+dotnet run --project eng/CoordinationProbe -c Release --no-build --no-restore -- --music
+dotnet run --project eng/CoordinationProbe -c Release --no-build --no-restore -- --timeline
+dotnet run --project eng/CoordinationProbe -c Release --no-build --no-restore -- --arrangement-load
+```
+
+### 14.3 整轨负载
+
+[独立进程负载](../../../eng/CoordinationProbe/MusicArrangementProbe.cs)：空选择拒绝，加 1、4,095、4,096、4,097、40 万、百万音符 × 密／疏 × 两轮 Copy、两轮 Paste、一轮 Cut，共 61 轮。4,097 条时四个参与者，40 万两个，百万一个；Cut 单写者。单 MIDI 轨、单段、480 TPQN，Tick = i / 128 取整或 i × 480，Key = i % 128，Gate 2，力度 99、释放力度 73。初测 4,095 条时探针误把空间索引顺序当作正式顺序，已改为按正式序号逐条核对，同时独立验证空间查询无漏无重；未改变被测模型的顺序。
+
+| 音符与布局 | Copy 1／2 (ms) | Paste 1／2 (ms) | Cut (ms) | 进程树峰值 private／WS (MiB) |
+|---|---:|---:|---:|---:|
+| 40 万密 | 1,256.2／591.3 | 3,996.2／2,270.0 | 443.1 | 2,944／2,878 |
+| 40 万疏 | 512.9／527.3 | 2,164.6／2,083.2 | 400.3 | 3,328／3,273 |
+| 百万密 | 1,828.4／1,052.9 | 6,677.8／5,149.3 | 1,261.4 | 3,464／3,462 |
+| 百万疏 | 1,019.3／1,007.0 | 4,904.5／4,907.2 | 1,164.9 | 3,223／3,245 |
+
+- 命令至完成，非应用冷启动或 UI 响应时间。并发取每轮较慢参与者；不含构造样本、撤销重做、事后遍历和 GC。进程树峰值是采样合计，包含源工程、参与者及协调者，不是单次额外分配。未触发 6 GiB／系统剩余 2 GiB 保护。数量有限，不作分位数或耗时上限。
+- 百万快照 35,022,736 B。四次 Paste 至完整读入累计 399.8～472.0 ms，至准备完成 4,904.3～6,671.6 ms，主要时间在目标准备；命令提交后至 Undo、Redo 两步完成合计最多约 1.0 ms。Copy／Paste／Cut 的 working 峰值分别为 1／6／1 MiB，spill 峰值 56／615／56 MiB。计入适用历史操作的累计托管分配约 175～176／193／175 MiB；强制 GC 后进程托管存活约 1,347／121／1,347 MiB，含打开文档、源数据及历史，句柄 288～300。负载采样后又收紧了共享块、目录顺序和参数点校验，计时未据此重写。
+- 不是百万复杂乐器、百万大 payload、物理磁盘写满、16 GiB 极限、全部 SMF 字节等价或实窗与音频证据。未签收 C1 或 C3 整体；**下一步 C3e**，C3f 之后才做 [两项人工检查](#uat-c3)。
+
+<a id="c3e-report"></a>
+
+## 15. C3e｜跨 TPQN 时间换算与预审（2026-12-16）
+
+### 15.1 实现和适用范围
+
+按 [§7](#tpqn-c3) T-MI-10a～d、[D-MI09.a～c](../04-Decisions-and-Preparation.md#d-mi09-a)、SRS §4.1、11.8、20.6.11/14、23.4.2、23.6、[ADR §17](../../Midora-C1-Coordination-ADR-2026-12-14.md) 落实。只提供共享音乐槽的应用命令；同 TPQN 不改变落点、顺序、交互和结果。**C3f 之前不在桌面开放跨 TPQN** 。不改 Project 格式、编译、音频或系统剪贴板。
+
+| 门 | 实施及核对 |
+|---|---|
+| E11 资格 | 独立音符、事件、Conductor、明确配对的独立参数、Inst.、无 Lane 片段与完整 MIDI 轨可跨 TPQN。整条逻辑轨（包括空壳）、含 Lane 的任一片段（包括空 Lane）和乐器结构在两种模式均拒绝。新写入 0x3306、0x3307 表明有 Lane。旧来源按原布局读入，正文有 Lane 时不能通过跨类型丢弃绕过。 |
+| E11 时间域 | [换算](../../../src/midora-core/Midora.Application/MusicClipboard/MusicTiming.cs) 以带符号 Int128 处理锚、负原点及超 Int64 的中间量，读取原始时间而非上次粘贴结果。[窗口](../../../src/midora-core/Midora.Application/MusicClipboard/MusicProjection.Arrangement.cs) 用相同的绝对边界投影，检查最小 Gate 的实际终点，整轨从 0 起。零长段补 1 之前验证合法性，不平移邻居。 |
+| E12 碰撞 | 裸值用原编辑规划器，非标量 raw 不合并；整段缩小时以[有界排序及归并](../../../src/midora-core/Midora.Application/MusicClipboard/MusicProjection.Collisions.cs) 区分已存在的重复组与新冲突。MIDI 同类型按源 Tick 选先音符组、后标量组，未配对消息、opaque 字节和显式顺序保留。按最终事件重映射包装；部分成员损失不删除幸存 raw。跨类型按 §20.6.14 统计损失。 |
+| E12 事务 | [请求与审查](../../../src/midora-core/Midora.Application/MusicClipboard/MusicPasteRequest.cs) 交付两侧 TPQN、模式、有效落点、计数及最多 8 例。无需为单纯取整或通常碰撞确认。显隐、可见音符截断关系、补长、解组和跨类型损失一次审查；拒绝或目标过期不装入。已提交的 Undo/Redo 不再读槽、换算或确认。 |
+
+### 15.2 负载
+
+复用 §14.3 同一正式整轨样本和保护门，[独立进程负载](../../../eng/CoordinationProbe/MusicArrangementProbe.cs) 增加 `--timing-load`。复制／剪切端 480 TPQN，粘贴端 240，Gate 从 2 变为 1；稀疏间隔 480→240，密集每 128 个同 Tick，保留第 0 行和各对中先到的奇数行。按独立公式检查每个幸存音符的正式顺序、空间索引、起点、Gate、Key、两端力度和 order。0、1、4,095、4,096、4,097、40 万、百万共 61 轮通过，含清槽与工作文件回收。
+
+| 音符量及分布 | Copy 两轮 ms | Paste 两轮 ms | Cut ms | 采样进程树峰值私有／工作集 MiB |
+|---|---:|---:|---:|---:|
+| 40 万密 | 1,210.3／823.4 | 3,522.0／3,123.1 | 532.6 | 2,743／2,698 |
+| 40 万疏 | 538.5／596.3 | 2,612.8／2,607.4 | 594.7 | 3,268／3,213 |
+| 百万密 | 1,658.0／1,012.8 | 5,432.4／3,617.0 | 1,902.9 | 3,469／3,467 |
+| 百万疏 | 1,361.3／979.9 | 6,366.3／5,651.5 | 1,712.7 | 3,371／3,376 |
+
+- 4,097 条时 4 个参与者、40 万 2 个、百万 1 个；Cut 单写者，并发计较慢者。峰值含源项目和协调者，不是额外内存；未触发 6 GiB 或系统可用不足 2 GiB 保护。造样、事后遍历、GC 及 Undo/Redo 不计入表中时间。取样时有部分其他测试并发运行，不能当作性能上限或 UI 延迟。
+- 百万快照 35,022,736 B，四次 Paste 累计至读完 404.5～464.1 ms、至准备完成 3,616.9～6,366.2 ms；Undo 加 Redo 最多约 1.5 ms。Paste 累计托管分配 317～334 MiB，强制回收后进程托管存活 120～121 MiB，句柄 298～300，working 峰值 6 MiB，spill 峰值 335～668 MiB。密集样本存在碰撞，不能把其与同 TPQN 不减量的总时间直接当作换算成本。采样后还调整了预审顺序、进度与入口守卫，不把旧测值写成最终版本重测。
+
+### 15.3 正确性及复验
+
+- [E11／E12 跨 TPQN 专项](../../../src/midora-core/Midora.Application.Tests/MusicTimelineTests.Timing.cs) 26 项，另加已有选区读取器 3 项，一起复跑 **29／29** 。用独立 BigInteger 对照 20,000 组宽整数算术，涵盖正负半值、1↔32,767、超 Int64 中间量；通过正式准备／提交验证跨 4,096 条边界、最小 Gate、原始顺序和新旧碰撞、BPM／拍号／调号、包装成员、负原点、两种模式、旧摘要、拒绝与过期、撤销重做、保存重开。
+- 首次相关回归暴露取消检查点被内部写盘进度挤掉，第一次修复又让普通复制漏报写盘阶段（应用层 1,531 通过、1 失败）。现将选区读取与写盘汇报分开：仅内部解码、换算临时页不占用外层写盘进度。未降低原断言。4,097 音符强制溢写、换算后取消，检查页和临时额度归零、目标 ID／历史和槽代未变。
+- 桌面剪贴板与转换路由静默回归 **49／49** 。独立进程 `--transactions` **44 条 PASS** ，含来源退出、剪切与粘贴、清槽后 Undo／Redo 和不同阶段的故意中止／恢复；这是事务回归，不把它列为 44 种跨分辨率样本。进程探针在最终进度及入口守卫调整前运行。
+- 最终应用层 Release 全套 **1,532／1,532** （4 分 47 秒），含上述 29 项，不重复累加。应用层和桌面测试均 0 失败、0 跳过。未验证实窗、音频、物理磁盘满、16 GiB 极限、跨用户及重启，未签收 C1 或 C3 总门。**下一步 C3f** 统一桌面命令与预审界面，之后再做[两项人工验收](#uat-c3)。
+- 复跑应用层全套、桌面回归、事务探针的命令同 §14.2；本节另用：
+
+```powershell
+dotnet test src/midora-core/Midora.Application.Tests/Midora.Application.Tests.csproj -c Release --no-restore -e MIDORA_INTERACTIVE_TESTS=0 -e MIDORA_REALTIME_AUDIO_TESTS=0 --no-build --filter "FullyQualifiedName~MusicTimelineTests.Timing|FullyQualifiedName~ProjectTimelineSelectionReaderTests.Clipboard"
+dotnet run --project eng/CoordinationProbe -c Release --no-restore -- --timing-load
+```
+
+<a id="c3f-report"></a>
+
+## 16. C3f｜统一桌面入口与交付记录（2026-12-16）
+
+> §16 留存交付当时的工程证据和复现基线；随后两项用户实测与新增需求见 [§17](#c3-accepted)。
+
+**结论：交付独立候选，不切换普通入口。** 按 [§8](#gates-c3) T-MI-11a～d、§10、[ADR §18](../../Midora-C1-Coordination-ADR-2026-12-14.md) 实施。下列真实进程指协调／正式传输命令探针，不是两次实窗验收。候选仍沿用 C2 的宿主名，不新增第三个入口，不修改 `.midora`、编译、音频和发布格式。
+
+<a id="c3f-uat"></a>
+
+### 16.1 一轮两项｜操作入口和复位
+
+1. 在仓库根执行 `dotnet build eng/C2Candidate/C2Candidate.csproj -c Release`。只运行 `eng\C2Candidate\bin\Release\net10.0-windows\win-x64\Midora.C2Candidate.exe`。同目录下的 `Midora.exe` 不是候选入口。本次本机已放好 `UAT-C3-01471463\` 三份样例，均为可删除的构建输出，不签入二进制。
+2. 换机器或想复位，运行 `dotnet run --project eng/CoordinationProbe -c Release -- --c3-samples`。每次在 Probe 输出目录新建唯一子目录，打印三行 `Verified:` 绝对路径；可直接打开。先关旧样例且不保存，必要时在候选 **Edit → Clear Music Clipboard** 清空测试内容。不要清理正在使用的 Data／.tmp。无需音色库或播放。
+3. **[UAT-C3-01](#uat-c3)** ：打开 A-480，File → New Window 打开 B-480。在 Arrangement 轨道头复制 `A-480 Orbit`，到 B 轨道头下方空白处粘贴两次。B 应有 4 轨、3 件乐器。原 Orbit 根音 48、Dynamics 为 `value * 0.5`，两个新副本根音 60、Dynamics 为 `value * 0.9`。进副本检查 Velocity 与 Expression → CC11 两个映射共用本副本的一份 Dynamics。可改第一份的根音验证独立性。再复制 A 的蓝色 `A-480 Fixed`，粘贴后 B 共 5 轨；新轨保留颜色、Melodic 及 Tick 600 的一项 Inst.，使用 Auto；原 Fixed P.1 Ch.1 保持。最后在 A 的 Event Instruments 栏复制 Orbit，关闭 A，再在 B 的乐器栏粘贴。B 应为 5 轨、4 件乐器。清槽后撤销再重做，数量 4→3→4 件，另存副本重开。
+4. **[UAT-C3-02](#uat-c3)** ：重新打开 A，另一个窗口打开 C-960。切到已备好的 MIDI Segment 页。A 框选两条音符（Key 60、64，不选 Inst.）。C 已关闭 Snap，Key 55 的音符左端是 Tick 1,000 的定位参照，不能把它删掉或也选进去。按坐标提示设置编辑线到 1,000，或在该 X 的空白键位用 Paste Here。默认得到 Key 60／64 的起点 1,000／1,480，Gate 240／120。撤销，选对应的 **Keep Original Ticks** 项，起点为 1,000／1,240，Gate 120／60。再次撤销。换到 A 的逻辑轨头复制整轨，在 C 轨头空白处检查禁用原因或按 Ctrl+V，需明确拒绝且仍可重做刚才的粘贴。目标窗口换回干净 B，直接粘贴同一份应成功。
+5. 两个核对框在 [§10.2](#uat-c3)。测试不要求观察内部 ID、手造依赖、模拟故障或对所有 23 类逐条操作。自动化不代用户勾选。
+
+### 16.2 接线与实际边界
+
+- [上下文](../../../src/midora-desktop/Midora.Desktop/MusicCommandContext.cs) 与 [窗口路由](../../../src/midora-desktop/Midora.Desktop/MainWindow.MusicClipboard.cs)：键盘和 Edit 共用焦点判断，右键／工具传显式目标。菜单在打开时异步读取槽头，只持代号、轻量上下文及弱引用；过期拒绝，不自动改贴新内容。Paste Here 取原局部 Tick，Arrangement 另取命中轨；异 TPQN 默认保拍，可接受原 Tick 的类别加相邻选项。纯文本保留 WPF 命令，All Tracks 只读，已撤掉的旧树不是新入口。普通编排和 Duplicate／拖放仍用原有工具；候选不能用失败的共享请求回退本地。
+- 音符、非音符、Inst. 混选不默认截取一类，分类命令只操作显式分区。普通事件 Lane 按目标过滤，参数区分整 Lane 与 Lane 内容，曲线点保留对应曲线，结构区区分新增和覆盖。没有独立窗口的旧 Segment 载荷按 §3 验证命令服务，不另做假菜单。
+- [工作区事务](../../../src/midora-desktop/Midora.Desktop/DesktopSessionController.MusicClipboard.cs) 和 [准备](../../../src/midora-core/Midora.Application/MusicClipboard/MusicPasteRequest.cs)：后台准备、UI 配对和损失审查、复验、封闭取消、单次提交、刷新。结构剪切先确认；已经发布但未完成删除不报告为已剪切。轨道头和乐器栏用独立选择历史，不把它们混进 Segment 选区；替换项、新根和时间线幸存对象分开投影，依赖不混选。编辑历史不持有音乐槽。复用共享服务，不改变 Windows 文本剪贴板。
+- [候选集成测试](../../../src/midora-desktop/Midora.Desktop.Tests/MusicCandidateIntegrationTests.cs) 只建未展示的 WPF 模型，覆盖菜单代、Paste Here、跨 TPQN 选项、乐器栏及轨道头到空白处。[三份样例](../../../eng/CoordinationProbe/MusicSamples.cs) 使用正式写包、重开；[桌面事务](../../../src/midora-desktop/Midora.Desktop.Tests/ClipboardSelectionRoutingTests.C3.cs) 另验播放门、混选分区、未选中结构目标、关闭来源、两份副本私有依赖、原选择、包装、整 Lane 和点、取消配对、映射替换、清槽、历史、保存重开和两种换算导出。未启动真实候选窗口。
+
+### 16.3 E01～E16 交付复核
+
+范围是 §11～15 的专项证据和此次静默回归的并集；“通过”限表内已测路径，并不表示每个类型和全部故障的笛卡尔积都跑过。
+
+| 门 | 结果和限制 |
+|---|---|
+| E01 | 应用层 23/23 类型和独立文档事务通过，详见 §11～15 与本次 `--transactions`。所有按钮、键盘及跨焦点组合没有逐个实窗演练，另见 E13。 |
+| E02 | 协议、版本、摘要、截尾及非法输入按 §11～15 通过 Application 回归；未实装两个历史发布版本互操作。 |
+| E03 | 读写与代完整性通过；**即刻回收一次失败**，末尾复测通过，见 §16.4。 |
+| E04 | Conductor、raw、opaque、取消及拒绝按 §11～12 通过，另跑独立进程 Cut→退出→Paste→Clear→Redo。 |
+| E05 | 2／3 成员包装、冲突和保存历史回归通过，样例实际整轨带入 Inst.。 |
+| E06 | 整 Lane／点、跨项目显式配对、取消不建 Lane、目标取值和选择恢复通过；真实对话框待验。 |
+| E07 | 依赖重映射、同名隔离、两次独立粘贴、非空替换取消与表达式限制通过，见 §13 和样例。 |
+| E08 | 九类结构独立进程收发通过，含整乐器、单声部、曲线及映射结构；无实声验证。 |
+| E09 | 片段放置、转换、冲突和原子历史按 §14～15 通过，三个 Segment 族均有真实进程测试。 |
+| E10 | 共享子集、末成员、Auto／Fixed 和整轨按 §14 通过；另验同名同路由、颜色、重复粘贴及清槽历史。 |
+| E11 | §15 两种模式、宽整数及禁用矩阵回归通过，样例的完整逻辑轨在两种模式都被拒绝。 |
+| E12 | §15 碰撞、Gate、跨页、保序及失败回滚通过，另见 E15。 |
+| E13 | **部分**：Desktop 静默套件、菜单模型及事务已过。真实焦点、弹窗、菜单开关、播放中的双窗及 §10.2 待验。 |
+| E14 | **部分**：§11～15 分类型负载、本次跨 TPQN 百万整轨和四进程竞争见 §16.4。不是所有类型百万组合或 16 GiB 极限验证。 |
+| E15 | **部分**：保存重开、历史前后 Full／增量比较见 §12、14；本轮 A→C 两种换算各自与手工建同值音符的 C 副本比较，含 Tick 1,000 原有音符，正式 SMF 整文件字节相同。非所有结构逐项 source trace／字节等价；Persistence 两项旧哈希失败。 |
+| E16 | **未放行**：普通和隔离入口继续分开。前置复核、未测系统条件及工作约束见 §16.5。 |
+
+### 16.4 本轮工程证据
+
+- Release，桌面与相关测试均传 `-e MIDORA_INTERACTIVE_TESTS=0 -e MIDORA_REALTIME_AUDIO_TESTS=0`。候选构建 0 警告／0 错误。Application 1,532/1,532；Compiler 576/576；MidiExport 88/88。Desktop 静默全套 582 通过／4 个真实窗口用例跳过／0 失败（2 分 10 秒）。随后补强 SMF 手工对照、增加混选／播放门／未选中结构目标测试，单跑 C3 桌面事务 4/4，不和全套重复相加。Persistence 283/285，失败为已有 V3/V4 schema 文件换行哈希，见 §16.5。
+- [协调探针](../../../eng/CoordinationProbe/Program.cs) 无参 22 个 PASS；`--resources` 3 个 PASS；`--timeline` 5 个 PASS；`--transactions` 44 个 PASS（含 7 次主动终止对端）。`--music` 首轮 Switched 后读到新内容正确，但即刻回收返回 1/1 而非 1/0（1 份正式快照，准备区另有 1 个文件）。未放宽断言，增加失败时记录扩展名及真实维护后的计数。原代码复跑一次、补日志后四次均 16 PASS，未再触发，**首个残留的种类及原因未确定**，不能据此保证任意终止瞬间都已回收。最后三轮每轮四进程竞争 100 次，屏障后含 IPC p95 分别 15.57／15.53／20.43 ms。较早一轮满依赖表写读 1,111 ms，长字段取消到释放 2.83 ms，4 进程工作集峰值求和上界 238,153,728 B。
+- [跨 TPQN 整轨负载](../../../eng/CoordinationProbe/MusicArrangementProbe.cs) `--timing-load`：480→240，0／1／4,095／4,096／4,097／40 万／百万，密集与稀疏，含重复、Cut、历史及逐条核验。61 组均 OK；4,097 条用 4 进程，40 万用 2 进程，百万用 1 个工作进程，Cut 仅一个。全矩阵采样进程树私有内存／工作集最大 3,651／3,660 MiB，没有触及 §9.1 停止线。
+- 40 万的 8 个 Paste 累计至提交 1,486～3,337 ms。百万 4 次 Copy 1,022～1,609 ms，2 次 Cut 1,021～1,226 ms；4 次 Paste 读完 406～1,045 ms，至准备好 3,326～6,443 ms，至提交密集首／次 5,630／3,326 ms、稀疏首／次 6,443／5,594 ms。百万各次累计托管分配 175～334 MiB、采样时强制 GC 后存活 120～1,347 MiB、句柄 267～279、工作区峰值 6 MiB、spill 峰值 668 MiB。数据是命令内分段计时，不含实窗、后台正式编译耗时；小样本报范围不外推 p99。与 C2d 的独立音符 Paste 不同负载，不声称倍数提升。
+- 复跑：在根目录用 `dotnet run --project eng/CoordinationProbe -c Release -- --transactions`，替换最后一个选项为以上各组（无参时去掉 `--` 和其后参数）。`dotnet test src/midora-desktop/Midora.Desktop.Tests -c Release -e MIDORA_INTERACTIVE_TESTS=0 -e MIDORA_REALTIME_AUDIO_TESTS=0`，仅验样例可加 `--filter "FullyQualifiedName~ClipboardSelectionRoutingTests.C3"`。不自动启动窗口。
+
+### 16.5 C1 的 14 门与放行决定
+
+沿用 [C1 §10.3](06c-Multi-Instance-Foundation-C1.md)、[C2a §1](../../Midora-C2a-Window-Verification-2026-12-14.md)、[C2d §3](../../Midora-C2d-Candidate-Verification-2026-12-14.md)。表中复核不是撤销原未测项。
+
+| EG-C1 | 本轮复核 |
+|---|---|
+| 01 | 无参真实争用、别名、三种定位结果和死亡释放过；未重做实窗前台行为。 |
+| 02 | 无参互开、不转移所有权、不可用与 Desktop 取消路径通过。 |
+| 03 | 创建、Save Copy、覆盖替换的新旧身份和路径保护通过。 |
+| 04 | 正常事务回归过；未真实写满磁盘，哈希失败见 14。 |
+| 05 | 双根旧草稿、扫描、自动更新和 MRU 通过。 |
+| 06 | 四进程清理及预约持有者退出通过；音乐槽见 10。 |
+| 07 | 沿用 C2a 独立 Worker 证据，没有在本轮启动实窗或播放声音。 |
+| 08 | 100 轮 600+300+300 争 1,000，含 IPC p95 16.97 ms，通过。 |
+| 09 | Application 及读写真实进程回归通过，范围见 §16.3。 |
+| 10 | 七个写入中断点均按切换界线读到正确代，首次即刻清理异常仍单列。 |
+| 11 | 持旧代、替换、清空与读者死亡复测通过；没有扩大回收权限。 |
+| 12 | 全部进程退出后独立重读过；未实测跨账号、注销重启、换版和历史版本并行。 |
+| 13 | 缩额边界、四进程竞争、表达式与依赖、百万级正式路径按 §11～16 复核；未实填 16/32 GiB。 |
+| 14 | 旧单实例回归通过；PersistenceContractV2Tests 的 V3、V4 JsonSchemaSetIsStrictAndHasFrozenHashes 仍为既有 CRLF 差异（预期 8aea8413…、实际 883605e5…）。未改 schema 或放宽门。 |
+
+**仍阻塞普通入口。** 仓库单实例及正式／临时目录白名单没有解除，且上述回收观察和系统环境未全签收。应先核对未测门、处理回收复现及取得相应约束变更授权，再按 §10.1 同次切换，不能先让普通版只剪不贴。未修改 SRS、AGENTS、dist，未提交或推送。后续用户验收见下节。
+
+<a id="c3-accepted"></a>
+
+## 17. 2026-12-17｜隔离候选人工验收及追加任务
+
+**用户原答：** “UAT-C3-01、UAT-C3-02 均验收通过。”
+
+| 验收项 | 已验收范围 | 后续处理 |
+|---|---|---|
+| UAT-C3-01 通过 | 同 TPQN 整轨、依赖独立、乐器等代表性对象及历史。目标乐器栏空白处右键 Paste 可用。 | 用户同时报告：点击 B 的事件乐器栏后 Ctrl+V 未贴入。不能据此把键盘路径也记为通过。按 [C3g](06f-Command-Focus-and-Region-Highlight-C3g.md) 补验，并统一显示命令作用区域。 |
+| UAT-C3-02 通过 | 基础音符两种跨 TPQN 模式，携带依赖的整条逻辑轨按当时规格明确拒绝且不部分粘贴。 | 用户希望整条逻辑轨也能换算。这是 [C3h](06g-Logical-Clipboard-Time-Conversion-C3h.md) 的新增范围，不是 C3f 实现错误。将另建正向验收和拒绝反例，不改写原答案或历史预期。 |
+
+本次只登记用户结果并细化后续工作，[追加问卷](../04-Decisions-and-Preparation.md#c3gh-questions) 未答。两项通过不等于 E13 所有实窗组合或 E16 放行；§16.3～16.5 的回收观察、旧哈希失败、系统条件和 C1 前置门仍独立跟踪。没有重跑测试或切换普通入口。

@@ -99,7 +99,7 @@ D-MI03.b～f 已批准：完整对象携带必要依赖，一次payload内共用
 
 表达式可能含用户写死的Tick常量，自动改源代码不存在通用保真算法。D-MI04.a～c 已批准首个切片仅同TPQN，但**本批最终支持基础Note/可表达Event及不含复杂逻辑依赖的Pure MIDI Segment/Track跨TPQN粘贴** 。默认保节拍比例，可明确选保原Tick；节拍换算不保证相同秒数，因为Tempo可能不同。采用精确有理数、起止边界单次 `AwayFromZero` 取整，Gate由边界得出并执行既有最小长度、溢出和精确碰撞规则，不重复取整。
 
-携带Instrument/SubVoice/Loop/PreRoll/Envelope/Mapping闭包的复杂对象，本批仍限同TPQN；裸逻辑音符不因此受限。复杂依赖跨TPQN不在本次已批准范围，不能仅对显式Tick字段乘比例却声称保持表达式含义。以上是已决定范围，不表示跨TPQN代码已经存在。
+携带Instrument/SubVoice/Loop/PreRoll/Envelope/Mapping闭包的复杂对象，在 C3f 原合同下限同TPQN；裸逻辑音符不因此受限。复杂依赖跨TPQN不在该次已批准范围，不能仅对显式Tick字段乘比例却声称保持表达式含义。[C3f 人工验收](execution/06e-Complex-Clipboard-and-TPQN-C3.md#c3-accepted) 已通过。2026-12-17 同意追加 [C3g 命令区域](execution/06f-Command-Focus-and-Region-Highlight-C3g.md) 和 [C3h 逻辑整轨跨 TPQN](execution/06g-Logical-Clipboard-Time-Conversion-C3h.md)；后者拟变更上述范围。[追加边界](04-Decisions-and-Preparation.md#c3gh-questions) 待答，尚未实施。
 
 ### 2.5 已决定的持久生命周期与兼容边界（D-MI05/06）
 
