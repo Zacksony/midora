@@ -23,7 +23,7 @@ internal sealed class DetachedProjectRootPreparedEdit : IPreparedProjectEdit,
 
     private DetachedProjectRootPreparedEdit(MidoraProject project, MidoraProject draft,
         bool changed, ProjectChangeSet changes, IEnumerable<IPreparedProjectEdit> intermediate, IDisposable? metadataBudget,
-        bool normalizeSelection)
+        bool normalizeSelection, bool instrumentOnly = false, PreparedTimelineSelection? selection = null)
     {
         _project = project;
         _metadataBudget = metadataBudget;
@@ -38,10 +38,18 @@ internal sealed class DetachedProjectRootPreparedEdit : IPreparedProjectEdit,
         PreparedTimelineSelection[] selections = _intermediate
             .OfType<IPreparedTimelineSelectionEdit>().Where(static e => e.HasPreparedSelection)
             .Select(static e => e.PreparedSelection).ToArray();
+        _selection = selection;
         if (selections.Length != 0)
             _selection = !normalizeSelection && selections.Length == 1 && _intermediate.Count == 1 ? selections[0]
                 : BoundedPreparedSelection.Combine(project, draft, changes, selections, _selectionResources);
         _slots = [];
+        if (instrumentOnly)
+        {
+            AddCatalog(project.EventInstruments, draft.EventInstruments, changes.EventInstrumentIds,
+                static value => value.Id, () => project.EventInstruments, value => project.EventInstruments = value);
+            draft.ReleaseDetachedCatalogReferences();
+            return;
+        }
         AddCatalog(project.Tracks, draft.Tracks, changes.TrackIds.Concat(changes.PresentationTrackIds),
             static value => value.Id, () => project.Tracks, value => project.Tracks = value);
         AddCatalog(project.PureMidiTracks, draft.PureMidiTracks,
@@ -84,8 +92,16 @@ internal sealed class DetachedProjectRootPreparedEdit : IPreparedProjectEdit,
 
     public static IPreparedProjectEdit Create(MidoraProject project, MidoraProject draft,
         bool changed, ProjectChangeSet changes, IEnumerable<IPreparedProjectEdit> intermediate, IDisposable? metadataBudget = null,
-        bool normalizeSelection = false) =>
-        new DetachedProjectRootPreparedEdit(project, draft, changed, changes, intermediate, metadataBudget, normalizeSelection);
+        bool normalizeSelection = false, PreparedTimelineSelection? selection = null) =>
+        new DetachedProjectRootPreparedEdit(project, draft, changed, changes, intermediate, metadataBudget,
+            normalizeSelection, selection: selection);
+
+    internal static IPreparedProjectEdit Instrument(MidoraProject project, MidoraProject draft, MidoraId changed, IDisposable budget)
+    {
+        ProjectChangeSet changes = new();
+        changes.EventInstrumentIds.Add(changed);
+        return new DetachedProjectRootPreparedEdit(project, draft, true, changes, [], budget, false, instrumentOnly: true);
+    }
 
     public bool HasChanges { get; }
     public ProjectChangeSet Changes { get; }

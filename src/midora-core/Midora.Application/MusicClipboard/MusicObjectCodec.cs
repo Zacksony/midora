@@ -8,7 +8,7 @@ internal static partial class MusicCodec
 {
     private const int DirectoryTag = 6, LinkTag = 7, CellTag = 8;
     private static Section[] ObjectSections(MusicObjectDescriptor value) =>
-        [new(DirectoryTag, 1, 32), new(LinkTag, 0, 16), new(CellTag, value.Cells, MusicCell.Width)];
+        [new(DirectoryTag, value.DirectoryCount, 32), new(LinkTag, 0, 16), new(CellTag, value.Cells, MusicCell.Width)];
 
     private static byte[] ObjectManifest(ReadOnlySpan<byte> scope, Guid generation,
         MusicObjectDescriptor value, ReadOnlySpan<byte> hash)
@@ -19,12 +19,16 @@ internal static partial class MusicCodec
         Put(p[8..], 3);
         Put(p[12..], 3);
         Put(p[16..], 3);
-        Put(p[20..], (int)MusicType.Marker);
+        Put(p[20..], (int)value.Type);
         scope.CopyTo(p[24..56]);
         generation.TryWriteBytes(p[56..]);
         value.Session.TryWriteBytes(p[72..]);
         Put(p[88..], value.Tpqn);
-        Put(p[92..], value.Count);
+        Put(p[92..], value.RootCount);
+        Put(p[304..], value.Source);
+        Put(p[312..], value.Items);
+        Put(p[316..], value.Omitted);
+        Put(p[320..], value.Missing);
         Put(p[96..], value.Anchor);
         Put(p[104..], value.LastOffset);
         Put(p[112..], value.Revision);
@@ -36,13 +40,13 @@ internal static partial class MusicCodec
 
     private static MusicLayout ParseObjects(ReadOnlySpan<byte> p, long length)
     {
-        if (I(p[8..]) != 3 || I(p[12..]) != 3 || I(p[16..]) != 3 || I(p[20..]) != (int)MusicType.Marker)
+        if (I(p[8..]) != 3 || I(p[12..]) != 3 || I(p[16..]) != 3 || !MusicObjectDescriptor.IsStandalone((MusicType)I(p[20..])))
             throw Unsupported();
         for (int i = 0; i < 3; i++)
             if (I(p[(140 + i * 32)..]) != 1) throw Unsupported();
         Require(Total(I(p[120..]), L(p[128..])) == length);
         MusicObjectDescriptor summary = new(new Guid(p[72..88]), L(p[112..]), I(p[88..]), L(p[96..]),
-            L(p[104..]), I(p[92..]), I(p[208..]));
+            L(p[104..]), I(p[124..]), I(p[208..]), (MusicType)I(p[20..]), L(p[304..]), I(p[312..]), I(p[316..]), I(p[320..]));
         summary.Validate();
         Require(Size(summary.Layout) == length);
         return summary.Layout;
@@ -120,35 +124,52 @@ internal static partial class MusicCodec
     {
         private readonly MusicObjectDescriptor _value;
         private readonly IEnumerator<MusicCell>? _source;
-        private readonly MusicMarkerStaging? _sink;
-        private readonly MarkerReader _reader;
+        private readonly MusicStaging? _sink;
+        private readonly MarkerReader? _markers;
+        private readonly EventReader? _events;
+        private readonly MusicStructureStaging? _structure;
+        private readonly CancellationToken _cancel;
         private int _processed;
 
         internal ObjectTransfer(MusicObjectDescriptor value, MusicSource? source, MusicStaging? sink, CancellationToken cancel)
         {
             _value = value;
-            if (source is not null) _source = ((FrozenMarkers)source).Cells(cancel).GetEnumerator();
-            _sink = (MusicMarkerStaging?)sink;
-            _reader = new(value);
+            _cancel = cancel;
+            if (source is not null) _source = ((FrozenObjects)source).Cells(cancel).GetEnumerator();
+            _sink = sink;
+            if (value.Type == MusicType.Marker) _markers = new(value);
+            else if (value.IsStructure)
+            {
+                // Publication reopens the file without a consumer. Validate that
+                // path just as strictly as the recipient, before switching slots.
+                if (source == null)
+                    _structure = (MusicStructureStaging?)sink ?? new(BulkEditPreparationContext.Current!.Resources, value);
+            }
+            else _events = new(value, (MusicEventStaging?)sink);
         }
 
         internal void Process(int tag, Span<byte> bytes, CancellationToken cancel)
         {
             if (tag == DirectoryTag)
             {
-                MusicRun run = _value.Roots;
-                if (_source != null)
+                Span<MusicRun> runs = stackalloc MusicRun[_value.DirectoryCount];
+                Require(bytes.Length == runs.Length * 32);
+                for (int i = 0; i < runs.Length; i++)
                 {
-                    Put(bytes, run.First);
-                    Put(bytes[4..], run.Count);
-                    Put(bytes[8..], (int)run.Type);
-                    Put(bytes[12..], run.Owner);
-                    Put(bytes[16..], (int)run.Role);
+                    Span<byte> entry = bytes.Slice(i * 32, 32);
+                    var run = _value.Run(i);
+                    if (_source != null)
+                    {
+                        Put(entry, run.First);
+                        Put(entry[4..], run.Count);
+                        Put(entry[8..], (int)run.Type);
+                        Put(entry[12..], run.Owner);
+                        Put(entry[16..], (int)run.Role);
+                    }
+                    runs[i] = new(I(entry), I(entry[4..]), (MusicType)I(entry[8..]), I(entry[12..]), (MusicRole)I(entry[16..]));
+                    Require(runs[i] == run && entry[20..].IndexOfAnyExcept((byte)0) == -1);
                 }
-                var actual = new MusicRun(I(bytes), I(bytes[4..]), (MusicType)I(bytes[8..]),
-                    I(bytes[12..]), (MusicRole)I(bytes[16..]));
-                Require(actual == run && bytes[20..].IndexOfAnyExcept((byte)0) == -1);
-                MusicGraph.Validate([actual], [], cancel: cancel);
+                MusicGraph.Validate(runs, [], cancel: cancel);
                 return;
             }
             Require(tag == CellTag);
@@ -164,8 +185,13 @@ internal static partial class MusicCodec
                     cell[..].CopyTo(payload);
                 }
                 else payload.CopyTo(cell[..]);
-                _reader.Accept(cell, out _);
-                _sink?.Append(cell, cancel);
+                if (_markers != null)
+                {
+                    _markers.Accept(cell, out _);
+                    ((MusicMarkerStaging?)_sink)?.Append(cell, cancel);
+                }
+                else if (_value.IsStructure) _structure?.Append(cell, cancel);
+                else _events!.Accept(cell, cancel);
             }
             _processed += bytes.Length / MusicCell.Width;
             ReportTransfer(_processed, _value.Cells, _source != null, _sink != null);
@@ -173,9 +199,15 @@ internal static partial class MusicCodec
 
         internal void Complete()
         {
-            _reader.Complete();
+            _markers?.Complete();
+            _events?.Complete();
+            if (_sink == null) _structure?.Seal(_cancel);
             Require(_source is null || !_source.MoveNext());
         }
-        public void Dispose() => _source?.Dispose();
+        public void Dispose()
+        {
+            _source?.Dispose();
+            if (_sink == null) _structure?.Dispose();
+        }
     }
 }

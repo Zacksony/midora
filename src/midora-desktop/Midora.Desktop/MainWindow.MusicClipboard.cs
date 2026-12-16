@@ -4,10 +4,12 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using Midora.Application;
+using Midora.Domain;
 using Midora.Application.MusicClipboard;
 using Midora.Desktop.Presentation.Controls;
 using Midora.Desktop.Presentation.Interaction;
 using Midora.Desktop.Presentation.Rendering;
+using Site = Midora.Desktop.MusicCommandContext.Site;
 using Kind = Midora.Application.ProjectObjectClipboardKind;
 
 namespace Midora.Desktop;
@@ -19,7 +21,8 @@ public partial class MainWindow
     private MusicSlot SharedMusic => _musicSlot ?? MusicSlot.Current;
     private enum MusicAction { Copy, Cut, Paste, Clear }
     private sealed record MusicBinding(MusicCommandContext? Context, MusicCurrent? Observed = null,
-        WeakReference<WorkspaceViewModel>? Editor = null, WeakReference<TimelineSurface>? Target = null);
+        WeakReference<WorkspaceViewModel>? Editor = null, WeakReference<TimelineSurface>? Target = null,
+        MusicTimingMode Mode = MusicTimingMode.PreserveBeats);
 
     private Task<MusicCurrent>? _readingMusic;
     private int _recentRead;
@@ -28,6 +31,31 @@ public partial class MainWindow
         RecentMusicProjects.Visibility = ClearMusicMenu.Visibility = Visibility.Visible;
         Activated += (_, _) => RefreshMusicState();
     }
+
+    private void RefreshMusicSelectionTargets()
+    {
+        if (_session.ActiveWorkspace is TimelineWorkspaceViewModel { IsArrangement: true } arrangement)
+        {
+            var track = arrangement.SelectedArrangementTrackId;
+            if (track.HasValue && arrangement.Snapshot?.ArrangementLanes.FirstOrDefault(l => l.ObjectId == track)
+                is { CanContainSegments: true } header)
+            {
+                _trackHeaderContextLane = header.Lane;
+                SelectArrangementTrack(arrangement, header);
+            }
+            else if (!track.HasValue && !arrangement.IsConductorTrackSelected)
+            {
+                _trackHeaderContextLane = null;
+                _arrangementHeaderShortcut = null;
+                _logicalTrackShortcutTrackId = null;
+            }
+        }
+        else if (_session.ActiveWorkspace is InstrumentWorkspaceViewModel instrument
+            && instrument.Selection.Primary is { } id && MusicCommandContext.StructureKind(instrument, id) != null)
+            SetInstrumentStructureVisualSelection(instrument, id);
+    }
+
+    private void DispatchMusic(object sender, MusicAction action) => _ = InvokeMusicAsync(sender, action);
 
     // One outstanding manifest read at a time. A new command never consumes an
     // activation cache. A visible menu retains just the generation it describes.
@@ -66,7 +94,11 @@ public partial class MainWindow
     private static string MusicDescription(MusicCurrent current)
     {
         if (current.Empty) return "Empty";
-        if (current.Objects is { } markers) return $"{markers.Count} marker(s) · TPQN {markers.Tpqn}";
+        if (current.Objects is { } objects)
+        {
+            var label = objects.Type == MusicType.Marker ? "marker(s)" : MusicCapability.Query(objects.Family).Scope;
+            return $"{objects.RootCount} {label} · TPQN {objects.Tpqn}";
+        }
         if (current.Timeline is not { } data) return "Unknown content";
         string family = data.Family switch
         {
@@ -111,7 +143,7 @@ public partial class MainWindow
 
     private void OnStructureClipboardLoaded(object sender, RoutedEventArgs e)
     {
-        if (sender is Control control) DisableStructureClipboard(control);
+        if (sender is Control { DataContext: not LibraryWorkspaceViewModel } control) DisableStructureClipboard(control);
     }
 
     private void DisableStructureClipboard(Control control)
@@ -151,6 +183,13 @@ public partial class MainWindow
     {
         var workspace = _session.ActiveWorkspace;
         if (workspace is null) return null;
+        if (workspace is TimelineWorkspaceViewModel { IsArrangement: true })
+            return MusicCommandContext.For(_session.Document, workspace, Site.Arrangement);
+        if (workspace is TimelineWorkspaceViewModel { IsConductor: true })
+            return MusicCommandContext.For(_session.Document, workspace, Site.Conductor);
+        if (workspace is TimelineWorkspaceViewModel { IsSegment: true } segment && segment.Selection.Primary is { } primary
+            && segment.Selection.SharedIds.Count == 1 && segment.ParameterLaneOptions.Any(o => o.LaneId == primary))
+            return MusicCommandContext.For(_session.Document, workspace, Site.WholeLane, primary);
         WorkspaceTimelineSelectionSource? lane = null;
         if (!fromList && surface is not null)
         {
@@ -158,14 +197,126 @@ public partial class MainWindow
             // Piano rolls and the list can retain the payload's original event targets.
             // Explicit event / velocity lanes are constrained to the displayed target.
             if (surface.SurfaceMode is TimelineSurfaceMode.EventLanes or TimelineSurfaceMode.Velocity)
+            {
+                if (surface.SurfaceMode == TimelineSurfaceMode.EventLanes)
+                {
+                    if (workspace is TimelineWorkspaceViewModel midi && midi.GetActiveParameterLaneOption()?.IsOpaqueMidiLane == true)
+                        return MusicCommandContext.For(_session.Document, workspace, Site.Opaque);
+                }
                 lane = GetTimelineSelectionSource(workspace, surface) ?? default(WorkspaceTimelineSelectionSource);
+            }
         }
         return MusicCommandContext.Capture(_session.Document, workspace, lane);
     }
 
-    private static bool IsStructureFocus(DependencyObject? focus) =>
-        FindVisualAncestor<InstrumentChangeLane>(focus) is not null ||
-        FindVisualAncestor<TimelineObjectListPane>(focus) is null && FindVisualAncestor<ListBox>(focus) is not null;
+    private MusicCommandContext? StructureContext(ListBox list)
+    {
+        var view = _session.ActiveWorkspace;
+        if (!ReferenceEquals(list.DataContext, view)) return null;
+        if (view is TimelineWorkspaceViewModel { IsArrangement: true } a && ReferenceEquals(list.ItemsSource, a.EventInstrumentBrowser))
+            return MusicCommandContext.For(_session.Document, view, Site.Browser, a.SelectedBrowserInstrumentId);
+        if (view is LibraryWorkspaceViewModel library)
+            return MusicCommandContext.For(_session.Document, view, Site.Browser, library.SelectedInstrument?.Id);
+        if (view is not InstrumentWorkspaceViewModel instrument) return null;
+        Kind? kind = list.ItemsSource switch
+        {
+            var s when ReferenceEquals(s, instrument.SubVoices) => Kind.SubVoice,
+            var s when ReferenceEquals(s, instrument.Parameters) => Kind.LogicalParameterDefinition,
+            var s when ReferenceEquals(s, instrument.ParameterMappings) => Kind.LogicalParameterMapping,
+            var s when ReferenceEquals(s, instrument.MappingChains) => Kind.MappingChain,
+            var s when ReferenceEquals(s, instrument.MappingSteps) => Kind.MappingStep,
+            var s when ReferenceEquals(s, instrument.Envelopes) => Kind.EnvelopePreset,
+            var s when ReferenceEquals(s, instrument.MappingFunctions) => Kind.MappingFunction,
+            _ => null
+        };
+        if (kind == null) return null;
+        MidoraId? id = TryGetInstrumentStructureItemId(list.SelectedItem, out var selected) ? selected : null;
+        return MusicCommandContext.For(_session.Document, instrument, Site.Structure, id, kind);
+    }
+
+    private MusicCommandContext? FocusedMusicContext(DependencyObject? focus, TimelineSurface? surface)
+    {
+        var view = _session.ActiveWorkspace;
+        var doc = _session.Document;
+        if (IsTextClipboardTarget(focus) || ProjectTree.IsKeyboardFocusWithin) return null;
+        if (view is TimelineWorkspaceViewModel { IsConductor: true }) return MusicCommandContext.For(doc, view, Site.Conductor);
+        if (FindVisualAncestor<InstrumentChangeLane>(focus) != null) return MusicCommandContext.For(doc, view, Site.Inst);
+        if (FindVisualAncestor<TimelineObjectListPane>(focus) != null) return MusicContext(null, true);
+        if (FindVisualAncestor<ListBox>(focus) is { } list) return StructureContext(list);
+        if (view is LibraryWorkspaceViewModel library)
+            return MusicCommandContext.For(doc, view, Site.Browser, library.SelectedInstrument?.Id);
+        if (view is TimelineWorkspaceViewModel { IsArrangement: true, SelectedArrangementTrackId: { } track } &&
+            (IsArrangementHeaderShortcutContext() || view.Selection.Ids.Count == 0))
+            return MusicCommandContext.For(doc, view, Site.Header, track);
+        if (view is InstrumentWorkspaceViewModel instrument && view.Selection.Primary is { } primary
+            && MusicCommandContext.StructureKind(instrument, primary) != null)
+            return MusicCommandContext.For(doc, view, Site.Structure, primary);
+        if (view is InstrumentWorkspaceViewModel { ActiveSectionIndex: not 1 })
+            return MusicCommandContext.For(doc, view, Site.Structure);
+        return MusicContext(surface);
+    }
+
+    private void OnStructureMusicMenuOpened(object sender, RoutedEventArgs e)
+    {
+        if (!IsMusicCandidate || sender is not ContextMenu { PlacementTarget: ListBox list } menu) return;
+        BindObjectMenu(menu, StructureContext(list));
+    }
+
+    private void BindObjectMenu(ContextMenu menu, MusicCommandContext? context)
+    {
+        MenuItem? Find(string title) => menu.Items.OfType<MenuItem>().FirstOrDefault(i => Equals(i.Header, title));
+        if (Find("Paste") is { } paste)
+            BindMusicMenu(Find("Cut"), Find("Copy"), paste, null, captured: context, explicitOnly: true);
+    }
+
+    private MenuItem? AlternativePaste(MenuItem? item)
+    {
+        if (item == null || (ItemsControl.ItemsControlFromItemContainer(item) ?? item.Parent as ItemsControl) is not { } parent)
+            return null;
+        var items = parent.Items;
+        int next = items.IndexOf(item) + 1;
+        if (next == 0) return null;
+        if (next < items.Count && items[next] is MenuItem { Name: "MusicKeepTicks" } old)
+        {
+            old.Visibility = Visibility.Collapsed;
+            old.Tag = null;
+            old.IsEnabled = false;
+            return old;
+        }
+        var alternative = new MenuItem { Name = "MusicKeepTicks", Header = $"{item.Header} (Keep Original Ticks)", Visibility = Visibility.Collapsed };
+        alternative.Click += OnPasteClick;
+        items.Insert(next, alternative);
+        return alternative;
+    }
+
+    private bool ConfirmMusic(string message) => MessageDialog.Show(this, message, "Paste Music",
+        MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
+
+    private MidoraId? PairMusicParameter(MusicParameterQuestion question)
+    {
+        string range = question.ActualMinimum.HasValue ? $"{question.ActualMinimum} … {question.ActualMaximum}" : "empty lane";
+        var dialog = new SelectionDialog("Match Logical Parameter",
+            $"Source: {question.SourceName} ({question.Type}, {range}). Choose a compatible parameter on {question.DestinationInstrument}.",
+            question.Options.Select((o, index) => new SelectionDialogItem(o.Id, $"{index + 1}. {o.Name}", $"{o.Minimum} … {o.Maximum}")),
+            useSingleItemWheel: true, requireChoice: true) { Owner = this };
+        return ShowModalDialog(dialog) == true ? dialog.SelectedValue as MidoraId? : null;
+    }
+
+    private MusicPrompts MusicQuestions(Action<MusicTimingReview> summary) => new(PairMusicParameter,
+        q => ConfirmMusic($"Paste {MusicCapability.Query(q.Kind).Scope}?\nSteps replaced: {q.ReplacedSteps:N0}. " +
+            $"External routes omitted: {q.OmittedRoutes:N0}. Missing references: {q.Missing.Count:N0}.\n" +
+            $"New dependencies: {q.NewParameters:N0} parameters, {q.NewEnvelopes:N0} envelopes, {q.NewFunctions:N0} functions."),
+        q => ConfirmMusic((q.MissingReferences == 0 ? "" : $"Unresolved references: {q.MissingReferences:N0}.\n") +
+            (q.Losses.HasLoss ? FormatSegmentConversionLosses(q.Losses) : "Paste with these unresolved references?")),
+        q => ConfirmMusic(DescribeTiming(q) +
+            $"\nExtended Segments: {q.ExtendedSegments:N0}. Newly visible: {q.BecameVisible:N0}. Newly hidden: {q.BecameHidden:N0}. " +
+            $"Clipping changed: {q.ClippingChanged:N0}. Lost Instrument Changes: {q.LostWrappers:N0}." +
+            string.Concat(q.Examples.Take(4).Select(s => $"\n{s.Reason}: track offset {s.TrackOffset}, Segment {s.SegmentTick}, tick {s.ContentTick}")) +
+            (q.Losses.HasLoss ? "\n" + FormatSegmentConversionLosses(q.Losses) : "\nPaste with these changes?")), summary);
+
+    private static string DescribeTiming(MusicTimingReview q) =>
+        $"TPQN {q.Scale.Source} → {q.Scale.Destination}, {(q.Scale.Mode == MusicTimingMode.KeepTicks ? "original ticks" : "preserve beats")}, tick {q.Landing}. " +
+        $"Minimum gates: {q.MinimumGates:N0}. Dropped notes: {q.DroppedNotes:N0}, events: {q.DroppedEvents:N0}.";
 
     private void OnEditMusicMenuOpened(object sender, RoutedEventArgs e)
     {
@@ -174,7 +325,7 @@ public partial class MainWindow
         IInputElement? text = IsTextClipboardTarget(focus) ? focus as IInputElement : null;
         BindMusicMenu(EditCut, EditCopy, EditPaste, MusicSurface(_session.ActiveWorkspace, focus),
             fromList: FindVisualAncestor<TimelineObjectListPane>(focus) != null, text: text,
-            structure: IsStructureFocus(focus) || ProjectTree.IsKeyboardFocusWithin);
+            captured: FocusedMusicContext(focus, MusicSurface(_session.ActiveWorkspace, focus)), explicitOnly: true);
     }
 
     private void BindCopyItems(MusicCommandContext context, WorkspaceViewModel workspace, MenuItem? cut, MenuItem? copy,
@@ -198,21 +349,23 @@ public partial class MainWindow
         {
             // Availability queries for the floating toolbar must never issue disk I/O.
             // The exact single-object kind is resolved on execution if not cached.
-            bool unsupported = context.Lane is { Kind: WorkspaceTimelineSelectionKind.LogicalParameterPoint or WorkspaceTimelineSelectionKind.ArrangementSegment };
             var binding = new MusicBinding(context, Editor: new(workspace));
-            SetMusicItem(copy, binding, unsupported ? MusicCommandContext.Unsupported : null);
-            SetMusicItem(cut, binding, unsupported ? MusicCommandContext.Unsupported :
+            SetMusicItem(copy, binding, null);
+            SetMusicItem(cut, binding,
                 _session.CanEditProject ? null : "Cannot cut during playback.");
         }
         else BindCopyItems(context, workspace, cut, copy, GetCachedObjectListSelection(workspace));
     }
 
     private async void BindMusicMenu(MenuItem? cut, MenuItem? copy, MenuItem paste, TimelineSurface? surface,
-        MenuItem? here = null, long? tick = null, bool fromList = false, IInputElement? text = null, bool structure = false)
+        MenuItem? here = null, long? tick = null, bool fromList = false, IInputElement? text = null, MusicCommandContext? captured = null,
+        bool explicitOnly = false, MusicEndpoint? hereTarget = null)
     {
         bool edit = ReferenceEquals(paste, EditPaste);
         var workspace = _session.ActiveWorkspace;
-        var context = structure ? null : MusicContext(surface, fromList);
+        var context = explicitOnly ? captured : MusicContext(surface, fromList);
+        var keep = AlternativePaste(paste);
+        var keepHere = AlternativePaste(here);
         var pending = new MusicBinding(context);
         string? unavailable = _session.IsForegroundTaskRunning ? "Wait for the current operation."
             : context is null ? MusicCommandContext.Unsupported : null;
@@ -242,27 +395,43 @@ public partial class MainWindow
             }
             else if (copy is not null && workspace != null && context is { } frozen && unavailable is null)
             {
-                var resolved = GetCachedObjectListSelection(workspace);
-                if (resolved == null && workspace.Selection.SharedIds.Count != 0 && workspace.Selection.HomogeneousTimelineSource is null)
-                    resolved = await ReadObjectListSelectionAsync(workspace);
-                if (!ReferenceEquals(paste.Tag, pending)) return;
-                if (frozen.Matches(_session.Document, _session.ActiveWorkspace))
-                    BindCopyItems(frozen, workspace, cut, copy, resolved);
+                var resolved = frozen.RequiresClassification ? GetCachedObjectListSelection(workspace) : null;
+                if (frozen.RequiresClassification && resolved == null && workspace.Selection.SharedIds.Count != 0
+                    && workspace.Selection.HomogeneousTimelineSource is null)
+                {
+                    // Never walk a cold selection on menu open. Execution verifies the
+                    // entire partition before it can publish or delete anything.
+                    var copyBinding = new MusicBinding(frozen, Editor: new(workspace));
+                    SetMusicItem(copy, copyBinding, null);
+                    SetMusicItem(cut, copyBinding, _session.CanEditProject ? null : "Cannot cut during playback.");
+                }
+                else BindCopyItems(frozen, workspace, cut, copy, resolved);
             }
             if (!edit && unavailable != null) return;
             var current = await ReadMusicAsync();
             if (edit && ReferenceEquals(ClearMusicMenu.Tag, pending)) DisplayMusicState(current);
             if (text != null || unavailable != null || !ReferenceEquals(paste.Tag, pending) || context is not { } target) return;
-            void Bind(MenuItem destination, MusicCommandContext value)
+            void Bind(MenuItem destination, MenuItem? alternate, MusicCommandContext value)
             {
-                string? problem = value.Matches(_session.Document, _session.ActiveWorkspace)
-                    ? value.Paste(_session.Document!, current, _session.IsPlaybackActive, out _).Reason
-                    : MusicCommandContext.Changed;
-                SetMusicItem(destination, new(value, current, new(workspace!),
-                    value.Lane.HasValue && surface != null ? new(surface) : null), problem, MusicDescription(current));
+                if (_session.Document is not { } document || !value.Matches(document, _session.ActiveWorkspace))
+                {
+                    SetMusicItem(destination, null, MusicCommandContext.Changed);
+                    return;
+                }
+                var binding = new MusicBinding(value, current, new(workspace!), value.Lane.HasValue && surface != null ? new(surface) : null);
+                var problem = value.Paste(document, current, _session.IsPlaybackActive, out _).Reason;
+                var source = current.Objects?.Tpqn ?? current.Timeline?.Tpqn;
+                var different = source != null && source != document.Project.TicksPerQuarterNote;
+                var label = MusicDescription(current);
+                SetMusicItem(destination, binding, problem, different ? label + " · Preserve beats" : label);
+                if (alternate == null || !different || !MusicTimelinePolicy.Read(current).Allowed ||
+                    !MusicTimeScale.Check(current, document.Project.TicksPerQuarterNote, MusicTimingMode.KeepTicks, out _).Allowed) return;
+                alternate.Visibility = Visibility.Visible;
+                SetMusicItem(alternate, binding with { Mode = MusicTimingMode.KeepTicks },
+                    value.Paste(document, current, _session.IsPlaybackActive, out _, MusicTimingMode.KeepTicks).Reason, label);
             }
-            Bind(paste, target);
-            if (here is not null && tick.HasValue) Bind(here, target with { Tick = tick.Value });
+            Bind(paste, keep, target);
+            if (here is not null && tick.HasValue) Bind(here, keepHere, target with { Tick = tick.Value, Fixed = hereTarget ?? target.Fixed });
         }
         catch (Exception ex)
         {
@@ -292,7 +461,8 @@ public partial class MainWindow
     private async void OnClearMusicClick(object sender, RoutedEventArgs e) =>
         await InvokeMusicAsync(sender, MusicAction.Clear);
 
-    private async Task InvokeMusicAsync(object sender, MusicAction action, TimelineObjectSelection? partition = null, bool? subset = null)
+    private async Task InvokeMusicAsync(object sender, MusicAction action, TimelineObjectSelection? partition = null, bool? subset = null,
+        MusicCommandContext? direct = null)
     {
         if (!IsMusicCandidate) return;
         var workspace = _session.ActiveWorkspace;
@@ -300,6 +470,7 @@ public partial class MainWindow
         var focus = MusicFocus();
         var surface = MusicSurface(workspace, focus);
         var item = sender as MenuItem;
+        var list = FindVisualAncestor<ListBox>(focus);
         bool textCommand = item?.Tag is WeakReference<IInputElement>;
         using var restoreList = textCommand ? null : PreserveObjectListCommandFocus();
         try
@@ -329,9 +500,8 @@ public partial class MainWindow
                 if (cleared) _session.SetStatusMessage("Music clipboard cleared. System text was not changed.");
                 return;
             }
-            var context = bound is null ? MusicContext(surface, FindVisualAncestor<TimelineObjectListPane>(focus) != null) : bound.Context;
-            if (context is not { } request || workspace == null || document == null ||
-                bound is null && (IsStructureFocus(focus) || ProjectTree.IsKeyboardFocusWithin))
+            var context = bound is null ? direct ?? FocusedMusicContext(focus, surface) : bound.Context;
+            if (context is not { } request || workspace == null || document == null)
             { RejectStructureClipboard(); return; }
             if (!request.Matches(document, workspace) ||
                 bound is not null && (bound.Editor is null || !bound.Editor.TryGetTarget(out var editor) ||
@@ -339,6 +509,12 @@ public partial class MainWindow
                 bound?.Target is { } targetRef && (!targetRef.TryGetTarget(out var lane) || MusicContext(lane)?.Lane != request.Lane))
                 throw new InvalidOperationException(MusicCommandContext.Changed);
             if (!PrepareForModalSurface()) return;
+            bool Valid() => request.Matches(_session.Document, _session.ActiveWorkspace)
+                && (bound?.Target == null || bound.Target.TryGetTarget(out var original) && MusicContext(original)?.Lane == request.Lane);
+            bool confirmCut = action == MusicAction.Cut && request.Place is Site.Structure or Site.Header or Site.Browser or Site.WholeLane;
+            if (confirmCut && MessageDialog.Show(this, $"Copy and then delete this {MusicCapability.Query(request.Fixed.Family).Scope} from the project?",
+                "Cut Music", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+            MusicTimingReview? summary = null;
             MusicPublication? publication = null;
             bool changed = false;
             string title = action + " Music";
@@ -353,22 +529,25 @@ public partial class MainWindow
                 {
                     var seen = bound?.Observed ?? await ReadMusicAsync();
                     token.ThrowIfCancellationRequested();
-                    request.Paste(document, seen, _session.IsPlaybackActive, out var endpoint).Require();
+                    var mode = bound?.Mode ?? MusicTimingMode.PreserveBeats;
+                    request.Paste(document, seen, _session.IsPlaybackActive, out var endpoint, mode).Require();
                     var result = await _session.PasteMusicAsync(SharedMusic, workspace, endpoint,
                         seen, request.Tick, request.Lane?.MidiTarget, progress, lost =>
                             MessageDialog.Show(this, $"Logical notes cannot keep {lost:N0} nonzero NoteOff velocities. Paste without them?",
-                                "Paste Music", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes);
+                                "Paste Music", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes,
+                        mode, MusicQuestions(value => summary = value), Valid);
                     changed = result.Changed;
                 }
                 else
                 {
                     bool cut = action == MusicAction.Cut;
-                    var resolved = partition ?? GetCachedObjectListSelection(workspace);
-                    if (resolved is null && workspace.Selection.HomogeneousTimelineSource is null && workspace.Selection.SharedIds.Count > 0)
+                    var resolved = request.RequiresClassification ? partition ?? GetCachedObjectListSelection(workspace) : null;
+                    if (request.RequiresClassification && resolved is null && workspace.Selection.HomogeneousTimelineSource is null && workspace.Selection.SharedIds.Count > 0)
                         resolved = await ReadObjectListSelectionAsync(workspace, token);
                     request.Copy(document, workspace, cut, _session.IsPlaybackActive, out var endpoint, resolved, subset).Require();
                     publication = await _session.CopyMusicAsync(SharedMusic, workspace, endpoint, cut,
-                        subset.HasValue ? resolved : null, progress);
+                        subset.HasValue || request.Place == Site.Inst ? resolved : null, progress,
+                        request.Single, confirmCut, Valid);
                 }
             }, canCancel: true, handledException: MusicFailure);
             if (success)
@@ -382,6 +561,8 @@ public partial class MainWindow
                     { Outcome: MusicOutcome.Copied } => "Copied to the music clipboard.",
                     _ => changed ? "Pasted music." : "No objects were added."
                 };
+                if (summary != null) message += " " + DescribeTiming(summary);
+                if (changed && request.Place is Site.Header or Site.Structure) RefreshMusicSelectionTargets();
                 _session.SetStatusMessage(message, isError: publication is { Reason: not null }
                     or { Outcome: MusicOutcome.CopiedNotCut or MusicOutcome.PublicationUncertain });
             }
@@ -392,7 +573,11 @@ public partial class MainWindow
             RefreshMusicState();
             if (workspace is not null && action != MusicAction.Clear && !textCommand && !IsTextClipboardTarget(focus)
                 && ReferenceEquals(workspace, _session.ActiveWorkspace))
-                RestoreModalCommandFocus(workspace, surface);
+            {
+                if (list is { IsVisible: true, IsEnabled: true } && StructureContext(list) != null)
+                    list.Focus();
+                else RestoreModalCommandFocus(workspace, surface);
+            }
         }
     }
 }

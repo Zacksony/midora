@@ -105,27 +105,40 @@ internal sealed class MappingExpressionCompiler : IDisposable
     private static void ValidateDefinition(CSharpMappingFunction function)
     {
         ArgumentNullException.ThrowIfNull(function);
-        if (function.AbiVersion != MappingExpressionAbiV3.Version)
+        ValidateSource(function.AbiVersion, function.Body);
+    }
+
+    internal static IReadOnlySet<string> Inspect(int abiVersion, string body, CancellationToken cancellationToken)
+    {
+        ValidateSource(abiVersion, body);
+        var result = Compile(body, cancellationToken, inspectOnly: true);
+        if (result.Error != null) throw new MappingException(result.Error);
+        return result.ReferencedContextFields;
+    }
+
+    private static void ValidateSource(int abiVersion, string body)
+    {
+        if (abiVersion != MappingExpressionAbiV3.Version)
         {
             throw new MappingException(
-                $"Unsupported Mapping Expression ABI version {function.AbiVersion}; expected {MappingExpressionAbiV3.Version}. Free C# Mapping Functions are not executed.");
+                $"Unsupported Mapping Expression ABI version {abiVersion}; expected {MappingExpressionAbiV3.Version}. Free C# Mapping Functions are not executed.");
         }
-        if (string.IsNullOrWhiteSpace(function.Body))
+        if (string.IsNullOrWhiteSpace(body))
         {
             throw new MappingException("Mapping Function expression cannot be empty.");
         }
-        if (function.Body.EnumerateRunes().Count() > MappingExpressionAbiV3.MaximumSourceLength)
+        if (body.EnumerateRunes().Count() > MappingExpressionAbiV3.MaximumSourceLength)
         {
             throw new MappingException(
                 $"Mapping Function expression exceeds the {MappingExpressionAbiV3.MaximumSourceLength} Unicode-scalar limit.");
         }
-        if (function.Body.IndexOfAny(['\r', '\n']) >= 0)
+        if (body.IndexOfAny(['\r', '\n']) >= 0)
         {
             throw new MappingException("Mapping Function expression must be a single line.");
         }
         try
         {
-            _ = StrictUtf8.GetByteCount(function.Body);
+            _ = StrictUtf8.GetByteCount(body);
         }
         catch (EncoderFallbackException exception)
         {
@@ -142,7 +155,7 @@ internal sealed class MappingExpressionCompiler : IDisposable
         return new(abiVersion, MappingExpressionAbiV3.CompilerProfileId, hash);
     }
 
-    private static CacheEntry Compile(string source, CancellationToken cancellationToken)
+    private static CacheEntry Compile(string source, CancellationToken cancellationToken, bool inspectOnly = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         ExpressionSyntax syntax = SyntaxFactory.ParseExpression(
@@ -184,6 +197,7 @@ internal sealed class MappingExpressionCompiler : IDisposable
                 return CacheEntry.Failure("Mapping Function expression must return a number.");
             }
             cancellationToken.ThrowIfCancellationRequested();
+            if (inspectOnly) return new(null, binder.ReferencedContextFields, null);
             MappingDelegate compiled = Expression
                 .Lambda<MappingDelegate>(bound.Expression, value, context)
                 .Compile();

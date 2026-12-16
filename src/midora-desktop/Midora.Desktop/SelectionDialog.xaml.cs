@@ -14,7 +14,7 @@ public partial class SelectionDialog : Window
         string prompt,
         IEnumerable<SelectionDialogItem> options,
         object? selectedValue = null,
-        bool useSingleItemWheel = false)
+        bool useSingleItemWheel = false, bool requireChoice = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(title);
         ArgumentNullException.ThrowIfNull(options);
@@ -28,7 +28,7 @@ public partial class SelectionDialog : Window
         Prompt = prompt ?? string.Empty;
         foreach (SelectionDialogItem option in options) Options.Add(option);
         DataContext = this;
-        if (Options.Count != 0)
+        if (!requireChoice && Options.Count != 0)
         {
             int selectedIndex = selectedValue is null
                 ? -1

@@ -6,8 +6,14 @@ using Kind = Midora.Application.ProjectObjectClipboardKind;
 
 namespace Midora.Desktop;
 
+internal sealed record MusicPrompts(Func<MusicParameterQuestion, MidoraId?> Parameter,
+    Func<MusicStructureQuestion, bool> Structure, Func<MusicArrangementQuestion, bool> Arrangement,
+    Func<MusicTimingReview, bool> Timing, Action<MusicTimingReview>? Summary = null);
+
 public sealed partial class DesktopSessionController
 {
+    private bool _retainMusicRootSelection;
+
     // Both inputs use editor-local ticks. In particular, neither the Segment's
     // project position nor the current snap interval participates in a paste.
     internal static long MusicPasteTick(WorkspaceViewModel workspace, long? pasteHereTick = null) =>
@@ -22,26 +28,34 @@ public sealed partial class DesktopSessionController
     // only immutable ID pages and the gated document go to background preparation.
     internal async Task<MusicPublication> CopyMusicAsync(MusicSlot slot, WorkspaceViewModel workspace,
         MusicEndpoint source, bool cut, TimelineObjectSelection? partition = null,
-        IProgress<TimelineEditPreparationProgress>? progress = null)
+        IProgress<TimelineEditPreparationProgress>? progress = null, MidoraId? single = null,
+        bool deletionConfirmed = false, Func<bool>? validate = null)
     {
-        var owner = new MusicEditor(this, workspace, source);
+        var owner = new MusicEditor(this, workspace, source, validate);
         bool notes = source.Family is Kind.DirectMidiNotes or Kind.LogicalNotes
             || source.Lane is { Shape: MusicShape.TemplateNote };
-        var selected = partition is null ? owner.Ids : notes ? partition.Notes : partition.Events;
+        bool groups = source.Family == Kind.InstrumentChanges;
+        var selected = single.HasValue ? CompressedMidoraIdSet.Create([single.Value])
+            : partition is null ? owner.Ids : groups ? partition.InstrumentMembers : notes ? partition.Notes : partition.Events;
         if (partition is not null && (!ReferenceEquals(partition.Ids, owner.Ids)
             || partition.Owner.OwnerId != source.Owner
             || partition.Owner.EventInstrumentId.GetValueOrDefault() != source.Instrument))
             throw new InvalidOperationException("The selection changed after opening the menu.");
-        var request = new MusicCopyRequest(owner.Document, source, selected, cut, IsPlaybackActive);
+        var request = new MusicCopyRequest(owner.Document, source, selected, cut, IsPlaybackActive, deletionConfirmed: deletionConfirmed);
         var token = owner.Task.CancellationToken;
         using var receipt = await Task.Run(() =>
         {
             token.ThrowIfCancellationRequested();
             return request.Publish(slot, token, progress, edit =>
             {
+                if (source.Family is Kind.LogicalTrack or Kind.PureMidiTrack or Kind.EventInstrument)
+                {
+                    owner.AttachRoots(edit, [], token);
+                    return;
+                }
                 // Small deletions may have no typed result; the survivors here
                 // are exactly the unoperated portion of the frozen selection.
-                var retained = partition is null ? CompressedMidoraIdSet.Empty :
+                var retained = partition is null ? CompressedMidoraIdSet.Empty : groups ? partition.Events.Union(partition.Notes) :
                     (notes ? partition.Events : partition.Notes).Union(partition.InstrumentMembers);
                 bool homogeneous = partition is { InstrumentMembers.Count: 0 } && retained.Count != 0;
                 WorkspaceTimelineSelectionSource? surviving = !homogeneous ? null
@@ -67,19 +81,40 @@ public sealed partial class DesktopSessionController
     internal async Task<ProjectEditExecution> PasteMusicAsync(MusicSlot slot, WorkspaceViewModel workspace,
         MusicEndpoint target, MusicCurrent observed, long? pasteHereTick = null,
         MidiValueTarget? templateLane = null, IProgress<TimelineEditPreparationProgress>? progress = null,
-        Func<int, bool>? confirmLoss = null)
+        Func<int, bool>? confirmLoss = null, MusicTimingMode mode = MusicTimingMode.PreserveBeats,
+        MusicPrompts? prompts = null, Func<bool>? validate = null)
     {
-        var owner = new MusicEditor(this, workspace, target);
+        var owner = new MusicEditor(this, workspace, target, validate);
         var request = new MusicPasteRequest(owner.Document, target, observed,
-            MusicPasteTick(workspace, pasteHereTick), IsPlaybackActive, templateLane);
+            MusicPasteTick(workspace, pasteHereTick), IsPlaybackActive, templateLane, mode);
         var token = owner.Task.CancellationToken;
+        T Review<T>(Func<T> ask, Func<T, bool> accepted)
+        {
+            T OnEditor()
+            {
+                token.ThrowIfCancellationRequested();
+                owner.Check(true);
+                var answer = ask();
+                owner.Check(true);
+                if (!accepted(answer)) owner.Task.RequestCancel();
+                token.ThrowIfCancellationRequested();
+                return answer;
+            }
+            return _uiDispatcher is null || _uiDispatcher.CheckAccess() ? OnEditor() : _uiDispatcher.Invoke(OnEditor);
+        }
         using var paste = await Task.Run(() => request.Prepare(slot, token, progress, (edit, command) =>
         {
             var projection = ClipboardSelectionProjection.Prepare(owner.Document.Project, command,
                 edit.PreparedSelection!.ResultSelectionIds, workspace.Selection, token);
             owner.Attach(edit, projection);
-        }), token);
+        }, chooseParameter: prompts == null ? null : question => Review(() => prompts.Parameter(question), value => value.HasValue),
+            originalSelection: target.Family == Kind.InstrumentChanges ? owner.Ids : null,
+            confirmStructure: prompts == null ? null : question => Review(() => prompts.Structure(question), ok => ok),
+            confirmArrangement: prompts == null ? null : question => Review(() => prompts.Arrangement(question), ok => ok),
+            confirmTiming: prompts == null ? null : question => Review(() => prompts.Timing(question), ok => ok),
+            prepareRoots: (edit, result) => owner.AttachRoots(edit, result.Ids, token)), token);
         token.ThrowIfCancellationRequested();
+        if (paste.Timing is { } timing) prompts?.Summary?.Invoke(timing);
         if (paste.NonzeroReleaseVelocitiesLost > 0 && confirmLoss is not null && !confirmLoss(paste.NonzeroReleaseVelocitiesLost))
         {
             owner.Task.RequestCancel();
@@ -89,7 +124,9 @@ public sealed partial class DesktopSessionController
         owner.Seal(editing: true);
         try
         {
+            owner.Task.Report("Committing music…", 0.98);
             var result = paste.Commit(Document, owner.Execute);
+            owner.Task.Report("Refreshing editor…", 0.99);
             RefreshWorkspaceSelection(workspace);
             return result;
         }
@@ -110,9 +147,12 @@ public sealed partial class DesktopSessionController
         internal CompressedMidoraIdSet Ids { get; }
         internal bool Committed { get; private set; }
 
-        internal MusicEditor(DesktopSessionController session, WorkspaceViewModel workspace, MusicEndpoint endpoint)
+        private readonly Func<bool>? _validate;
+        internal MusicEditor(DesktopSessionController session, WorkspaceViewModel workspace, MusicEndpoint endpoint, Func<bool>? validate)
         {
+            _validate = validate;
             _session = session;
+            _session._retainMusicRootSelection = true;
             _workspace = workspace;
             _endpoint = endpoint;
             Document = session.Document ?? throw new InvalidOperationException("No project is open.");
@@ -122,19 +162,26 @@ public sealed partial class DesktopSessionController
             Check(editing: false);
         }
 
-        private void Check(bool editing)
+        internal void Check(bool editing)
         {
             bool validOwner = _workspace switch
             {
+                TimelineWorkspaceViewModel { IsArrangement: true } =>
+                    _endpoint.Family is Kind.Segments or Kind.MidiSegments or Kind.ArrangementSegments
+                        or Kind.LogicalTrack or Kind.PureMidiTrack or Kind.EventInstrument,
+                LibraryWorkspaceViewModel => _endpoint.Family == Kind.EventInstrument,
+                TimelineWorkspaceViewModel { IsConductor: true } => _endpoint == MusicEndpoint.Conductor,
                 TimelineWorkspaceViewModel { IsSegment: true } segment =>
                     _endpoint.Family is Kind.DirectMidiEvents or Kind.DirectMidiNotes or Kind.LogicalNotes
-                    && segment.ObjectId == _endpoint.Owner,
-                InstrumentWorkspaceViewModel instrument =>
-                    _endpoint.Family == Kind.SubVoiceTimelineEvents && instrument.ObjectId == _endpoint.Instrument
-                    && instrument.ActiveSubVoiceId == _endpoint.Owner,
+                        or Kind.InstrumentChanges or Kind.LogicalParameterLane or Kind.LogicalParameterLaneContent or Kind.OpaqueMidiEvents
+                    && segment.ObjectId == _endpoint.Owner && _endpoint.Instrument == default,
+                InstrumentWorkspaceViewModel instrument => instrument.ObjectId == _endpoint.Instrument
+                    && (_endpoint.Family is Kind.SubVoiceTimelineEvents or Kind.InstrumentChanges or Kind.ValueCurveContent
+                        ? instrument.ActiveSubVoiceId == _endpoint.Owner
+                        : MusicCapability.Query(_endpoint.Family).Adapter == MusicAdapter.StructureV3),
                 _ => false
             };
-            if (!validOwner || !ReferenceEquals(Document, _session.Document)
+            if (!validOwner || _validate?.Invoke() == false || !ReferenceEquals(Document, _session.Document)
                 || !ReferenceEquals(Task, _session.ActiveForegroundTask)
                 || !ReferenceEquals(_session.ActiveWorkspace, _workspace)
                 || !_session.Workspaces.Contains(_workspace) || _workspace.Selection.Revision != _revision
@@ -150,6 +197,33 @@ public sealed partial class DesktopSessionController
 
         internal void Attach(StagedProjectEdit edit, PreparedWorkspaceSelectionProjection projection) =>
             _session._stagedWorkspaceSelectionProjections.Add(edit, new(_workspace.Selection, projection, _revision));
+
+        internal void AttachRoots(StagedProjectEdit edit, IReadOnlyList<MidoraId> roots, CancellationToken token)
+        {
+            // Track headers and the browser are independent selections, never
+            // insert their IDs into the set of selected Arrangement Segments.
+            bool header = _endpoint.Family is Kind.LogicalTrack or Kind.PureMidiTrack;
+            if (!header && _endpoint.Family != Kind.EventInstrument)
+            {
+                Attach(edit, _workspace.Selection.PrepareProjection(roots, null, null, token));
+                return;
+            }
+            MidoraId? id = roots.Count == 0 ? null : roots[0];
+            _session._stagedWorkspaceSelectionProjections.Add(edit, new(_workspace.Selection, null, _revision, () =>
+            {
+                if (_workspace is TimelineWorkspaceViewModel arrangement)
+                {
+                    if (header)
+                    {
+                        arrangement.SelectedArrangementTrackId = id;
+                        arrangement.IsConductorTrackSelected = false;
+                    }
+                    else arrangement.SelectedBrowserInstrumentId = id;
+                }
+                else if (_workspace is LibraryWorkspaceViewModel library)
+                    library.SelectedInstrument = library.Instruments.FirstOrDefault(i => i.Id == id);
+            }));
+        }
 
         internal ProjectEditExecution Execute(StagedProjectEdit edit)
         {

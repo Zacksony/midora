@@ -23,7 +23,15 @@ public partial class MainWindow
     internal async void RunInstrumentAction(WorkspaceViewModel workspace, string action, Action? completed = null,
         long delta = 0, bool duplicate = false)
     {
-        if (IsMusicCandidate && action is "Copy" or "Cut" or "Paste") { RejectStructureClipboard(); return; }
+        if (IsMusicCandidate && action is "Copy" or "Cut" or "Paste")
+        {
+            if (!ReferenceEquals(_session.ActiveWorkspace, workspace)) return;
+            var context = MusicCommandContext.For(_session.Document, workspace, MusicCommandContext.Site.Inst);
+            if (context == null) { RejectStructureClipboard(); return; }
+            await InvokeMusicAsync(this, Enum.Parse<MusicAction>(action), direct: context);
+            completed?.Invoke();
+            return;
+        }
         if (action == "Deselect All" && ReferenceEquals(workspace, _session.ActiveWorkspace))
         {
             PublishInstrumentSelection(workspace, CompressedMidoraIdSet.Empty);
@@ -120,22 +128,41 @@ public partial class MainWindow
         finally { completed?.Invoke(); }
     }
 
-    internal ContextMenu InstrumentMenu(WorkspaceViewModel workspace, bool hasSelection, Action? completed = null)
+    internal ContextMenu InstrumentMenu(WorkspaceViewModel workspace, bool hasSelection, Action? completed = null,
+        TimelineObjectSelection? partition = null, long? here = null, bool floating = false)
     {
         var menu = new ContextMenu();
         menu.SetResourceReference(StyleProperty, typeof(ContextMenu));
-        Add("Copy", "Ctrl+C"); Add("Cut", "Ctrl+X"); Add("Paste", "Ctrl+V"); Add("Delete", "Del");
+        var copy = Add("Copy", "Ctrl+C");
+        var cut = Add("Cut", "Ctrl+X");
+        var paste = Add("Paste", "Ctrl+V");
+        if (IsMusicCandidate)
+        {
+            var context = MusicCommandContext.For(_session.Document, workspace, MusicCommandContext.Site.Inst);
+            if (partition != null && context is { } selected)
+                BindCopyItems(selected, workspace, cut, copy, partition, notes: false);
+            if (!floating)
+                BindMusicMenu(hasSelection && partition == null ? cut : null, hasSelection && partition == null ? copy : null,
+                    paste, null, here.HasValue ? Add("Paste", "", "Paste Here") : null, here, captured: context, explicitOnly: true);
+        }
+        Add("Delete", "Del");
         menu.Items.Add(new Separator()); Add("Flip", "", "Flip Horizontal"); Add("Scale", "Ctrl+Q", "Scale…");
         Add("Quantize", "", "Quantize…"); Add("Properties", "Ctrl+P", "Properties…");
         return menu;
-        void Add(string action, string gesture, string? title = null)
+        MenuItem Add(string action, string gesture, string? title = null)
         {
             var item = new MenuItem { Header = title ?? action, InputGestureText = gesture,
-                IsEnabled = (_session.CanEditProject || action is "Copy" or "Properties") && (action == "Paste" ? _projectClipboard?.Kind == ProjectObjectClipboardKind.InstrumentChanges : hasSelection) };
-            if (action is "Copy" or "Cut" or "Paste") DisableStructureClipboard(item);
+                IsEnabled = (_session.CanEditProject || action is "Copy" or "Properties") && (action == "Paste" ? !IsMusicCandidate && _projectClipboard?.Kind == ProjectObjectClipboardKind.InstrumentChanges : hasSelection) };
             SetTimelineCommandIcon(item);
-            item.Click += (_, _) => RunInstrumentAction(workspace, action, completed);
+            if (IsMusicCandidate && action is "Copy" or "Cut" or "Paste")
+                item.Click += async (_, _) =>
+                {
+                    await InvokeMusicAsync(item, Enum.Parse<MusicAction>(action), partition, partition is null ? null : false);
+                    completed?.Invoke();
+                };
+            else item.Click += (_, _) => RunInstrumentAction(workspace, action, completed);
             menu.Items.Add(item);
+            return item;
         }
     }
 }

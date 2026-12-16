@@ -1700,8 +1700,6 @@ public partial class MainWindow : Window
                 IsEnabled = enabled
             };
             item.Click += handler;
-            if (surface.SurfaceMode == TimelineSurfaceMode.Arrangement && gesture is "Ctrl+C" or "Ctrl+X" or "Ctrl+V")
-                DisableStructureClipboard(item);
             SetTimelineCommandIcon(item);
             menu.Items.Add(item);
             return item;
@@ -1746,6 +1744,8 @@ public partial class MainWindow : Window
                         Add("New Logical Track with Instrument…", OnNewTrackWithInstrumentClick,
                             enabled: _session.CanEditProject);
                         Add("New MIDI Track…", OnNewRawMidiTrackClick, enabled: _session.CanEditProject);
+                        if (IsMusicCandidate) BindMusicMenu(null, null, Add("Paste", OnPasteClick, "Ctrl+V"), surface,
+                            captured: MusicCommandContext.For(_session.Document, _session.ActiveWorkspace, MusicCommandContext.Site.Header), explicitOnly: true);
                         return;
                     }
                     if (header.Kind is ArrangementLaneKind.DamagedEventInstrument
@@ -1838,10 +1838,13 @@ public partial class MainWindow : Window
                     if (header.Kind != ArrangementLaneKind.Conductor) Separator();
                     if (header.Kind != ArrangementLaneKind.Conductor)
                     {
-                        Add("Cut", OnArrangementHeaderCutClick, "Ctrl+X", editable);
-                        Add("Copy", OnArrangementHeaderCopyClick, "Ctrl+C", header.ObjectId is not null);
-                        Add("Paste", OnArrangementHeaderPasteClick, "Ctrl+V",
-                            _session.CanEditProject && CanPasteArrangementHeader(header));
+                        var cut = Add("Cut", OnArrangementHeaderCutClick, "Ctrl+X", editable);
+                        var copy = Add("Copy", OnArrangementHeaderCopyClick, "Ctrl+C", header.ObjectId is not null);
+                        var paste = Add("Paste", OnArrangementHeaderPasteClick, "Ctrl+V",
+                            !IsMusicCandidate && _session.CanEditProject && CanPasteArrangementHeader(header));
+                        if (IsMusicCandidate) BindMusicMenu(cut, copy, paste, surface,
+                            captured: MusicCommandContext.For(_session.Document, _session.ActiveWorkspace,
+                                MusicCommandContext.Site.Header, header.ObjectId), explicitOnly: true);
                         Add("Duplicate", OnArrangementHeaderDuplicateClick, "Ctrl+D", editable);
                         if (header.Kind == ArrangementLaneKind.LogicalTrack)
                         {
@@ -1888,6 +1891,15 @@ public partial class MainWindow : Window
                         isMidiEventLane ? "Add MIDI Event Lane…" : "Add Logical Parameter Lane…",
                         OnAddParameterLaneClick,
                         enabled: _session.CanEditProject);
+                    if (IsMusicCandidate && !isMidiEventLane && _session.ActiveWorkspace is TimelineWorkspaceViewModel logical)
+                    {
+                        var laneId = logical.GetActiveParameterLaneOption()?.LaneId;
+                        Separator();
+                        BindMusicMenu(Add("Cut Parameter Lane", OnCutClick), Add("Copy Parameter Lane", OnCopyClick),
+                            Add("Paste Parameter Lane", OnPasteClick), surface,
+                            captured: MusicCommandContext.For(_session.Document, logical, MusicCommandContext.Site.WholeLane, laneId),
+                            explicitOnly: true);
+                    }
                     return;
                 case TimelineSurfaceMode.EventLanes
                     when _session.ActiveWorkspace is InstrumentWorkspaceViewModel instrumentWorkspace:
@@ -1928,6 +1940,7 @@ public partial class MainWindow : Window
         }
         if (_session.ActiveWorkspace is WorkspaceViewModel mixedWorkspace
             && mixedWorkspace.Selection.Ids.Count > 0
+            && !(IsMusicCandidate && MusicContext(surface)?.Place is MusicCommandContext.Site.WholeLane or MusicCommandContext.Site.Curve)
             && (mixedWorkspace.Selection.Ids.Count > 1 && mixedWorkspace.Selection.HomogeneousTimelineSource is null
                 || menu.Tag is not TimelineSelectionAction && surface.ContextTargetHasObject == false
                     && (mixedWorkspace.Selection.HomogeneousTimelineSource is not { } selectedSource
@@ -1957,14 +1970,25 @@ public partial class MainWindow : Window
         void BindTimelineClipboard(MenuItem? cut, MenuItem? copy)
         {
             var paste = Add("Paste", OnPasteClick, "Ctrl+V", canEdit);
-            if (!IsMusicCandidate || surface.SurfaceMode == TimelineSurfaceMode.Arrangement) return;
+            if (!IsMusicCandidate) return;
             if (menu.Tag is TimelineSelectionAction)
             {
                 PrepareFloatingCopy(surface, cut, copy);
                 return;
             }
             long? tick = surface.TryGetNavigationTick(contextPoint, out long local) ? local : null;
-            BindMusicMenu(cut, copy, paste, surface, tick is null ? null : Add("Paste Here", OnPasteClick), tick);
+            MusicCommandContext? captured = MusicContext(surface);
+            Midora.Application.MusicClipboard.MusicEndpoint? hereTarget = null;
+            if (captured is { Place: MusicCommandContext.Site.Arrangement } arrangement)
+            {
+                if (surface.TryGetArrangementLaneAt(contextPoint, out int at)
+                    && _session.ActiveWorkspace is TimelineWorkspaceViewModel view
+                    && view.GetArrangementLane(at) is { CanContainSegments: true, ObjectId: { } track })
+                    hereTarget = arrangement.Fixed with { Owner = track };
+                else tick = null;
+            }
+            BindMusicMenu(cut, copy, paste, surface, tick is null ? null : Add("Paste Here", OnPasteClick), tick,
+                captured: captured, explicitOnly: true, hereTarget: hereTarget);
         }
         Add("Duplicate", OnDuplicateClick, "Ctrl+D", canEdit);
         Separator();
@@ -2741,11 +2765,17 @@ public partial class MainWindow : Window
         StartWorkspaceEdit(ProjectDomainEditCommands.DuplicateEventInstrument(selected.Id));
     }
 
-    private void OnCopyLibraryInstrumentClick(object sender, RoutedEventArgs e) =>
-        CopySelectedEventInstrument();
+    private void OnCopyLibraryInstrumentClick(object sender, RoutedEventArgs e)
+    {
+        if (IsMusicCandidate) DispatchMusic(sender, MusicAction.Copy);
+        else CopySelectedEventInstrument();
+    }
 
-    private void OnPasteLibraryInstrumentClick(object sender, RoutedEventArgs e) =>
-        PasteEventInstrumentClipboard();
+    private void OnPasteLibraryInstrumentClick(object sender, RoutedEventArgs e)
+    {
+        if (IsMusicCandidate) DispatchMusic(sender, MusicAction.Paste);
+        else PasteEventInstrumentClipboard();
+    }
 
     private bool CopySelectedEventInstrument()
     {
@@ -3050,13 +3080,13 @@ public partial class MainWindow : Window
     }
 
     private void OnInstrumentStructureCutClick(object sender, RoutedEventArgs e) =>
-        CutOrCopyProjectSelection(cut: true);
+        CutOrCopyProjectSelection(cut: true, sender);
 
     private void OnInstrumentStructureCopyClick(object sender, RoutedEventArgs e) =>
-        CutOrCopyProjectSelection(cut: false);
+        CutOrCopyProjectSelection(cut: false, sender);
 
     private void OnInstrumentStructurePasteClick(object sender, RoutedEventArgs e) =>
-        PasteProjectSelection();
+        PasteProjectSelection(sender);
 
     private void OnInstrumentStructureDeleteClick(object sender, RoutedEventArgs e) =>
         DeleteWorkspaceSelection();
@@ -4350,6 +4380,8 @@ public partial class MainWindow : Window
         // The clicked lane is part of the selection's formal presentation
         // source. Publish it before deriving the lightweight routing context so
         // a click that also switches lanes cannot inherit the previous lane.
+        if (IsMusicCandidate && workspace is TimelineWorkspaceViewModel { IsArrangement: true } arrangementView)
+            ClearArrangementTrackSelection(arrangementView);
         workspace.ActiveLane = e.Item.Lane;
         WorkspaceTimelineSelectionSource? timelineSource = sender is TimelineSurface sourceSurface
             ? GetTimelineSelectionSource(workspace, sourceSurface, e.Item)
@@ -4862,10 +4894,16 @@ public partial class MainWindow : Window
     }
 
     private void OnEventInstrumentBrowserCopyClick(object sender, RoutedEventArgs e) =>
-        CopyEventInstrumentBrowserItem(sender, cut: false);
+        CopyBrowserMusic(sender, false);
 
     private void OnEventInstrumentBrowserCutClick(object sender, RoutedEventArgs e) =>
-        CopyEventInstrumentBrowserItem(sender, cut: true);
+        CopyBrowserMusic(sender, true);
+
+    private void CopyBrowserMusic(object sender, bool cut)
+    {
+        if (IsMusicCandidate) DispatchMusic(sender, cut ? MusicAction.Cut : MusicAction.Copy);
+        else CopyEventInstrumentBrowserItem(sender, cut);
+    }
 
     private void CopyEventInstrumentBrowserItem(object sender, bool cut)
     {
@@ -4883,6 +4921,7 @@ public partial class MainWindow : Window
 
     private void OnEventInstrumentBrowserPasteClick(object sender, RoutedEventArgs e)
     {
+        if (IsMusicCandidate) { DispatchMusic(sender, MusicAction.Paste); return; }
         if (!_session.CanEditProject
             || _session.Project is not MidoraProject project
             || _session.Document is not ProjectDocumentSession document
@@ -5804,8 +5843,16 @@ public partial class MainWindow : Window
             ProjectDomainEditCommands.MoveArrangementTrackOutsideSharedGroup(trackId, index));
     }
 
-    private void OnArrangementHeaderCutClick(object sender, RoutedEventArgs e) => CopyArrangementHeader(cut: true);
-    private void OnArrangementHeaderCopyClick(object sender, RoutedEventArgs e) => CopyArrangementHeader(cut: false);
+    private void OnArrangementHeaderCutClick(object sender, RoutedEventArgs e)
+    {
+        if (IsMusicCandidate) DispatchMusic(sender, MusicAction.Cut);
+        else CopyArrangementHeader(cut: true);
+    }
+    private void OnArrangementHeaderCopyClick(object sender, RoutedEventArgs e)
+    {
+        if (IsMusicCandidate) DispatchMusic(sender, MusicAction.Copy);
+        else CopyArrangementHeader(cut: false);
+    }
 
     private void CopyArrangementHeader(bool cut)
     {
@@ -5822,6 +5869,7 @@ public partial class MainWindow : Window
 
     private void OnArrangementHeaderPasteClick(object sender, RoutedEventArgs e)
     {
+        if (IsMusicCandidate) { DispatchMusic(sender, MusicAction.Paste); return; }
         if (!_session.CanEditProject
             || _session.Document is not ProjectDocumentSession document
             || _session.Project is not MidoraProject project
@@ -10373,6 +10421,8 @@ public partial class MainWindow : Window
     private void OnClipboardSessionChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(DesktopSessionController.ActiveWorkspace)) ClearTimelineCommandTargets();
+        if (IsMusicCandidate && e.PropertyName == nameof(DesktopSessionController.Document))
+            RefreshMusicSelectionTargets();
         if (_clipboardDocument is null || ReferenceEquals(_clipboardDocument, _session.Document)) return;
         _projectClipboard?.Dispose();
         _projectClipboard = null;
@@ -10399,8 +10449,7 @@ public partial class MainWindow : Window
     {
         if (IsMusicCandidate)
         {
-            if (sender is null) RejectStructureClipboard();
-            else await InvokeMusicAsync(sender, cut ? MusicAction.Cut : MusicAction.Copy);
+            await InvokeMusicAsync(sender ?? this, cut ? MusicAction.Cut : MusicAction.Copy);
             return;
         }
         using IDisposable? objectListFocus = PreserveObjectListCommandFocus();
@@ -10593,8 +10642,7 @@ public partial class MainWindow : Window
     {
         if (IsMusicCandidate)
         {
-            if (sender is null) RejectStructureClipboard();
-            else await InvokeMusicAsync(sender, MusicAction.Paste);
+            await InvokeMusicAsync(sender ?? this, MusicAction.Paste);
             return;
         }
         using IDisposable? objectListFocus = PreserveObjectListCommandFocus();

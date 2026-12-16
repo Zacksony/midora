@@ -1591,7 +1591,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
             // An exact-key collision can discard every newly copied note while
             // still producing a valid (empty) result selection. Selection-only
             // publication must not create history or mark the Project modified.
-            if (preparedSelectionPublication is not null)
+            if (preparedSelectionPublication?.Projection is not null)
             {
                 workspace.Selection.AdoptPrepared(preparedSelectionPublication.Projection);
                 if (_uiDispatcher is null)
@@ -1604,8 +1604,9 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         foreach ((WorkspaceKey key, WorkspaceSelectionBookmark bookmark) in before)
             StoreSelection(beforeStateId, key, bookmark);
 
-        if (preparedSelectionPublication is not null)
+        if (preparedSelectionPublication?.Projection is not null)
             workspace.Selection.AdoptPrepared(preparedSelectionPublication.Projection);
+        preparedSelectionPublication?.SelectRoot?.Invoke();
 
         if (_uiDispatcher is null)
             StoreCurrentWorkspaceSelections(document.CurrentStateId, before);
@@ -1616,8 +1617,9 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
 
     private sealed record PreparedWorkspaceSelectionPublication(
         WorkspaceSelection? ExpectedSelection,
-        PreparedWorkspaceSelectionProjection Projection,
-        long? ExpectedRevision = null);
+        PreparedWorkspaceSelectionProjection? Projection,
+        long? ExpectedRevision = null,
+        Action? SelectRoot = null);
 
     public void ApplyObjectProperties(
         WorkspaceViewModel workspace,
@@ -2095,17 +2097,22 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
     private WorkspaceSelectionBookmark CaptureSelection(WorkspaceViewModel workspace)
     {
         WorkspaceSelection selection = workspace.Selection;
+        var arrangement = _retainMusicRootSelection ? workspace as TimelineWorkspaceViewModel : null;
+        var header = arrangement?.SelectedArrangementTrackId;
+        var conductor = arrangement?.IsConductorTrackSelected == true;
+        var browser = arrangement?.SelectedBrowserInstrumentId;
         if (_workspaceSelectionBookmarkCache.TryGetValue(
                 workspace.Key,
                 out CachedWorkspaceSelectionBookmark cached)
-            && cached.SelectionRevision == selection.Revision)
+            && cached.SelectionRevision == selection.Revision && cached.Bookmark.Header == header
+            && cached.Bookmark.Conductor == conductor && cached.Bookmark.Browser == browser)
         {
             return cached.Bookmark;
         }
         WorkspaceSelectionBookmark bookmark = new(
             CompressedMidoraIdSet.Create(selection.IdSet),
             selection.Primary,
-            selection.Anchor);
+            selection.Anchor, header, conductor, browser);
         _workspaceSelectionBookmarkCache[workspace.Key] = new(
             selection.Revision,
             bookmark);
@@ -2181,6 +2188,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         WorkspaceSelectionBookmark right) =>
         ReferenceEquals(left, right)
         || left.Primary == right.Primary
+        && left.Header == right.Header && left.Conductor == right.Conductor && left.Browser == right.Browser
         && left.Anchor == right.Anchor
         && (ReferenceEquals(left.Ids, right.Ids)
             || left.Ids.SetEquals(right.Ids));
@@ -2232,6 +2240,12 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         {
             WorkspaceViewModel? workspace = Workspaces.FirstOrDefault(value => value.Key == key);
             if (workspace is null) continue;
+            if (_retainMusicRootSelection && workspace is TimelineWorkspaceViewModel { IsArrangement: true } arrangement)
+            {
+                arrangement.SelectedArrangementTrackId = bookmark.Header;
+                arrangement.IsConductorTrackSelected = bookmark.Conductor;
+                arrangement.SelectedBrowserInstrumentId = bookmark.Browser;
+            }
             if (workspace.Selection.Primary == bookmark.Primary
                 && workspace.Selection.Anchor == bookmark.Anchor
                 && workspace.Selection.IdSet is CompressedMidoraIdSet current
@@ -3679,7 +3693,8 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
     private sealed record WorkspaceSelectionBookmark(
         CompressedMidoraIdSet Ids,
         MidoraId? Primary,
-        MidoraId? Anchor);
+        MidoraId? Anchor,
+        MidoraId? Header = null, bool Conductor = false, MidoraId? Browser = null);
 
     private readonly record struct CachedWorkspaceSelectionBookmark(
         long SelectionRevision,

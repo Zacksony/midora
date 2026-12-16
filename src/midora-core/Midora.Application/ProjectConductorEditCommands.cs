@@ -81,7 +81,7 @@ public static partial class ProjectDomainEditCommands
         }
     }
 
-    private static void ValidateTempo(decimal beatsPerMinute)
+    internal static void ValidateTempo(decimal beatsPerMinute)
     {
         if (beatsPerMinute <= 0)
         {

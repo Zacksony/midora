@@ -276,7 +276,7 @@ public static partial class ProjectDomainEditCommands
                 "A broken Logical Parameter Lane cannot be edited until it is rebound.");
     }
 
-    private static void ValidateLogicalNote(
+    internal static void ValidateLogicalNote(
         long startTick,
         long lengthTicks,
         int note,
@@ -311,7 +311,11 @@ public static partial class ProjectDomainEditCommands
         double value,
         CurveInterpolation interpolation)
     {
-        LogicalParameterTarget target = ValidateRebindTarget(definition);
+        ValidatePointValue(ValidateRebindTarget(definition), value, interpolation);
+    }
+
+    private static void ValidatePointValue(LogicalParameterTarget target, double value, CurveInterpolation interpolation)
+    {
         if (value < target.Minimum || value > target.Maximum)
         {
             throw new ArgumentOutOfRangeException(nameof(value));
@@ -325,7 +329,7 @@ public static partial class ProjectDomainEditCommands
         if (target.Type == LogicalParameterType.Enum
             && (value < int.MinValue || value > int.MaxValue
                 || value != Math.Truncate(value)
-                || !target.EnumValues!.Contains((int)value)))
+                || Array.BinarySearch(target.EnumValues!, (int)value) < 0))
         {
             throw new ArgumentException(
                 "An Enum Logical Parameter point must use a defined enum value.",
@@ -339,7 +343,7 @@ public static partial class ProjectDomainEditCommands
         }
     }
 
-    private static LogicalParameterTarget ValidateRebindTarget(
+    internal static LogicalParameterTarget ValidateRebindTarget(
         LogicalParameterDefinition definition)
     {
         if (!Enum.IsDefined(definition.Type)
@@ -455,7 +459,7 @@ public static partial class ProjectDomainEditCommands
         int Note,
         int Velocity);
 
-    private readonly record struct LogicalParameterTarget(
+    internal readonly record struct LogicalParameterTarget(
         LogicalParameterType Type,
         double Minimum,
         double Maximum,

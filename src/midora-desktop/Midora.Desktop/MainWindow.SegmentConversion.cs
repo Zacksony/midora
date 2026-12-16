@@ -99,6 +99,7 @@ public partial class MainWindow
         Add("Logical parameter points", losses.LogicalParameterPoints);
         Add("Logical parameter lanes", losses.LogicalParameterLanes);
         Add("MIDI channel events", losses.MidiChannelEvents);
+        Add("Instrument Changes (members included above)", losses.InstrumentChanges);
         Add("Imported Meta / SysEx events", losses.OpaqueEvents);
         Add("Non-zero Note Off velocities", losses.NonZeroNoteOffVelocities);
         Add("Duplicate notes at the same tick and key", losses.DuplicateNotes);

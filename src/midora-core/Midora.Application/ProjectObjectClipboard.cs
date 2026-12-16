@@ -323,7 +323,7 @@ public static partial class ProjectObjectClipboard
     private static SegmentClipboardSnapshot SnapshotSegment(
         Segment segment,
         int trackOffset,
-        long startOffset)
+        long startOffset, bool shared = false)
     {
         ClipboardCaptureScope.ReserveMetadata(segment.ParameterLanes.Count, 1024);
         return new(
@@ -331,17 +331,17 @@ public static partial class ProjectObjectClipboard
             startOffset,
             segment.LengthTicks,
             segment.ContentOffsetTick,
-            ClipboardCaptureScope.Capture(segment.Notes.CreateQuerySnapshot().EnumerateAll().Select(value => new LogicalNoteClipboardSnapshot(
+            ClipboardCaptureScope.CaptureSeries(segment.Notes.CreateQuerySnapshot().EnumerateAll().Select(value => new LogicalNoteClipboardSnapshot(
                 value.StartTick,
                 value.LengthTicks,
                 value.Note,
                 value.Velocity)), segment.Notes.Count),
             segment.ParameterLanes.Select(value => new LogicalParameterLaneClipboardSnapshot(
                 value.ParameterId,
-                ClipboardCaptureScope.Capture(value.Points.CreateQuerySnapshot().EnumerateAll().Select(point => new CurvePointClipboardSnapshot(
+                ClipboardCaptureScope.CaptureSeries(value.Points.CreateQuerySnapshot().EnumerateAll().Select(point => new CurvePointClipboardSnapshot(
                     point.Tick,
                     point.Value,
-                    CurveInterpolation.Step)), value.Points.Count))).ToArray());
+                    shared ? point.Interpolation : CurveInterpolation.Step)), value.Points.Count))).ToArray());
     }
 }
 

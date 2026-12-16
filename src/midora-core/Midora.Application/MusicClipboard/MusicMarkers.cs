@@ -5,20 +5,67 @@ using Midora.Domain;
 namespace Midora.Application.MusicClipboard;
 
 internal readonly record struct MusicObjectDescriptor(Guid Session, long Revision, int Tpqn,
-    long Anchor, long LastOffset, int Count, int Cells)
+    long Anchor, long LastOffset, int Count, int Cells, MusicType Type = MusicType.Marker, long Source = 0,
+    int Items = 0, int Omitted = 0, int Missing = 0)
 {
     internal MusicLayout Layout => new(Session, Tpqn, Anchor, Anchor, checked(Anchor + LastOffset),
         0, Objects: this);
-    internal MusicRun Roots => new(1, Count, MusicType.Marker, 0, MusicRole.Root);
+    internal int RootCount => Type == MusicType.ParameterLane ? 1 : Count;
+    internal int DirectoryCount => RootCount < Count ? 2 : 1;
+    internal MusicRun Roots => new(1, RootCount, Type, 0, MusicRole.Root);
+    internal MusicRun Run(int index) => index == 0 ? Roots :
+        new(2, Count - 1, MusicType.ParameterPoints, 1, MusicRole.Owned);
+    internal static bool IsStandalone(MusicType type) => type is >= MusicType.Marker and <= MusicType.RawChannel
+        || IsStructureType(type);
+    internal static bool IsStructureType(MusicType type) => type is >= MusicType.EventInstrument and <= MusicType.EnvelopePreset
+        or >= MusicType.Segments and <= MusicType.ArrangementSegmentsWithLanes;
+    internal bool IsArrangement => Type is >= MusicType.Segments and <= MusicType.ArrangementSegmentsWithLanes;
+    internal bool IsStructure => IsStructureType(Type);
+    internal ProjectObjectClipboardKind Family => Type switch
+    {
+        MusicType.Segments or MusicType.SegmentsWithLanes => ProjectObjectClipboardKind.Segments,
+        MusicType.MidiSegments => ProjectObjectClipboardKind.MidiSegments,
+        MusicType.ArrangementSegments or MusicType.ArrangementSegmentsWithLanes => ProjectObjectClipboardKind.ArrangementSegments,
+        MusicType.LogicalTrack => ProjectObjectClipboardKind.LogicalTrack,
+        MusicType.PureMidiTrack => ProjectObjectClipboardKind.PureMidiTrack,
+        MusicType.Marker or MusicType.Conductor => ProjectObjectClipboardKind.ConductorEvents,
+        MusicType.Opaque => ProjectObjectClipboardKind.OpaqueMidiEvents,
+        MusicType.Instrument => ProjectObjectClipboardKind.InstrumentChanges,
+        MusicType.RawChannel => ProjectObjectClipboardKind.DirectMidiEvents,
+        MusicType.ParameterPoints => ProjectObjectClipboardKind.LogicalParameterLaneContent,
+        MusicType.ParameterLane => ProjectObjectClipboardKind.LogicalParameterLane,
+        MusicType.EventInstrument => ProjectObjectClipboardKind.EventInstrument,
+        MusicType.SubVoice => ProjectObjectClipboardKind.SubVoice,
+        MusicType.LogicalParameterDefinition => ProjectObjectClipboardKind.LogicalParameterDefinition,
+        MusicType.LogicalParameterMapping => ProjectObjectClipboardKind.LogicalParameterMapping,
+        MusicType.MappingChain => ProjectObjectClipboardKind.MappingChain,
+        MusicType.MappingStep => ProjectObjectClipboardKind.MappingStep,
+        MusicType.MappingFunction => ProjectObjectClipboardKind.MappingFunction,
+        MusicType.ValueCurveContent => ProjectObjectClipboardKind.ValueCurveContent,
+        MusicType.EnvelopePreset => ProjectObjectClipboardKind.EnvelopePreset,
+        _ => throw new InvalidDataException("Unknown shared object type.")
+    };
+
+    internal bool IsParameter => Type is MusicType.ParameterPoints or MusicType.ParameterLane;
 
     internal void Validate()
     {
         MusicLimits.Records(Count, Count);
         if (Session == Guid.Empty || Revision < 0 || Tpqn is < MidoraProject.MinimumTicksPerQuarterNote
             or > MidoraProject.MaximumTicksPerQuarterNote || Anchor < 0 || LastOffset < 0
-            || LastOffset > long.MaxValue - Anchor || Count == 0 || Count == 1 && LastOffset != 0
-            || Cells < Count || Cells > 33L * Count || Cells > MusicLimits.Snapshot / MusicCell.Width)
-            throw new InvalidDataException("Invalid marker clipboard summary.");
+            || LastOffset > long.MaxValue - Anchor || Count == 0 || Count == 1 && LastOffset != 0 && !IsArrangement && Type != MusicType.ValueCurveContent
+            || !IsStandalone(Type) || (IsParameter || IsStructure ? Source <= 0 : Source != 0)
+            || (IsStructure ? Count != 1 || Items is <= 0 or > 100_000_000 || Missing < 0 || Missing > Items
+                || Omitted is < 0 or > 100_000_000 || Omitted != 0 && Type != MusicType.SubVoice
+                || !IsArrangement && Type != MusicType.ValueCurveContent && Anchor != 0
+                : Items != 0 || Missing != 0 || Omitted != 0)
+            || Cells < Count || Cells > MusicLimits.Snapshot / MusicCell.Width
+            || Type is MusicType.Marker or MusicType.Conductor && Cells > 33L * Count
+            || Type is MusicType.RawChannel or MusicType.Instrument && Cells != Count
+            || Type is MusicType.Instrument && Anchor + LastOffset == long.MaxValue
+            || IsParameter && Cells > Count + 34L
+            || Type == MusicType.ParameterLane && Count <= 2 && LastOffset != 0)
+            throw new InvalidDataException("Invalid object clipboard summary.");
     }
 }
 
@@ -68,7 +115,7 @@ internal sealed class MusicCells(BoundedEditResources resources) : IDisposable
     public void Dispose() => _blocks.Dispose();
 }
 
-internal sealed class FrozenMarkers(MusicObjectDescriptor descriptor, MusicCells cells)
+internal class FrozenObjects(MusicObjectDescriptor descriptor, MusicCells cells)
     : FrozenMusicPayload(descriptor.Layout)
 {
     internal override bool IsCurrent(ProjectDocumentSession document) =>
@@ -76,7 +123,10 @@ internal sealed class FrozenMarkers(MusicObjectDescriptor descriptor, MusicCells
         && !cells.IsDisposed;
     internal IEnumerable<MusicCell> Cells(CancellationToken cancel) => cells.Read(cancel);
     public override void Dispose() => cells.Dispose();
+}
 
+internal sealed class FrozenMarkers(MusicObjectDescriptor descriptor, MusicCells cells) : FrozenObjects(descriptor, cells)
+{
     internal static FrozenMarkers Capture(ProjectDocumentSession document, IReadOnlySet<MidoraId> ids,
         CancellationToken cancel, IProgress<TimelineEditPreparationProgress>? progress)
     {
@@ -172,7 +222,7 @@ internal sealed class MusicMarkerStaging(BoundedEditResources resources, MusicOb
         while (cells.MoveNext())
         {
             if (reader.Accept(cells.Current, out var name))
-                yield return new(ConductorClipboardEventKind.Marker, reader.Tick, 0, 0, 0, false, name);
+                yield return new(ConductorClipboardEventKind.Marker, Timing?.Point(reader.Tick) ?? reader.Tick, 0, 0, 0, false, name);
         }
         reader.Complete();
     }

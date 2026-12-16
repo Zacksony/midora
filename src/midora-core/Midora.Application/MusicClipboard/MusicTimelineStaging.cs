@@ -20,9 +20,9 @@ internal sealed class MusicTimelineStaging(BoundedEditResources resources, Music
         Descriptor = layout.Timeline ?? throw new InvalidDataException("Expected a music timeline.");
     internal void Append(MusicRow row, CancellationToken cancel)
     {
-        if (target.Family == Kind.LogicalNotes && row.Shape == MusicShape.Direct && row.Secondary != 0)
-            NonzeroReleaseVelocitiesLost++;
-        _rows.Add(row, cancel);
+        bool losesRelease = target.Family == Kind.LogicalNotes && row.Shape == MusicShape.Direct && row.Secondary != 0;
+        if (losesRelease) NonzeroReleaseVelocitiesLost++;
+        _rows.Add(Timing?.Row(row, losesRelease) ?? row, cancel);
     }
     internal override void Seal(CancellationToken cancel) => _rows.Seal();
     public override void Dispose() => _rows.Dispose();
@@ -41,7 +41,9 @@ internal sealed class MusicTimelineStaging(BoundedEditResources resources, Music
             r.Tick, r.Gate, r.Number, r.Value, r.Secondary, r.Order, r.EndOrder, r.Shape == MusicShape.Direct));
 
     internal IReadOnlyList<DirectMidiEventClipboardSnapshot> DirectEvents =>
-        Project<DirectMidiEventClipboardSnapshot>(Kind.DirectMidiEvents, static r => r.Shape switch
+        Project<DirectMidiEventClipboardSnapshot>(Kind.DirectMidiEvents, Channel);
+
+    internal static DirectMidiEventClipboardSnapshot Channel(MusicRow r) => r.Shape switch
         {
             MusicShape.Controller => new(r.Tick, Direct.ControlChange, r.Number, r.Value, r.Order),
             MusicShape.PolyPressure => new(r.Tick, Direct.PolyphonicKeyPressure, r.Number, r.Value, r.Order),
@@ -49,7 +51,7 @@ internal sealed class MusicTimelineStaging(BoundedEditResources resources, Music
             MusicShape.Program => new(r.Tick, Direct.ProgramChange, r.Value, 0, r.Order),
             MusicShape.Bend => new(r.Tick, Direct.PitchBend, r.Value, r.Secondary, r.Order),
             _ => throw new InvalidDataException()
-        });
+        };
 
     internal IReadOnlyList<TemplateEventClipboardSnapshot> TemplateEvents =>
         Project<TemplateEventClipboardSnapshot>(Kind.SubVoiceTimelineEvents, static r => new(r.Shape switch

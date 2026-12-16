@@ -6,14 +6,14 @@ namespace Midora.CoordinationProbe;
 
 internal static class MusicProbe
 {
-    internal static async Task<int> RunAsync(Fixtures files, bool timeline, bool transactions, bool load, bool markerLoad)
+    internal static async Task<int> RunAsync(Fixtures files, bool timeline, bool transactions, bool load, bool markerLoad, bool parameterLoad, bool structureLoad, bool arrangementLoad, bool timingLoad)
     {
         var paths = MidoraProgramData.Resolve(files.A);
         MidoraProgramData.EnsureReadyAndProbe(paths);
         using var barrier = new EventWaitHandle(false, EventResetMode.ManualReset, files.Barrier);
         try
         {
-            if (load) return await MusicLoadProbe.RunAsync(files, barrier, markerLoad);
+            if (load) return await MusicLoadProbe.RunAsync(files, barrier, markerLoad, parameterLoad, structureLoad, arrangementLoad, timingLoad);
             if (timeline) return await TimelineProbe.RunAsync(files);
             if (transactions) return await TimelineProbe.TransactionsAsync(files, barrier);
             await CrashAsync(files, barrier);
@@ -56,7 +56,17 @@ internal static class MusicProbe
             await victim.ExpectAsync("music-wait next " + stage, "ARMED");
             await victim.AbortAsync();
             await survivor.ExpectAsync("music-read", stage == MusicStage.Switched ? "next:D" : "base:D");
-            await survivor.ExpectAsync("music-collect", "1/0");
+            // Process exit and release of Windows file/claim handles can be
+            // observed at different times. Keep the immediate gate strict; if
+            // it fails, record what remained after the real maintenance path.
+            string collected = await survivor.SendAsync("music-collect");
+            if (collected != "1/0")
+            {
+                using var filesAtExit = new MusicSlotFiles(MidoraProgramData.Resolve(files.A));
+                var pending = string.Join(",", Directory.GetFiles(filesAtExit.Work).Select(Path.GetExtension));
+                string maintained = await survivor.SendAsync("music-maintain");
+                throw new InvalidOperationException($"Exit at {stage}: immediate {collected} ({pending}), maintenance {maintained}; expected 1/0.");
+            }
             Console.WriteLine($"PASS terminated at {stage}");
         }
     }

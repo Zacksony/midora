@@ -11,7 +11,7 @@ namespace Midora.Desktop;
 internal readonly record struct MusicCommandContext(Guid Session, long Publication, long Selection,
     TimelineObjectOwner Owner, long Tick, WorkspaceTimelineSelectionSource? Lane = null)
 {
-    internal const string Unsupported = "This candidate only shares Segment notes, MIDI channel events and SubVoice notes or events.";
+    internal const string Unsupported = "Choose a compatible music editor or object.";
     internal const string Changed = "The editor or selection changed. Open the menu again.";
     internal const string Mixed = "Copy or cut notes and events separately from the selection menu.";
     internal const string Stale = "The music clipboard changed in another window. Check the new content and retry.";
@@ -21,12 +21,158 @@ internal readonly record struct MusicCommandContext(Guid Session, long Publicati
     {
         if (document is null || workspace is not { IsDisposed: false } || workspace is InstrumentWorkspaceViewModel { ActiveSectionIndex: not 1 }
             || !MainWindow.TryGetTimelineObjectOwner(workspace, out var owner)) return null;
+        var curve = CurveTarget(document, workspace, owner, out bool curveSelection);
         return new(document.MusicSessionId, document.PublicationRevision, workspace.Selection.Revision,
-            owner, DesktopSessionController.MusicPasteTick(workspace, here), lane);
+            owner, DesktopSessionController.MusicPasteTick(workspace, here), lane)
+            { Key = workspace.Key, ActiveIndex = lane.HasValue || curve.Owner != default ? Index(workspace) : -1,
+              Fixed = curve, Place = curveSelection ? Site.Curve : Site.Roll,
+              ParameterId = (workspace as TimelineWorkspaceViewModel)?.GetActiveParameterLaneOption()?.LaneId ?? default };
     }
 
-    internal bool Matches(ProjectDocumentSession? doc, WorkspaceViewModel? workspace) =>
-        Capture(doc, workspace, Lane, Tick) == this;
+    // Older templates expose curve points on the MIDI target's lane, not on a
+    // distinct list row. Never reinterpret an ordinary event as a curve point.
+    private static MusicEndpoint CurveTarget(ProjectDocumentSession document, WorkspaceViewModel view,
+        TimelineObjectOwner owner, out bool selected)
+    {
+        selected = false;
+        if (view is not InstrumentWorkspaceViewModel sv || owner.EventInstrumentId is not { } host) return default;
+        var voice = document.Project.EventInstruments.Find(i => i.Id == host)?.SubVoices.Find(v => v.Id == owner.OwnerId);
+        if (voice is null || voice.Curves.Count == 0) return default;
+        var lane = sv.GetRenderLane(sv.ActiveRenderLaneIndex);
+        MidoraId match = default;
+        int count = 0;
+        foreach (var curve in voice.Curves)
+        {
+            if (view.Selection.HomogeneousTimelineSource is null && view.Selection.Primary is { } id &&
+                curve.Points.TryGetById(id, out _))
+            {
+                selected = true;
+                return new(Kind.ValueCurveContent, voice.Id, host, Curve: curve.Id);
+            }
+            if (lane?.Target == curve.Target) { match = curve.Id; count++; }
+        }
+        return count == 1 ? new(Kind.ValueCurveContent, voice.Id, host, Curve: match) : default;
+    }
+
+    internal MidoraId ParameterId { get; init; }
+    internal enum Site { Roll, Arrangement, Header, Browser, Structure, Instrument, Conductor, Inst, Opaque, Curve, WholeLane }
+    internal Site Place { get; init; }
+    internal WorkspaceKey Key { get; init; }
+    internal MidoraId? Single { get; init; }
+    internal MusicEndpoint Fixed { get; init; }
+    internal int ActiveIndex { get; init; }
+    internal bool RequiresClassification => Place is Site.Roll or Site.Opaque or Site.Inst;
+
+    internal static MusicCommandContext? For(ProjectDocumentSession? doc, WorkspaceViewModel? view, Site place,
+        MidoraId? single = null, Kind? kind = null)
+    {
+        if (doc is null || view is not { IsDisposed: false }) return null;
+        MainWindow.TryGetTimelineObjectOwner(view, out var owner);
+        var id = single.GetValueOrDefault();
+        MusicEndpoint endpoint;
+        switch (place)
+        {
+            case Site.Conductor when view is TimelineWorkspaceViewModel { IsConductor: true }:
+                endpoint = MusicEndpoint.Conductor;
+                break;
+            case Site.Arrangement when view is TimelineWorkspaceViewModel { IsArrangement: true } arrangement:
+                var track = doc.Project.ArrangementTracks.Count == 0 ? default
+                    : MainWindow.ResolveArrangementSegmentPasteTrack(doc.Project, arrangement);
+                endpoint = new(Kind.ArrangementSegments, track);
+                break;
+            case Site.Header when view is TimelineWorkspaceViewModel { IsArrangement: true }:
+                endpoint = new(doc.Project.PureMidiTracks.Any(t => t.Id == id) ? Kind.PureMidiTrack : Kind.LogicalTrack, id);
+                break;
+            case Site.Browser when view is TimelineWorkspaceViewModel { IsArrangement: true } or LibraryWorkspaceViewModel:
+                endpoint = new(Kind.EventInstrument, default, InsertionIndex: single.HasValue
+                    ? doc.Project.EventInstruments.FindIndex(i => i.Id == id) + 1 : null);
+                break;
+            case Site.Structure when view is InstrumentWorkspaceViewModel instrument && instrument.ObjectId is { } host:
+                var step = instrument.MappingSteps.FirstOrDefault(s => s.Id == id);
+                var chain = instrument.MappingChains.FirstOrDefault(c => c.Id == (step?.ChainId ?? id));
+                kind ??= StructureKind(instrument, id);
+                if (!kind.HasValue)
+                {
+                    if (single.HasValue) return null;
+                    place = Site.Instrument;
+                    endpoint = new(default, default, host);
+                    break;
+                }
+                endpoint = kind switch
+                {
+                    Kind.MappingStep => new(Kind.MappingStep, step?.ChainId ?? chain?.Id ?? default, host,
+                        InsertionIndex: step is null ? chain?.StepCount : step.Index + 1),
+                    Kind.MappingChain => new(Kind.MappingChain, chain?.Id ?? default, host),
+                    Kind.LogicalParameterMapping => new(Kind.LogicalParameterMapping, id, host),
+                    _ => new(kind.Value, default, host, InsertionIndex: InsertAfter(instrument, kind.Value, id))
+                };
+                break;
+            case Site.Inst when owner.OwnerId != default && owner.Kind != ProjectTimelineOwnerKind.LogicalSegment:
+                endpoint = new(Kind.InstrumentChanges, owner.OwnerId, owner.EventInstrumentId.GetValueOrDefault());
+                break;
+            case Site.Opaque when owner.Kind == ProjectTimelineOwnerKind.DirectMidiSegment:
+                endpoint = new(Kind.OpaqueMidiEvents, owner.OwnerId);
+                break;
+            case Site.WholeLane when owner.Kind == ProjectTimelineOwnerKind.LogicalSegment:
+                endpoint = new(Kind.LogicalParameterLane, owner.OwnerId, ParameterLane: id);
+                break;
+            default: return null;
+        }
+        return new MusicCommandContext(doc.MusicSessionId, doc.PublicationRevision, view.Selection.Revision,
+            owner, DesktopSessionController.MusicPasteTick(view))
+            { Place = place, Key = view.Key, Single = single, Fixed = endpoint, ActiveIndex = Index(view) };
+    }
+
+    private static int Index(WorkspaceViewModel view) => view switch
+    {
+        InstrumentWorkspaceViewModel instrument => instrument.ActiveRenderLaneIndex,
+        TimelineWorkspaceViewModel { IsSegment: true } segment => segment.ActiveParameterLaneIndex,
+        _ => view.ActiveLane ?? -1
+    };
+
+    internal static Kind? StructureKind(InstrumentWorkspaceViewModel instrument, MidoraId id)
+    {
+        if (instrument.SubVoices.Any(i => i.Id == id)) return Kind.SubVoice;
+        if (instrument.Parameters.Any(i => i.Id == id)) return Kind.LogicalParameterDefinition;
+        if (instrument.ParameterMappings.Any(i => i.Id == id)) return Kind.LogicalParameterMapping;
+        if (instrument.MappingChains.Any(i => i.Id == id)) return Kind.MappingChain;
+        if (instrument.MappingSteps.Any(i => i.Id == id)) return Kind.MappingStep;
+        if (instrument.Envelopes.Any(i => i.Id == id)) return Kind.EnvelopePreset;
+        if (instrument.MappingFunctions.Any(i => i.Id == id)) return Kind.MappingFunction;
+        return null;
+    }
+
+    private static int? InsertAfter(InstrumentWorkspaceViewModel instrument, Kind kind, MidoraId id)
+    {
+        if (id == default) return null;
+        IEnumerable<MidoraId> ids = kind switch
+        {
+            Kind.SubVoice => instrument.SubVoices.Select(i => i.Id),
+            Kind.LogicalParameterDefinition => instrument.Parameters.Select(i => i.Id),
+            Kind.MappingFunction => instrument.MappingFunctions.Select(i => i.Id),
+            Kind.EnvelopePreset => instrument.Envelopes.Select(i => i.Id),
+            _ => []
+        };
+        int index = 0;
+        foreach (var candidate in ids) { index++; if (candidate == id) return index; }
+        return null;
+    }
+
+    internal bool Matches(ProjectDocumentSession? doc, WorkspaceViewModel? workspace)
+    {
+        if (workspace is not { IsDisposed: false } || workspace.Key != Key || doc?.MusicSessionId != Session ||
+            doc.PublicationRevision != Publication || workspace.Selection.Revision != Selection) return false;
+        if (Place is Site.Roll or Site.Curve) return Capture(doc, workspace, Lane, Tick) == this;
+        if (Place is Site.Inst or Site.Opaque or Site.WholeLane or Site.Arrangement
+            && ActiveIndex != Index(workspace)) return false;
+        if (Place == Site.Header && workspace is TimelineWorkspaceViewModel arrangement
+            && arrangement.SelectedArrangementTrackId != Single) return false;
+        if (Place == Site.Browser && (workspace is TimelineWorkspaceViewModel browser
+            ? browser.SelectedBrowserInstrumentId : (workspace as LibraryWorkspaceViewModel)?.SelectedInstrument?.Id) != Single) return false;
+        if (Place is Site.Inst or Site.Opaque or Site.WholeLane &&
+            (!MainWindow.TryGetTimelineObjectOwner(workspace, out var owner) || owner != Owner)) return false;
+        return true;
+    }
 
     private MusicEndpoint Endpoint(bool notes, MusicLane? lane = null) => Owner.Kind switch
     {
@@ -43,35 +189,113 @@ internal readonly record struct MusicCommandContext(Guid Session, long Publicati
         source = default;
         if (!Matches(document, workspace)) return new(Changed);
         int count = workspace.Selection.SharedIds.Count;
-        bool notes;
-        if (count == 0) return new("Select notes or events first.");
-        if (resolved is not null)
+        if (!RequiresClassification)
         {
-            if (resolved.Owner != Owner || !ReferenceEquals(resolved.Ids, workspace.Selection.SharedIds)) return new(Changed);
-            if (subset is null && resolved.IsMixed) return new(Mixed);
-            notes = subset ?? resolved.Notes.Count != 0;
-            if (!notes && (resolved.ContainsOpaque || resolved.Events.Count == 0)) return new(Unsupported);
-            count = notes ? resolved.Notes.Count : resolved.Events.Count;
+            if (Place == Site.Instrument) return new("Select an instrument object first.");
+            source = Fixed;
+            if (Place == Site.Arrangement) source = source with { Owner = workspace.Selection.Primary.GetValueOrDefault() };
+            if (Place is Site.Header or Site.Browser or Site.Structure or Site.WholeLane)
+            {
+                if (!Single.HasValue) return new("Select an object to copy.");
+                if (Place == Site.Structure && workspace is InstrumentWorkspaceViewModel instrument)
+                {
+                    var id = Single.Value;
+                    if (StructureKind(instrument, id) != source.Family) return new(Changed);
+                    if (cut && source.Family == Kind.MappingChain && instrument.MappingChains.Any(c => c.Id == id && !c.CanDelete))
+                        return new("Required mapping chains cannot be cut.");
+                }
+                count = 1;
+            }
+            return MusicTimelinePolicy.Copy(document, source, count, cut, playing);
+        }
+        if (count == 0) return new("Select notes or events first.");
+        if (resolved != null && (resolved.Owner != Owner || !ReferenceEquals(resolved.Ids, workspace.Selection.SharedIds)))
+            return new(Changed);
+        var typed = resolved?.EventSource ?? workspace.Selection.HomogeneousTimelineSource;
+        if (resolved?.IsMixed == true && subset is null) return new(Mixed);
+        if (Place == Site.Inst || resolved is { InstrumentMembers.Count: > 0, IsMixed: false })
+        {
+            source = new(Kind.InstrumentChanges, Owner.OwnerId, Owner.EventInstrumentId.GetValueOrDefault());
+            if (resolved != null) count = resolved.InstrumentMembers.Count;
+        }
+        else if (subset ?? (resolved != null ? resolved.Notes.Count != 0 : typed?.Kind is
+            WorkspaceTimelineSelectionKind.DirectMidiNote or WorkspaceTimelineSelectionKind.LogicalNote or WorkspaceTimelineSelectionKind.TemplateNote))
+        {
+            source = Endpoint(true);
+            if (resolved != null) count = resolved.Notes.Count;
         }
         else
         {
-            var kind = workspace.Selection.HomogeneousTimelineSource?.Kind;
-            notes = kind is WorkspaceTimelineSelectionKind.LogicalNote or WorkspaceTimelineSelectionKind.DirectMidiNote
-                or WorkspaceTimelineSelectionKind.TemplateNote;
-            if (!notes && kind is not (WorkspaceTimelineSelectionKind.DirectMidiEventPoint or WorkspaceTimelineSelectionKind.SubVoiceEventPoint))
-                return new(Unsupported);
+            if (resolved != null) count = resolved.Events.Count;
+            if (resolved?.ContainsOpaque == true && resolved.Opaque.Count != count) return new(Mixed);
+            if (resolved?.ContainsOpaque == true || Place == Site.Opaque && resolved == null)
+                source = new(Kind.OpaqueMidiEvents, Owner.OwnerId);
+            else if (Owner.Kind == ProjectTimelineOwnerKind.LogicalSegment)
+            {
+                if (typed is not { Kind: WorkspaceTimelineSelectionKind.LogicalParameterPoint, SecondaryOwnerId: { } id })
+                    return new("Select points from one parameter lane.");
+                source = new(Kind.LogicalParameterLaneContent, Owner.OwnerId, ParameterLane: id);
+            }
+            else source = Endpoint(false);
         }
-        source = Endpoint(notes);
         return source == default ? new(Unsupported) : MusicTimelinePolicy.Copy(document, source, count, cut, playing);
     }
 
-    internal MusicDecision Paste(ProjectDocumentSession document, MusicCurrent current, bool playing, out MusicEndpoint target)
+    internal MusicDecision Paste(ProjectDocumentSession document, MusicCurrent current, bool playing, out MusicEndpoint target,
+        MusicTimingMode mode = MusicTimingMode.PreserveBeats)
     {
         target = default;
         if (document.MusicSessionId != Session || document.PublicationRevision != Publication) return new(Changed);
         var read = MusicTimelinePolicy.Read(current);
         if (!read.Allowed) return read;
-        if (current.Timeline is not { } timeline) return new("This selection requires the Conductor.");
+        if (current.Objects is { Family: Kind.SubVoice or Kind.LogicalParameterDefinition or Kind.MappingFunction or Kind.EnvelopePreset } resource &&
+            (Place == Site.Instrument || Place == Site.Roll && Lane == null && Owner.Kind == ProjectTimelineOwnerKind.SubVoice ||
+                Place == Site.Structure && Single != null && Fixed.Family != resource.Family))
+        {
+            target = new(resource.Family, default, Owner.EventInstrumentId ?? Fixed.Instrument);
+            return MusicTimelinePolicy.Paste(document, target, current, Tick, playing, mode);
+        }
+        if (Place != Site.Roll)
+        {
+            target = Place switch
+            {
+                Site.WholeLane when current.Objects?.Family == Kind.LogicalParameterLaneContent =>
+                    Fixed with { Family = Kind.LogicalParameterLaneContent },
+                Site.WholeLane => Fixed with { ParameterLane = default },
+                Site.Arrangement when current.Objects?.Family is Kind.LogicalTrack or Kind.PureMidiTrack =>
+                    new(current.Objects.Value.Family, default),
+                _ => Fixed
+            };
+            if (Place == Site.Structure && current.Objects is { Family: Kind.MappingStep } && Fixed.Family == Kind.MappingChain)
+                target = Fixed with { Family = Kind.MappingStep };
+            if (Place == Site.Structure && current.Objects is { Family: Kind.MappingChain } && Fixed.Family == Kind.MappingStep)
+                target = Fixed with { Family = Kind.MappingChain, InsertionIndex = null };
+            return MusicTimelinePolicy.Paste(document, target, current, Tick, playing, mode);
+        }
+        if (current.Objects is { } objects)
+        {
+            if (objects.Family == Kind.ValueCurveContent && Fixed.Curve != default &&
+                (Lane is null || Lane.Value.Kind == WorkspaceTimelineSelectionKind.SubVoiceEventPoint))
+            {
+                target = Fixed;
+                return MusicTimelinePolicy.Paste(document, target, current, Tick, playing, mode);
+            }
+            if (Lane is not null && Lane.Value.Kind != WorkspaceTimelineSelectionKind.LogicalParameterPoint)
+                return new("Choose a matching editor or lane.");
+            target = objects.Family switch
+            {
+                Kind.LogicalParameterLane when Owner.Kind == ProjectTimelineOwnerKind.LogicalSegment =>
+                    new(objects.Family, Owner.OwnerId),
+                Kind.LogicalParameterLaneContent when Owner.Kind == ProjectTimelineOwnerKind.LogicalSegment =>
+                    new(objects.Family, Owner.OwnerId, ParameterLane: ParameterId),
+                Kind.OpaqueMidiEvents when Owner.Kind == ProjectTimelineOwnerKind.DirectMidiSegment => new(objects.Family, Owner.OwnerId),
+                Kind.InstrumentChanges when Owner.Kind != ProjectTimelineOwnerKind.LogicalSegment =>
+                    new(objects.Family, Owner.OwnerId, Owner.EventInstrumentId.GetValueOrDefault()),
+                _ => default
+            };
+            return target == default ? new(Unsupported) : MusicTimelinePolicy.Paste(document, target, current, Tick, playing, mode);
+        }
+        var timeline = current.Timeline!.Value;
         var shape = timeline.Lane.Shape;
         bool notes = shape is MusicShape.Direct or MusicShape.Logical or MusicShape.TemplateNote;
         MusicLane? lane = null;
@@ -93,6 +317,6 @@ internal readonly record struct MusicCommandContext(Guid Session, long Publicati
             if (notes == lane.HasValue) return new("Choose the matching event lane or the note editor.");
         }
         target = Endpoint(notes, lane);
-        return target == default ? new(Unsupported) : MusicTimelinePolicy.Paste(document, target, current, Tick, playing);
+        return target == default ? new(Unsupported) : MusicTimelinePolicy.Paste(document, target, current, Tick, playing, mode);
     }
 }

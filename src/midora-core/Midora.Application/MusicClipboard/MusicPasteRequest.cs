@@ -15,10 +15,12 @@ internal sealed class MusicPasteRequest
     private readonly long _tick;
     private readonly MusicCurrent _observed;
     private readonly MidiValueTarget? _templateLane;
+    private readonly MusicTimingMode? _mode;
     private int _started;
 
     internal MusicPasteRequest(ProjectDocumentSession document, MusicEndpoint target, MusicCurrent observed,
-        long tick, bool playing = false, MidiValueTarget? templateLane = null)
+        long tick, bool playing = false, MidiValueTarget? templateLane = null,
+        MusicTimingMode? mode = MusicTimingMode.PreserveBeats)
     {
         _revision = document.PublicationRevision;
         if (templateLane is { } lane)
@@ -28,7 +30,8 @@ internal sealed class MusicPasteRequest
                 throw new InvalidOperationException("The selected event target does not match the SubVoice lane.");
             target = target with { Lane = requested };
         }
-        MusicTimelinePolicy.Paste(document, target, observed, tick, playing).Require();
+        MusicTimelinePolicy.Paste(document, target, observed, tick, playing, mode).Require();
+        _mode = mode;
         _document = document;
         _target = target;
         _templateLane = templateLane;
@@ -38,7 +41,13 @@ internal sealed class MusicPasteRequest
 
     internal PreparedMusicPaste Prepare(MusicSlot slot, CancellationToken cancel = default,
         IProgress<TimelineEditPreparationProgress>? progress = null,
-        Action<StagedProjectEdit, IProjectClipboardPasteCommand>? prepareSelection = null)
+        Action<StagedProjectEdit, IProjectClipboardPasteCommand>? prepareSelection = null,
+        Func<MusicParameterQuestion, MidoraId?>? chooseParameter = null,
+        IReadOnlySet<MidoraId>? originalSelection = null,
+        Func<MusicStructureQuestion, bool>? confirmStructure = null,
+        Func<MusicArrangementQuestion, bool>? confirmArrangement = null,
+        Func<MusicTimingReview, bool>? confirmTiming = null,
+        Action<StagedProjectEdit, MusicPasteResult>? prepareRoots = null)
     {
         if (Interlocked.Exchange(ref _started, 1) != 0)
             throw new InvalidOperationException("This paste request has already been used.");
@@ -50,18 +59,39 @@ internal sealed class MusicPasteRequest
         using var data = ReadGeneration(slot, scope.Token);
         CheckDestination();
         var allocation = (data as MusicMarkerStaging)?.Plan(_document.Project.NextStableId);
+        MidoraId[]? roots = data is MusicEventStaging { Descriptor.Type: MusicType.ParameterLane }
+            ? [new(_document.Project.NextStableId)] : null;
+        if (data is MusicStructureStaging { Arrangement: { } bundle })
+            roots = bundle.Whole ? new MidoraId[bundle.Tracks.Length] : null;
+        else if (data is MusicStructureStaging && _target.Family != Kind.ValueCurveContent) roots = new MidoraId[1];
+        var timing = data.Timing;
+        using var capture = timing != null && data is MusicStructureStaging ? ClipboardCaptureScope.Enter() : null;
         var command = data switch
         {
             MusicMarkerStaging markers => new PasteCommand(
                 ProjectDomainEditCommands.PasteConductorEventsClipboard(markers, _tick, preserveMarkerText: true),
                 new(Kind.ConductorEvents), new()),
+            MusicStructureStaging { Arrangement: { } arrangement } => new PasteCommand(
+                ProjectDomainEditCommands.PasteMusicArrangement(_document.Project,
+                    timing?.Arrangement(arrangement, _document.Project, _target, scope) ?? arrangement, _target,
+                    _observed.IsLocal(_document), _tick, roots, chooseParameter, confirmArrangement, scope, timing),
+                new(_observed.Objects!.Value.Family, _target.Owner), new()),
+            MusicStructureStaging structure => StructureCommand(structure.Root, roots, confirmStructure),
+            MusicEventStaging events => EventCommand(events, scope.Token, chooseParameter, originalSelection),
             MusicTimelineStaging timeline => Command(timeline, scope.Token),
             _ => throw new NotSupportedException()
         };
-        var edit = _document.PrepareEdit(command, scope.Token, scope.ProgressInRange(0.2, 0.77));
+        scope.Token.ThrowIfCancellationRequested();
+        CheckDestination();
+        // A Segment conversion must be reviewed before building a detached
+        // project root. Standalone edits use the actual collision survivor IDs.
+        MusicTimingReview? review = data is MusicStructureStaging ? timing?.Snapshot() : null;
+        if (review != null) Confirm(review);
+        double prepared = capture != null && timing!.Scale.Mode == MusicTimingMode.PreserveBeats ? 0.35 : 0.2;
+        var edit = _document.PrepareEdit(command, scope.Token, scope.ProgressInRange(prepared, 0.97 - prepared));
         try
         {
-            var result = MusicPasteResult.Resolve(edit, MusicCapability.Query(command.PasteTarget.Kind).Effect);
+            var result = MusicPasteResult.Resolve(edit, MusicCapability.Query(command.PasteTarget.Kind).Effect, roots);
             if (allocation is { } plan)
             {
                 int key = 0;
@@ -75,26 +105,100 @@ internal sealed class MusicPasteRequest
             }
             // A fully colliding timeline paste still projects its empty survivor
             // set, even though it publishes no edit and creates no history.
+            if (timing != null && review == null)
+            {
+                review = timing.Review(data, result);
+                Confirm(review);
+            }
             if (edit.PreparedSelection != null) prepareSelection?.Invoke(edit, command);
+            else if (result.Effect != MusicPasteEffect.Unchanged) prepareRoots?.Invoke(edit, result);
             scope.Checkpoint(1, 1, TimelineEditPreparationPhase.Ready);
             CheckDestination();
-            return new(_document, edit, result, (data as MusicTimelineStaging)?.NonzeroReleaseVelocitiesLost ?? 0, cancel);
+            return new(_document, edit, result, timing == null ? (data as MusicTimelineStaging)?.NonzeroReleaseVelocitiesLost ?? 0 : 0,
+                cancel, review);
         }
         catch { edit.Dispose(); throw; }
+
+        void Confirm(MusicTimingReview summary)
+        {
+            if (!summary.NeedsConfirmation) return;
+            scope.Token.ThrowIfCancellationRequested();
+            CheckDestination();
+            if (confirmTiming == null) throw new InvalidOperationException("Review timing and data losses before pasting.");
+            if (!confirmTiming(summary)) throw new OperationCanceledException("Timing conversion cancelled.", scope.Token);
+            scope.Token.ThrowIfCancellationRequested();
+            CheckDestination();
+        }
     }
 
     private MusicStaging ReadGeneration(MusicSlot slot, CancellationToken token)
     {
         using var read = slot.Acquire(_observed);
-        return _target == MusicEndpoint.Markers
-            ? read.StageMarkers(_document, _target, _tick, token)
-            : read.Stage(_document, _target, _tick, token);
+        return _observed.Objects?.Type switch
+        {
+            null => read.Stage(_document, _target, _tick, token, mode: _mode),
+            MusicType.Marker => read.StageMarkers(_document, _target, _tick, token, mode: _mode),
+            _ when _observed.Objects is { IsStructure: true } => read.StageStructure(_document, _target, _tick, token, mode: _mode),
+            _ => read.StageEvents(_document, _target, _tick, token, mode: _mode)
+        };
     }
 
     private void CheckDestination()
     {
         if (!_document.IsMusicRevision(_revision))
             throw new InvalidOperationException("The destination project changed. Nothing was pasted.");
+    }
+
+    private PasteCommand StructureCommand(MusicStructure root, MidoraId[]? roots, Func<MusicStructureQuestion, bool>? confirm)
+    {
+        var info = _observed.Objects!.Value;
+        bool local = _observed.IsLocal(_document);
+        if (root.Curve is { } curve)
+        {
+            return new(ProjectDomainEditCommands.PasteCurveValues(curve.Target, curve.Points,
+                _target.Instrument, _target.Owner, _target.Curve, _tick, local ? curve.SourceEventInstrumentId : null),
+                new(info.Family, _target.Instrument, _target.Owner, MidiTarget: curve.Target),
+                new(OnlyEventPoints: true, MidiTarget: curve.Target));
+        }
+        var plan = ProjectDomainEditCommands.PlanMusicStructure(_document.Project, root, info, _target, local, confirm);
+        return new(ProjectDomainEditCommands.PasteMusicStructure(root, _target, plan, roots!),
+            new(info.Family, _target.Instrument, _target.Owner), new());
+    }
+
+    private PasteCommand EventCommand(MusicEventStaging events, CancellationToken token,
+        Func<MusicParameterQuestion, MidoraId?>? chooseParameter, IReadOnlySet<MidoraId>? originalSelection)
+    {
+        var kind = events.Descriptor.Family;
+        var owner = _target.Owner;
+        switch (kind)
+        {
+            case Kind.ConductorEvents:
+                return new(ProjectDomainEditCommands.PasteConductorEventsClipboard(events, _tick, preserveMarkerText: true),
+                    new(kind), new());
+            case Kind.DirectMidiEvents:
+                var channels = events.Channels;
+                return new(ProjectDomainEditCommands.PasteDirectMidiEventClipboard(channels, owner, _tick,
+                    preserveRawNotes: events.Timing != null),
+                    new(kind, owner, TargetIsDirectMidi: true), ProjectObjectClipboard.DescribePasteSelection(
+                        new DirectMidiEventClipboardData(channels), null, token));
+            case Kind.OpaqueMidiEvents:
+                return new(events.PasteOpaque(owner, _tick, token), new(kind, owner, TargetIsDirectMidi: true), new());
+            case Kind.InstrumentChanges:
+                var group = _target.GroupOwner;
+                return new(ProjectDomainEditCommands.AppendInstrumentChanges(group, events.Changes(_tick, token), originalSelection),
+                    new(kind, owner, group.InstrumentId, group.IsDirectMidi), new(OnlyEventPoints: true));
+            case Kind.LogicalParameterLane:
+            case Kind.LogicalParameterLaneContent:
+                var bindings = new MusicParameterBindings(_observed.IsLocal(_document), chooseParameter);
+                var parameter = bindings.Resolve(_document.Project, _target, events, token);
+                if (kind == Kind.LogicalParameterLane)
+                    return new(ProjectDomainEditCommands.PasteLogicalParameterLaneClipboard(
+                        new(parameter, events.Points), owner, _tick), new(kind, owner), new());
+                return new(ProjectDomainEditCommands.PasteLogicalParameterLaneContentClipboard(
+                    new(parameter, events.Points), owner, _target.ParameterLane, _tick),
+                    new(kind, owner, _target.ParameterLane), new(OnlyEventPoints: true));
+            default: throw new NotSupportedException();
+        }
     }
 
     private PasteCommand Command(MusicTimelineStaging data, CancellationToken cancel)
@@ -159,10 +263,11 @@ internal readonly record struct MusicPasteResult(MusicPasteEffect Effect, IReadO
 }
 
 internal sealed class PreparedMusicPaste(ProjectDocumentSession document, StagedProjectEdit edit,
-    MusicPasteResult result, int nonzeroReleaseVelocitiesLost, CancellationToken cancellation) : IDisposable
+    MusicPasteResult result, int nonzeroReleaseVelocitiesLost, CancellationToken cancellation, MusicTimingReview? timing = null) : IDisposable
 {
     private StagedProjectEdit? _edit = edit;
     internal int NonzeroReleaseVelocitiesLost => nonzeroReleaseVelocitiesLost;
+    internal MusicTimingReview? Timing => timing;
     internal MusicPasteEffect Effect => result.Effect;
     internal IReadOnlyList<MidoraId> ResultIds => _edit != null
         ? result.Ids : throw new ObjectDisposedException(nameof(PreparedMusicPaste));

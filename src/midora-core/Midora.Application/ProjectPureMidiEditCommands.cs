@@ -941,7 +941,7 @@ public static partial class ProjectDomainEditCommands
         }
     }
 
-    private static void ValidateDirectMidiNote(
+    internal static void ValidateDirectMidiNote(
         long startTick,
         long lengthTicks,
         int key,
@@ -956,7 +956,7 @@ public static partial class ProjectDomainEditCommands
         if (noteOffVelocity is < 0 or > 127) throw new ArgumentOutOfRangeException(nameof(noteOffVelocity));
     }
 
-    private static void ValidateDirectMidiEvent(
+    internal static void ValidateDirectMidiEvent(
         long tick,
         DirectMidiChannelEventKind kind,
         int data1,

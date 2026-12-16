@@ -1287,6 +1287,12 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
                 : null);
     }
     public ObservableCollection<EventInstrumentBrowserRow> EventInstrumentBrowser { get; } = [];
+    private MidoraId? _selectedBrowserInstrumentId;
+    public MidoraId? SelectedBrowserInstrumentId
+    {
+        get => _selectedBrowserInstrumentId;
+        set => Set(ref _selectedBrowserInstrumentId, value);
+    }
     public bool IsEventInstrumentPaneVisible
     {
         get => IsArrangement && _isEventInstrumentPaneVisible;
@@ -2154,8 +2160,10 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
 
         // The browser is structural UI. Content-only edits must not emit a
         // Clear/Add notification storm that recreates every WPF container.
+        var selected = SelectedBrowserInstrumentId;
         EventInstrumentBrowser.Clear();
         foreach (EventInstrumentBrowserRow row in rows) EventInstrumentBrowser.Add(row);
+        SelectedBrowserInstrumentId = rows.Any(r => r.Id == selected) ? selected : null;
     }
 
     private TimelineSegmentPreview GetOrCreateSegmentPreview(MidiSegment segment)

@@ -75,12 +75,14 @@ public static partial class ProjectDomainEditCommands
         using var scope = BulkEditPreparationContext.Enter(BulkEditPreparationContext.Current?.Token ?? default, project: project);
         long firstId = project.NextStableId, nextId = firstId;
         LogicalParameterLane lane = new(project, new MidoraId(nextId++)) { ParameterId = definition.Id };
+        using var budget = scope.Resources.ReserveWorking(definition.EnumItems.Count * 128L);
+        var domain = ValidateRebindTarget(definition);
         CurvePointQuerySnapshot empty = lane.Points.CreateQuerySnapshot();
         using BoundedCurvePointPlan plan = BoundedCurvePointPlan.Append(empty,
             snapshots.Select(value => new CurvePointSnapshotValue(default, checked(tickOffset + value.Tick),
                 value.Value, CurveInterpolation.Step)), () => new MidoraId(checked(nextId++)),
             value => { if (value.Tick < 0) throw new ArgumentOutOfRangeException(nameof(tickOffset));
-                ValidatePointValue(definition, value.Value, CurveInterpolation.Step); });
+                ValidatePointValue(domain, value.Value, CurveInterpolation.Step); });
         lane.Points.AdoptEditedSnapshot(project, empty, plan.Changes, plan.Appended, scope.Token);
         Segment result = ProjectTimelineOwnerRootClone.CloneLogicalSegment(project, target.Segment, scope.Token);
         result.ParameterLanes.Add(lane);

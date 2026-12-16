@@ -54,6 +54,7 @@ public static partial class TimelineObjectListIntegrationTests
             Assert.False(Get(menu, "Paste").IsEnabled);
             Click(copy);
             var original = slot.Query();
+            Assert.True(original.Timeline.HasValue, $"Music copy: {session.StatusMessage} (empty={original.Empty}, type={original.Objects?.Family})");
             Assert.Equal(2, original.Timeline?.Count);
             Assert.Null(Field(window, "_projectClipboard"));
             var actions = Complete((Task<IReadOnlySet<TimelineSelectionAction>>)Invoke(window,
@@ -109,6 +110,80 @@ public static partial class TimelineObjectListIntegrationTests
             Assert.Equal(300, session.Project!.PureMidiTracks.Single().Segments.Single().Notes.Count);
             session.Redo();
             Assert.Equal(302, session.Project!.PureMidiTracks.Single().Segments.Single().Notes.Count);
+            CurrentTestStage = "C3f cross-TPQN menu variants";
+            using (var other = new MidoraProject(384))
+            {
+                var track = new PureMidiTrack(other) { Name = "Foreign" };
+                ProjectGraphConstruction.AddPureMidiTrack(other, new(other) { Name = "Root" }, track, addRoot: true);
+                var segment = new MidiSegment(other) { LengthTicks = 400 };
+                track.Segments.Add(segment);
+                var note = new DirectMidiNote(other) { Key = 62, LengthTicks = 120, NoteOnVelocity = 80 };
+                segment.Notes.Add(note);
+                using var compilation = new Midora.Playback.ProjectCompilationSession(other);
+                using var source = new ProjectDocumentSession(compilation);
+                using var receipt = new MusicCopyRequest(source, new(ProjectObjectClipboardKind.DirectMidiNotes,
+                    segment.Id), CompressedMidoraIdSet.Create([note.Id])).Publish(slot);
+                Assert.Equal(MusicOutcome.Copied, receipt.Complete(source).Outcome);
+            }
+            workspace.EditCursorTick = 3600;
+            var timingMenu = Build();
+            Assert.Contains(timingMenu.Items.OfType<MenuItem>(), i => Equals(i.Header, "Paste (Keep Original Ticks)"));
+            var alternative = Get(timingMenu, "Paste (Keep Original Ticks)");
+            Assert.Equal(Visibility.Visible, alternative.Visibility);
+            Assert.True(Get(timingMenu, "Paste Here (Keep Original Ticks)").IsEnabled);
+            Click(alternative);
+            Assert.True(session.Project.PureMidiTracks.Single().Segments.Single().Notes.Any(n => n.StartTick == 3600), session.StatusMessage);
+            Assert.Equal(120, session.Project.PureMidiTracks.Single().Segments.Single().Notes.Single(n => n.StartTick == 3600).LengthTicks);
+            session.Undo();
+            Pump();
+            Click(Get(Build(), "Paste"));
+            Assert.True(session.Project.PureMidiTracks.Single().Segments.Single().Notes.Any(n => n.StartTick == 3600), session.StatusMessage);
+            Assert.Equal(60, session.Project.PureMidiTracks.Single().Segments.Single().Notes.Single(n => n.StartTick == 3600).LengthTicks);
+            CurrentTestStage = "C3f browser menu and track header use the same slot";
+            var arrangement = session.OpenArrangement();
+            var browser = new ListBox { DataContext = arrangement, ItemsSource = arrangement.EventInstrumentBrowser };
+            arrangement.SelectedBrowserInstrumentId = fixture.Instrument.Id;
+            var browserMenu = new ContextMenu { PlacementTarget = browser };
+            var browserCopy = new MenuItem { Header = "Copy" };
+            var browserPaste = new MenuItem { Header = "Paste" };
+            browserMenu.Items.Add(browserCopy);
+            browserMenu.Items.Add(browserPaste);
+            Invoke(window, "OnStructureMusicMenuOpened", browserMenu, new RoutedEventArgs(ContextMenu.OpenedEvent, browserMenu));
+            Settle();
+            Assert.True(browserCopy.IsEnabled);
+            Assert.False(browserPaste.IsEnabled);
+            Assert.False(browserMenu.IsOpen);
+            Invoke(window, "OnEventInstrumentBrowserCopyClick", browserCopy, new RoutedEventArgs(MenuItem.ClickEvent, browserCopy));
+            Settle();
+            Assert.Equal(ProjectObjectClipboardKind.EventInstrument, slot.Query().Objects?.Family);
+            CurrentTestStage = "C3f track header to blank Arrangement";
+            var sourceTrack = session.Project!.PureMidiTracks.Single(t => t.Segments.Any(s => s.Id == fixture.Midi.Id));
+            int tracks = session.Project.PureMidiTracks.Count;
+            arrangement.SelectedArrangementTrackId = sourceTrack.Id;
+            var header = new ContextMenu();
+            var copyTrack = new MenuItem { Header = "Copy" };
+            var pasteTrack = new MenuItem { Header = "Paste" };
+            header.Items.Add(copyTrack);
+            header.Items.Add(pasteTrack);
+            Invoke(window, "BindObjectMenu", header, MusicCommandContext.For(session.Document, arrangement,
+                MusicCommandContext.Site.Header, sourceTrack.Id));
+            Settle();
+            Assert.True(copyTrack.IsEnabled);
+            Invoke(window, "OnArrangementHeaderCopyClick", copyTrack, new RoutedEventArgs(MenuItem.ClickEvent, copyTrack));
+            Settle();
+            Assert.Equal(ProjectObjectClipboardKind.PureMidiTrack, slot.Query().Objects?.Family);
+            arrangement.SelectedArrangementTrackId = null;
+            Invoke(window, "BindObjectMenu", header, MusicCommandContext.For(session.Document, arrangement,
+                MusicCommandContext.Site.Arrangement));
+            Settle();
+            Assert.True(pasteTrack.IsEnabled, pasteTrack.ToolTip as string);
+            Invoke(window, "OnArrangementHeaderPasteClick", pasteTrack, new RoutedEventArgs(MenuItem.ClickEvent, pasteTrack));
+            Settle();
+            Assert.Equal(tracks + 1, session.Project.PureMidiTracks.Count);
+            Assert.NotNull(arrangement.SelectedArrangementTrackId);
+            Assert.NotEqual(sourceTrack.Id, arrangement.SelectedArrangementTrackId);
+            Assert.False(header.IsOpen);
+            Assert.Null(Field(window, "_projectClipboard"));
             Assert.Null(PresentationSource.FromVisual(window));
 
             ContextMenu Build()
@@ -119,7 +194,7 @@ public static partial class TimelineObjectListIntegrationTests
                 Assert.False(model.IsOpen);
                 return model;
             }
-            static MenuItem Get(ContextMenu model, string header) => model.Items.OfType<MenuItem>().Single(i => Equals(i.Header, header));
+            static MenuItem Get(ContextMenu model, string header) => Assert.Single(model.Items.OfType<MenuItem>(), i => Equals(i.Header, header));
             void Click(MenuItem item)
             {
                 Assert.True(item.IsEnabled);

@@ -37,7 +37,24 @@ public static partial class ProjectObjectClipboard
             .Where(value => value.MappingFunctionId.HasValue)
             .Select(value => value.MappingFunctionId!.Value)
             .ToHashSet();
-        SubVoiceClipboardSnapshot snapshot = new(
+        SubVoiceClipboardSnapshot snapshot = SnapshotVoiceContent(voice) with
+        {
+            LogicalParameters = instrument.LogicalParameters.Where(v => parameterIds.Contains(v.Id)).Select(SnapshotLogicalParameter).ToArray(),
+            Envelopes = instrument.Envelopes.Where(v => envelopeIds.Contains(v.Id)).Select(SnapshotEnvelope).ToArray(),
+            MappingFunctions = instrument.MappingFunctions.Where(v => functionIds.Contains(v.Id)).Select(SnapshotMappingFunction).ToArray()
+        };
+        string name = string.IsNullOrWhiteSpace(voice.Name) ? "SubVoice" : voice.Name;
+        return new(
+            document.ClipboardSessionIdentity,
+            ProjectObjectClipboardKind.SubVoice,
+            1,
+            $"1 SubVoice · {name}",
+            new SubVoiceClipboardData(eventInstrumentId, snapshot));
+    }
+
+    private static SubVoiceClipboardSnapshot SnapshotVoiceContent(SubVoice voice)
+    {
+        return new(
             voice.Name,
             voice.RootNoteOverride,
             SnapshotState(voice.InitialState),
@@ -47,39 +64,21 @@ public static partial class ProjectObjectClipboard
                 new(
                     value.TargetSettings.Rounding,
                     value.TargetSettings.Overflow))).ToArray(),
-            ClipboardCaptureScope.Capture(voice.Events.CreateQuerySnapshot().EnumerateAll().Select(value =>
+            ClipboardCaptureScope.CaptureSeries(voice.Events.CreateQuerySnapshot().EnumerateAll().Select(value =>
                 new TemplateEventClipboardSnapshot(value.Kind, value.Tick, value.LengthTicks, value.Number,
                     value.Value, value.SecondaryValue, value.HasBankMsb, value.HasBankLsb, value.FollowPitchDelta)), voice.Events.Count),
             voice.Curves.Select(value => new ValueCurveClipboardSnapshot(
                 value.Target,
                 new(value.TargetSettings.Rounding, value.TargetSettings.Overflow),
-                ClipboardCaptureScope.Capture(value.Points.CreateQuerySnapshot().EnumerateAll().Select(point => new CurvePointClipboardSnapshot(
+                ClipboardCaptureScope.CaptureSeries(value.Points.CreateQuerySnapshot().EnumerateAll().Select(point => new CurvePointClipboardSnapshot(
                     point.Tick,
                     point.Value,
                     point.Interpolation)), value.Points.Count))).ToArray(),
-            instrument.LogicalParameters
-                .Where(value => parameterIds.Contains(value.Id))
-                .Select(SnapshotLogicalParameter)
-                .ToArray(),
-            instrument.Envelopes
-                .Where(value => envelopeIds.Contains(value.Id))
-                .Select(SnapshotEnvelope)
-                .ToArray(),
-            instrument.MappingFunctions
-                .Where(value => functionIds.Contains(value.Id))
-                .Select(SnapshotMappingFunction)
-                .ToArray())
+            [], [], [])
         {
-            InstrumentChanges = ClipboardCaptureScope.Capture(InstrumentChangeCopies.Capture(
+            InstrumentChanges = ClipboardCaptureScope.CaptureSeries(InstrumentChangeCopies.Capture(
                 voice.InstrumentChanges, voice.Events.CreateQuerySnapshot()), voice.InstrumentChanges.Count)
         };
-        string name = string.IsNullOrWhiteSpace(voice.Name) ? "SubVoice" : voice.Name;
-        return new(
-            document.ClipboardSessionIdentity,
-            ProjectObjectClipboardKind.SubVoice,
-            1,
-            $"1 SubVoice · {name}",
-            new SubVoiceClipboardData(eventInstrumentId, snapshot));
     }
 
     public static IProjectEditCommand CreatePasteSubVoiceCommand(
@@ -358,10 +357,11 @@ public static partial class ProjectDomainEditCommands
         long firstEventId = project.NextStableId;
         var events = FreezeClipboardSource(FirstTemplateClipboardValues(snapshot.Events.Select(value =>
         {
-            _ = PrepareTemplateEventClipboardValue(value, editCursorTick: 0);
-            return new TemplateEventSnapshotValue(project.AllocateStableId(), value.Kind, value.TickOffset,
+            var item = new TemplateEventSnapshotValue(default, value.Kind, value.TickOffset,
                 value.LengthTicks, value.Number, value.Value, value.SecondaryValue,
                 value.HasBankMsb, value.HasBankLsb, value.FollowPitchDelta);
+            ValidateTemplateEventValue(item);
+            return item with { Id = project.AllocateStableId() };
         })), static value => value.Id);
         result.Events.AdoptSource(project, events, scope.Token);
         result.InstrumentChanges = InstrumentChangeCopies.Restore(project, snapshot.InstrumentChanges, firstEventId, false,
@@ -371,10 +371,23 @@ public static partial class ProjectDomainEditCommands
             scope.Token.ThrowIfCancellationRequested();
             ValueCurve curve = new(project) { Target = value.Target };
             SetTargetSettings(curve.TargetSettings, new(value.TargetSettings.Rounding, value.TargetSettings.Overflow));
-            var points = FreezeClipboardSource(FirstClipboardValues(value.Points.Select(point =>
-                new CurvePointSnapshotValue(project.AllocateStableId(), point.Tick, point.Value, point.Interpolation)),
-                static point => point.Tick, static _ => 0), static point => point.Id);
-            curve.Points.AdoptSource(project, points, scope.Token);
+            if (value.Points.Count <= ClipboardCaptureScope.InlineSeriesLimit)
+            {
+                // Same allocation order and first-wins rule as the external sort.
+                HashSet<long> seen = [];
+                foreach (var item in value.Points)
+                {
+                    var point = new CurvePoint(project, item.Tick, item.Value, item.Interpolation);
+                    if (seen.Add(item.Tick)) curve.Points.Add(point);
+                }
+            }
+            else
+            {
+                var points = FreezeClipboardSource(FirstClipboardValues(value.Points.Select(point =>
+                    new CurvePointSnapshotValue(project.AllocateStableId(), point.Tick, point.Value, point.Interpolation)),
+                    static point => point.Tick, static _ => 0), static point => point.Id);
+                curve.Points.AdoptSource(project, points, scope.Token);
+            }
             result.Curves.Add(curve);
         }
         return result;
@@ -467,7 +480,7 @@ public static partial class ProjectDomainEditCommands
         if (reserved.Add(requested)) return requested;
         for (int index = 2; ; index++)
         {
-            string candidate = $"{requested} Copy {index}";
+            string candidate = WithCopySuffix(requested, $" Copy {index}");
             if (reserved.Add(candidate)) return candidate;
         }
     }

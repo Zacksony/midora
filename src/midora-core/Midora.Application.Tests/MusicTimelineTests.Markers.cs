@@ -41,7 +41,12 @@ public sealed partial class MusicTimelineTests
             Assert.False(string.IsNullOrWhiteSpace(row.Rejection));
             Assert.NotEqual(MusicPasteEffect.Unchanged, row.Effect);
             Assert.Equal(kind is Kind.Segments or Kind.MidiSegments, row.Source == MusicOriginView.LegacyApi);
-            Assert.Equal(kind == Kind.ConductorEvents ? 3 : row.HasTimelineAdapter ? 2 : (int?)null, row.Protocol);
+            Assert.Equal(kind is Kind.ConductorEvents or Kind.OpaqueMidiEvents or Kind.InstrumentChanges
+                or Kind.LogicalParameterLane or Kind.LogicalParameterLaneContent
+                or Kind.EventInstrument or Kind.SubVoice or Kind.LogicalParameterDefinition or Kind.LogicalParameterMapping
+                or Kind.MappingChain or Kind.MappingStep or Kind.MappingFunction or Kind.ValueCurveContent or Kind.EnvelopePreset
+                or Kind.Segments or Kind.MidiSegments or Kind.ArrangementSegments or Kind.LogicalTrack or Kind.PureMidiTrack
+                ? 3 : 2, row.Protocol);
         }
         using Song song = new(), prior = new();
         var original = Send(prior, prior.DirectNotes, prior.Note());
@@ -123,7 +128,8 @@ public sealed partial class MusicTimelineTests
         Assert.Single(Insert(target, Markers, long.MaxValue));
         Assert.Equal(long.MaxValue, Assert.Single(target.Project.Conductor.Markers).Tick);
         current = SendMarkers(source, end, start);
-        Assert.False(MusicTimelinePolicy.Paste(wrong.Doc, Markers, current, 0).Allowed);
+        Assert.False(MusicTimelinePolicy.Paste(wrong.Doc, Markers, current, 0, mode: null).Allowed);
+        Assert.True(MusicTimelinePolicy.Paste(wrong.Doc, Markers, current, 0).Allowed);
         Assert.False(MusicTimelinePolicy.Paste(target.Doc, Markers, current, 1).Allowed);
         Assert.True(MusicTimelinePolicy.Paste(target.Doc, Markers, current, 0).Allowed);
         almostFull.Project.AdvanceNextStableId(long.MaxValue - 1);

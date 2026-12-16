@@ -86,7 +86,7 @@ public static partial class ProjectDomainEditCommands
 
     private static IPreparedProjectEdit PrepareBoundedDirectMidiEventAppend(MidoraProject project,
         MidoraId segmentId, Func<long, IEnumerable<DirectMidiChannelEventValue>> createValues,
-        IEnumerable<MidoraId>? originalSelection = null)
+        IEnumerable<MidoraId>? originalSelection = null, bool preserveRawNotes = false)
     {
         var location = FindMidiSegment(project, segmentId);
         var stamp = ProjectTimelineOwnerSourceStamp.Capture(location.Segment);
@@ -107,7 +107,7 @@ public static partial class ProjectDomainEditCommands
         using var plan = new BoundedImmutableValueSource<BoundedDirectEventDelta>(store);
         return PublishBoundedDirectMidiEvents(project, location, source, plan, scope,
             BoundedEventCollisionMode.Overwrite, publisher: static ids => ids, extent: ordinal, nextStableId: nextId,
-            expectedSourceStamp: stamp, selectionBefore: originalSelection ?? []);
+            expectedSourceStamp: stamp, selectionBefore: originalSelection ?? [], preserveRawNotes: preserveRawNotes);
     }
 
     private static IPreparedProjectEdit PrepareBoundedDirectMidiEventTransform(MidoraProject project,
@@ -161,7 +161,8 @@ public static partial class ProjectDomainEditCommands
         MidiSegmentLocation location, BoundedDirectMidiEventSource source,
         BoundedImmutableValueSource<BoundedDirectEventDelta> planned, BulkEditPreparationContext scope,
         BoundedEventCollisionMode mode, SelectionPublisher? publisher = null, int? extent = null, long? nextStableId = null,
-        ProjectTimelineOwnerSourceStamp? expectedSourceStamp = null, IEnumerable<MidoraId>? selectionBefore = null)
+        ProjectTimelineOwnerSourceStamp? expectedSourceStamp = null, IEnumerable<MidoraId>? selectionBefore = null,
+        bool preserveRawNotes = false)
     {
         var candidateComparer = Comparer<BoundedDirectEventCollision>.Create((a, b) =>
         {
@@ -238,7 +239,9 @@ public static partial class ProjectDomainEditCommands
         IEnumerable<BoundedDirectEventCollision> Candidates()
         {
             if (mode == BoundedEventCollisionMode.None) yield break;
-            using var keys = BoundedEditSort.Sort(planned.Where(static value => !value.Deleted).Select(static value =>
+            using var keys = BoundedEditSort.Sort(planned.Where(value => !value.Deleted &&
+                (!preserveRawNotes || value.Value.Kind is not (DirectMidiChannelEventKind.NoteOn or DirectMidiChannelEventKind.NoteOff)))
+                .Select(static value =>
                 new BoundedDirectEventCollision(BoundedDirectMidiEventSource.Key(value.Value), value.Ordinal, true,
                     value.Value.Order, value.Value.Id)), candidateComparer, scope.Resources, scope.Token);
             HashSet<DirectMidiEventStartKey> batch = [];

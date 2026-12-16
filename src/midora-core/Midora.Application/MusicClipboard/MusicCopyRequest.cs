@@ -14,11 +14,12 @@ internal sealed class MusicCopyRequest
     private readonly long _revision;
     private readonly MusicEndpoint _source;
     private readonly IReadOnlySet<MidoraId> _ids;
-    private readonly bool _cut;
+    private readonly bool _cut, _timelineOnly, _deletionConfirmed;
     private int _started;
 
     internal MusicCopyRequest(ProjectDocumentSession document, MusicEndpoint source,
-        IReadOnlySet<MidoraId> ids, bool cut = false, bool playing = false)
+        IReadOnlySet<MidoraId> ids, bool cut = false, bool playing = false, bool timelineOnly = false,
+        bool deletionConfirmed = false)
     {
         // WorkspaceSelection.SharedIds is persistent. Never enumerate it on the UI thread.
         if (ids is not (ITimelineInMemoryIdSet or FrozenSet<MidoraId>))
@@ -29,18 +30,63 @@ internal sealed class MusicCopyRequest
         _source = source;
         _ids = ids;
         _cut = cut;
+        _deletionConfirmed = deletionConfirmed;
+        _timelineOnly = timelineOnly;
     }
 
-    private IProjectEditCommand Delete() => _source.Family switch
+    private IProjectEditCommand Delete(Kind kind) => kind switch
     {
         Kind.ConductorEvents => ProjectDomainEditCommands.DeleteConductorEvents(_ids),
+        Kind.InstrumentChanges => ProjectDomainEditCommands.EditInstrumentChanges(_source.GroupOwner, _ids,
+            new(InstrumentChangeOperation.Delete)),
+        Kind.OpaqueMidiEvents => ProjectDomainEditCommands.DeleteOpaqueMidiEvents(_source.Owner, _ids),
+        Kind.LogicalParameterLane => ProjectDomainEditCommands.DeleteLogicalParameterLane(
+            _source.Owner, _source.ParameterLane, deletionConfirmed: true),
+        Kind.LogicalParameterLaneContent => ProjectDomainEditCommands.DeleteLogicalParameterPoints(
+            _source.Owner, _source.ParameterLane, _ids),
         Kind.LogicalNotes => ProjectDomainEditCommands.DeleteLogicalNotes(_source.Owner, _ids),
         Kind.DirectMidiNotes => ProjectDomainEditCommands.DeleteDirectMidiNotes(_source.Owner, _ids),
         Kind.DirectMidiEvents => ProjectDomainEditCommands.DeleteDirectMidiEvents(_source.Owner, _ids),
         Kind.SubVoiceTimelineEvents => ProjectDomainEditCommands.DeleteTemplateEvents(
             _source.Instrument, _source.Owner, _ids),
+        _ when MusicCapability.Query(kind).Adapter == MusicAdapter.ArrangementV3 =>
+            MusicArrangement.Delete(_document.Project, _source, _ids, _deletionConfirmed),
+        _ when MusicCapability.Query(kind).Adapter == MusicAdapter.StructureV3 =>
+            MusicStructures.Delete(_source, _ids, _deletionConfirmed),
         _ => throw new NotSupportedException()
     };
+
+    private FrozenMusicPayload Capture(CancellationToken token, IProgress<TimelineEditPreparationProgress>? progress)
+    {
+        using var scope = BulkEditPreparationContext.Enter(token, progress, project: _document.Project);
+        // The isolated C2 desktop must not Cut content it cannot paste before C3f.
+        if (_timelineOnly) return FrozenMusic.Capture(_document, _source, _ids, token, progress, _cut);
+        if (MusicCapability.Query(_source.Family).Adapter == MusicAdapter.ArrangementV3)
+            return ProjectObjectClipboard.FreezeArrangement(_document, _revision, _source, _ids, scope);
+        if (MusicCapability.Query(_source.Family).Adapter == MusicAdapter.StructureV3)
+            return ProjectObjectClipboard.FreezeStructure(_document, _revision, _source, _ids, scope);
+        var writer = new MusicEventWriter(_document, _revision, scope);
+        var owner = _source.Resolve(_document.Project);
+        switch (_source.Family)
+        {
+            case Kind.ConductorEvents: return writer.Conductor(_ids, _cut);
+            case Kind.OpaqueMidiEvents: return writer.Opaque(owner.Midi!, _ids);
+            case Kind.LogicalParameterLane:
+            case Kind.LogicalParameterLaneContent: return writer.Parameter(_source, owner.Logical!, _ids);
+            case Kind.InstrumentChanges: return writer.Changes(_source, _ids);
+            case Kind.DirectMidiEvents:
+            case Kind.SubVoiceTimelineEvents:
+                var groups = owner.Midi?.InstrumentChanges ?? owner.Voice!.InstrumentChanges;
+                if (groups.Count != 0 && InstrumentChangeSelectionQuery.EnumerateGroups(groups, _ids, token).Any())
+                {
+                    if (_source.Lane != null)
+                        throw new InvalidOperationException("Copy the complete group from Instrument Changes.");
+                    return writer.Changes(_source, _ids);
+                }
+                break;
+        }
+        return FrozenMusic.CaptureCore(_document, _source, _ids, token, progress, _cut, false, extended: true);
+    }
 
     internal MusicCopyReceipt Publish(MusicSlot slot, CancellationToken cancel = default,
         IProgress<TimelineEditPreparationProgress>? progress = null,
@@ -53,9 +99,7 @@ internal sealed class MusicCopyRequest
         CheckSource();
         progress?.Report(new(TimelineEditPreparationPhase.ResolvingSelection, 0, _ids.Count));
         var preparation = scope.ProgressInRange(0, _cut ? 0.4 : 0.8);
-        using FrozenMusicPayload frozen = _source == MusicEndpoint.Markers
-            ? FrozenMarkers.Capture(_document, _ids, scope.Token, preparation)
-            : FrozenMusic.Capture(_document, _source, _ids, scope.Token, preparation, _cut);
+        using FrozenMusicPayload frozen = Capture(scope.Token, preparation);
         CheckSource();
         StagedProjectEdit? deletion = null;
         try
@@ -64,7 +108,7 @@ internal sealed class MusicCopyRequest
             {
                 progress?.Report(new TimelineEditPreparationProgress(TimelineEditPreparationPhase.Planning, 0, 0)
                     { Detail = "Preparing cut" }.InRange(0.4, 0));
-                deletion = _document.PrepareEdit(Delete(), scope.Token, scope.ProgressInRange(0.4, 0.4));
+                deletion = _document.PrepareEdit(Delete(frozen.Layout.Objects?.Family ?? _source.Family), scope.Token, scope.ProgressInRange(0.4, 0.4));
                 if (!deletion.Prepared.HasChanges)
                     throw new InvalidOperationException("The selection cannot be removed.");
                 prepareDeletionSelection?.Invoke(deletion);

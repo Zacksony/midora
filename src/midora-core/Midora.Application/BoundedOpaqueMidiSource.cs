@@ -250,6 +250,23 @@ internal sealed class BoundedOpaqueMidiSource : IPureMidiSegmentContentSource,
             }
             return ordinal;
         }
+        // The shared clipboard has already verified the payload and its zero padding.
+        // Copy into the final immutable bank without ever materializing a message-sized byte[].
+        internal int AddBlocks(int length, Func<PayloadBlock> next)
+        {
+            _scope.Token.ThrowIfCancellationRequested();
+            int ordinal = checked(_first + _descriptors.Count);
+            _descriptors.Add(new(_blocks.Count, length), _scope.Token);
+            _hash.AppendData(BitConverter.GetBytes(length));
+            for (int remaining = length; remaining > 0; remaining -= 64)
+            {
+                PayloadBlock block = next();
+                _hash.AppendData(block[..Math.Min(64, remaining)]);
+                _blocks.Add(block, _scope.Token);
+            }
+            return ordinal;
+        }
+
         public PayloadBank? Publish()
         {
             if (_descriptors.Count == 0) return null;

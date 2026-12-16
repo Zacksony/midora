@@ -2,9 +2,24 @@ using Midora.Domain;
 
 namespace Midora.Application.MusicClipboard;
 
-// Stable type codes, never ProjectObjectClipboardKind ordinals. Only the Marker
-// shape has a public wire reader today. A range of timeline leaves costs one run.
-internal enum MusicType { Marker = 0x3001, Definition = 0x3101, Step = 0x3102, Function = 0x3103 }
+// Assigned wire codes, independent of ProjectObjectClipboardKind ordinals.
+internal enum MusicType
+{
+    Marker = 0x3001, Conductor = 0x3002, Opaque = 0x3003, Instrument = 0x3004,
+    ParameterPoints = 0x3005, ParameterLane = 0x3006, RawChannel = 0x3007,
+    Definition = 0x3101, Step = 0x3102, Function = 0x3103,
+    EventInstrument = 0x3201,
+    SubVoice = 0x3202,
+    LogicalParameterDefinition = 0x3203,
+    LogicalParameterMapping = 0x3204,
+    MappingChain = 0x3205,
+    MappingStep = 0x3206,
+    MappingFunction = 0x3207,
+    ValueCurveContent = 0x3208,
+    EnvelopePreset = 0x3209,
+    Segments = 0x3301, MidiSegments = 0x3302, ArrangementSegments = 0x3303, LogicalTrack = 0x3304, PureMidiTrack = 0x3305,
+    SegmentsWithLanes = 0x3306, ArrangementSegmentsWithLanes = 0x3307
+}
 internal enum MusicRole { Root = 1, Owned = 2, Dependency = 3, Missing = 4 }
 internal enum MusicField { Function = 1 }
 internal readonly record struct MusicRun(int First, int Count, MusicType Type, int Owner, MusicRole Role);
@@ -51,12 +66,16 @@ internal readonly record struct MusicGraph(int Roots, int Identities, int Missin
             if ((i & 255) == 0) cancel.ThrowIfCancellationRequested();
             var run = runs[i];
             if (run.First != count + 1 || run.Count <= 0 || run.Count > 100_000_000 - count
-                || (run.Type != MusicType.Marker && run.Count != 1)) throw Invalid();
+                || (!MusicObjectDescriptor.IsStandalone(run.Type) && run.Count != 1)) throw Invalid();
             switch (run.Role)
             {
                 case MusicRole.Root when run.Owner == 0 && count == roots
-                    && run.Type is MusicType.Marker or MusicType.Definition or MusicType.Step:
+                    && (MusicObjectDescriptor.IsStandalone(run.Type) || run.Type is MusicType.Definition or MusicType.Step):
                     roots += run.Count;
+                    reached[i] = true;
+                    break;
+                case MusicRole.Owned when run.Type == MusicType.ParameterPoints:
+                    if (Find(runs[..i], run.Owner, MusicType.ParameterLane) < 0) throw Invalid();
                     reached[i] = true;
                     break;
                 case MusicRole.Owned when run.Type is MusicType.Step or MusicType.Function:

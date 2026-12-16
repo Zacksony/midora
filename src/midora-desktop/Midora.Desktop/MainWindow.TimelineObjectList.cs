@@ -350,7 +350,8 @@ public partial class MainWindow
             bool canEdit = _session.CanEditProject;
             if (selection.InstrumentMembers.Count != 0)
             {
-                var instrumentMenu = InstrumentMenu(workspace, true);
+                var instrumentMenu = InstrumentMenu(workspace, true, partition: selection, here: hereTick,
+                    floating: menu.Tag is TimelineSelectionAction);
                 ItemCollection items = menu.Items;
                 if (selection.IsMixed) { var parent = new MenuItem { Header = "For Instrument Changes" }; menu.Items.Add(parent); items = parent.Items; }
                 foreach (var item in instrumentMenu.Items.Cast<object>().ToArray()) { instrumentMenu.Items.Remove(item); items.Add(item); }

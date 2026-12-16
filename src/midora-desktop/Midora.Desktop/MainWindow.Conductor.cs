@@ -52,9 +52,10 @@ public partial class MainWindow
                 string header = item.Header as string ?? "";
                 item.IsEnabled = header == "Paste" ? _session.CanEditProject : workspace.Selection.Ids.Count > 0;
                 if (header is "Cut" or "Delete") item.IsEnabled &= _session.CanEditProject;
-                if (header is "Cut" or "Copy" or "Paste") DisableStructureClipboard(item);
                 if (header == "Properties…") item.IsEnabled &= workspace.Selection.Ids.Count == 1;
             }
+            if (IsMusicCandidate) BindObjectMenu(view.EventList.ContextMenu,
+                MusicCommandContext.For(_session.Document, workspace, MusicCommandContext.Site.Conductor));
         };
     }
 
@@ -125,6 +126,12 @@ public partial class MainWindow
         if (sender is not ConductorWorkspaceView { DataContext: TimelineWorkspaceViewModel workspace } view) return;
         try
         {
+            if (IsMusicCandidate && command is "Copy" or "Cut" or "Paste")
+            {
+                var item = view.EventList.ContextMenu.Items.OfType<MenuItem>().First(i => Equals(i.Header, command));
+                await InvokeMusicAsync(item, Enum.Parse<MusicAction>(command));
+                return;
+            }
             switch (command)
             {
                 case "Properties": TryOpenActiveProperties(); break;

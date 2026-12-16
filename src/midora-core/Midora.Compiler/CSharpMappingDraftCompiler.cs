@@ -25,6 +25,14 @@ public sealed class CSharpMappingDraftCompiler : IDisposable
     private readonly MappingExpressionCompiler _compiler = new();
     private bool _disposed;
 
+    /// <summary>Parse and bind untrusted clipboard data without emitting or caching a delegate.</summary>
+    public static CSharpMappingDraftCompilationResult Inspect(int abiVersion, string body, CancellationToken cancel = default)
+    {
+        ArgumentNullException.ThrowIfNull(body);
+        try { return CSharpMappingDraftCompilationResult.Success(MappingExpressionCompiler.Inspect(abiVersion, body, cancel)); }
+        catch (MappingException error) { return new(false, error.Message, []); }
+    }
+
     public CSharpMappingDraftCompilationResult Compile(
         int abiVersion,
         string body)

@@ -43,6 +43,9 @@ internal static class TimelineProbe
             Console.WriteLine($"PASS {sample}: cut/undo/redo, source exit, paste/clear/undo/redo");
         }
 
+        await MusicEventProbe.RunAsync(files);
+        await MusicStructureProbe.RunAsync(files);
+        await MusicArrangementProbe.RunAsync(files);
         await MarkerProbe.RunAsync(files, barrier);
         await using var survivor = new Peer(files, 0);
         await survivor.ReadyAsync();

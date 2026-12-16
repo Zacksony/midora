@@ -347,16 +347,29 @@ public static partial class ProjectDomainEditCommands
         MidoraId targetEventInstrumentId,
         MidoraId targetSubVoiceId,
         MidoraId targetCurveId,
-        long editCursorTick) =>
+        long editCursorTick)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        return PasteCurveValues(snapshot.Target, snapshot.Points, targetEventInstrumentId, targetSubVoiceId,
+            targetCurveId, editCursorTick, snapshot.SourceEventInstrumentId);
+    }
+
+    internal static IProjectEditCommand PasteCurveValues(
+        MidiValueTarget sourceTarget,
+        IReadOnlyList<CurvePointClipboardSnapshot> points,
+        MidoraId targetEventInstrumentId,
+        MidoraId targetSubVoiceId,
+        MidoraId targetCurveId,
+        long editCursorTick,
+        MidoraId? localSourceInstrument) =>
         Command("Paste value curve points", project =>
         {
-            ArgumentNullException.ThrowIfNull(snapshot);
-            if (editCursorTick < 0 || snapshot.Points.Count == 0)
+            if (editCursorTick < 0 || points.Count == 0)
             {
                 throw new ArgumentOutOfRangeException(
-                    editCursorTick < 0 ? nameof(editCursorTick) : nameof(snapshot));
+                    editCursorTick < 0 ? nameof(editCursorTick) : nameof(points));
             }
-            if (snapshot.SourceEventInstrumentId != targetEventInstrumentId)
+            if (localSourceInstrument is { } source && source != targetEventInstrumentId)
             {
                 throw new InvalidOperationException(
                     "Value Curve content can only be pasted within the same Event Instrument.");
@@ -364,12 +377,12 @@ public static partial class ProjectDomainEditCommands
             EventInstrument instrument = FindEventInstrument(project, targetEventInstrumentId);
             SubVoice voice = FindSubVoice(instrument, targetSubVoiceId);
             ValueCurve curve = FindValueCurve(voice, targetCurveId);
-            if (curve.Target != snapshot.Target)
+            if (curve.Target != sourceTarget)
             {
                 throw new InvalidOperationException(
                     "Value Curve content requires an exact MIDI target.");
             }
-            return PrepareBoundedValueCurveClipboard(project, instrument, voice, curve, snapshot.Points, editCursorTick);
+            return PrepareBoundedValueCurveClipboard(project, instrument, voice, curve, points, editCursorTick);
         });
 
     private static TemplateEventClipboardValue PrepareTemplateEventClipboardValue(

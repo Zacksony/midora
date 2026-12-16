@@ -66,8 +66,29 @@ internal sealed class ClipboardCaptureScope : IDisposable
         if (scope is not null) scope._metadataBytes = 0;
         return result;
     }
+    // Small structural lists share the metadata budget. Giving every tiny
+    // curve its own spill stream can otherwise exhaust handles long before RAM.
+    internal const int InlineSeriesLimit = 64;
+
+    internal static IReadOnlyList<T> CaptureSeries<T>(IEnumerable<T> values, int count,
+        bool reportReadProgress = true) where T : unmanaged
+    {
+        if (count > InlineSeriesLimit) return Capture(values, count, reportReadProgress,
+            reportStorageProgress: reportReadProgress);
+        ReserveMetadata(count, System.Runtime.CompilerServices.Unsafe.SizeOf<T>());
+        T[] result = new T[count];
+        int index = 0;
+        foreach (T value in values)
+        {
+            if (index >= count) throw new InvalidDataException("Unexpected clipboard series length.");
+            result[index++] = value;
+        }
+        if (index != count) throw new InvalidDataException("Incomplete clipboard series.");
+        return result;
+    }
+
     public static BoundedEditRecordStore<T> Capture<T>(IEnumerable<T> values, long total = 0,
-        bool reportReadProgress = true)
+        bool reportReadProgress = true, bool reportStorageProgress = true)
         where T : unmanaged
     {
         ClipboardCaptureScope scope = Ambient.Value
@@ -89,7 +110,9 @@ internal sealed class ClipboardCaptureScope : IDisposable
         result.Seal();
         if (reportReadProgress)
             context.Checkpoint(count, total == 0 ? count : total, TimelineEditPreparationPhase.ReadingSelection, 0, 0.75);
-        result.SpillResidentPages(context.Token, context.ProgressInWorkRange(0.75, 0.24));
+        // A top-level Copy can delegate read progress to the selection reader
+        // and still own the spill phase. Nested decoding/projection owns neither.
+        result.SpillResidentPages(context.Token, reportStorageProgress ? context.ProgressInWorkRange(0.75, 0.24) : null);
         return result;
     }
     public static BoundedEditRecordStore<T> Sort<T>(IEnumerable<T> values, IComparer<T> comparer,

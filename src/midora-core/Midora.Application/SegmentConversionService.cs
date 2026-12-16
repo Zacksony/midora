@@ -11,7 +11,8 @@ public readonly record struct SegmentConversionLossSummary(
     long DuplicateNotes = 0,
     long LogicalParameterLanes = 0)
 {
-    public bool HasLoss => LogicalParameterPoints != 0 || MidiChannelEvents != 0
+    public long InstrumentChanges { get; init; }
+    public bool HasLoss => InstrumentChanges != 0 || LogicalParameterPoints != 0 || MidiChannelEvents != 0
         || OpaqueEvents != 0 || NonZeroNoteOffVelocities != 0 || DuplicateNotes != 0 || LogicalParameterLanes != 0;
 }
 
@@ -148,29 +149,7 @@ public static partial class ProjectObjectClipboard
         using IDisposable metadata = scope.Resources.ReserveWorking(checked(snapshots.Length * 2048L));
         SegmentConversionPlacement[] placements = ResolveConversionPlacements(document.Project, snapshots, targetTrackId, tick);
         ProjectDomainEditCommands.ValidateSegmentConversionPlacements(document.Project, placements, moveIds);
-        long parameters = 0, channelEvents = 0, opaque = 0, off = 0, duplicates = 0, lanes = 0;
-        for (int index = 0; index < placements.Length; index++)
-        {
-            scope.Checkpoint(index, placements.Length, TimelineEditPreparationPhase.ReadingSelection);
-            var placement = placements[index];
-            if (placement.Source.Logical is { } logical && placement.Target.Kind == ArrangementTrackKind.PureMidiTrack)
-            {
-                lanes = checked(lanes + logical.ParameterLanes.Length);
-                parameters = checked(parameters + logical.ParameterLanes.Sum(static lane => (long)lane.Points.Count));
-                duplicates = checked(duplicates + CountConversionDuplicates(logical.Notes.Select(static note =>
-                    new ConversionNoteKey(note.StartOffset, note.Note))));
-            }
-            else if (placement.Source.Direct is { } direct && placement.Target.Kind == ArrangementTrackKind.LogicalTrack)
-            {
-                channelEvents = checked(channelEvents + direct.Events.Count);
-                opaque = checked(opaque + direct.OpaqueEvents.Count);
-                foreach (var note in direct.Notes)
-                { token.ThrowIfCancellationRequested(); if (note.NoteOffVelocity != 0) off++; }
-                duplicates = checked(duplicates + CountConversionDuplicates(direct.Notes.Select(static note =>
-                    new ConversionNoteKey(note.StartOffset, note.Key))));
-            }
-        }
-        token.ThrowIfCancellationRequested();
+        var losses = ConversionLosses(placements, scope, token);
         if (document.Compilation.SourceRevision != revision)
             throw new InvalidOperationException("The Project changed while the Segment conversion was reviewed.");
         IProjectEditCommand inner = ProjectDomainEditCommands.ConvertArrangementSegments(
@@ -180,7 +159,41 @@ public static partial class ProjectObjectClipboard
                     throw new InvalidOperationException("The Project changed after the Segment conversion was reviewed. Review it again.");
             });
         return new(KeepClipboardAlive(payload, inner, new(ProjectObjectClipboardKind.ArrangementSegments, targetTrackId)),
-            new(parameters, channelEvents, opaque, off, duplicates, lanes));
+            losses);
+    }
+
+    internal static SegmentConversionLossSummary ConversionLosses(SegmentConversionPlacement[] placements,
+        BulkEditPreparationContext scope, CancellationToken token, Action<SegmentConversionPlacement>? reportLoss = null)
+    {
+        long changes = 0;
+        long parameters = 0, channelEvents = 0, opaque = 0, off = 0, duplicates = 0, lanes = 0;
+        for (int index = 0; index < placements.Length; index++)
+        {
+            scope.Checkpoint(index, placements.Length, TimelineEditPreparationPhase.ReadingSelection);
+            var placement = placements[index];
+            long before = changes + parameters + channelEvents + opaque + off + duplicates + lanes;
+            if (placement.Source.Logical is { } logical && placement.Target.Kind == ArrangementTrackKind.PureMidiTrack)
+            {
+                lanes = checked(lanes + logical.ParameterLanes.Length);
+                parameters = checked(parameters + logical.ParameterLanes.Sum(static lane => (long)lane.Points.Count));
+                duplicates = checked(duplicates + CountConversionDuplicates(logical.Notes.Select(static note =>
+                    new ConversionNoteKey(note.StartOffset, note.Note))));
+            }
+            else if (placement.Source.Direct is { } direct && placement.Target.Kind == ArrangementTrackKind.LogicalTrack)
+            {
+                changes = checked(changes + direct.InstrumentChanges.Count);
+                channelEvents = checked(channelEvents + direct.Events.Count);
+                opaque = checked(opaque + (direct.OpaqueContent?.Headers.Count ?? direct.OpaqueEvents.Count));
+                foreach (var note in direct.Notes)
+                { token.ThrowIfCancellationRequested(); if (note.NoteOffVelocity != 0) off++; }
+                duplicates = checked(duplicates + CountConversionDuplicates(direct.Notes.Select(static note =>
+                    new ConversionNoteKey(note.StartOffset, note.Key))));
+            }
+            if (before != changes + parameters + channelEvents + opaque + off + duplicates + lanes)
+                reportLoss?.Invoke(placement);
+        }
+        token.ThrowIfCancellationRequested();
+        return new(parameters, channelEvents, opaque, off, duplicates, lanes) { InstrumentChanges = changes };
     }
 
     private readonly record struct ConversionNoteKey(long Tick, int Key);
@@ -195,7 +208,7 @@ public static partial class ProjectObjectClipboard
         return count;
     }
 
-    private static SegmentConversionPlacement[] ResolveConversionPlacements(MidoraProject project,
+    internal static SegmentConversionPlacement[] ResolveConversionPlacements(MidoraProject project,
         ArrangementSegmentClipboardSnapshot[] snapshots, MidoraId targetTrackId, long tick)
     {
         if (snapshots.Length == 0 || tick < 0) throw new ArgumentOutOfRangeException(nameof(tick));

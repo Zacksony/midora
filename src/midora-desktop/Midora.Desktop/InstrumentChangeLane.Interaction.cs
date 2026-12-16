@@ -320,7 +320,7 @@ public partial class InstrumentChangeLane
             if (!IsLoaded || workspace != _workspace || workspace.Selection.Revision != revision) { menu.IsOpen = false; return; }
             if (!menu.IsOpen) return;
             menu.Items.Clear();
-            if (Host?.InstrumentMenu(workspace, hasSelection, RefreshAndFocus) is { } commands)
+            if (Host?.InstrumentMenu(workspace, hasSelection, RefreshAndFocus, here: _pressTick) is { } commands)
                 foreach (object item in commands.Items.Cast<object>().ToArray()) { commands.Items.Remove(item); menu.Items.Add(item); }
         }
         catch (OperationCanceledException) { }

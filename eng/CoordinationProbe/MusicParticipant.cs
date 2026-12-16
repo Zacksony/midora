@@ -28,6 +28,22 @@ internal sealed class MusicParticipant(string root, EventWaitHandle barrier) : I
                 {
                     Checkpoint = state => { if (state == pauseAt) Pause(); }
                 }, parts[1], parts[2]);
+            case "arrangement":
+                return MusicArrangementProbe.Exchange(new MusicSlot(_paths), parts[1], parts[2] == "cut");
+            case "timing-load":
+            case "arrangement-load":
+                Pause();
+                return MusicArrangementProbe.Measure(_paths, parts[1], int.Parse(parts[2]), parts[3] == "sparse", parts[0] == "timing-load");
+            case "structure":
+                return MusicStructureProbe.Exchange(new MusicSlot(_paths), parts[1], parts[2] == "cut");
+            case "structure-load":
+                Pause();
+                return MusicStructureProbe.Measure(_paths, parts[1], int.Parse(parts[2]), parts[3] == "sparse");
+            case "event":
+                return MusicEventProbe.Exchange(new MusicSlot(_paths), parts[1], parts[2] == "cut");
+            case "parameter-load":
+                Pause();
+                return MusicEventProbe.Measure(_paths, parts[1], int.Parse(parts[2]), parts[3] == "sparse");
             case "marker-load":
                 Pause();
                 return MarkerProbe.Measure(_paths, parts[1], int.Parse(parts[2]), parts[3] == "sparse");

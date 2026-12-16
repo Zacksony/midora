@@ -3,20 +3,23 @@ using Kind = Midora.Application.ProjectObjectClipboardKind;
 
 namespace Midora.Application.MusicClipboard;
 
-// Owner is a Segment or SubVoice, never an inferred track/channel or a display name.
+// Timeline Owner is a Segment or SubVoice. Structural commands name the
+// instrument explicitly; Owner is the chain, route or voice when applicable.
 // A null lane means "retain the formal targets", not "use the visible lane".
 internal readonly record struct MusicEndpoint(Kind Family, MidoraId Owner, MidoraId Instrument = default,
-    MusicLane? Lane = null)
+    MusicLane? Lane = null, MidoraId ParameterLane = default, MidoraId Curve = default, int? InsertionIndex = null)
 {
     // Conductor is a document singleton. It has no stable owner ID.
-    internal static MusicEndpoint Markers => new(Kind.ConductorEvents, default);
+    internal static MusicEndpoint Conductor => new(Kind.ConductorEvents, default);
+    internal static MusicEndpoint Markers => Conductor;
+    internal InstrumentChangeOwner GroupOwner => new(Owner, Instrument == default ? null : Instrument);
 
     internal MusicOwner Resolve(MidoraProject project)
     {
         if (Owner == default) return default;
         var ownerId = Owner;
         var instrumentId = Instrument;
-        if (Family == Kind.SubVoiceTimelineEvents)
+        if (Family == Kind.SubVoiceTimelineEvents || Family == Kind.InstrumentChanges && Instrument != default)
         {
             var instrument = project.EventInstruments.SingleOrDefault(i => i.Id == instrumentId);
             return new(Voice: instrument?.SubVoices.SingleOrDefault(v => v.Id == ownerId),
@@ -25,8 +28,8 @@ internal readonly record struct MusicEndpoint(Kind Family, MidoraId Owner, Midor
         if (Instrument != default) return default;
         return Family switch
         {
-            Kind.LogicalNotes => new(Logical: project.Tracks.SelectMany(t => t.Segments).SingleOrDefault(s => s.Id == ownerId)),
-            Kind.DirectMidiNotes or Kind.DirectMidiEvents => new(Midi: project.PureMidiTracks
+            Kind.LogicalNotes or Kind.LogicalParameterLaneContent or Kind.LogicalParameterLane => new(Logical: project.Tracks.SelectMany(t => t.Segments).SingleOrDefault(s => s.Id == ownerId)),
+            Kind.DirectMidiNotes or Kind.DirectMidiEvents or Kind.OpaqueMidiEvents or Kind.InstrumentChanges => new(Midi: project.PureMidiTracks
                 .SelectMany(t => t.Segments).SingleOrDefault(s => s.Id == ownerId)),
             _ => default
         };
@@ -57,6 +60,11 @@ internal static class MusicTimelinePolicy
     {
         if (playing && cutting) return new("Cannot cut during playback.");
         if (count is <= 0 or > 100_000_000) return new("Select between 1 and 100,000,000 objects.");
+        if (count != 1 && source.Family != Kind.ValueCurveContent && Enum.IsDefined(source.Family)
+            && MusicCapability.Query(source.Family).Adapter == MusicAdapter.StructureV3)
+            return new("Select exactly one instrument object.");
+        if (source.Family == Kind.LogicalParameterLane && (count != 1 || source.ParameterLane == default))
+            return new("Select a single parameter lane.");
         return CheckEndpoint(doc, source, out _);
     }
 
@@ -86,23 +94,43 @@ internal static class MusicTimelinePolicy
     }
 
     internal static MusicDecision Paste(ProjectDocumentSession doc, MusicEndpoint target,
-        MusicCurrent current, long tick, bool playing = false)
+        MusicCurrent current, long tick, bool playing = false,
+        MusicTimingMode? mode = MusicTimingMode.PreserveBeats)
     {
         if (playing) return new("Cannot paste during playback.");
         var read = Read(current);
         if (!read.Allowed) return read;
         var result = CheckEndpoint(doc, target, out var owner);
         if (!result.Allowed) return result;
-        if ((current.Objects?.Tpqn ?? current.Timeline?.Tpqn) != doc.Project.TicksPerQuarterNote)
-            return new("The source and destination TPQN must match. No timing conversion was made.");
-        if (current.Objects is { } markers)
+        var timing = MusicTimeScale.Check(current, doc.Project.TicksPerQuarterNote, mode, out var scale);
+        if (!timing.Allowed) return timing;
+        if (current.Objects is { } objects)
         {
-            if (target != MusicEndpoint.Markers) return new(MusicCapability.Query(Kind.ConductorEvents).Rejection);
-            if (tick < 0 || tick > long.MaxValue - markers.LastOffset)
-                return new("The last marker would exceed the tick range.");
+            var last = scale.Map(objects.LastOffset);
+            if (last > long.MaxValue) return new("The converted content would exceed the tick range.");
+            objects = objects with { LastOffset = (long)last };
+            if (objects.IsArrangement)
+                return MusicArrangement.CheckTarget(doc.Project, target, objects, current.IsLocal(doc), tick);
+            if (target.Family != objects.Family || target.Lane != null
+                || target.Family == Kind.LogicalParameterLane && target.ParameterLane != default)
+                return new(MusicCapability.Query(objects.Family).Rejection);
+            if (tick < 0 || tick > long.MaxValue - objects.LastOffset)
+                return new("The last event would exceed the tick range.");
+            if (objects.IsStructure)
+                return MusicStructures.CheckPaste(doc, target, current, objects, tick);
+            long required = objects.Count;
+            if (objects.Type == MusicType.Instrument)
+            {
+                required *= owner.Midi != null ? 4 : 3;
+                if (tick + objects.LastOffset == long.MaxValue) return new("Invalid Instrument Change tick.");
+                // Inst. is a complete Bank/Program value, not a template row
+                // tied to its originating Definition. Preserve the local command.
+                if (owner.Voice != null && !current.IsLocal(doc) && tick + objects.LastOffset >= owner.TemplateLength)
+                    return new("The selection would extend the destination template.");
+            }
             var next = doc.Project.NextStableId;
-            return next <= 0 || next > long.MaxValue - markers.Count
-                ? new("Not enough destination IDs for these markers.") : default;
+            return next <= 0 || next > long.MaxValue - required || required > 100_000_000
+                ? new("Not enough destination IDs or result capacity for these events.") : default;
         }
         var music = current.Timeline!.Value;
         bool notes = music.Family is Kind.LogicalNotes or Kind.DirectMidiNotes;
@@ -110,14 +138,18 @@ internal static class MusicTimelinePolicy
             return new("This music selection cannot be pasted into that type of editor.");
         if (!notes && target.Lane is { } lane && !music.Lane.Matches(lane))
             return new("The destination must match the original event target.");
-        if (tick < 0 || tick > long.MaxValue - music.Span)
+        // Scalar spans include a single sentinel Tick, not a duration to rescale.
+        // A minimum Gate may extend further; all actual ends are checked during staging.
+        Int128 span = music.Lane.Shape is MusicShape.Logical or MusicShape.Direct or MusicShape.TemplateNote
+            ? Int128.Max(1, scale.Map(music.Span)) : scale.Map(music.Span - 1) + 1;
+        if (tick < 0 || tick + span > long.MaxValue)
             return new("The pasted timeline would exceed the tick range.");
         if (owner.Voice != null)
         {
             bool local = current.IsLocal(doc);
             if (local && music.Instrument != target.Instrument.Value)
                 return new("Within this project, paste into the same Event Instrument.");
-            if (!local && tick + music.Span > owner.TemplateLength)
+            if (!local && tick + span > owner.TemplateLength)
                 return new("The selection would extend the destination template.");
         }
         long first = doc.Project.NextStableId;
@@ -134,12 +166,26 @@ internal static class MusicTimelinePolicy
         if (!Enum.IsDefined(endpoint.Family)) return new("Unknown music selection.");
         if (!doc.IsMusicRevision(doc.PublicationRevision)) return new("The project is no longer available.");
         var capability = MusicCapability.Query(endpoint.Family);
-        if (capability.Adapter == MusicAdapter.OrdinaryMarkersV3)
+        if (capability.Adapter == MusicAdapter.ArrangementV3)
+            return endpoint == new MusicEndpoint(endpoint.Family, endpoint.Owner)
+                ? default : new("Unexpected Arrangement target.");
+        if (capability.Adapter == MusicAdapter.StructureV3)
+            return MusicStructures.CheckEndpoint(doc.Project, endpoint);
+        if (endpoint.Curve != default || endpoint.InsertionIndex.HasValue) return new("Unexpected structural target.");
+        if (endpoint.Family == Kind.ConductorEvents)
             return endpoint == MusicEndpoint.Markers ? default : new(capability.Rejection);
-        if (!capability.HasTimelineAdapter) return new(capability.Rejection);
+        if (capability.Adapter == MusicAdapter.Pending) return new(capability.Rejection);
+        if (endpoint.ParameterLane != default && endpoint.Family is not (Kind.LogicalParameterLane or Kind.LogicalParameterLaneContent))
+            return new("Unexpected parameter lane.");
         if (endpoint.Lane is { } lane && (!lane.ValidFor(endpoint.Family) || lane.Shape == MusicShape.Multiple))
             return new("Invalid timeline lane.");
         owner = endpoint.Resolve(doc.Project);
-        return owner.Exists ? default : new("The Segment or SubVoice is not available in this project.");
+        if (!owner.Exists) return new("The Segment or SubVoice is not available in this project.");
+        if (endpoint.Family == Kind.LogicalParameterLaneContent || endpoint.ParameterLane != default)
+        {
+            if (endpoint.ParameterLane == default || !owner.Logical!.ParameterLanes.Any(l => l.Id == endpoint.ParameterLane))
+                return new("An existing Logical Parameter Lane is required.");
+        }
+        return default;
     }
 }

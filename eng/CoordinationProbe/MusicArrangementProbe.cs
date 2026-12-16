@@ -1,0 +1,196 @@
+using System.Collections.Frozen;
+using System.Diagnostics;
+using Midora.Application;
+using Midora.Application.MusicClipboard;
+using Midora.Common;
+using Midora.Domain;
+using Midora.Playback;
+using Kind = Midora.Application.ProjectObjectClipboardKind;
+
+namespace Midora.CoordinationProbe;
+
+internal static class MusicArrangementProbe
+{
+    internal static async Task RunAsync(Fixtures files)
+    {
+        foreach (var kind in Enum.GetValues<Kind>().Where(k => MusicCapability.Query(k).Adapter == MusicAdapter.ArrangementV3))
+        {
+            await using (var source = new Peer(files, 0))
+            {
+                await source.ReadyAsync();
+                await source.ExpectAsync($"music-arrangement {kind} cut", "Cut");
+            }
+            await using var target = new Peer(files, 1);
+            await target.ReadyAsync();
+            await target.ExpectAsync($"music-arrangement {kind} paste", "Redone");
+            Console.WriteLine($"PASS Arrangement: {kind}, Cut/Undo/Redo, source exit, Paste/Clear/Undo/Redo");
+        }
+    }
+
+    internal static string Exchange(MusicSlot slot, string sample, bool send)
+    {
+        using MidoraProject project = new(480);
+        if (!send) EventInstrumentLibrary.Create(project, "Existing");
+        var instrument = EventInstrumentLibrary.Create(project, "Synth");
+        var parameter = new LogicalParameterDefinition(project) { Name = "P", Type = LogicalParameterType.Integer, Maximum = 127 };
+        instrument.LogicalParameters.Add(parameter);
+        var logical = new LogicalTrack(project) { Name = "L" };
+        ProjectGraphConstruction.AddIndependentLogicalTrack(project, logical, instrument.Id);
+        var midi = new PureMidiTrack(project) { Name = "M" };
+        ProjectGraphConstruction.AddPureMidiTrack(project, new(project)
+            { Name = "R", RoutingMode = MidiChannelRootRoutingMode.Fixed }, midi, addRoot: true);
+        var kind = Enum.Parse<Kind>(sample);
+        bool whole = MusicArrangement.Header(kind);
+        bool hasLogical = kind is not (Kind.MidiSegments or Kind.PureMidiTrack);
+        bool hasMidi = kind is not (Kind.Segments or Kind.LogicalTrack);
+        List<MidoraId> ids = [];
+        if (send && hasLogical)
+        {
+            Segment s = new(project) { ProjectStartTick = 120, LengthTicks = 90 };
+            logical.Segments.Add(s);
+            var lane = new LogicalParameterLane(project) { ParameterId = parameter.Id };
+            lane.Points.Add(new(project, 18, 30, CurveInterpolation.Step));
+            s.ParameterLanes.Add(lane);
+            ids.Add(whole ? logical.Id : s.Id);
+        }
+        if (send && hasMidi)
+        {
+            MidiSegment m = new(project) { ProjectStartTick = 180, LengthTicks = 90 };
+            midi.Segments.Add(m);
+            m.Notes.Add(new(project) { Key = 65, LengthTicks = 8, NoteOnVelocity = 36, NoteOffVelocity = 80 });
+            ids.Add(whole ? midi.Id : m.Id);
+        }
+        using ProjectCompilationSession session = new(project);
+        using ProjectDocumentSession doc = new(session);
+        if (send)
+        {
+            using var receipt = new MusicCopyRequest(doc, new(kind, ids[^1]), ids.ToFrozenSet(), cut: true,
+                deletionConfirmed: true).Publish(slot);
+            if (receipt.Complete(doc).Outcome != MusicOutcome.Cut) throw new InvalidDataException("Cut failed.");
+            doc.Undo();
+            doc.Redo();
+            return project.Tracks.All(t => t.Segments.Count == 0) && project.PureMidiTracks.All(t => t.Segments.Count == 0)
+                && project.ArrangementTracks.Count == (whole ? 1 : 2) ? "Cut" : "Bad cut";
+        }
+        var seen = slot.Query();
+        var endpoint = whole ? new MusicEndpoint(kind, default)
+            : new MusicEndpoint(Kind.ArrangementSegments, hasMidi ? midi.Id : logical.Id);
+        using var paste = new MusicPasteRequest(doc, endpoint, seen, 12).Prepare(slot, chooseParameter: _ => parameter.Id);
+        if (paste.ResultIds.Count != (hasMidi && hasLogical ? 2 : 1) || !paste.Commit(doc).Changed || !slot.Clear(seen))
+            throw new InvalidDataException("Paste or Clear failed.");
+        doc.Undo();
+        doc.Redo();
+        if (hasLogical)
+        {
+            var s = project.Tracks.Last().Segments.Single();
+            if (s.ProjectStartTick != (whole ? 120 : 12) || s.ParameterLanes.Single().Points.Single().Value != 30
+                || s.ParameterLanes.Single().ParameterId != project.EventInstruments.Last().LogicalParameters.Single().Id)
+                throw new InvalidDataException("Logical Segment mismatch.");
+        }
+        if (hasMidi)
+        {
+            var m = project.PureMidiTracks.Last().Segments.Single();
+            if (m.ProjectStartTick != (whole ? 180 : hasLogical ? 72 : 12) || m.Notes.Single().NoteOffVelocity != 80
+                || whole && project.MidiChannelRoots.Last().RoutingMode != MidiChannelRootRoutingMode.Auto)
+                throw new InvalidDataException("MIDI Segment mismatch.");
+        }
+        return "Redone";
+    }
+
+    internal static string Measure(MidoraProgramDataPaths paths, string mode, int count, bool sparse, bool timing)
+    {
+        const long MiB = 1 << 20;
+        using MidoraProject project = new(timing && mode == "paste" ? 240 : 480);
+        var track = new PureMidiTrack(project) { Name = "M" };
+        ProjectGraphConstruction.AddPureMidiTrack(project, new(project) { Name = "Root" }, track, addRoot: true);
+        long Tick(int i) => sparse ? i * 480L : i / 128;
+        if (mode is "copy" or "cut")
+        {
+            MidiSegment midi = new(project) { LengthTicks = Tick(count) + 480 };
+            track.Segments.Add(midi);
+            for (int i = 0; i < count; ++i)
+                midi.Notes.Add(new(project) { StartTick = Tick(i), LengthTicks = 2, Key = i % 128,
+                    NoteOnVelocity = 99, NoteOffVelocity = 73, NoteOnOrder = 2L*i, NoteOffOrder = 2L*i+1 });
+        }
+        using ProjectCompilationSession compilation = new(project, executionMode: ProjectCompilationExecutionMode.Background,
+            backgroundDebounce: TimeSpan.FromMinutes(2));
+        using ProjectDocumentSession doc = new(compilation);
+        MusicEndpoint endpoint = new(Kind.PureMidiTrack, default);
+        var resources = new BoundedEditResources(temporaryRoot: paths.CompilerRunsDirectory);
+        using var scope = BulkEditPreparationContext.Enter(resources: resources);
+        var marks = new List<string>();
+        long start = GC.GetTotalAllocatedBytes(true);
+        var watch = Stopwatch.StartNew();
+        void Mark(string part) => marks.Add($"{part}={watch.Elapsed.TotalMilliseconds:F1}");
+        MusicSlot slot = new(paths) { Checkpoint = stage => Mark(stage.ToString()) };
+        if (mode == "empty")
+            return slot.Query().Empty && !MusicTimelinePolicy.Copy(doc, endpoint, 0).Allowed
+                ? "OK empty rejected" : throw new InvalidDataException();
+        if (mode == "paste")
+        {
+            var seen = slot.Query();
+            Mark("query");
+            using var paste = new MusicPasteRequest(doc, endpoint, seen, 0).Prepare(slot);
+            Mark("ready");
+            if (paste.ResultIds.Count != 1 || !paste.Commit(doc).Changed) throw new InvalidDataException();
+        }
+        else
+        {
+            using var receipt = new MusicCopyRequest(doc, endpoint, new[] { track.Id }.ToFrozenSet(),
+                cut: mode == "cut", deletionConfirmed: true).Publish(slot);
+            var result = receipt.Complete(doc);
+            if (result.Outcome != (mode == "cut" ? MusicOutcome.Cut : MusicOutcome.Copied))
+                throw new IOException("Unexpected structure publication", result.Reason);
+        }
+        Mark("done");
+        if (mode != "copy")
+        {
+            doc.Undo();
+            Mark("undo");
+            if (project.PureMidiTracks.Count != 1) throw new InvalidDataException("Undo count");
+            doc.Redo();
+            Mark("redo");
+        }
+        long allocation = GC.GetTotalAllocatedBytes(true) - start;
+        if (project.PureMidiTracks.Count != (mode == "cut" ? 0 : mode == "paste" ? 2 : 1))
+            throw new InvalidDataException("Result count");
+        if (mode == "paste")
+        {
+            var notes = project.PureMidiTracks[1].Segments.Single().Notes;
+            var formal = notes.CreateObjectSource();
+            int expected = 0;
+            for (int i = 0; i < count; ++i)
+            {
+                // Half-up leaves row zero, then the first (odd) row of each pair.
+                if (timing && !sparse && i >= 128 && i / 128 % 2 == 0) continue;
+                Check(formal.GetByOrdinal(expected++), i);
+            }
+            if (formal.Count != expected) throw new InvalidDataException("Segment count");
+            // The spatial index is not a formal-order enumerator.
+            var seen = new System.Collections.BitArray(count);
+            int hits = 0;
+            foreach (var item in notes.CreateQuerySnapshot().QueryValues(0, long.MaxValue))
+            {
+                int i = checked((int)(item.NoteOnOrder / 2));
+                Check(item, i);
+                if (seen[i]) throw new InvalidDataException("Duplicate query result.");
+                seen[i] = true;
+                hits++;
+            }
+            if (hits != expected) throw new InvalidDataException("Incomplete spatial query.");
+
+            void Check(DirectMidiNoteValue item, int index)
+            {
+                if (item.StartTick != (timing ? (Tick(index) + 1) / 2 : Tick(index)) || item.Key != index % 128 || item.NoteOffVelocity != 73
+                    || item.NoteOnVelocity != 99 || item.LengthTicks != (timing ? 1 : 2) || item.NoteOnOrder != index * 2L
+                    || item.NoteOffOrder != index * 2L + 1)
+                    throw new InvalidDataException($"Segment mismatch at {index}: {item}.");
+            }
+        }
+        if (mode == "copy" && (resources.ResidentBytes != 0 || resources.SpillBytes != 0 || resources.WorkingBytes != 0))
+            throw new InvalidDataException("Retained track staging.");
+        using var process = Process.GetCurrentProcess();
+        return $"OK {string.Join(',', marks)} alloc={allocation/MiB} live={GC.GetTotalMemory(true)/MiB} " +
+            $"handles={process.HandleCount} spill={resources.PeakSpillBytes/MiB} working={resources.PeakWorkingBytes/MiB}";
+    }
+}

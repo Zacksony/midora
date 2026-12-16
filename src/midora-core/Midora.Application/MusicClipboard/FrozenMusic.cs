@@ -29,7 +29,12 @@ internal sealed class FrozenMusic : FrozenMusicPayload
 
     internal static FrozenMusic Capture(ProjectDocumentSession doc, MusicEndpoint source,
         IReadOnlyCollection<MidoraId> ids, CancellationToken cancel = default,
-        IProgress<TimelineEditPreparationProgress>? progress = null, bool cutting = false, bool playing = false)
+        IProgress<TimelineEditPreparationProgress>? progress = null, bool cutting = false, bool playing = false) =>
+        (FrozenMusic)CaptureCore(doc, source, ids, cancel, progress, cutting, playing, extended: false);
+
+    internal static FrozenMusicPayload CaptureCore(ProjectDocumentSession doc, MusicEndpoint source,
+        IReadOnlyCollection<MidoraId> ids, CancellationToken cancel, IProgress<TimelineEditPreparationProgress>? progress,
+        bool cutting, bool playing, bool extended)
     {
         cancel.ThrowIfCancellationRequested();
         long revision = doc.PublicationRevision;
@@ -40,17 +45,37 @@ internal sealed class FrozenMusic : FrozenMusicPayload
         using var scope = BulkEditPreparationContext.Enter(cancel, progress, project: project);
         long anchor = long.MaxValue, end = 0;
         MusicLane lane = default;
+        bool raw = false;
         var sorted = BoundedEditSort.Sort(Validate(), ByTime, scope.Resources, scope.Token,
             scope.ProgressInRange(0.8, 0.2));
         try
         {
             if (sorted.Count != count || !doc.IsMusicRevision(revision))
                 throw new InvalidOperationException("The selection or source project changed during copy.");
+            if (raw)
+            {
+                using (sorted)
+                {
+                    var writer = new MusicEventWriter(doc, revision, scope);
+                    return writer.Build(MusicType.RawChannel, count, () =>
+                    {
+                        foreach (var candidate in sorted.ReadValues(scope.Token))
+                        {
+                            var row = candidate.Row;
+                            var e = row.Shape == default
+                                ? new DirectMidiEventClipboardSnapshot(row.Tick, (DirectMidiChannelEventKind)row.Number,
+                                    row.Value, row.Secondary, row.Order)
+                                : MusicTimelineStaging.Channel(row);
+                            writer.Append(MusicEvent.Channel(new(default, e.Tick, e.Kind, e.Data1, e.Data2, e.Order)));
+                        }
+                    });
+                }
+            }
             MusicDescriptor music = new(source.Family, lane, doc.MusicSessionId, revision,
                 project.TicksPerQuarterNote, anchor, checked(end - anchor), count, source.Instrument.Value, owner.TemplateLength);
             music.Validate();
             scope.Token.ThrowIfCancellationRequested();
-            return new(music, sorted);
+            return new FrozenMusic(music, sorted);
         }
         catch { sorted.Dispose(); throw; }
 
@@ -59,6 +84,13 @@ internal sealed class FrozenMusic : FrozenMusicPayload
             foreach (var candidate in SelectValues())
             {
                 var row = candidate.Row;
+                if (extended && source.Family == Kind.DirectMidiEvents && row.Shape == default)
+                {
+                    if (source.Lane != null) throw new InvalidOperationException("Raw Note messages are not a value lane.");
+                    raw = true;
+                    yield return candidate;
+                    continue;
+                }
                 row.Validate(source.Family);
                 if (source.Lane is { } expected && !row.Lane.Matches(expected))
                     throw new InvalidOperationException("The selection does not belong to the requested lane.");
@@ -91,15 +123,21 @@ internal sealed class FrozenMusic : FrozenMusicPayload
                     foreach (var e in ProjectTimelineReadPreparation.ReadSelectedValues(project,
                         owner.Midi!.ChannelEvents.CreateObjectSource(), ids, scope.Token, read))
                     {
-                        RequireIndependent(owner.Midi.InstrumentChanges, e.Id);
-                        yield return new(FromChannel(e), ordinal++);
+                        if (!extended) RequireIndependent(owner.Midi.InstrumentChanges, e.Id);
+                        if (extended && e.Kind is DirectMidiChannelEventKind.NoteOff or DirectMidiChannelEventKind.NoteOn)
+                        {
+                            ProjectDomainEditCommands.ValidateDirectMidiEvent(e.Tick, e.Kind, e.Data1, e.Data2);
+                            if (e.Order < 0) throw new InvalidDataException("Invalid MIDI order.");
+                            yield return new(new(e.Tick, 0, e.Order, 0, default, (int)e.Kind, e.Data1, e.Data2), ordinal++);
+                        }
+                        else yield return new(FromChannel(e), ordinal++);
                     }
                     break;
                 case Kind.SubVoiceTimelineEvents:
                     foreach (var e in ProjectTimelineReadPreparation.ReadSelectedValues(project,
                         owner.Voice!.Events.CreateQuerySnapshot(), ids, scope.Token, read))
                     {
-                        RequireIndependent(owner.Voice.InstrumentChanges, e.Id);
+                        if (!extended) RequireIndependent(owner.Voice.InstrumentChanges, e.Id);
                         yield return new(FromTemplate(e), e.Id.Value);
                     }
                     break;

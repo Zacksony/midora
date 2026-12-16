@@ -632,7 +632,7 @@ public static partial class ProjectDomainEditCommands
         return new(result.Track, result.Segment, result.Index);
     }
 
-    private static void ValidateSegmentRange(
+    internal static void ValidateSegmentRange(
         long projectStartTick,
         long lengthTicks,
         long contentOffsetTick)

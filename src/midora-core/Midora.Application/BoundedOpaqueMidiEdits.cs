@@ -51,7 +51,17 @@ public static partial class ProjectDomainEditCommands
     }
 
     private static IPreparedProjectEdit PrepareBoundedOpaqueMidiAppend(MidoraProject project, MidoraId segmentId,
-        Func<long, IEnumerable<Midora.Domain.OpaqueMidiEventValue>> createValues)
+        Func<long, IEnumerable<Midora.Domain.OpaqueMidiEventValue>> createValues) =>
+        PrepareOpaqueAppend(project, segmentId, (first, source, payloads) =>
+            createValues(first).Select(value => source.Encode(value, payloads)));
+
+    internal static IProjectEditCommand PasteOpaqueBlocks(MidoraId segmentId,
+        Func<long, BoundedOpaqueMidiSource.PayloadWriter, IEnumerable<DirectMidiChannelEventValue>> values) =>
+        Command("Paste imported MIDI events", project =>
+            PrepareOpaqueAppend(project, segmentId, (first, _, writer) => values(first, writer)));
+
+    private static IPreparedProjectEdit PrepareOpaqueAppend(MidoraProject project, MidoraId segmentId,
+        Func<long, BoundedOpaqueMidiSource, BoundedOpaqueMidiSource.PayloadWriter, IEnumerable<DirectMidiChannelEventValue>> createValues)
     {
         var location = FindMidiSegment(project, segmentId);
         var stamp = ProjectTimelineOwnerSourceStamp.Capture(location.Segment);
@@ -61,12 +71,12 @@ public static partial class ProjectDomainEditCommands
         using var store = new BoundedEditRecordStore<BoundedDirectEventDelta>(scope.Resources);
         int extent = source.Metadata.FormalExtent;
         long nextId = project.NextStableId;
-        foreach (var value in createValues(nextId))
+        foreach (var value in createValues(nextId, source, payloads))
         {
             scope.Token.ThrowIfCancellationRequested();
             if (value.Id.Value != nextId || value.Tick < 0)
                 throw new InvalidOperationException("Opaque append values or Stable ID reservation are invalid.");
-            store.Add(new(extent++, false, default, source.Encode(value, payloads)), scope.Token);
+            store.Add(new(extent++, false, default, value), scope.Token);
             nextId = checked(nextId + 1);
         }
         store.Seal();
@@ -75,7 +85,11 @@ public static partial class ProjectDomainEditCommands
     }
 
     private static void AdoptBoundedOpaqueMidiEvents(MidoraProject project, MidiSegment target,
-        IEnumerable<Midora.Domain.OpaqueMidiEventValue> values)
+        IEnumerable<Midora.Domain.OpaqueMidiEventValue> values) =>
+        AdoptBoundedOpaqueMidiEvents(project, target, (source, writer) => values.Select(v => source.Encode(v, writer)));
+
+    private static void AdoptBoundedOpaqueMidiEvents(MidoraProject project, MidiSegment target,
+        Func<BoundedOpaqueMidiSource, BoundedOpaqueMidiSource.PayloadWriter, IEnumerable<DirectMidiChannelEventValue>> values)
     {
         if (target.OpaqueEvents.Count != 0) throw new InvalidOperationException("Detached opaque content must start empty.");
         using var scope = BulkEditPreparationContext.Enter(BulkEditPreparationContext.Current?.Token ?? default, project: project);
@@ -83,10 +97,10 @@ public static partial class ProjectDomainEditCommands
         using var payloads = source.CreatePayloadWriter(scope);
         using var store = new BoundedEditRecordStore<BoundedDirectEventDelta>(scope.Resources);
         int ordinal = 0;
-        foreach (var value in values)
+        foreach (var value in values(source, payloads))
         {
             if (value.Tick < 0) throw new ArgumentOutOfRangeException(nameof(values));
-            store.Add(new(ordinal++, false, default, source.Encode(value, payloads)), scope.Token);
+            store.Add(new(ordinal++, false, default, value), scope.Token);
         }
         store.Seal();
         if (store.Count == 0) return;
@@ -103,7 +117,7 @@ public static partial class ProjectDomainEditCommands
         var revised = source.Apply(plan, scope, payloads, extent);
         MidiSegment replacement = new(project, location.Segment.Id)
         { ProjectStartTick = location.Segment.ProjectStartTick, LengthTicks = location.Segment.LengthTicks,
-            ContentOffsetTick = location.Segment.ContentOffsetTick };
+            ContentOffsetTick = location.Segment.ContentOffsetTick, InstrumentChanges = location.Segment.InstrumentChanges };
         replacement.OpaqueEvents.AdoptContentSource(revised, location.Segment.OpaqueEvents.Generation + 1);
         location.Segment.Notes.CloneTo(replacement.Notes, scope.Token);
         location.Segment.ChannelEvents.CloneTo(replacement.ChannelEvents, scope.Token);

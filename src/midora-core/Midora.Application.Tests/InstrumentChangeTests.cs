@@ -336,6 +336,7 @@ public sealed partial class InstrumentChangeTests
         document.Execute(ProjectObjectClipboard.CreatePasteMidiSegmentsCommand(document, midi, project.PureMidiTracks[0].Id, 2000));
         var copied = project.PureMidiTracks[0].Segments.Single(s => s.Id != segmentId);
         var copiedGroup = Assert.Single(copied.InstrumentChanges.Values);
+        Assert.Equal(3, copied.ChannelEvents.Count);
         Assert.NotEqual(midiGroup.Id, copiedGroup.Id);
         Assert.False(midiGroup.MemberIds.Intersect(copiedGroup.MemberIds).Any());
         Assert.True(InstrumentChangeResolver.TryRead(copied, copiedGroup, out var value));
@@ -347,6 +348,7 @@ public sealed partial class InstrumentChangeTests
         document.Execute(ProjectObjectClipboard.CreatePasteSubVoiceCommand(document, subVoice, instrument.Id));
         var copiedVoice = project.EventInstruments[0].SubVoices.Single(v => v.Id != voice.Id);
         var copiedVoiceGroup = Assert.Single(copiedVoice.InstrumentChanges.Values);
+        Assert.Equal(2, copiedVoice.Events.Count);
         Assert.NotEqual(voiceGroup.Id, copiedVoiceGroup.Id);
         Assert.False(voiceGroup.MemberIds.Intersect(copiedVoiceGroup.MemberIds).Any());
         Assert.True(InstrumentChangeResolver.TryRead(copiedVoice, copiedVoiceGroup, out value));

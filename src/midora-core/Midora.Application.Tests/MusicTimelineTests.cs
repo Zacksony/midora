@@ -107,7 +107,7 @@ public sealed partial class MusicTimelineTests : IDisposable
         using Song a = new(), b = new(), wrong = new(192);
         var id = a.Note();
         Assert.False(MusicTimelinePolicy.Read(_slot.Query()).Allowed);
-        foreach (var kind in Enum.GetValues<Kind>().Where(x => MusicCapability.Query(x).FirstStage == "C3"))
+        foreach (var kind in Enum.GetValues<Kind>().Where(x => MusicCapability.Query(x).Adapter == MusicAdapter.Pending))
             Assert.False(MusicTimelinePolicy.Copy(a.Doc, new(kind, a.Midi.Id), 1).Allowed);
         Assert.False(MusicTimelinePolicy.Copy(a.Doc, new((Kind)999, a.Midi.Id), 1).Allowed);
         Assert.False(MusicTimelinePolicy.Copy(a.Doc, a.DirectNotes, 0).Allowed);

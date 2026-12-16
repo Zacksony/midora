@@ -282,20 +282,22 @@ public static partial class ProjectObjectClipboard
     private static MidiSegmentClipboardSnapshot SnapshotMidiSegment(
         MidiSegment segment,
         int trackOffset,
-        long startOffset) => new(
+        long startOffset, bool shared = false) => new(
             trackOffset,
             startOffset,
             segment.LengthTicks,
             segment.ContentOffsetTick,
-            ClipboardCaptureScope.Capture(segment.Notes.CreateQuerySnapshot().QueryValues(0, long.MaxValue).Select(note => new DirectMidiNoteClipboardSnapshot(
+            ClipboardCaptureScope.CaptureSeries((shared ? EnumerateClipboardSource(segment.Notes.CreateObjectSource()) :
+                segment.Notes.CreateQuerySnapshot().QueryValues(0, long.MaxValue)).Select(note => new DirectMidiNoteClipboardSnapshot(
                 note.StartTick, note.LengthTicks, note.Key, note.NoteOnVelocity,
                 note.NoteOffVelocity, note.NoteOnOrder, note.NoteOffOrder,
                 PreserveOrders: true)), segment.Notes.Count),
-            ClipboardCaptureScope.Capture(EnumerateClipboardSource(segment.ChannelEvents.CreateObjectSource()).Select(value => new DirectMidiEventClipboardSnapshot(
+            ClipboardCaptureScope.CaptureSeries(EnumerateClipboardSource(segment.ChannelEvents.CreateObjectSource()).Select(value => new DirectMidiEventClipboardSnapshot(
                 value.Tick, value.Kind, value.Data1, value.Data2, value.Order)), segment.ChannelEvents.Count),
-            OpaqueClipboardList.Capture(EnumerateClipboardSource(segment.OpaqueEvents.CreateObjectSource())))
+            shared ? [] : OpaqueClipboardList.Capture(EnumerateClipboardSource(segment.OpaqueEvents.CreateObjectSource())))
             {
-                InstrumentChanges = ClipboardCaptureScope.Capture(InstrumentChangeCopies.Capture(
+                OpaqueSource = shared ? segment.OpaqueEvents.CreateObjectSource() : null,
+                InstrumentChanges = ClipboardCaptureScope.CaptureSeries(InstrumentChangeCopies.Capture(
                     segment.InstrumentChanges, segment.ChannelEvents.CreateObjectSource()), segment.InstrumentChanges.Count)
             };
 
@@ -352,6 +354,9 @@ internal sealed record MidiSegmentClipboardSnapshot(
     IReadOnlyList<OpaqueMidiEventClipboardSnapshot> OpaqueEvents)
 {
     public IReadOnlyList<InstrumentChangeClipboardRecord> InstrumentChanges { get; init; } = [];
+    internal bool PreserveImportedDuplicates { get; init; }
+    internal OpaqueMidiEventObjectSource? OpaqueSource { get; init; }
+    internal MusicClipboard.MusicOpaqueContent? OpaqueContent { get; init; }
 }
 internal sealed record DirectMidiNoteClipboardData(IReadOnlyList<DirectMidiNoteClipboardSnapshot> Notes) : ProjectObjectClipboardData;
 internal sealed record DirectMidiEventClipboardData(IReadOnlyList<DirectMidiEventClipboardSnapshot> Events) : ProjectObjectClipboardData;
@@ -562,12 +567,12 @@ public static partial class ProjectDomainEditCommands
     internal static IProjectEditCommand PasteDirectMidiEventClipboard(
         IReadOnlyList<DirectMidiEventClipboardSnapshot> snapshots,
         MidoraId segmentId,
-        long editCursorTick) =>
+        long editCursorTick, bool preserveRawNotes = false) =>
         Command("Paste Direct MIDI Events", project =>
         {
             MidiSegmentLocation location = FindMidiSegment(project, segmentId);
             if (snapshots.Count == 0 || editCursorTick < 0) throw new ArgumentOutOfRangeException(nameof(editCursorTick));
-            return PrepareBoundedDirectMidiEventAppend(project, segmentId, firstId => Values(firstId));
+            return PrepareBoundedDirectMidiEventAppend(project, segmentId, Values, preserveRawNotes: preserveRawNotes);
             IEnumerable<DirectMidiChannelEventValue> Values(long nextId)
             {
                 foreach (DirectMidiEventClipboardSnapshot value in snapshots)
@@ -634,8 +639,11 @@ public static partial class ProjectDomainEditCommands
             ContentOffsetTick = snapshot.ContentOffsetTick
         };
         using var scope = BulkEditPreparationContext.Enter(BulkEditPreparationContext.Current?.Token ?? default, project: project);
-        AdoptBoundedDirectMidiNotes(project, segment, FirstClipboardValues(snapshot.Notes,
-            static note => note.StartOffset, static note => note.Key).Select(note =>
+        // A complete, validated shared MIDI Segment is a copy, not a note edit.
+        // Imported duplicates (and both independent order columns) must survive.
+        var notes = snapshot.PreserveImportedDuplicates ? snapshot.Notes : FirstClipboardValues(snapshot.Notes,
+            static note => note.StartOffset, static note => note.Key);
+        AdoptBoundedDirectMidiNotes(project, segment, notes.Select(note =>
         {
             MidoraId id = project.AllocateStableId();
             long onOrder = note.PreserveOrders ? note.NoteOnOrder : checked(id.Value * 2);
@@ -648,7 +656,9 @@ public static partial class ProjectDomainEditCommands
             new DirectMidiChannelEventValue(project.AllocateStableId(), value.Tick, value.Kind, value.Data1, value.Data2, value.Order)));
         segment.InstrumentChanges = InstrumentChangeCopies.Restore(project, snapshot.InstrumentChanges, firstEventId, true,
             group => InstrumentChangeResolver.TryRead(segment, group, out _));
-        AdoptBoundedOpaqueMidiEvents(project, segment, snapshot.OpaqueEvents.Select(value =>
+        if (snapshot.OpaqueContent is { } content)
+            AdoptBoundedOpaqueMidiEvents(project, segment, (_, writer) => content.Restore(project, writer, scope.Token));
+        else AdoptBoundedOpaqueMidiEvents(project, segment, snapshot.OpaqueEvents.Select(value =>
             new Midora.Domain.OpaqueMidiEventValue(project.AllocateStableId(), value.Tick,
                 value.Kind, value.MetaType, value.Payload, value.Order)));
         return segment;

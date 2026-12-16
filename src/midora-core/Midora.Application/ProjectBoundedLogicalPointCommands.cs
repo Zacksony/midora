@@ -117,11 +117,13 @@ public static partial class ProjectDomainEditCommands
             ProjectTimelineOwnerSourceStamp stamp = ProjectTimelineOwnerSourceStamp.Capture(location.Segment);
             LogicalParameterDefinition definition = FindBoundLogicalParameter(project, location.Track, lane.ParameterId);
             long expectedId = project.NextStableId, nextId = expectedId;
+            using var budget = scope.Resources.ReserveWorking(definition.EnumItems.Count * 128L);
+            var domain = ValidateRebindTarget(definition);
             using BoundedCurvePointPlan plan = BoundedCurvePointPlan.Append(lane.Points.CreateQuerySnapshot(), values,
                 () => MidoraId.FromSequence(checked(nextId++)), point =>
                 {
                     if (point.Tick < 0 || point.Tick == long.MaxValue) throw new ArgumentOutOfRangeException(nameof(values));
-                    ValidatePointValue(definition, point.Value, CurveInterpolation.Step);
+                    ValidatePointValue(domain, point.Value, CurveInterpolation.Step);
                 });
             return PublishBoundedLogicalPoints(project, location, lane, stamp, plan, expectedId, nextId, publish, false);
         });

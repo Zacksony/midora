@@ -188,6 +188,8 @@ internal static partial class MusicCodec
         cancel.ThrowIfCancellationRequested();
         var layout = ReadManifest(file, scope, version.Generation, out var hash, out var digest, fixture);
         Require(file.Length == version.Length && digest.AsSpan().SequenceEqual(version.Digest));
+        using var validation = layout.Objects is { IsStructure: true } && BulkEditPreparationContext.Current == null
+            ? BulkEditPreparationContext.Enter(cancel) : null;
         staging?.Begin(layout);
         Require(Transfer(file, layout, null, staging, cancel, null).AsSpan().SequenceEqual(hash)
             && file.Position == file.Length);

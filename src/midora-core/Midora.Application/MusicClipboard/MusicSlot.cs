@@ -384,27 +384,48 @@ internal sealed class MusicRead(IDisposable transfer, FileStream lease, byte[] s
     }
 
     internal MusicMarkerStaging StageMarkers(ProjectDocumentSession document, MusicEndpoint target, long tick,
-        CancellationToken cancel = default, bool playing = false) =>
-        StageCore(document, target, tick, cancel, playing, (resources, _) => new MusicMarkerStaging(resources,
-            version.Objects ?? throw new InvalidOperationException("Expected ordinary markers.")));
+        CancellationToken cancel = default, bool playing = false, MusicTimingMode? mode = null) =>
+        StageCore(document, target, tick, cancel, playing, mode, (resources, _) => new MusicMarkerStaging(resources,
+            version.Objects is { Type: MusicType.Marker } markers ? markers
+                : throw new InvalidOperationException("Expected ordinary markers.")));
+
+    internal MusicStructureStaging StageStructure(ProjectDocumentSession document, MusicEndpoint target, long tick,
+        CancellationToken cancel, MusicTimingMode? mode = null) =>
+        StageCore(document, target, tick, cancel, false, mode, (resources, _) =>
+            version.Objects is { IsStructure: true } objects ? new MusicStructureStaging(resources, objects)
+                : throw new InvalidOperationException("Expected an instrument structure."));
+
+    internal MusicEventStaging StageEvents(ProjectDocumentSession document, MusicEndpoint target, long tick,
+        CancellationToken cancel = default, bool playing = false, MusicTimingMode? mode = null) =>
+        StageCore(document, target, tick, cancel, playing, mode, (resources, _) =>
+            version.Objects is { IsStructure: false, Type: not MusicType.Marker } objects ? new MusicEventStaging(resources, objects)
+                : throw new InvalidOperationException("Expected shared event content."));
 
     internal MusicTimelineStaging Stage(ProjectDocumentSession document, MusicEndpoint target, long tick,
-        CancellationToken cancel = default, bool playing = false) =>
-        StageCore(document, target, tick, cancel, playing, (resources, revision) =>
+        CancellationToken cancel = default, bool playing = false, MusicTimingMode? mode = null) =>
+        StageCore(document, target, tick, cancel, playing, mode, (resources, revision) =>
             version.Timeline.HasValue ? new MusicTimelineStaging(resources, target, tick, document.MusicSessionId, revision)
                 : throw new InvalidOperationException("Expected a timeline selection."));
 
     private T StageCore<T>(ProjectDocumentSession document, MusicEndpoint target, long tick,
-        CancellationToken cancel, bool playing, Func<BoundedEditResources, long, T> create) where T : MusicStaging
+        CancellationToken cancel, bool playing, MusicTimingMode? mode, Func<BoundedEditResources, long, T> create) where T : MusicStaging
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         cancel.ThrowIfCancellationRequested();
         long revision = document.PublicationRevision;
-        MusicTimelinePolicy.Paste(document, target, MusicCurrent.From(version), tick, playing).Require();
+        MusicTimelinePolicy.Paste(document, target, MusicCurrent.From(version), tick, playing, mode).Require();
         using var context = BulkEditPreparationContext.Enter(cancel, project: document.Project);
+        int source = version.Objects?.Tpqn ?? version.Timeline!.Value.Tpqn;
+        int destination = document.Project.TicksPerQuarterNote;
         var result = create(context.Resources, revision);
         try
         {
+            if (source != destination)
+            {
+                var host = target.Instrument != default ? target.Resolve(document.Project) : default;
+                result.Timing = new(new(source, destination, mode!.Value),
+                    version.Objects is { Type: MusicType.PureMidiTrack } ? 0 : tick, host.TemplateLength);
+            }
             checkpoint?.Invoke(MusicStage.Reading);
             MusicCodec.Read(lease, scope, version, result, context.Token);
             result.Seal(context.Token);

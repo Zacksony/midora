@@ -9,9 +9,21 @@ namespace Midora.Application;
 /// </summary>
 internal static class BoundedProjectDirectoryBudget
 {
-    internal static IDisposable Reserve(MidoraProject project, BulkEditPreparationContext scope)
+    internal static IDisposable Reserve(MidoraProject project, BulkEditPreparationContext scope) =>
+        Reserve(project, scope, null);
+
+    // A library-only draft clones one target (none for a new Definition);
+    // the remaining entries are borrowed and are never mutated.
+    internal static IDisposable Reserve(MidoraProject project, BulkEditPreparationContext scope, MidoraId? instrumentOnly)
     {
         long bytes = 4096;
+        if (instrumentOnly.HasValue)
+        {
+            Add(project.EventInstruments.Count, 256);
+            if (instrumentOnly.Value != default)
+                Instrument(project.EventInstruments.Single(i => i.Id == instrumentOnly.Value));
+            return scope.Resources.ReserveWorking(bytes);
+        }
         // Four immutable Conductor roots are shared with the private mirror;
         // neither their record directories nor their text/value pages are copied.
         Add(4, 256);
@@ -25,7 +37,8 @@ internal static class BoundedProjectDirectoryBudget
             foreach (var segment in track.Segments) Add(segment.ParameterLanes.Count, 1024);
         }
         foreach (var track in project.PureMidiTracks) Add(track.Segments.Count, 4096);
-        foreach (var instrument in project.EventInstruments)
+        foreach (var instrument in project.EventInstruments) Instrument(instrument);
+        void Instrument(EventInstrument instrument)
         {
             Add(1, 4096); State(instrument.InitialState);
             Add((long)instrument.LogicalParameters.Count + instrument.MappingFunctions.Count + instrument.Envelopes.Count, 1024);
