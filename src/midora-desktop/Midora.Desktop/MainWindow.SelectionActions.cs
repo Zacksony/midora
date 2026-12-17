@@ -9,6 +9,35 @@ namespace Midora.Desktop;
 
 public partial class MainWindow
 {
+    private const string DeselectAllGesture = "Ctrl+Shift+A";
+
+    private bool CanUseSelectionCommands() =>
+        !_session.IsMainWindowTaskLocked && IsEnabled && Mouse.Captured is null && !IsTransientInputSurfaceOpen()
+        && !System.Windows.Interop.ComponentDispatcher.IsThreadModal;
+
+    private bool TryDeselectAllShortcut(Key key, ModifierKeys modifiers, bool repeat, DependencyObject? focus)
+    {
+        if (key != Key.A || modifiers != (ModifierKeys.Control | ModifierKeys.Shift) || repeat
+            || IsSelectionToolsInputBlocked(focus) || !CanUseSelectionCommands()
+            || ActiveArea is not (EditorArea.Arrangement or EditorArea.Piano or EditorArea.Velocity
+                or EditorArea.Events or EditorArea.InstrumentChanges or EditorArea.Objects
+                or EditorArea.Tempo or EditorArea.Meta or EditorArea.ConductorList)
+            || _session.ActiveWorkspace is not { } workspace || workspace.Selection.Ids.Count == 0)
+            return false;
+
+        // Unlike editing commands, Deselect All is not limited to one type or the visible lane.
+        DeselectTimelineObjects(workspace);
+        return true;
+    }
+
+    private void DeselectTimelineObjects(WorkspaceViewModel workspace)
+    {
+        if (!ReferenceEquals(workspace, _session.ActiveWorkspace)) return;
+        workspace.Selection.Clear();
+        if (ActiveArea == EditorArea.InstrumentChanges) ClearTimelineCommandTargets();
+        _session.RefreshWorkspaceSelection(workspace);
+    }
+
     private static bool IsSelectionToolsInputBlocked(DependencyObject? focus)
     {
         if (IsTextClipboardTarget(focus)) return true;
@@ -26,7 +55,7 @@ public partial class MainWindow
 
     private bool TryToggleSelectionTools()
     {
-        if (_session.IsMainWindowTaskLocked || !IsEnabled || Mouse.Captured != null || IsTransientInputSurfaceOpen()
+        if (!CanUseSelectionCommands()
             || _session.ActiveWorkspace is not { } workspace
             || CommandElement is not ISelectionToolTarget target || !target.HasSelectionToolTarget
             || ActiveArea is EditorArea.Headers or EditorArea.AllTracks)

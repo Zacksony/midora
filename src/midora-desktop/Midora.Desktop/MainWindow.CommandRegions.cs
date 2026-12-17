@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Midora.Desktop.Presentation.Controls;
@@ -61,6 +62,9 @@ internal readonly record struct CommandRegion(EditorArea Area, Kind? Structure =
 // This is a single overlay, never a border in the editor's layout or raster layers.
 internal sealed class CommandRegionOutline(FrameworkElement target, EditorArea area) : Adorner(target)
 {
+    private const double ArmLength = 12;
+    private const double StrokePixels = 2;
+
     internal static Rect Bounds(Size size, EditorArea area, double header)
     {
         double split = Math.Clamp(header, 0, size.Width);
@@ -76,14 +80,27 @@ internal sealed class CommandRegionOutline(FrameworkElement target, EditorArea a
     {
         var rect = Bounds(AdornedElement.RenderSize, area,
             (AdornedElement as TimelineSurface)?.LaneHeaderWidth ?? 0);
-        var dpi = VisualTreeHelper.GetDpi(this);
-        double x = 1 / dpi.DpiScaleX, y = 1 / dpi.DpiScaleY;
-        if (rect.Width < 2 * x || rect.Height < 2 * y) return;
-        var brush = target.TryFindResource("Brush.Red.Dark") as Brush ?? Brushes.DarkRed;
-        drawingContext.DrawRectangle(brush, null, new Rect(rect.Left, rect.Top, rect.Width, y));
-        drawingContext.DrawRectangle(brush, null, new Rect(rect.Left, rect.Bottom - y, rect.Width, y));
-        drawingContext.DrawRectangle(brush, null, new Rect(rect.Left, rect.Top + y, x, rect.Height - 2 * y));
-        drawingContext.DrawRectangle(brush, null, new Rect(rect.Right - x, rect.Top + y, x, rect.Height - 2 * y));
+        DrawCorners(drawingContext, rect, VisualTreeHelper.GetDpi(this));
+    }
+
+    internal void DrawCorners(DrawingContext drawingContext, Rect region, DpiScale dpi)
+    {
+        double strokeX = StrokePixels / dpi.DpiScaleX, strokeY = StrokePixels / dpi.DpiScaleY;
+        // Leave the middle third clear even when a panel is very narrow.
+        double armX = Math.Min(ArmLength, region.Width / 3), armY = Math.Min(ArmLength, region.Height / 3);
+        if (armX <= strokeX || armY <= strokeY) return;
+
+        var brush = target.TryFindResource("Brush.Red") as Brush ?? Brushes.Red;
+        DrawPair(region.Top, region.Top + strokeY);
+        DrawPair(region.Bottom - strokeY, region.Bottom - armY);
+
+        void DrawPair(double horizontalTop, double verticalTop)
+        {
+            drawingContext.DrawRectangle(brush, null, new Rect(region.Left, horizontalTop, armX, strokeY));
+            drawingContext.DrawRectangle(brush, null, new Rect(region.Right - armX, horizontalTop, armX, strokeY));
+            drawingContext.DrawRectangle(brush, null, new Rect(region.Left, verticalTop, strokeX, armY - strokeY));
+            drawingContext.DrawRectangle(brush, null, new Rect(region.Right - strokeX, verticalTop, strokeX, armY - strokeY));
+        }
     }
 }
 
@@ -118,10 +135,13 @@ public partial class MainWindow
     private EditorArea ActiveArea => CommandElement is null ? EditorArea.None : _region.Area;
     private TimelineSurface? CommandSurface => CommandElement as TimelineSurface;
 
+    private void OnModalStateChanged(object? sender, EventArgs e) => UpdateOutline();
+
     private void UpdateOutline()
     {
         if (_regionOutline is not null)
-            _regionOutline.Opacity = _session.IsMainWindowTaskLocked || !IsEnabled || IsTextEditingFocus()
+            _regionOutline.Opacity = _session.IsMainWindowTaskLocked || !IsEnabled || ComponentDispatcher.IsThreadModal
+                || IsTextEditingFocus()
                 ? 0 : IsActive ? .9 : .35;
     }
 

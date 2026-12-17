@@ -321,6 +321,8 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        ComponentDispatcher.EnterThreadModal -= OnModalStateChanged;
+        ComponentDispatcher.LeaveThreadModal -= OnModalStateChanged;
         ShutdownCleanup = FinishClosingAsync();
         base.OnClosed(e);
     }
@@ -1962,7 +1964,7 @@ public partial class MainWindow : Window
                     OnBatchCreateTimelineObjectsClick, enabled: canEdit);
             BindTimelineClipboard(null, null);
             Separator();
-            Add("Deselect All", OnDeselectAllTimelineObjectsClick, enabled: _session.ActiveWorkspace?.Selection.Ids.Count > 0);
+            Add("Deselect All", OnDeselectAllTimelineObjectsClick, DeselectAllGesture, enabled: _session.ActiveWorkspace?.Selection.Ids.Count > 0);
             Add("Invert Selection", OnInvertTimelineSelectionClick, enabled: surface.Snapshot?.HasHitTestableItems == true);
             return;
         }
@@ -2024,7 +2026,7 @@ public partial class MainWindow : Window
         Separator();
         bool hasSelection = _session.ActiveWorkspace?.Selection.Ids.Count > 0;
         bool hasInvertibleItems = surface.Snapshot?.HasHitTestableItems == true;
-        Add("Deselect All", OnDeselectAllTimelineObjectsClick, enabled: hasSelection);
+        Add("Deselect All", OnDeselectAllTimelineObjectsClick, DeselectAllGesture, enabled: hasSelection);
         Add("Invert Selection", OnInvertTimelineSelectionClick, enabled: hasInvertibleItems);
         Separator();
         _timelineSelectionOperationContext = ResolveTimelineSelectionOperationContext(surface);
@@ -6662,9 +6664,7 @@ public partial class MainWindow : Window
 
     private void OnDeselectAllTimelineObjectsClick(object sender, RoutedEventArgs e)
     {
-        if (_session.ActiveWorkspace is not WorkspaceViewModel workspace) return;
-        workspace.Selection.Clear();
-        _session.RefreshWorkspaceSelection(workspace);
+        if (_session.ActiveWorkspace is { } workspace) DeselectTimelineObjects(workspace);
     }
 
     private async void OnInvertTimelineSelectionClick(object sender, RoutedEventArgs e)
@@ -10150,6 +10150,11 @@ public partial class MainWindow : Window
         if (IsTransientInputSurfaceOpen() && !(EditMenu.IsSubmenuOpen
             && Keyboard.Modifiers == ModifierKeys.Control && e.Key is Key.X or Key.C or Key.V)) return;
         if (IsTextEditingFocus() && !EditMenu.IsSubmenuOpen) return;
+        if (TryDeselectAllShortcut(e.Key, Keyboard.Modifiers, e.IsRepeat, Keyboard.FocusedElement as DependencyObject))
+        {
+            e.Handled = true;
+            return;
+        }
         if (TryHandleRegionKey(e)) return;
         if (e.Key == Key.T && Keyboard.Modifiers == ModifierKeys.None)
         {
@@ -11911,6 +11916,8 @@ public partial class MainWindow : Window
     {
         _windowSource = (HwndSource?)PresentationSource.FromVisual(this);
         _windowSource?.AddHook(OnWindowMessage);
+        ComponentDispatcher.EnterThreadModal += OnModalStateChanged;
+        ComponentDispatcher.LeaveThreadModal += OnModalStateChanged;
     }
 
     private IntPtr OnWindowMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)

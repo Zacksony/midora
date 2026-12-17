@@ -34,7 +34,7 @@ public partial class MainWindow
         }
         if (action == "Deselect All" && ReferenceEquals(workspace, _session.ActiveWorkspace))
         {
-            PublishInstrumentSelection(workspace, CompressedMidoraIdSet.Empty);
+            DeselectTimelineObjects(workspace);
             completed?.Invoke();
             return;
         }

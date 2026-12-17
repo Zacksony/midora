@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
+using System.Windows.Media;
 using Midora.Desktop.Presentation.Controls;
 using Midora.Desktop.Presentation.Interaction;
 using Midora.Domain;
@@ -73,8 +74,13 @@ public static partial class TimelineObjectListIntegrationTests
 
         void Enter(FrameworkElement target, bool headers = false) => Invoke(window, "EnterRegion", target, headers);
         EditorArea Area() => ((CommandRegion)Field(window, "_region")!).Area;
+        bool TryClear() => (bool)Invoke(window, "TryDeselectAllShortcut", Key.A,
+            ModifierKeys.Control | ModifierKeys.Shift, false, surface)!;
+        var segment = session.Project.Tracks[0].Segments[0].Id;
+        arrangement.Selection.AdoptMaterialized([segment]);
         Enter(surface, true);
         Assert.Equal(EditorArea.Headers, Area());
+        Assert.False(TryClear());
         browser.SelectedIndex = 0;
         arrangement.SelectedBrowserInstrumentId = instrument.Id;
         Invoke(window, "TrackCommandInput", title.Inlines.FirstInline, null);
@@ -84,6 +90,8 @@ public static partial class TimelineObjectListIntegrationTests
         var outline = Assert.IsType<CommandRegionOutline>(Assert.Single(decorator.AdornerLayer.GetAdorners(pane)!));
         Assert.False(outline.IsHitTestVisible);
         Assert.False(outline.Focusable);
+        Assert.False(TryClear());
+        Assert.Contains(segment, arrangement.Selection.Ids);
         Invoke(window, "ActivateBrowserBlank", browser);
         Assert.Null(arrangement.SelectedBrowserInstrumentId);
         Assert.Null(browser.SelectedItem);
@@ -92,6 +100,9 @@ public static partial class TimelineObjectListIntegrationTests
         Enter(surface);
         Assert.Null(decorator.AdornerLayer.GetAdorners(pane));
         Assert.Equal(EditorArea.Arrangement, Area());
+        Assert.True(TryClear());
+        Assert.Empty(arrangement.Selection.Ids);
+        Assert.Equal(track, arrangement.SelectedArrangementTrackId);
         var header = CommandRegionOutline.Bounds(new Size(1024, 600), EditorArea.Headers, 256);
         var body = CommandRegionOutline.Bounds(new Size(1024, 600), EditorArea.Arrangement, 256);
         Assert.Equal(header.Right, body.Left);
@@ -99,6 +110,36 @@ public static partial class TimelineObjectListIntegrationTests
         Assert.Equal(0, header.Left);
         Assert.Equal(600, header.Height);
         Assert.Equal(600, body.Height);
+        foreach (double scale in new[] { 1d, 1.25, 1.5, 2d })
+        foreach (Rect region in new[] { header, body, new Rect(256, 8, 12, 21) })
+        {
+            var group = new DrawingGroup();
+            using (var context = group.Open()) outline.DrawCorners(context, region, new DpiScale(scale, scale));
+            Assert.Equal(region, group.Bounds);
+            Assert.Equal(8, group.Children.Count);
+            var red = ((SolidColorBrush)window.FindResource("Brush.Red")).Color;
+            var strokes = group.Children.Select(child =>
+            {
+                var stroke = Assert.IsType<GeometryDrawing>(child);
+                Assert.Equal(red, Assert.IsType<SolidColorBrush>(stroke.Brush).Color);
+                Assert.False(stroke.Bounds.Contains(region.Left + region.Width / 2, stroke.Bounds.Top));
+                Assert.False(stroke.Bounds.Contains(stroke.Bounds.Left, region.Top + region.Height / 2));
+                return stroke.Bounds;
+            }).ToArray();
+            double thickness = 2 / scale;
+            foreach (Point corner in new[] { region.TopLeft, region.TopRight, region.BottomLeft, region.BottomRight })
+            {
+                Rect horizontal = Assert.Single(strokes, r => r.Contains(corner));
+                Assert.Equal(thickness, horizontal.Height);
+                Assert.Equal(region.Width < 36 ? 4 : 12, horizontal.Width);
+                Rect vertical = Assert.Single(strokes, r => r.Width == thickness &&
+                    r.Contains(corner.X, corner.Y == region.Top ? region.Top + 3 : region.Bottom - 3));
+                Assert.Equal(region.Height < 36 ? 7 : 12, vertical.Height + thickness, 6);
+            }
+        }
+        var tiny = new DrawingGroup();
+        using (var context = tiny.Open()) outline.DrawCorners(context, new Rect(0, 0, 2, 100), new DpiScale(1, 1));
+        Assert.Empty(tiny.Children);
 
         var voice = session.OpenInstrument(instrument.Id);
         Assert.Null(decorator.AdornerLayer.GetAdorners(surface));

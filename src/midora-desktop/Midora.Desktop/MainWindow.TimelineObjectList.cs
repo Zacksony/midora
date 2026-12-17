@@ -396,10 +396,7 @@ public partial class MainWindow
                     BindMusicMenu(null, null, paste, pasteSurface, here, hereTick, fromList: pasteSurface is null);
                 }
             }
-            Add(menu.Items, "Deselect All", () =>
-            {
-                workspace.Selection.Clear(); _session.RefreshWorkspaceSelection(workspace);
-            }, selection.Ids.Count != 0);
+            Add(menu.Items, "Deselect All", () => DeselectTimelineObjects(workspace), selection.Ids.Count != 0, DeselectAllGesture);
             if (hitRow is { } row && menu.PlacementTarget is TimelineObjectListPane pane)
                 Add(menu.Items, "Locate", () => LocateObjectListRow(pane, row));
 

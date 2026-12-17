@@ -114,11 +114,29 @@ public static partial class TimelineObjectListIntegrationTests
                     Assert.False(siblingMenu.IsOpen);
                 }
                 AssertSelectionMenu(menu, mixed);
+                Assert.Equal("Ctrl+Shift+A", menu.Items.OfType<MenuItem>().Single(i => Equals(i.Header, "Deselect All")).InputGestureText);
                 Assert.False(menu.IsOpen);
                 Assert.Null(PresentationSource.FromVisual(menu));
                 Assert.Same(ids, owner.Selection.SharedIds);
+                Invoke(window, "EnterRegion", piano, false);
+                const ModifierKeys chord = ModifierKeys.Control | ModifierKeys.Shift;
+                bool TryClear(ModifierKeys modifiers, bool repeat, DependencyObject focus) =>
+                    (bool)Invoke(window, "TryDeselectAllShortcut", Key.A, modifiers, repeat, focus)!;
+                foreach (var control in new DependencyObject[] { new TextBox(), new PasswordBox(), new ComboBox(), new MenuItem(), new Popup() })
+                    Assert.False(TryClear(chord, false, control));
+                Assert.False(TryClear(ModifierKeys.None, false, piano));
+                Assert.False(TryClear(ModifierKeys.Control, false, piano));
+                Assert.False(TryClear(chord | ModifierKeys.Alt, false, piano));
+                Assert.False(TryClear(chord, true, piano));
+                Assert.Same(ids, owner.Selection.SharedIds);
+                var modeBefore = piano.ToolMode;
+                Assert.True(TryClear(chord, false, piano));
+                Assert.Empty(owner.Selection.Ids);
+                Assert.Equal(modeBefore, piano.ToolMode);
+                long revision = owner.Selection.Revision;
+                Assert.False(TryClear(chord, false, piano));
+                Assert.Equal(revision, owner.Selection.Revision);
             }
-            owner.Selection.Clear();
             var blank = new ContextMenu { PlacementTarget = piano };
             Invoke(window, "OnTimelineContextMenuOpened", blank, new RoutedEventArgs(ContextMenu.OpenedEvent, blank));
             Assert.Contains(blank.Items.OfType<MenuItem>(), i => Equals(i.Header, "Paste"));
