@@ -70,7 +70,7 @@ public sealed class TimelineObjectListPane : Grid
 
     public TimelineObjectListPane()
     {
-        Focusable = true; ClipToBounds = true;
+        Focusable = true; FocusVisualStyle = null; ClipToBounds = true;
         InputMethod.SetIsInputMethodEnabled(this, false);
         ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
         ColumnDefinitions.Add(new() { Width = GridLength.Auto });

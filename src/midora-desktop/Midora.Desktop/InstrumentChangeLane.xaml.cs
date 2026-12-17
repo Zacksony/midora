@@ -14,7 +14,7 @@ using Midora.Desktop.Presentation.Typography;
 
 namespace Midora.Desktop;
 
-public partial class InstrumentChangeLane : UserControl
+public partial class InstrumentChangeLane : UserControl, ISelectionToolTarget
 {
     public static readonly DependencyProperty PointerPositionTextProperty = DependencyProperty.Register(nameof(PointerPositionText), typeof(string), typeof(InstrumentChangeLane), new PropertyMetadata(""));
     public string PointerPositionText { get => (string)GetValue(PointerPositionTextProperty); private set => SetValue(PointerPositionTextProperty, value); }
@@ -80,6 +80,7 @@ public partial class InstrumentChangeLane : UserControl
         Detach();
         if (!IsLoaded || DataContext is not WorkspaceViewModel workspace) return;
         _workspace = workspace; workspace.PropertyChanged += OnWorkspaceChanged;
+        PropertyChangedEventManager.AddHandler(workspace.SelectionTools, OnSelectionToolStateChanged, string.Empty);
         string start = workspace is InstrumentWorkspaceViewModel ? "TimelineStartTick" : "StartTick";
         string span = workspace is InstrumentWorkspaceViewModel ? "TimelineTickSpan" : "TickSpan";
         Backdrop.SetBinding(Presentation.Controls.TimelineSurface.StartTickProperty, new Binding(start));
@@ -93,7 +94,14 @@ public partial class InstrumentChangeLane : UserControl
         Backdrop.Snapshot = new(0, "instrument-lane-background", [], laneLabels: ["Inst."]);
     }
     private void Detach()
-    { if (_workspace is not null) _workspace.PropertyChanged -= OnWorkspaceChanged; _workspace = null; }
+    {
+        if (_workspace is null) return;
+        _workspace.PropertyChanged -= OnWorkspaceChanged;
+        PropertyChangedEventManager.RemoveHandler(_workspace.SelectionTools, OnSelectionToolStateChanged, string.Empty);
+        _floatingAnchor = null;
+        if (_instrumentToolbar != null) _instrumentToolbar.Visibility = Visibility.Collapsed;
+        _workspace = null;
+    }
     private void OnWorkspaceChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (_instrumentToolbar is not null) UpdateInstrumentToolbar();
@@ -107,7 +115,11 @@ public partial class InstrumentChangeLane : UserControl
     {
         if (!IsLoaded) return;
         if (Host?.GetInstrumentLaneOwner(DataContext) is not { } context)
-        { _pending = null; _reading?.Cancel(); Points.Clear(); _selectedValue = null; return; }
+        {
+            _pending = null; _reading?.Cancel(); Points.Clear(); _selectedValue = null;
+            _floatingAnchor = null; UpdateInstrumentToolbar();
+            return;
+        }
         InstrumentChangeSet root; long generation; Func<InstrumentChange, InstrumentChangeValue?> read;
         if (context.Midi is { } midi)
         {
@@ -127,7 +139,10 @@ public partial class InstrumentChangeLane : UserControl
 
         var range = VisibleRange;
         if (_latest is { } prior && (prior.Owner != _owner || prior.Revision != generation || !ReferenceEquals(prior.Root, root)))
-        { ResetInteractionLifetime(); ResetGesture(); }
+        {
+            ResetInteractionLifetime(); ResetGesture();
+            _floatingAnchor = null; UpdateInstrumentToolbar();
+        }
         _latest = _pending = new(root, generation, _owner!.Value, read, range.Start, range.End,
             (int)Math.Clamp(Points.ActualWidth * VisualTreeHelper.GetDpi(this).DpiScaleX, 1, 16_384),
             _selectTick, SelectedChangeId, _workspace?.Selection.SharedIds ?? CompressedMidoraIdSet.Empty,
@@ -185,6 +200,7 @@ public partial class InstrumentChangeLane : UserControl
                         Points.SetValues(result.visible, result.selectedValues);
                         _floatingAnchor = result.firstSelected;
                         _floatingSelectionRevision = request.SelectionRevision;
+                        _lastVisibleSelectionTick = result.selectedValues.Length == 0 ? 0 : result.selectedValues[^1].Tick;
                         UpdateInstrumentToolbar();
                         if (request.SelectTick is not null && _selectTick == request.SelectTick)
                         { Select(result.selected); _selectTick = null; }
@@ -195,7 +211,7 @@ public partial class InstrumentChangeLane : UserControl
                 catch (Exception exception)
                 {
                     if (!cancel.IsCancellationRequested && IsLoaded)
-                    { Points.Clear(); Host?.ReportInstrumentLaneFailure(exception); }
+                    { Points.Clear(); _floatingAnchor = null; UpdateInstrumentToolbar(); Host?.ReportInstrumentLaneFailure(exception); }
                 }
                 finally { _reading = null; }
             }
@@ -209,6 +225,7 @@ public partial class InstrumentChangeLane : UserControl
     {
         if (_owner == owner) return;
         _owner = owner; _selectedValue = null; _selectTick = null;
+        _floatingAnchor = null; UpdateInstrumentToolbar();
         ResetInteractionLifetime(); ResetGesture();
         Points.Clear();
     }

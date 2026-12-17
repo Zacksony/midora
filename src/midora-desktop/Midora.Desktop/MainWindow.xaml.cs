@@ -849,6 +849,7 @@ public partial class MainWindow : Window
     private void OnSelectAllClick(object sender, RoutedEventArgs e)
     {
         if (HandledByEditor(sender, ApplicationCommands.SelectAll)) return;
+        _session.ActiveWorkspace?.SelectionTools.EndTemporary();
         if (CommandElement is InstrumentChangeLane inst) inst.SelectAll();
         else SelectAllInFocusedScope();
     }
@@ -6674,6 +6675,7 @@ public partial class MainWindow : Window
         {
             return;
         }
+        workspace.SelectionTools.EndTemporary();
         await MaterializeTimelineSelectionAsync(
             workspace,
             surface,
@@ -10149,6 +10151,12 @@ public partial class MainWindow : Window
             && Keyboard.Modifiers == ModifierKeys.Control && e.Key is Key.X or Key.C or Key.V)) return;
         if (IsTextEditingFocus() && !EditMenu.IsSubmenuOpen) return;
         if (TryHandleRegionKey(e)) return;
+        if (e.Key == Key.T && Keyboard.Modifiers == ModifierKeys.None)
+        {
+            if (!e.IsRepeat && !IsSelectionToolsInputBlocked(Keyboard.FocusedElement as DependencyObject))
+                e.Handled = TryToggleSelectionTools();
+            return;
+        }
         if (Keyboard.Modifiers == ModifierKeys.None && TryActivateTimelineTool(e.Key))
         {
             e.Handled = true;

@@ -11,8 +11,45 @@ namespace Midora.Desktop.Tests;
 
 public static partial class TimelineObjectListIntegrationTests
 {
+    private static void VerifyCommandRegionVisuals(MainWindow window)
+    {
+        CurrentTestStage = "Selection tool glyph alignment and editor keyboard cues";
+        Assert.Null(new TimelineSurface().FocusVisualStyle);
+        Assert.Null(new ConductorEventList().FocusVisualStyle);
+        Assert.Null(new TimelineObjectListPane().FocusVisualStyle);
+        Assert.Null(new InstrumentChangeLane().FocusVisualStyle);
+        Assert.NotNull(window.FindResource(SystemParameters.FocusVisualStyleKey));
+        foreach (var type in new[] { typeof(TimelineWorkspaceViewModel), typeof(InstrumentWorkspaceViewModel) })
+        {
+            var template = (DataTemplate)window.FindResource(new DataTemplateKey(type));
+            var root = (FrameworkElement)template.LoadContent();
+            Assert.Null(PresentationSource.FromVisual(root));
+            var button = Assert.IsType<Button>(root.FindName("SelectionToolsButton"));
+            Assert.False(button.Focusable);
+            Assert.Equal("Selection Tools (T)", button.ToolTip);
+            var icon = Assert.IsType<FluentIcon>(button.Content);
+            Assert.Same(window.FindResource("Fluent.WindowToolbox20Regular"), icon.Data);
+            button.Measure(new Size(30, 24));
+            button.Arrange(new Rect(0, 0, 30, 24));
+            var path = Assert.Single(Descendants<System.Windows.Shapes.Path>(icon));
+            var ink = path.TransformToAncestor(button).TransformBounds(path.RenderedGeometry.Bounds);
+            Assert.True(ink.Width > 12);
+            Assert.InRange(Math.Abs(ink.Left + ink.Width / 2 - button.ActualWidth / 2), 0, .51);
+            Assert.InRange(Math.Abs(ink.Top + ink.Height / 2 - button.ActualHeight / 2), 0, .51);
+            if (type != typeof(TimelineWorkspaceViewModel)) continue;
+            var browser = Assert.IsType<ListBox>(root.FindName("BrowserList"));
+            Assert.Null(browser.FocusVisualStyle);
+            Assert.Null(Assert.IsType<Border>(root.FindName("BrowserRegion")).FocusVisualStyle);
+            Assert.Null(new ListBoxItem { Style = browser.ItemContainerStyle }.FocusVisualStyle);
+        }
+        var list = new ListBox { Style = (Style)window.FindResource("CommandRegionList") };
+        Assert.Null(list.FocusVisualStyle);
+        Assert.Null(new ListBoxItem { Style = list.ItemContainerStyle }.FocusVisualStyle);
+    }
+
     private static void VerifyCommandRegions(MainWindow window, DesktopSessionController session, EventInstrument instrument)
     {
+        VerifyCommandRegionVisuals(window);
         CurrentTestStage = "C3g offscreen editor target, title, empty list and adorner";
         var arrangement = session.OpenArrangement();
         arrangement.IsEventInstrumentPaneVisible = true;

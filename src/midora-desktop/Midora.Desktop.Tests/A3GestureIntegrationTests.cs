@@ -57,6 +57,41 @@ public static partial class TimelineObjectListIntegrationTests
                         Assert.Equal(false, Invoke(window, "AllowsRegionSelection", owner, key));
                     Invoke(window, "EnterRegion", velocity, false);
                     Assert.Equal(true, Invoke(window, "AllowsRegionSelection", owner, Key.C));
+                    var item = new TimelineRenderItem(first, TimelineItemKind.Velocity, 100, 100, 2, .5, 0, TimelineItemState.None);
+                    velocity.SelectionSnapshot = new(1, [first], first, [item]);
+                    var button = new Button { Name = "SelectionToolsButton", DataContext = owner, Focusable = false };
+                    _ = new Border { Name = "EditorTools", Child = button };
+                    var originalMode = owner is TimelineWorkspaceViewModel t ? t.ToolMode : ((InstrumentWorkspaceViewModel)owner).ToolMode;
+                    void SetMode(TimelineToolMode mode)
+                    {
+                        if (owner is TimelineWorkspaceViewModel timeline) timeline.ToolMode = mode;
+                        else ((InstrumentWorkspaceViewModel)owner).ToolMode = mode;
+                        velocity.ToolMode = mode;
+                    }
+                    SetMode(TimelineToolMode.Draw);
+                    Assert.True(owner.SelectionTools.CanToggle);
+                    Assert.False(owner.SelectionTools.IsActive);
+                    Invoke(window, "TrackCommandInput", button, null);
+                    Invoke(window, "OnToggleSelectionToolsClick", button, new RoutedEventArgs(Button.ClickEvent, button));
+                    Assert.True(owner.SelectionTools.ShouldShow(velocity.ToolMode, velocity.SelectionToolToken, false));
+                    Assert.False(owner.SelectionTools.ShouldShow(velocity.ToolMode, piano.SelectionToolToken, false));
+                    var zoom = new Button { Tag = "Out", DataContext = owner };
+                    _ = new Border { Name = "EditorTools", Child = zoom, DataContext = owner };
+                    Invoke(window, "TrackCommandInput", zoom, ClickZoom());
+                    static MouseButtonEventArgs ClickZoom() => new(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                        { RoutedEvent = UIElement.PreviewMouseDownEvent };
+                    Assert.True(owner.SelectionTools.IsActive);
+                    Assert.Equal(true, Invoke(window, "TryToggleSelectionTools"));
+                    Assert.False(owner.SelectionTools.IsActive);
+                    Assert.Equal(true, Invoke(window, "TryToggleSelectionTools"));
+                    Invoke(window, "EnterRegion", events, false);
+                    Assert.False(owner.SelectionTools.CanToggle);
+                    Assert.Equal(false, Invoke(window, "TryToggleSelectionTools"));
+                    Invoke(window, "EnterRegion", velocity, false);
+                    Assert.False(owner.SelectionTools.IsActive);
+                    SetMode(TimelineToolMode.Select);
+                    Assert.True(owner.SelectionTools.IsActive);
+                    SetMode(originalMode);
                     Invoke(window, "EnterRegion", piano, false);
                     Assert.Equal(true, Invoke(window, "AllowsRegionSelection", owner, Key.Delete));
                     Assert.Same(ids, owner.Selection.SharedIds);
@@ -266,6 +301,26 @@ public static partial class TimelineObjectListIntegrationTests
             Set(lane, "_floatingSelectionRevision", workspace.Selection.Revision);
             Invoke(lane, "UpdateInstrumentToolbar");
             var toolbar = (Border)Field(lane, "_instrumentToolbar")!;
+            if (PresentationSource.FromVisual(lane) == null)
+            {
+                var state = workspace.SelectionTools;
+                state.Activate(lane.SelectionToolToken, lane.HasSelectionToolTarget);
+                if (!state.IsActive) Assert.True(state.Toggle(lane.SelectionToolToken));
+                Invoke(lane, "UpdateInstrumentToolbar");
+                Assert.Equal(Visibility.Visible, toolbar.Visibility);
+                Assert.True(state.Toggle(lane.SelectionToolToken));
+                Invoke(lane, "UpdateInstrumentToolbar");
+                Assert.Equal(Visibility.Collapsed, toolbar.Visibility);
+                Assert.True(state.Toggle(lane.SelectionToolToken));
+                Set(lane, "_pressedHit", Field(lane, "_floatingAnchor"));
+                Set(lane, "_dragging", true);
+                Invoke(lane, "UpdateInstrumentToolbar");
+                Assert.Equal(Visibility.Collapsed, toolbar.Visibility);
+                Set(lane, "_dragging", false);
+                Set(lane, "_pressedHit", null);
+                Invoke(lane, "UpdateInstrumentToolbar");
+                Assert.Equal(Visibility.Visible, toolbar.Visibility);
+            }
             Assert.Same(lane.FindResource("Brush.Surface.2"), toolbar.Background);
             Assert.Same(lane.FindResource("Brush.Border"), toolbar.BorderBrush);
             var location = toolbar.Margin;

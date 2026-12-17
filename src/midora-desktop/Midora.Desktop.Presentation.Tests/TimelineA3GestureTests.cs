@@ -19,6 +19,89 @@ namespace Midora.Desktop.Presentation.Tests;
 public sealed class TimelineA3GestureTests(ITestOutputHelper output)
 {
     private static string _stage = "start";
+
+    [Fact]
+    public void FollowAvoidsReleaseAndSelectionAndUsesAStableCornerUntilReconsidered()
+    {
+        var layout = new SelectionToolPlacement();
+        Rect viewport = new(0, 0, 800, 600), selection = new(300, 210, 220, 110);
+        Size size = new(150, 90);
+        Point preferred = layout.Follow(viewport, size, selection);
+        Assert.True(preferred.X + size.Width < selection.Left);
+        Point release = preferred + new Vector(70, 45);
+        layout.Reconsider(release);
+        Point placed = layout.Follow(viewport, size, selection);
+        Assert.False(new Rect(placed, size).Contains(release));
+        Assert.False(new Rect(placed, size).IntersectsWith(selection));
+        selection.Offset(30, 0);
+        Assert.Equal(placed + new Vector(30, 0), layout.Follow(viewport, size, selection));
+        selection.Offset(5000, 0);
+        Assert.True(viewport.Contains(new Rect(layout.Follow(viewport, size, selection), size)));
+    }
+
+    [Theory]
+    [InlineData(TimelineSurfaceMode.Arrangement, TimelineItemKind.Segment)]
+    [InlineData(TimelineSurfaceMode.PianoRoll, TimelineItemKind.LogicalNote)]
+    [InlineData(TimelineSurfaceMode.PianoRoll, TimelineItemKind.DirectMidiNote)]
+    [InlineData(TimelineSurfaceMode.PianoRoll, TimelineItemKind.TemplateNote)]
+    [InlineData(TimelineSurfaceMode.Velocity, TimelineItemKind.Velocity)]
+    [InlineData(TimelineSurfaceMode.EventLanes, TimelineItemKind.LogicalParameterPoint)]
+    [InlineData(TimelineSurfaceMode.EventLanes, TimelineItemKind.DirectMidiEvent)]
+    [InlineData(TimelineSurfaceMode.EventLanes, TimelineItemKind.TemplateEvent)]
+    [InlineData(TimelineSurfaceMode.EventLanes, TimelineItemKind.TempoPoint)]
+    [InlineData(TimelineSurfaceMode.Conductor, TimelineItemKind.ConductorEvent)]
+    public void OnlySelectOpensAutomaticallyAndHiddenCellsAreInert(TimelineSurfaceMode mode, TimelineItemKind kind) => Sta(() =>
+    {
+        var surface = Surface(mode, TimelineToolMode.Select);
+        try
+        {
+            var state = (SelectionToolState)Field(surface, "_selectionTools")!;
+            var token = surface.SelectionToolToken;
+            var item = new TimelineRenderItem(new(1), kind, 100, 150, 2, .5, 0, TimelineItemState.None);
+            void Select(long revision) => surface.SelectionSnapshot = new(revision, [item.Id], item.Id, [item]);
+            Rect Bounds() => (Rect)Field(surface, "_selectionToolBounds")!;
+            state.Activate(token, false);
+            Assert.False(state.Toggle(token));
+            Select(1);
+            Render(surface);
+            Assert.False(Bounds().IsEmpty);
+            var old = (Rect)Field(surface, "_selectionToolPinBounds")!;
+            Assert.True(state.Toggle(token));
+            Assert.True(Bounds().IsEmpty);
+            var viewport = new TimelineViewport(0, 400, 0, 128, 400, 256, 8);
+            Assert.False((bool)Invoke(surface, "TryBeginSelectionFloatingToolGesture",
+                new Point(old.X + 10, old.Y + 10), viewport)!);
+            Select(2);
+            Render(surface);
+            Assert.True(Bounds().IsEmpty);
+            Assert.True(state.Toggle(token));
+            Render(surface);
+            Assert.False(Bounds().IsEmpty);
+            surface.ToolMode = TimelineToolMode.Draw;
+            Render(surface);
+            Assert.True(Bounds().IsEmpty);
+            Assert.True(state.Toggle(token));
+            Select(3);
+            surface.StartTick = 1;
+            Render(surface);
+            Assert.False(Bounds().IsEmpty);
+            Set(surface, "_dragActivated", true);
+            Render(surface);
+            Assert.True(Bounds().IsEmpty);
+            Set(surface, "_dragActivated", false);
+            Render(surface);
+            Assert.False(Bounds().IsEmpty);
+            surface.SelectionSnapshot = new(4, [], null);
+            Select(5);
+            Render(surface);
+            Assert.True(Bounds().IsEmpty);
+            surface.ToolMode = TimelineToolMode.Select;
+            Render(surface);
+            Assert.False(Bounds().IsEmpty);
+        }
+        finally { Unload(surface); }
+    });
+
     [Theory]
     [InlineData(TimelineSurfaceMode.Arrangement)]
     [InlineData(TimelineSurfaceMode.PianoRoll)]
@@ -127,6 +210,14 @@ public sealed class TimelineA3GestureTests(ITestOutputHelper output)
         surface.Measure(new Size(452, 320)); surface.Arrange(new Rect(0, 0, 452, 320));
         try
         {
+            if (tool != TimelineToolMode.Select)
+            {
+                Render(surface);
+                Assert.True(((Rect)Field(surface, "_selectionToolBounds")!).IsEmpty);
+                var state = (SelectionToolState)Field(surface, "_selectionTools")!;
+                state.Activate(surface.SelectionToolToken, surface.HasSelectionToolTarget);
+                Assert.True(state.Toggle(surface.SelectionToolToken));
+            }
             Render(surface);
             Rect bounds = (Rect)Field(surface, "_selectionToolBounds")!;
             Rect[] cells = (Rect[])Field(surface, "_selectionActionBounds")!;
@@ -505,6 +596,9 @@ public sealed class TimelineA3GestureTests(ITestOutputHelper output)
         { [note.Kind] = new(count, 100, 10000, 0, 127, .2, .8, note) };
         var surface = Surface(TimelineSurfaceMode.PianoRoll, TimelineToolMode.Draw);
         surface.SelectionSnapshot = new(1, Enumerable.Range(1, count).Select(i => new MidoraId(i)), note.Id, metrics);
+        var state = (SelectionToolState)Field(surface, "_selectionTools")!;
+        state.Activate(surface.SelectionToolToken, surface.HasSelectionToolTarget);
+        Assert.True(state.Toggle(surface.SelectionToolToken));
         var viewport = new TimelineViewport(0, 400, 0, 128, 400, 256, 8);
         try
         {

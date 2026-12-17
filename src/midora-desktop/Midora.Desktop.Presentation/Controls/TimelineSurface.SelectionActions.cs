@@ -12,8 +12,41 @@ public sealed class TimelineSelectionActionEventArgs(TimelineSelectionAction act
     public Point Position { get; } = position;
 }
 
-public sealed partial class TimelineSurface
+public sealed partial class TimelineSurface : ISelectionToolTarget
 {
+    private SelectionToolState _selectionTools = new();
+    public object SelectionToolToken { get; } = new();
+    public bool HasSelectionToolTarget => IsSelectionFloatingToolEnabled &&
+        TryGetSelectionFloatingToolMetrics(out _, out _);
+
+    private bool CanPresentSelectionTool => IsSelectionFloatingToolEnabled &&
+        _selectionTools.ShouldShow(ToolMode, SelectionToolToken, _dragActivated);
+
+    private void BindSelectionTools()
+    {
+        System.ComponentModel.PropertyChangedEventManager.RemoveHandler(
+            _selectionTools, OnSelectionToolDisplayChanged, string.Empty);
+        _selectionTools = (DataContext as ISelectionToolWorkspace)?.SelectionTools ?? new();
+        if (DataContext is not ISelectionToolWorkspace) _selectionTools.ChangeMode(ToolMode);
+        System.ComponentModel.PropertyChangedEventManager.AddHandler(
+            _selectionTools, OnSelectionToolDisplayChanged, string.Empty);
+        _selectionTools.Refresh(SelectionToolToken, HasSelectionToolTarget);
+        ClearSelectionFloatingToolBounds();
+        InvalidateVisual();
+    }
+
+    private void OnSelectionToolDisplayChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (!string.IsNullOrEmpty(e.PropertyName)) return;
+        if (!CanPresentSelectionTool)
+        {
+            ClearSelectionFloatingToolBounds();
+            CancelSelectionActionAvailability();
+        }
+        if (_dragItem == null && !IsMouseCaptured) RefreshHoverIntent();
+        else InvalidateVisual();
+    }
+
     public static readonly RoutedEvent SelectionActionRequestedEvent = EventManager.RegisterRoutedEvent(
         nameof(SelectionActionRequested), RoutingStrategy.Bubble, typeof(EventHandler<TimelineSelectionActionEventArgs>), typeof(TimelineSurface));
     public event EventHandler<TimelineSelectionActionEventArgs> SelectionActionRequested
@@ -139,7 +172,7 @@ public sealed partial class TimelineSurface
         string? text = null;
         string name = "Selection";
         int hoverIndex = -1;
-        if (IsSelectionFloatingToolEnabled && _selectionToolBounds.Contains(point))
+        if (CanPresentSelectionTool && _selectionToolBounds.Contains(point))
         {
             if (_selectionToolGripBounds.Contains(point)) name = "Move selection toolbar";
             else if (_selectionToolPinBounds.Contains(point)) { name = _selectionToolPinned ? "Follow viewport" : "Pin toolbar position"; hoverIndex = -2; }

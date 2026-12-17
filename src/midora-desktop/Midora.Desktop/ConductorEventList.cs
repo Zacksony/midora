@@ -51,6 +51,7 @@ public sealed class ConductorEventList : Grid
     public ConductorEventList()
     {
         Focusable = true;
+        FocusVisualStyle = null;
         ClipToBounds = true;
         InputMethod.SetIsInputMethodEnabled(this, false);
         ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });

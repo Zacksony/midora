@@ -356,7 +356,15 @@ Arrangement 同时选择 Logical Segment 与 Midi Segment 时，`Properties...` 
 
 大型编辑默认执行预算为：page 4,096 records；每 256 records 检查取消；单页 decoded/encoded working buffers 合计 64 MiB；resident staging 64 MiB；owned spill 16 GiB；candidate/result 100,000,000 records。预算属于运行时 profile，不持久化；spill 只能写入 `<ProgramRoot>\.tmp\CompilerRuns` 的 owned run，失败、取消和 Dispose 必须回收本次 run。实现可采用更低的具体工具上限，但不得静默突破这些全局上限或退化为无界内存。
 ### 20.4.12 Selection 浮动工具
-Draw / Select / Split / Erase 下，有效非空 Selection 均显示一个常量大小的浮动工具框。工具框保留 Pin/Follow、grip 手动拖位与 Move；Note 和 Arrangement Segment 还分别显示左边界 Resize 与右边界 Resize，Point 不显示 Resize。两种 Resize 复用既有 `ResizeStart` / `ResizeEnd` command adapter，与普通直接拖动共用 Snap、最小长度、Tick 0、隐藏内容、碰撞和一次 Undo，不建立第二套编辑规则。
+仅 Select 下，适用的非空 Selection 默认自动显示浮动工具，单个对象也显示。Draw / Erase / Split 默认不显示，创建、再点同一对象、拖动、右拖框选、全选、粘贴和批量生成均不例外。此规则适用于 Arrangement、三种钢琴卷帘、Velocity、事件／参数 Lane、Inst. 和 Conductor。是否显示不改变选择、命令能力、右键菜单或原快捷键。
+
+主工具组旁以分隔线独立放置 `Selection Tools (T)` 开关，按钮与无修饰键 `T` 使用同一命令，仅作用于当前活动编辑区域的有效选区。无适用目标时不可切换，不借用其它区域的旧选择。点击按钮不切换命令区域或工具，不改变 Pin 或选中对象。显隐覆盖只在当前 Workspace 的本次会话有效，不写 Project、presentation、偏好或历史。
+
+- Select 手动隐藏后更换或清空再选择仍隐藏，直到再次打开或实际切换主工具。
+- 其它模式手动唤出后，再次切换开关、开始新的直接画布选择／编辑、另选一批对象、清空选择或离开该区域即收起。操作工具自身、从工具进入属性后返回、平移缩放、重绘或命令完成后的选区修订本身不收起。实际切换主工具时按新模式默认规则重置，不清空选择。
+- 实际开始 Move、Copy+Move 或任一 Resize 后，暂时撤下浮动工具的绘制与命中，保留手势捕获、预览、delta 与边缘滚屏。结束或取消后按当时状态判断是否重现。拖动 grip 不触发暂隐。Follow 自动摆放在初次显示或提交后优先避开松手点与选区，条件相近时偏左，不随鼠标悬停跳动；尊重 Pin 与手动摆放。
+
+工具框保留 Pin/Follow、grip 手动拖位与 Move；Note 和 Arrangement Segment 还分别显示左边界 Resize 与右边界 Resize，Point 不显示 Resize。两种 Resize 复用既有 `ResizeStart` / `ResizeEnd` command adapter，与普通直接拖动共用 Snap、最小长度、Tick 0、隐藏内容、碰撞和一次 Undo，不建立第二套编辑规则。
 
 Copy、Cut、Delete、Flip Horizontal、Flip Vertical、Scale、Transpose、Batch Edit、Humanize、Split、Join、Quantize、Properties 及 Deselect All 共 14 项常驻，逐项使用现有菜单命令的正式能力和相同图标语义。不适用项禁用；混合类型若支持类型子命令，应显式展示 `For Notes` / `For Events` / `For Instrument Changes`，不得静默丢弃其他选中类型。不能 Move 不代表必须隐藏可用 Delete。工具按钮区最多显示三行；按钮命中格为 27 DIP（15 DIP 图标四周各留 6 DIP），行间距 2 DIP、按钮区外边距 4 DIP；图标为 15 DIP，居中于按钮，并使用与菜单一致的平滑抗锯齿，不能继承时间线关闭抗锯齿的图形模式，优先使用既有 Fluent revision 的原生 16px Regular 资源，没有时缩放同款现有资源。Pin 两种状态均使用 Pin 图标，以背景区分；左/右边界分别使用 ArrowExportRtlRegular / ArrowExportLtrRegular，Move 使用 ArrowMoveRegular。第一行依次为 Pin、适用的左右边界、Move、Properties、Deselect All；第二行为 Copy/Cut/Delete/Flip Horizontal/Flip Vertical/Scale；第三行为 Transpose/Batch Edit/Humanize/Split/Join/Quantize。顶部内置常驻名称栏，hover 任一按钮立即显示名称，禁用按钮也可读，不依赖 ToolTip。Deselect All 使用 SelectObjectSkewDismissRegular，清空整个 Workspace 选择且不进入 Undo，播放/只读时仍可用。小窗口必要时内部换行/滚动，但可见按钮区仍不超过三行，名称栏与取消选择保持可达；禁止按对象数量创建控件或在每次 hover 全遍历选择。Inst. 浮动工具共用此尺寸与分组，保持其已有动作适用性。
 
@@ -1379,6 +1387,7 @@ No general-purpose toast system requirement
 | `D` | Draw Tool | Active Arrangement / Segment / SubVoice Timeline Workspace |
 | `S` | Select Tool | Active Arrangement / Segment / SubVoice Timeline Workspace |
 | `E` | Erase Tool | Active Arrangement / Segment / SubVoice Timeline Workspace |
+| `T` | Selection Tools 显示／隐藏（§20.4.12） | 当前活动编辑区域存在适用选择时，包括适用的 Lane 与 Conductor |
 | `Space` | Play / Stop | Explicit Timeline Context only |
 | `Escape` | Cancel innermost temporary state | Context-sensitive |
 | `Alt+F4` | Close active window / Exit request | Application or active Dialog |
@@ -1489,7 +1498,7 @@ Global Reset Playback Engine shortcut
 ```
 特别是 `Ctrl+W` 在任何 Workspace、Dialog 或 Project 状态都完全不注册。
 
-`D`、`S`、`E` 是上一表批准的唯一 letter-only tool shortcut。它们只在无修饰键、主窗口无活动 Modal / Popup / Menu / Inline Editing Session，且焦点不在 TextBox、PasswordBox、RichTextBox、ComboBox 或代码编辑器时生效；否则按焦点控件的文本输入或本地交互处理，不得切换背景 Workspace 工具。
+`D`、`S`、`E` 是上一表批准的主模式单键快捷键。它们只在无修饰键、主窗口无活动 Modal / Popup / Menu / Inline Editing Session，且焦点不在 TextBox、PasswordBox、RichTextBox、ComboBox 或代码编辑器时生效；否则按焦点控件的文本输入或本地交互处理，不得切换背景 Workspace 工具。 `T` 只控制浮动工具而非主模式，同样受上述输入限制；输入法组合输入、已有手势捕获、键盘自动重复时不响应。`Ctrl+T` 与 Esc 语义不变。
 
 主窗口必须按当前键盘焦点控制 Windows Input Method：`TextBox`、`RichTextBox`、`PasswordBox`、可编辑 `ComboBox` 及其内部编辑元素启用 IME，其他焦点目标禁用 IME。焦点进入或离开真实文本编辑控件时必须立即恢复对应状态，使中文输入法不能截获非文本 Workspace 的 `D` / `S` / `E`，同时不妨碍文本输入。该规则只设置当前 WPF 焦点目标的 `InputMethod.IsInputMethodEnabled`，不得切换、关闭或持久修改用户的系统输入法、Preferred IME State 或输入语言。
 ### 20.12.14 无效快捷键反馈

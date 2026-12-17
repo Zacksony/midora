@@ -67,7 +67,7 @@ public partial class MainWindow
             if (index < 0) return;
             bool changed = timeline.ActiveParameterLaneIndex != index;
             if (changed && ReferenceEquals(workspace, _session.ActiveWorkspace) && ActiveArea == EditorArea.Events)
-                _regionVersion++; // Different Lane, same surface instance.
+                ChangeEventRegion(workspace);
             timeline.ActiveParameterLaneIndex = index;
             timeline.PreferCurrentParameterLaneOnNextRebuild();
             if (changed || explicitNavigation) _session.RefreshWorkspace(workspace);
@@ -78,12 +78,18 @@ public partial class MainWindow
             if (index < 0) return;
             bool changed = instrument.ActiveRenderLaneIndex != index;
             if (changed && ReferenceEquals(workspace, _session.ActiveWorkspace) && ActiveArea == EditorArea.Events)
-                _regionVersion++;
+                ChangeEventRegion(workspace);
             instrument.ActiveRenderLaneIndex = index;
             instrument.PreferCurrentRenderLaneOnNextRebuild();
             if (changed || explicitNavigation) _session.RefreshWorkspace(workspace);
         }
     }
+    private void ChangeEventRegion(WorkspaceViewModel workspace)
+    {
+        _regionVersion++; // Different Lane, same surface instance.
+        workspace.SelectionTools.EndTemporary();
+    }
+
     internal void AddLaneFromHeader(LaneTabHeader header)
     {
         if (!_session.CanEditProject) return;

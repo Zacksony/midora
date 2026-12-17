@@ -133,6 +133,8 @@ public partial class MainWindow
         {
             element.IsVisibleChanged -= OnRegionVisibilityChanged;
             element.Unloaded -= OnRegionUnloaded;
+            if (element.DataContext is WorkspaceViewModel workspace)
+                workspace.SelectionTools.Activate(null, false);
         }
         if (_regionOutline is { } outline && VisualTreeHelper.GetParent(outline) is AdornerLayer layer)
             layer.Remove(outline);
@@ -167,6 +169,10 @@ public partial class MainWindow
         target.IsVisibleChanged += OnRegionVisibilityChanged;
         target.Unloaded += OnRegionUnloaded;
         if (target is TimelineSurface surface) _lastTimelineCommandSurface = surface;
+        if (!headers && target is ISelectionToolTarget tools && region.Area != EditorArea.AllTracks)
+            workspace.SelectionTools.Activate(tools.SelectionToolToken, tools.HasSelectionToolTarget);
+        else
+            workspace.SelectionTools.Activate(null, false);
         FrameworkElement framed = region.Area == EditorArea.Browser && FindVisualAncestor<Border>(GetUiParent(target))
             is { Name: "BrowserRegion" } border ? border : target;
         if (AdornerLayer.GetAdornerLayer(framed) is { } layer)
@@ -201,6 +207,9 @@ public partial class MainWindow
         bool interactiveChild = false;
         for (var node = source; node != null; node = GetUiParent(node))
         {
+            // These buttons either address the current surface or zoom the shared
+            // time axis. The enclosing EditorTools strip must not select the piano.
+            if (node is Button { Name: "SelectionToolsButton" } or Button { Tag: "In" or "Out" }) return;
             if (node is MenuBase or Popup || node == WorkspaceTabs) break;
             if (node is LaneTabHeader) insideLaneHeader = true;
             if (node is ListBoxItem or ButtonBase or TextBoxBase or ComboBox or Thumb or ScrollBar)

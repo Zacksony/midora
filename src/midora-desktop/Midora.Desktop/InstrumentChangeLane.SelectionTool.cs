@@ -23,7 +23,12 @@ public partial class InstrumentChangeLane
     private Button? _instrumentPinButton;
     private bool _instrumentToolbarPinned;
     private long _instrumentToolbarAnchorTick;
-    private Point _instrumentToolbarOffset = new(12, 0);
+    private Vector _instrumentToolbarOffset;
+    private SelectionToolPlacement _instrumentPlacement;
+    private bool _instrumentManuallyPlaced;
+    private long _instrumentPlacementRevision = -1;
+    private long _lastVisibleSelectionTick;
+    private Point? _instrumentRelease;
     private DispatcherTimer? _instrumentAutoScroll;
     private DesktopSessionController? _instrumentToolbarSession;
     private void OnToolbarSessionChanged(object? sender, PropertyChangedEventArgs args)
@@ -37,6 +42,15 @@ public partial class InstrumentChangeLane
         TimelineSelectionAction.Properties => "Properties", TimelineSelectionAction.DeselectAll => "Deselect All", _ => null
     };
 
+    public object SelectionToolToken { get; } = new();
+    public bool HasSelectionToolTarget =>
+        _floatingAnchor is not null && _workspace?.Selection.Revision == _floatingSelectionRevision;
+
+    private void OnSelectionToolStateChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(e.PropertyName)) UpdateInstrumentToolbar();
+    }
+
     private void UpdateInstrumentToolbar()
     {
         if (Host?.DataContext is DesktopSessionController session && !ReferenceEquals(session, _instrumentToolbarSession))
@@ -46,7 +60,10 @@ public partial class InstrumentChangeLane
             session.PropertyChanged += OnToolbarSessionChanged;
         }
         if (_instrumentToolbar is null) CreateInstrumentToolbar();
-        bool visible = _floatingAnchor is not null && _workspace?.Selection.Revision == _floatingSelectionRevision;
+        bool available = HasSelectionToolTarget;
+        _workspace?.SelectionTools.Refresh(SelectionToolToken, available);
+        bool visible = available && _workspace!.SelectionTools.ShouldShow(Mode, SelectionToolToken,
+            _dragging && _pressButton == MouseButton.Left && _pressedHit != null);
         _instrumentToolbar!.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         if (!visible) return;
         bool editable = Host?.DataContext is DesktopSessionController { CanEditProject: true };
@@ -66,14 +83,30 @@ public partial class InstrumentChangeLane
         double width = columns * TimelineSelectionActions.ButtonSize + TimelineSelectionActions.Padding * 2;
         _instrumentToolbar.Width = width;
         _instrumentToolbar.MaxHeight = height;
-        double x = TickX(_instrumentToolbarPinned ? _instrumentToolbarAnchorTick : _floatingAnchor!.Value.Tick) + _instrumentToolbarOffset.X;
-        double y = 24 + (Points.ActualHeight - 24) / 2 + 12 + _instrumentToolbarOffset.Y;
-        if (!_instrumentToolbarPinned)
+        double cy = 24 + (Points.ActualHeight - 24) / 2;
+        Point position;
+        if (_instrumentToolbarPinned)
         {
-            x = Math.Clamp(x, 68, Math.Max(68, Points.ActualWidth - width - 4));
-            y = Math.Clamp(y, 28, Math.Max(28, Points.ActualHeight - height - 4));
+            position = new Point(TickX(_instrumentToolbarAnchorTick), cy) + _instrumentToolbarOffset;
         }
-        _instrumentToolbar.Margin = new(x, y, 0, 0);
+        else
+        {
+            if (_instrumentPlacementRevision != _floatingSelectionRevision)
+            {
+                _instrumentPlacementRevision = _floatingSelectionRevision;
+                if (!_instrumentManuallyPlaced) _instrumentPlacement.Reconsider(_instrumentRelease ?? _hoverPoint);
+                _instrumentRelease = null;
+            }
+            var area = new Rect(68, 28, Math.Max(0, Points.ActualWidth - 72), Math.Max(0, Points.ActualHeight - 32));
+            long start = _floatingAnchor!.Value.Tick;
+            var selection = new Rect(new Point(TickX(start) - 4, cy - 4),
+                new Point(TickX(Math.Max(start, _lastVisibleSelectionTick)) + 4, cy + 4));
+            var natural = _instrumentPlacement.Follow(area, new Size(width, height), selection);
+            position = natural + _instrumentToolbarOffset;
+            position.X = Math.Clamp(position.X, area.Left, Math.Max(area.Left, area.Right - width));
+            position.Y = Math.Clamp(position.Y, area.Top, Math.Max(area.Top, area.Bottom - height));
+        }
+        _instrumentToolbar.Margin = new(position.X, position.Y, 0, 0);
     }
 
     private void CreateInstrumentToolbar()
@@ -86,7 +119,11 @@ public partial class InstrumentChangeLane
         };
         var grip = new Thumb { Cursor = Cursors.SizeAll, Focusable = false, Template = (ControlTemplate)FindResource("SelectionToolGrip") };
         grip.DragDelta += (_, args) =>
-        { _instrumentToolbarOffset += new Vector(args.HorizontalChange, args.VerticalChange); UpdateInstrumentToolbar(); };
+        {
+            _instrumentManuallyPlaced = true;
+            _instrumentToolbarOffset += new Vector(args.HorizontalChange, args.VerticalChange);
+            UpdateInstrumentToolbar();
+        };
         _instrumentToolbarName = new TextBlock { Text = "Selection", FontSize = 11, FontWeight = FontWeights.Normal,
             Margin = new(6, 0, 18, 0), IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Center };
         _instrumentToolbarName.SetResourceReference(TextBlock.ForegroundProperty, "Brush.Text.Primary");
@@ -122,7 +159,17 @@ public partial class InstrumentChangeLane
         var row = AddGroup();
         _instrumentPinButton = AddButton(TimelineSelectionActions.PinIcon, "Pin to the selection position");
         _instrumentPinButton.Click += (_, _) =>
-        { _instrumentToolbarPinned = !_instrumentToolbarPinned; _instrumentToolbarAnchorTick = _floatingAnchor?.Tick ?? 0; UpdateInstrumentToolbar(); };
+        {
+            if (_floatingAnchor is not { } anchor) return;
+            var before = _instrumentToolbar.Margin;
+            _instrumentToolbarPinned = !_instrumentToolbarPinned;
+            _instrumentToolbarAnchorTick = anchor.Tick;
+            _instrumentToolbarOffset = default;
+            UpdateInstrumentToolbar();
+            _instrumentToolbarOffset = new(before.Left - _instrumentToolbar.Margin.Left, before.Top - _instrumentToolbar.Margin.Top);
+            _instrumentManuallyPlaced = true;
+            UpdateInstrumentToolbar();
+        };
         var move = AddButton(TimelineSelectionActions.MoveIcon, "Move (Ctrl+drag: copy)");
         // Existing move preview / bounded command, also when the main mode is Select.
         move.PreviewMouseLeftButtonDown += (_, args) =>

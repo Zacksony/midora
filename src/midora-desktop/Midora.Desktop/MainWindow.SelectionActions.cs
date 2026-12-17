@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using Midora.Desktop.Presentation.Controls;
 using Midora.Desktop.Presentation.Interaction;
 
@@ -8,6 +9,34 @@ namespace Midora.Desktop;
 
 public partial class MainWindow
 {
+    private static bool IsSelectionToolsInputBlocked(DependencyObject? focus)
+    {
+        if (IsTextClipboardTarget(focus)) return true;
+        for (var node = focus; node != null; node = GetUiParent(node))
+            if (node is ComboBox or MenuBase or MenuItem or Popup) return true;
+        return false;
+    }
+
+    private void OnToggleSelectionToolsClick(object sender, RoutedEventArgs args)
+    {
+        args.Handled = true;
+        if (sender is Button button && ReferenceEquals(button.DataContext, _session.ActiveWorkspace))
+            TryToggleSelectionTools();
+    }
+
+    private bool TryToggleSelectionTools()
+    {
+        if (_session.IsMainWindowTaskLocked || !IsEnabled || Mouse.Captured != null || IsTransientInputSurfaceOpen()
+            || _session.ActiveWorkspace is not { } workspace
+            || CommandElement is not ISelectionToolTarget target || !target.HasSelectionToolTarget
+            || ActiveArea is EditorArea.Headers or EditorArea.AllTracks)
+            return false;
+        if (CommandElement is TimelineSurface surface && ActiveArea is EditorArea.Events
+            && workspace.Selection.HomogeneousTimelineSource is { } source
+            && !IsTimelineSelectionSourceCompatible(workspace, surface, source)) return false;
+        return workspace.SelectionTools.Toggle(target.SelectionToolToken);
+    }
+
     private void OnSelectionCommandSurfaceLoaded(object sender, RoutedEventArgs args)
     {
         if (args.OriginalSource is TimelineSurface surface && surface.DataContext is WorkspaceViewModel and not AllTracksWorkspaceViewModel)

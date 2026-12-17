@@ -1437,6 +1437,63 @@ public sealed class TimelineRenderingTests(ITestOutputHelper output)
         });
     }
 
+    [Theory]
+    [InlineData(0, 60)]
+    [InlineData(1, 37.5)]
+    public void ArrangementHoverStopsAtTheActualBottomOfTheLastTrack(int firstLane, double height)
+    {
+        RunOnSta(() =>
+        {
+            var surface = new TimelineSurface
+            {
+                SurfaceMode = TimelineSurfaceMode.Arrangement, ToolMode = TimelineToolMode.Draw, CanEdit = true,
+                FirstLane = firstLane, LaneHeight = height, TickSpan = 1920,
+                Snapshot = new(1, "arrangement:last-track-hover",
+                    [Item(21, 480, 1440, 2, kind: TimelineItemKind.Segment)], ["Conductor", "A", "B"],
+                    arrangementLanes:
+                    [
+                        new(0, ArrangementLaneKind.Conductor, null, null, 0, true, false, false),
+                        new(1, ArrangementLaneKind.LogicalTrack, new(11), null, 0, true, false, true),
+                        new(2, ArrangementLaneKind.LogicalTrack, new(12), null, 0, true, false, true)
+                    ])
+            };
+            surface.Measure(new Size(800, 320));
+            surface.Arrange(new Rect(0, 0, 800, 320));
+            object?[] args = [default(TimelineViewport)];
+            Assert.Equal(true, InvokePrivate(surface, "TryCreateViewport", args));
+            var viewport = Assert.IsType<TimelineViewport>(args[0]);
+            double ruler = surface.TimelineRulerHeight, header = surface.LaneHeaderWidth;
+            double bottom = ruler + (double)InvokePrivate(surface, "GetLaneContentHeight", viewport)!;
+            Assert.InRange(bottom, ruler + 1, surface.ActualHeight - 30);
+            SetPrivateField(surface, "_marqueePen", new Pen(Brushes.Blue, 1));
+            foreach (int tick in new[] { 480, 960, 1440 })
+            {
+                var inside = new Point(header + viewport.TickToX(tick), bottom - 1);
+                Assert.True(surface.TryGetArrangementLaneAt(inside, out int last));
+                Assert.Equal(2, last);
+                Assert.False(Hover(inside).IsEmpty);
+                Assert.NotSame(Cursors.Arrow, surface.Cursor);
+                foreach (double y in new[] { bottom, bottom + 1, surface.ActualHeight - 1 })
+                {
+                    var below = new Point(inside.X, y);
+                    Assert.False(surface.TryGetArrangementLaneAt(below, out _));
+                    Assert.True(Hover(below).IsEmpty);
+                    Assert.Same(Cursors.Arrow, surface.Cursor);
+                }
+            }
+
+            Rect Hover(Point pointer)
+            {
+                SetPrivateField(surface, "_hoverPoint", pointer);
+                InvokePrivate(surface, "UpdateHoverCursor", pointer, viewport);
+                DrawingVisual visual = new();
+                using (DrawingContext dc = visual.RenderOpen())
+                    InvokePrivate(surface, "DrawDirectManipulationHover", dc, viewport, header, ruler);
+                return visual.ContentBounds;
+            }
+        });
+    }
+
     [Fact]
     public void ArrangementBraceAndEmptyBackgroundHaveIndependentHitTargets()
     {

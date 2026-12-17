@@ -61,6 +61,7 @@ public partial class InstrumentChangeLane
             var point = e.GetPosition(Points);
             if (_pressPoint is not null || _panOrigin is not null || !IsContentPoint(point) || _workspace is null)
             { e.Handled = true; return; }
+            _workspace.SelectionTools.EndTemporary();
             ResetInteractionLifetime(); ResetGesture(); Focus();
             _pressButton = MouseButton.Right;
             _rightPressError = null;
@@ -141,6 +142,7 @@ public partial class InstrumentChangeLane
         if (_instrumentToolbar?.IsMouseOver == true) return;
         var point = e.GetPosition(Points);
         if (!IsContentPoint(point) || _workspace is null || _panOrigin is not null || _pressPoint is not null) return;
+        _workspace.SelectionTools.EndTemporary();
         Focus(); e.Handled = true;
         ResetInteractionLifetime();
         _pressedHit = null;
@@ -176,7 +178,7 @@ public partial class InstrumentChangeLane
                 _minimumDragTick = minimum;
                 _pressSelectionRevision = selectionRevision;
                 _delta = Math.Max(PointTick(_current.X) - _pressSnappedTick, -minimum);
-                if (_dragging) Refresh();
+                if (_dragging) { UpdateInstrumentToolbar(); Refresh(); }
             }
         }
         catch (OperationCanceledException) { }
@@ -196,8 +198,12 @@ public partial class InstrumentChangeLane
         }
         PointerPositionText = $"({PointTick(_current.X)})";
         if (_pressPoint is not { } press || (_pressButton == MouseButton.Right ? e.RightButton : e.LeftButton) != MouseButtonState.Pressed) return;
-        if (Math.Abs(_current.X - press.X) >= SystemParameters.MinimumHorizontalDragDistance
-            || Math.Abs(_current.Y - press.Y) >= SystemParameters.MinimumVerticalDragDistance) _dragging = true;
+        if (!_dragging && (Math.Abs(_current.X - press.X) >= SystemParameters.MinimumHorizontalDragDistance
+            || Math.Abs(_current.Y - press.Y) >= SystemParameters.MinimumVerticalDragDistance))
+        {
+            _dragging = true;
+            UpdateInstrumentToolbar();
+        }
         if (_pressButton == MouseButton.Right) return;
         long delta = _modifiers.HasFlag(ModifierKeys.Shift) ? 0 : Math.Max(PointTick(_current.X) - _pressSnappedTick, -_minimumDragTick);
         if (_delta != delta) { _delta = delta; if (_pressedHit is not null) Refresh(); }
@@ -214,6 +220,8 @@ public partial class InstrumentChangeLane
             if (lifetime.IsCancellationRequested || !ReferenceEquals(lifetime, _interaction)) return;
             if (press is null || _pressPoint is null || _workspace is not { } workspace) return;
             bool dragged = _dragging; var hit = _pressedHit;
+            _instrumentRelease = point;
+            if (dragged && !_instrumentManuallyPlaced) _instrumentPlacement.Reconsider(point);
             long delta = _modifiers.HasFlag(ModifierKeys.Shift) ? 0 : Math.Max(PointTick(point.X) - _pressSnappedTick, -_minimumDragTick);
             if (dragged && hit is not null && (Mode != TimelineToolMode.Select || _floatingMove))
             {
@@ -255,6 +263,7 @@ public partial class InstrumentChangeLane
         if (!Points.IsMouseOver) PointerPositionText = "";
         Points.InvalidateVisual();
         GestureOverlay.InvalidateVisual();
+        if (_workspace != null && _instrumentToolbar != null) UpdateInstrumentToolbar();
         if (resetPreview && IsLoaded) Refresh();
     }
     private async Task SelectRangeAsync(long start, long end, ModifierKeys modifiers)
@@ -287,6 +296,7 @@ public partial class InstrumentChangeLane
             if (workspace.Selection.Revision != _pressSelectionRevision) return;
             if (dragged)
             {
+                _instrumentRelease = point;
                 double y = 24 + (Points.ActualHeight - 24) * .5;
                 long end = Math.Max(_pressTick, PointTick(point.X, false));
                 if (Math.Min(origin.Y, point.Y) <= y + 4 && Math.Max(origin.Y, point.Y) >= y - 4)
@@ -343,7 +353,12 @@ public partial class InstrumentChangeLane
         return false;
     }
     internal async void SelectAll()
-    { try { await SelectRangeAsync(0, long.MaxValue, ModifierKeys.None); } catch (OperationCanceledException) { } catch (Exception e) { Host?.ReportInstrumentLaneFailure(e); } }
+    {
+        _workspace?.SelectionTools.EndTemporary();
+        try { await SelectRangeAsync(0, long.MaxValue, ModifierKeys.None); }
+        catch (OperationCanceledException) { }
+        catch (Exception e) { Host?.ReportInstrumentLaneFailure(e); }
+    }
     private void RefreshAndFocus() { Refresh(); if (IsVisible) Focus(); }
     internal void DrawGesture(DrawingContext dc, Typeface typeface, double dpi)
     {

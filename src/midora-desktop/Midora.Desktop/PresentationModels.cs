@@ -335,8 +335,9 @@ public enum WorkspaceTabIconKind
 
 public abstract class WorkspaceViewModel(
     WorkspaceKey key,
-    string header) : ObservableObject, IDisposable
+    string header) : ObservableObject, IDisposable, ISelectionToolWorkspace
 {
+    public SelectionToolState SelectionTools { get; } = new();
     private bool _isDisposed;
     private bool _isPresentationSuspended;
     public bool IsDisposed => _isDisposed;
@@ -355,6 +356,7 @@ public abstract class WorkspaceViewModel(
     public void SuspendPresentation()
     {
         if (IsDisposed || IsPresentationSuspended) return;
+        SelectionTools.Activate(null, false);
         CaptureLaneViewState();
         _isPresentationSuspended = true;
         EditorState?.Suspend();
@@ -452,7 +454,11 @@ public abstract class WorkspaceViewModel(
     public TimelineSelectionSnapshot SelectionSnapshot
     {
         get => _selectionSnapshot;
-        protected set => Set(ref _selectionSnapshot, value);
+        protected set
+        {
+            if (value.Count == 0 && Selection.Ids.Count == 0) SelectionTools.EndTemporary();
+            Set(ref _selectionSnapshot, value);
+        }
     }
     public int? ActiveLane
     {
@@ -1336,6 +1342,7 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
         set
         {
             if (!Set(ref _toolMode, value)) return;
+            SelectionTools.ChangeMode(value);
             Raise(nameof(IsSelectTool));
             Raise(nameof(IsDrawTool));
             Raise(nameof(IsEraseTool));
@@ -3371,7 +3378,12 @@ public sealed class InstrumentWorkspaceViewModel(
     public MidoraId? ActiveSubVoiceId
     {
         get => _activeSubVoiceId;
-        private set { if (Set(ref _activeSubVoiceId, value)) Raise(nameof(ValueTraceShape)); }
+        private set
+        {
+            if (!Set(ref _activeSubVoiceId, value)) return;
+            SelectionTools.EndTemporary();
+            Raise(nameof(ValueTraceShape));
+        }
     }
 
     internal bool RestoreActiveSubVoice(MidoraId id, MidoraProject project, long revision)
@@ -3459,6 +3471,7 @@ public sealed class InstrumentWorkspaceViewModel(
         set
         {
             if (!Set(ref _toolMode, value)) return;
+            SelectionTools.ChangeMode(value);
             Raise(nameof(IsSelectTool));
             Raise(nameof(IsDrawTool));
             Raise(nameof(IsEraseTool));

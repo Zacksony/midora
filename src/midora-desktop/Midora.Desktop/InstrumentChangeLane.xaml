@@ -3,7 +3,7 @@
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
  xmlns:local="clr-namespace:Midora.Desktop"
  xmlns:ui="clr-namespace:Midora.Desktop.Presentation.Controls;assembly=Midora.Desktop.Presentation"
- Tag="InstrumentChanges" Focusable="True" IsTabStop="True" InputMethod.IsInputMethodEnabled="False" Loaded="OnLoaded" Unloaded="OnUnloaded">
+ Tag="InstrumentChanges" Focusable="True" FocusVisualStyle="{x:Null}" IsTabStop="True" InputMethod.IsInputMethodEnabled="False" Loaded="OnLoaded" Unloaded="OnUnloaded">
  <UserControl.Resources>
   <!-- The Inst. lane has real buttons. Match the painted TimelineSurface cells
        without inheriting ordinary button borders, disabled fill or Thumb chrome. -->

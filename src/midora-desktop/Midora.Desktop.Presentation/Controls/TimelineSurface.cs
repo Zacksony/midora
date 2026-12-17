@@ -492,7 +492,12 @@ public sealed partial class TimelineSurface : Control
             typeof(TimelineSurface),
             new FrameworkPropertyMetadata(
                 true,
-                FrameworkPropertyMetadataOptions.AffectsRender));
+                FrameworkPropertyMetadataOptions.AffectsRender, static (owner, _) =>
+                {
+                    var surface = (TimelineSurface)owner;
+                    surface.RefreshSelectionToolTarget();
+                    if (!surface.IsSelectionFloatingToolEnabled) surface.CancelSelectionActionAvailability();
+                }));
 
     public static readonly DependencyProperty ToolModeProperty = DependencyProperty.Register(
         nameof(ToolMode),
@@ -727,6 +732,9 @@ public sealed partial class TimelineSurface : Control
     private long _selectionToolPinnedTick;
     private double _selectionToolPinnedVertical;
     private Vector _selectionToolFollowOffset;
+    private SelectionToolPlacement _selectionPlacement;
+    private Point? _selectionRelease;
+    private bool _selectionToolManuallyPlaced;
     private Rect _selectionToolBounds = Rect.Empty;
     private Rect _selectionToolGripBounds = Rect.Empty;
     private Rect _selectionToolPinBounds = Rect.Empty;
@@ -819,6 +827,8 @@ public sealed partial class TimelineSurface : Control
         FocusVisualStyle = null;
         RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.NearestNeighbor);
         RenderOptions.SetEdgeMode(this, EdgeMode.Aliased);
+        BindSelectionTools();
+        DataContextChanged += (_, _) => BindSelectionTools();
         Loaded += OnSurfaceLoaded;
         Unloaded += OnSurfaceUnloaded;
     }
@@ -1459,6 +1469,7 @@ public sealed partial class TimelineSurface : Control
         TimelineSurface surface = (TimelineSurface)dependencyObject;
         if (args.Property == SelectionSnapshotProperty)
         {
+            surface.RefreshSelectionToolTarget();
             surface.TryPromotePreparedDragPreviewSelection(
                 args.NewValue as TimelineSelectionSnapshot);
             surface.CancelInvalidItemGesture();
@@ -1754,6 +1765,8 @@ public sealed partial class TimelineSurface : Control
         DependencyPropertyChangedEventArgs args)
     {
         TimelineSurface surface = (TimelineSurface)dependencyObject;
+        if (surface.DataContext is not ISelectionToolWorkspace) surface._selectionTools.ChangeMode(surface.ToolMode);
+        surface.ClearSelectionFloatingToolBounds();
         if (surface._pendingConductorPress is not null) surface.CancelConductorHit();
         surface.RefreshHoverIntent();
     }
@@ -2271,6 +2284,9 @@ public sealed partial class TimelineSurface : Control
             return;
         }
 
+        if (e.ChangedButton == MouseButton.Left && point.X >= GetLaneHeaderWidth() && point.Y >= GetRulerHeight())
+            _selectionTools.EndTemporary();
+
         if (TryDeferConductorPress(e, point, viewport))
         {
             e.Handled = true;
@@ -2282,6 +2298,7 @@ public sealed partial class TimelineSurface : Control
         {
             if (IsSelectionFloatingToolEnabled && TryGetSelectionFloatingToolLayout(viewport, out _, out _, out Rect toolBounds)
                 && toolBounds.Contains(point)) { _suppressAutomaticContextMenuOpening = true; e.Handled = true; return; }
+            _selectionTools.EndTemporary();
             BeginPendingRightGesture(point, ConductorGestureModifiers);
             CaptureMouse();
             e.Handled = true;
@@ -3573,6 +3590,7 @@ public sealed partial class TimelineSurface : Control
         if (!wasActivated && _dragActivated)
         {
             _deferredControlClickToggle = false;
+            ClearSelectionFloatingToolBounds();
         }
         if (_dragActivated)
         {
@@ -3668,7 +3686,7 @@ public sealed partial class TimelineSurface : Control
         {
             Point point = InteractionPosition(e);
             _selectionActionPress = null;
-            bool invoke = _selectionToolBodyBounds.Contains(point) && _selectionActionBounds[actionIndex].Contains(point) && SelectionActionEnabled(actionIndex)
+            bool invoke = CanPresentSelectionTool && _selectionToolBodyBounds.Contains(point) && _selectionActionBounds[actionIndex].Contains(point) && SelectionActionEnabled(actionIndex)
                 && ReferenceEquals(_actionPressSource, Snapshot) && _actionPressRevision == SelectionSnapshot?.Revision;
             ReleaseMouseCapture();
             if (invoke) RaiseEvent(new TimelineSelectionActionEventArgs(TimelineSelectionActions.All[actionIndex].Action, point)
@@ -3924,6 +3942,8 @@ public sealed partial class TimelineSurface : Control
             if (_dragActivated)
             {
                 _hoverPoint = InteractionPosition(e);
+                _selectionRelease = _hoverPoint;
+                if (!_selectionToolManuallyPlaced) _selectionPlacement.Reconsider(_selectionRelease);
                 if (TryCreateViewport(out TimelineViewport finalViewport))
                     UpdateDragWorldCoordinates(_hoverPoint.Value, finalViewport);
                 int laneDelta = checked(_dragCurrentLane - _dragOriginLane);
@@ -3969,6 +3989,7 @@ public sealed partial class TimelineSurface : Control
         if (e.ChangedButton == _marqueeButton && _marqueeOrigin is Point origin)
         {
             Point current = _marqueeCurrent ?? origin;
+            _selectionRelease = current;
             CompleteMarquee(origin, current);
             _marqueeOrigin = null;
             _marqueeCurrent = null;
@@ -4071,7 +4092,7 @@ public sealed partial class TimelineSurface : Control
     {
         if (_templateMarkerDrag is not null) { e.Handled = true; return; }
         base.OnMouseWheel(e);
-        if (IsSelectionFloatingToolEnabled && _selectionToolBounds.Contains(InteractionPosition(e))
+        if (CanPresentSelectionTool && _selectionToolBounds.Contains(InteractionPosition(e))
             && _selectionToolContentHeight > _selectionToolBounds.Height)
         {
             _selectionToolScrollOffset = Math.Clamp(_selectionToolScrollOffset - Math.Sign(e.Delta) * TimelineSelectionActions.ButtonSize,
@@ -4341,6 +4362,12 @@ public sealed partial class TimelineSurface : Control
         double relativeY = pointY - rulerHeight;
         return relativeY >= 0 && relativeY < GetLaneContentHeight(viewport);
     }
+
+    // YToLane deliberately clamps for captured drags. A stationary pointer
+    // outside the real rows must never be projected onto the last one.
+    private bool IsBelowTimelineRows(TimelineViewport viewport, double y, double rulerHeight) =>
+        SurfaceMode is TimelineSurfaceMode.Arrangement or TimelineSurfaceMode.PianoRoll
+        && !IsInsideLaneContent(viewport, y, rulerHeight);
 
     private void CompleteMarquee(Point origin, Point current)
     {
@@ -10058,7 +10085,9 @@ public sealed partial class TimelineSurface : Control
     {
         const double buttonWidth = TimelineSelectionActions.ButtonSize;
         const double gap = 6;
-        if (!TryGetSelectionFloatingToolMetrics(out kind, out metrics))
+        kind = default;
+        metrics = default;
+        if (!CanPresentSelectionTool || !TryGetSelectionFloatingToolMetrics(out kind, out metrics))
         {
             bounds = Rect.Empty;
             ClearSelectionFloatingToolBounds();
@@ -10076,21 +10105,15 @@ public sealed partial class TimelineSurface : Control
         _selectionToolScrollOffset = Math.Clamp(_selectionToolScrollOffset, 0, _selectionToolContentHeight - height);
         double header = GetLaneHeaderWidth();
         double ruler = GetRulerHeight();
-        double naturalX = header + viewport.TickToX(metrics.MaximumEndTick) + 8;
-        double naturalY = IsEventPointKind(kind)
-            ? NormalizedToValueY(metrics.MaximumValue, ruler) - height - gap
-            : GetLaneTop(viewport, metrics.MinimumLane, ruler) - height - gap;
 
         if (_selectionToolRevision != SelectionSnapshot!.Revision
             || _selectionToolKind != kind)
         {
             _selectionToolRevision = SelectionSnapshot.Revision;
             _selectionToolKind = kind;
-            _selectionToolPinnedTick = metrics.MaximumEndTick;
-            _selectionToolPinnedVertical = IsEventPointKind(kind)
-                ? metrics.MaximumValue
-                : metrics.MinimumLane;
-            _selectionToolFollowOffset = default;
+            if (!_selectionToolManuallyPlaced)
+                _selectionPlacement.Reconsider(_selectionRelease ?? _hoverPoint);
+            _selectionRelease = null;
         }
 
         double x;
@@ -10109,8 +10132,9 @@ public sealed partial class TimelineSurface : Control
         }
         else
         {
-            x = naturalX + _selectionToolFollowOffset.X;
-            y = naturalY + _selectionToolFollowOffset.Y;
+            Point natural = SelectionFollowPosition(viewport, metrics, kind, width, height);
+            x = natural.X + _selectionToolFollowOffset.X;
+            y = natural.Y + _selectionToolFollowOffset.Y;
             x = Math.Clamp(x, header + 2, Math.Max(header + 2, ActualWidth - width - 2));
             y = Math.Clamp(y, ruler + 2, Math.Max(ruler + 2, ActualHeight - height - 2));
         }
@@ -10153,11 +10177,6 @@ public sealed partial class TimelineSurface : Control
     {
         _ = laneHeaderWidth;
         _ = rulerHeight;
-        if (!IsSelectionFloatingToolEnabled)
-        {
-            ClearSelectionFloatingToolBounds();
-            return;
-        }
         if (!TryGetSelectionFloatingToolLayout(
                 viewport,
                 out _,
@@ -10307,6 +10326,23 @@ public sealed partial class TimelineSurface : Control
         return true;
     }
 
+    private Point SelectionFollowPosition(TimelineViewport viewport, TimelineSelectionMetrics metrics,
+        TimelineItemKind kind, double width, double height)
+    {
+        double header = GetLaneHeaderWidth(), ruler = GetRulerHeight();
+        bool values = IsEventPointKind(kind) || kind is TimelineItemKind.Velocity or TimelineItemKind.TemplateEvent;
+        double top = values ? NormalizedToValueY(metrics.MaximumValue, ruler) - 4
+            : GetLaneTop(viewport, metrics.MinimumLane, ruler);
+        double bottom = kind == TimelineItemKind.Velocity ? ActualHeight :
+            values ? NormalizedToValueY(metrics.MinimumValue, ruler) + 4
+            : GetLaneTop(viewport, metrics.MaximumLane, ruler) + GetLaneVisualHeight(metrics.MaximumLane);
+        Rect selection = new(new Point(header + viewport.TickToX(metrics.MinimumStartTick), top),
+            new Point(header + viewport.TickToX(metrics.MaximumEndTick), bottom));
+        return _selectionPlacement.Follow(
+            new Rect(header + 2, ruler + 2, Math.Max(0, ActualWidth - header - 4), Math.Max(0, ActualHeight - ruler - 4)),
+            new Size(width, height), selection);
+    }
+
     private void ToggleSelectionFloatingToolPin(
         TimelineViewport viewport,
         TimelineSelectionMetrics metrics,
@@ -10318,13 +10354,9 @@ public sealed partial class TimelineSurface : Control
         double ruler = GetRulerHeight();
         if (_selectionToolPinned)
         {
-            double naturalX = header + viewport.TickToX(metrics.MaximumEndTick) + 8;
-            double naturalY = IsEventPointKind(kind)
-                ? NormalizedToValueY(metrics.MaximumValue, ruler) - toolHeight - gap
-                : GetLaneTop(viewport, metrics.MinimumLane, ruler) - toolHeight - gap;
-            _selectionToolFollowOffset = new(
-                _selectionToolBounds.X - naturalX,
-                _selectionToolBounds.Y - naturalY);
+            Point natural = SelectionFollowPosition(viewport, metrics, kind, _selectionToolBounds.Width, toolHeight);
+            _selectionToolFollowOffset = _selectionToolBounds.TopLeft - natural;
+            _selectionToolManuallyPlaced = true;
             _selectionToolPinned = false;
             return;
         }
@@ -10345,6 +10377,7 @@ public sealed partial class TimelineSurface : Control
         TimelineViewport viewport)
     {
         Vector delta = point - origin;
+        _selectionToolManuallyPlaced = true;
         if (!_selectionToolPinned)
         {
             _selectionToolFollowOffset = _selectionToolGripStartFollowOffset + delta;
@@ -10429,6 +10462,15 @@ public sealed partial class TimelineSurface : Control
         static string FormatSigned(long value) => value.ToString("+0;-0;0", CultureInfo.InvariantCulture);
     }
 
+    private void RefreshSelectionToolTarget()
+    {
+        bool available = HasSelectionToolTarget;
+        if (!available) ClearSelectionFloatingToolBounds();
+        _selectionTools.Refresh(SelectionToolToken, available);
+        if (SelectionSnapshot is { Count: 0 } && DataContext is not ISelectionToolWorkspace)
+            _selectionTools.EndTemporary();
+    }
+
     private void ClearSelectionFloatingToolBounds()
     {
         _selectionToolBounds = Rect.Empty;
@@ -10439,6 +10481,8 @@ public sealed partial class TimelineSurface : Control
         _selectionToolMoveBounds = Rect.Empty;
         _selectionToolBodyBounds = Rect.Empty;
         Array.Fill(_selectionActionBounds, Rect.Empty);
+        _selectionToolHoverIndex = -1;
+        _selectionToolHoverName = "Selection";
     }
 
     private static bool IsNoteKind(TimelineItemKind kind) =>
@@ -10594,8 +10638,7 @@ public sealed partial class TimelineSurface : Control
             || _hoverPoint is not Point pointer
             || pointer.X < laneHeaderWidth
             || pointer.Y < rulerHeight
-            || (SurfaceMode is TimelineSurfaceMode.Arrangement or TimelineSurfaceMode.PianoRoll
-                && !IsInsideLaneContent(viewport, pointer.Y, rulerHeight))
+            || IsBelowTimelineRows(viewport, pointer.Y, rulerHeight)
             || SurfaceMode is not (TimelineSurfaceMode.Arrangement
                 or TimelineSurfaceMode.PianoRoll
                 or TimelineSurfaceMode.EventLanes))
@@ -10710,8 +10753,7 @@ public sealed partial class TimelineSurface : Control
         double ruler = GetRulerHeight();
         if (point.X < header
             || point.Y < ruler
-            || (SurfaceMode == TimelineSurfaceMode.PianoRoll
-                && !IsInsideLaneContent(viewport, point.Y, ruler)))
+            || IsBelowTimelineRows(viewport, point.Y, ruler))
         {
             Cursor = Cursors.Arrow;
             return;
@@ -10814,8 +10856,7 @@ public sealed partial class TimelineSurface : Control
         if (point.X < header
             || point.Y < ruler
             || Snapshot is null
-            || (SurfaceMode == TimelineSurfaceMode.PianoRoll
-                && !IsInsideLaneContent(viewport, point.Y, ruler)))
+            || IsBelowTimelineRows(viewport, point.Y, ruler))
         {
             item = default!;
             return false;

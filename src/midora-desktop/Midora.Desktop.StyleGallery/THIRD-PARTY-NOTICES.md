@@ -8,6 +8,7 @@ Microsoft's Fluent System Icons repository at revision
 
 Assets used:
 
+- `ic_fluent_window_toolbox_20_regular.svg`
 - `ic_fluent_pin_16_regular.svg`
 - `ic_fluent_arrow_export_rtl_16_regular.svg`
 - `ic_fluent_arrow_export_ltr_16_regular.svg`
