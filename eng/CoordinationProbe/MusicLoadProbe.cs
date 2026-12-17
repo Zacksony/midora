@@ -111,6 +111,36 @@ internal static class MusicLoadProbe
         segment.AttachPagedContent(pack.GetSegmentSource(segment.Id));
     }
 
+    // Outside the stopwatch: verify the published trace, not just the root's size.
+    private static void VerifyAppend(ProjectTimelineSourceChange? change, IReadOnlyList<MidoraId>? selected,
+        long firstResultId, int count, bool sparse)
+    {
+        if (selected?.Count != count || change == null || change.SourceKind != ProjectTimelineSourceKind.DirectMidiNotes ||
+            change.OrdinalRanges.Count != 0 || change.PreviousContentRanges.Count != 0 ||
+            change.CurrentOrdinalRanges.Single() != new TimelineOrdinalRange(0, count))
+            throw new InvalidDataException("Unexpected paste selection or ordinal trace.");
+        long nextId = firstResultId;
+        foreach (var id in selected)
+            if (id.Value != nextId++) throw new InvalidDataException("Paste selection order changed.");
+
+        using var actual = change.CurrentContentRanges.GetEnumerator();
+        for (int key = 0; key < Math.Min(count, 128); key++)
+        {
+            if (sparse)
+                for (int i = key; i < count; i += 128) Expect(4L * i, 4L * i + 1, key);
+            else
+                Expect(0, (count - key + 127) / 128, key);
+        }
+        if (actual.MoveNext() || !change.ContentRanges.SequenceEqual(change.CurrentContentRanges))
+            throw new InvalidDataException("Unexpected paste invalidation ranges.");
+
+        void Expect(long start, long end, int key)
+        {
+            if (!actual.MoveNext() || actual.Current != new ProjectTimelineContentChangeRange(start, end, key, key))
+                throw new InvalidDataException($"Unexpected paste footprint on key {key} at {start}.");
+        }
+    }
+
     internal static string Measure(MidoraProgramDataPaths paths, string mode, int count, bool sparse, Action pause, bool paged = false)
     {
         bool pinned = mode == "pinned";
@@ -126,7 +156,7 @@ internal static class MusicLoadProbe
         track.Segments.Add(target);
         long Tick(int i) => sparse ? 4L * i : i / 128;
         long firstId = project.NextStableId;
-        if (paged && mode is "copy" or "cut")
+        if (paged && mode is "copy" or "cut" or "local" or "same")
             SourcePages(paths, project, source, count, Tick, 1, 100);
         else if (mode is "local" or "copy" or "cut")
             for (int i = 0; i < count; ++i)
@@ -202,22 +232,48 @@ internal static class MusicLoadProbe
             catch (InvalidOperationException) { return "OK empty rejected"; }
             throw new InvalidOperationException("Empty selection accepted.");
         }
+        long firstResultId = project.NextStableId;
+        ProjectTimelineSourceChange? change = null;
+        IReadOnlyList<MidoraId>? selected = null;
+        void Capture(StagedProjectEdit edit) =>
+            change = edit.Prepared.Changes.TimelineOwnerChanges.Single().Sources.Single();
+        void BeginPaste()
+        {
+            Mark("copy");
+            start = GC.GetTotalAllocatedBytes(true);
+            watch.Restart();
+        }
+        bool sameDocument = mode == "same";
+        if (sameDocument)
+        {
+            using (var copy = new MusicCopyRequest(document, from, ids).Publish(slot))
+                if (copy.Complete(document).Outcome != MusicOutcome.Copied)
+                    throw new InvalidOperationException("In-place copy failed.");
+            mode = "paste";
+            BeginPaste();
+        }
         if (mode == "local")
         {
             using var transfer = ProjectObjectClipboard.PrepareTransfer(document,
                 () => ProjectObjectClipboard.CopyDirectMidiNotes(document, source.Id, ids));
             using var payload = transfer.TakePayload();
-            Mark("copy");
+            BeginPaste();
             var command = ProjectObjectClipboard.CreatePasteNotesCommand(document, payload, target.Id, 0, true);
+            using var commandLease = command as IDisposable;
             using var edit = document.PrepareEdit(command);
+            Capture(edit);
+            selected = edit.PreparedSelection?.ResultSelectionIds;
             Mark("ready");
-            document.ExecutePrepared(edit);
+            if (!document.ExecutePrepared(edit).Changed) throw new InvalidDataException("Local paste failed.");
         }
         else if (mode == "paste")
         {
             var current = slot.Query();
+            if (current.IsLocal(document) != sameDocument) throw new InvalidDataException("Wrong document scope.");
             Mark("query");
-            using var paste = new MusicPasteRequest(document, to, current, 0).Prepare(slot);
+            using var paste = new MusicPasteRequest(document, to, current, 0).Prepare(slot,
+                prepareSelection: (staged, _) => Capture(staged));
+            selected = paste.ResultIds;
             Mark("ready");
             if (paste.ResultIds.Count != count || !paste.Commit(document).Changed) throw new InvalidDataException();
         }
@@ -243,18 +299,19 @@ internal static class MusicLoadProbe
         long allocated = GC.GetTotalAllocatedBytes(true) - start;
         if (mode is "local" or "paste")
         {
+            VerifyAppend(change, selected, firstResultId, count, sparse);
             var notes = Current().Notes.CreateObjectSource();
             for (int i = 0; i < count; i++)
             {
                 var note = notes.GetByOrdinal(i);
-                if (note.LengthTicks != 1 || note.NoteOffVelocity != 73 || note.NoteOnVelocity != 100 ||
+                if (note.Id.Value != firstResultId + i || note.LengthTicks != 1 || note.NoteOffVelocity != 73 || note.NoteOnVelocity != 100 ||
                     note.Key != i % 128 || note.StartTick != Tick(i) || note.NoteOnOrder != i * 2L || note.NoteOffOrder != i * 2L + 1)
                     throw new InvalidDataException($"Unexpected direct note at {i}.");
             }
         }
         using var process = Process.GetCurrentProcess();
         long retained = resources.SpillBytes;
-        if (mode == "paste")
+        if (mode is "local" or "paste")
         {
             document.Undo();
             long redoBytes = resources.SpillBytes;

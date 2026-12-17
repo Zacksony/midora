@@ -5,9 +5,9 @@ namespace Midora.Application;
 
 /// <summary>
 /// Builds Stage 4 timeline receipts from the already planned object set.  It
-/// resolves only candidate Stable IDs through the old/new source indexes; it
-/// never enumerates the complete owner merely to discover an invalidation
-/// footprint.
+/// uses proven edit geometry where possible, otherwise resolving candidate
+/// Stable IDs through the old/new indexes. It never enumerates the complete
+/// owner merely to discover an invalidation footprint.
 /// </summary>
 internal static class ProjectTimelineOwnerChangeSetBuilder
 {
@@ -104,6 +104,40 @@ internal static class ProjectTimelineOwnerChangeSetBuilder
             candidateIds,
             ids => ResolveDirectNotes(previous.Notes, ids),
             ids => ResolveDirectNotes(current.Notes, ids));
+
+    internal static void AddAppendedDirectNotes(ProjectChangeSet changes, MidiSegment previous,
+        MidiSegment current, int firstPhysicalOrdinal, IEnumerable<BoundedDirectNoteDelta> patch)
+    {
+        // A collision consumes a physical slot, but not an ordinal in the
+        // published sequence. Older tombstones also precede the new suffix.
+        int first = previous.Notes.Count;
+        int count = current.Notes.Count - first;
+        var ranges = MergeRanges(AppendedRanges());
+        Append(changes, previous.Id, ProjectTimelineOwnerKind.DirectMidiSegment,
+            new ProjectTimelineSourceChange(ProjectTimelineSourceKind.DirectMidiNotes, null,
+                previous.Notes.Generation, current.Notes.Generation, [], [], ranges)
+            {
+                CurrentOrdinalRanges = [new(first, count)],
+                CurrentContentRanges = ranges
+            });
+
+        IEnumerable<ProjectTimelineContentChangeRange> AppendedRanges()
+        {
+            int next = firstPhysicalOrdinal, survivors = 0;
+            foreach (var change in patch)
+            {
+                if (change.Ordinal != next || change.Original.Id != default)
+                    throw new InvalidOperationException("A Direct MIDI append must only contain consecutive new slots.");
+                next = checked(next + 1);
+                if (change.Deleted) continue;
+                survivors++;
+                var note = change.Value;
+                yield return NoteRange(note.StartTick, note.LengthTicks, note.Key);
+            }
+            if (survivors == 0 || survivors != count)
+                throw new InvalidOperationException("The Direct MIDI append does not match the published note count.");
+        }
+    }
 
     public static void AddSubVoiceEvents(
         ProjectChangeSet changes,

@@ -115,7 +115,9 @@ public sealed partial class MusicTimelineTests
         {
             Assert.Equal(2049, paste.ResultIds.Count);
             Assert.Equal(2049, paste.Timing!.DroppedNotes);
+            var selected = paste.ResultIds;
             paste.Commit(b.Doc);
+            Assert.Equal(CurrentMidi(b).Notes.Skip(1).Select(note => note.Id), selected);
         }
         var notes = CurrentMidi(b).Notes.OrderBy(n => n.StartTick).ToArray();
         Assert.Equal(2050, notes.Length);

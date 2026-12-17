@@ -10,21 +10,33 @@ namespace Midora.Application.Tests;
 
 public sealed partial class MusicTimelineTests
 {
-    [Fact]
-    public void PublishedPagesRemainReadableAfterRedoEvictionAndAreReleasedOnClose()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PublishedPagesRemainReadableAfterRedoEvictionAndAreReleasedOnClose(bool sparse)
     {
         const int count = 4097;
+        long Tick(int i) => sparse ? i * 4L : i / 128;
         using (Song source = new())
         {
-            var ids = Enumerable.Range(0, count).Select(i => source.Note(i / 128, i % 128, order: 2L * i)).ToArray();
+            var ids = Enumerable.Range(0, count).Select(i => source.Note(Tick(i), i % 128, order: 2L * i)).ToArray();
             Share(source, source.DirectNotes, ids);
         }
 
         var resources = new BoundedEditResources(temporaryRoot: _paths.CompilerRunsDirectory);
         using (Song target = new())
         {
+            ProjectTimelineSourceChange? change = null;
+            IReadOnlyList<MidoraId> selected;
             using (BulkEditPreparationContext.Enter(resources: resources))
-                Assert.Equal(count, Insert(target, target.DirectNotes, 0).Length);
+            using (var paste = Request(target, target.DirectNotes).Prepare(_slot,
+                prepareSelection: (edit, _) => change = edit.Prepared.Changes.TimelineOwnerChanges.Single().Sources.Single()))
+            {
+                selected = paste.ResultIds;
+                Assert.Equal(count, selected.Count);
+                Assert.True(paste.Commit(target.Doc).Changed);
+                Assert.Throws<ObjectDisposedException>(() => paste.Commit(target.Doc));
+            }
             var reader = CurrentMidi(target).Notes.CreateObjectSource();
             target.Doc.Undo();
             Assert.True(target.Doc.CanRedo);
@@ -34,7 +46,13 @@ public sealed partial class MusicTimelineTests
             Assert.True(_slot.Clear(_slot.Query().Change));
             _slot.Collect();
             Assert.True(resources.SpillBytes > 0);
-            Assert.Equal(32, reader.GetByOrdinal(count - 1).StartTick);
+            Assert.NotNull(change);
+            Assert.Same(change.ContentRanges, change.CurrentContentRanges);
+            Assert.Equal(sparse ? count : 128, change.ContentRanges.Count);
+            Assert.Equal(new ProjectTimelineContentChangeRange(sparse ? Tick(count - 2) : 0,
+                Tick(count - 2) + 21, 127, 127), change.CurrentContentRanges[^1]);
+            Assert.Equal(Tick(count - 1), reader.GetByOrdinal(count - 1).StartTick);
+            Assert.Equal(reader.GetByOrdinal(count - 1).Id, selected[^1]);
             Assert.Equal(97, reader.GetByOrdinal(0).NoteOffVelocity);
         }
         Assert.Equal(0, resources.SpillBytes);

@@ -35,6 +35,9 @@ internal sealed class MusicSessionProbe(Fixtures files, EventWaitHandle barrier,
                 case "--music-sizes":
                     await session.SizesAsync(family);
                     break;
+                case "--music-paste":
+                    await session.PasteComparisonAsync(family);
+                    break;
                 case "--music-smoke":
                 case "--music-soak":
                     await session.CycleAsync(mode == "--music-soak");
@@ -251,6 +254,45 @@ internal sealed class MusicSessionProbe(Fixtures files, EventWaitHandle barrier,
         }
         if (large != 6) throw new IOException("Incomplete soak.");
         guard.Report($"finished={elapsed.Elapsed.TotalSeconds:F1}s rounds={_round}");
+    }
+
+    private async Task PasteComparisonAsync(string? route)
+    {
+        if (route is not ("local" or "same" or "reopen" or "cross"))
+            throw new ArgumentException("Choose local, same, reopen or cross for --music-paste.");
+
+        // Two fresh runs with opposite ordering. Use identical .mpk input and
+        // one warm-up per process; keep all heavy operations sequential.
+        foreach (bool reverse in new[] { false, true })
+        {
+            await OpenAsync(route == "cross" ? 2 : 1);
+            await Run(4097, "dense");
+            await Run(1_000_000, reverse ? "sparse" : "dense");
+            await Run(1_000_000, reverse ? "dense" : "sparse");
+            guard.Report(route);
+            if (!reverse) await CloseAsync();
+        }
+
+        async Task Run(int count, string shape)
+        {
+            string sample = $"{count} {shape} paged";
+            if (route is "cross" or "reopen")
+            {
+                await BatchAsync(_peers[0], "load copy " + sample);
+                Ledger(1, "copy");
+                await BatchAsync(_peers[^1], "load paste " + sample);
+            }
+            else await BatchAsync(_peers[0], $"load {route} {sample}");
+            if (route != "local")
+            {
+                Ledger(1, "current");
+                await _peers[0].ExpectAsync("music-official see", "OK");
+                await _peers[0].ExpectAsync("music-official clear", "True");
+            }
+            await _peers[^1].ExpectAsync("music-official maintain", "0/0");
+            Ledger(0, "released");
+            _round++;
+        }
     }
 
     private async Task SizesAsync(string? family)

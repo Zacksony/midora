@@ -30,9 +30,9 @@ try
     bool logical = args is ["--logical-load"];
     bool load = logical || timingLoad || arrangementLoad || structureLoad || markerLoad || parameterLoad || args is ["--music-load"];
     bool session = args is ["--music-guard" or "--music-smoke" or "--music-soak" or "--music-matrix" or "--music-sizes"]
-        or ["--music-sizes", _];
+        or ["--music-sizes" or "--music-paste", _];
     if (!owners && !benchmark && !resources && !music && !released && !timeline && !transactions && !load && args.Length != 0 && !session)
-        throw new ArgumentException("Use no arguments, --project-owners, --project-io, --resources, --music, --music-released, --music-baseline, --music-faults, --timeline, --transactions, --music-guard, --music-smoke, --music-soak, --music-matrix, --music-sizes [family], --music-load, --marker-load, --parameter-load, --structure-load, --arrangement-load, --timing-load, --logical-load, --c3h-samples, --c2-samples or --c3-samples.");
+        throw new ArgumentException("Use no arguments, --project-owners, --project-io, --resources, --music, --music-released, --music-baseline, --music-faults, --timeline, --transactions, --music-guard, --music-smoke, --music-soak, --music-matrix, --music-sizes [family], --music-paste local|same|reopen|cross, --music-load, --marker-load, --parameter-load, --structure-load, --arrangement-load, --timing-load, --logical-load, --c3h-samples, --c2-samples or --c3-samples.");
 
     var files = new Fixtures(Guid.NewGuid());
     files.Create();

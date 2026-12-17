@@ -21,13 +21,14 @@ public static partial class ProjectDomainEditCommands
             if (value.Id.Value != nextId)
                 throw new InvalidOperationException("A detached Direct MIDI append must consume its reserved Stable IDs in order.");
             ValidateDirectMidiNote(value.StartTick, value.LengthTicks, value.Key, value.NoteOnVelocity, value.NoteOffVelocity);
-            store.Add(new(ordinal++, false, default, value), scope.Token);
+            store.Add(new(checked(ordinal++), false, default, value), scope.Token);
             nextId = checked(nextId + 1);
         }
         store.Seal();
         using var planned = new BoundedImmutableValueSource<BoundedDirectNoteDelta>(store);
         return PrepareBoundedDirectMidiNotes(project, location, source, planned, scope, ordinal, nextId,
-            publishResult: static ids => ids, expectedSourceStamp: stamp, selectionBefore: originalSelection ?? []);
+            publishResult: static ids => ids, expectedSourceStamp: stamp, selectionBefore: originalSelection ?? [],
+            appendOnly: true);
     }
 
     private readonly record struct BoundedDirectNoteStatistics(long MinimumTick, long MaximumEndTick,
@@ -136,7 +137,8 @@ public static partial class ProjectDomainEditCommands
         BoundedImmutableValueSource<BoundedDirectNoteDelta> planned, BulkEditPreparationContext scope,
         int? formalExtent = null, long? nextStableId = null, bool formalCollisions = false,
         SelectionPublisher? publishResult = null, bool resolveCollisions = true,
-        ProjectTimelineOwnerSourceStamp? expectedSourceStamp = null, IEnumerable<MidoraId>? selectionBefore = null)
+        ProjectTimelineOwnerSourceStamp? expectedSourceStamp = null, IEnumerable<MidoraId>? selectionBefore = null,
+        bool appendOnly = false)
     {
         publishResult ??= RequestedTimelineSelectionPublisher(new(ProjectTimelineOwnerKind.DirectMidiSegment, location.Segment.Id));
         // Candidate and incumbent streams use the same target ordering. Keeping
@@ -210,15 +212,23 @@ public static partial class ProjectDomainEditCommands
         location.Segment.ChannelEvents.CloneTo(replacement.ChannelEvents, scope.Token);
         location.Segment.OpaqueEvents.CloneTo(replacement.OpaqueEvents, scope.Token);
         ProjectChangeSet changes = PureMidiTrackChange(location.Track.Id);
-        ProjectTimelineOwnerChangeSetBuilder.AddDirectNotes(changes, location.Segment, replacement,
-            patch.Select(static value => value.Value.Id));
+        // Only the append planner reserves a fresh, ordered suffix without
+        // changing incumbents. Split can extend the source too, but is not an append.
+        if (appendOnly)
+            ProjectTimelineOwnerChangeSetBuilder.AddAppendedDirectNotes(changes, location.Segment, replacement,
+                source.FormalExtent, patchStore.ReadValues(scope.Token));
+        else
+            ProjectTimelineOwnerChangeSetBuilder.AddDirectNotes(changes, location.Segment, replacement,
+                patch.Select(static value => value.Value.Id));
         var prepared = ProjectTimelineOwnerRootReplacement.PrepareDirectMidiSegment(project, location.Track,
             location.Segment, replacement, changes,
             nextStableId.HasValue ? project.NextStableId : null, nextStableId,
             expectedSourceStamp: expectedSourceStamp);
         return publishResult is null ? prepared : PublishBoundedNoteSelection(prepared,
             selectionBefore ?? planned.Where(value => value.Ordinal < source.FormalExtent).Select(static value => value.Value.Id),
-            planned.Select(static value => value.Value.Id).Where(id => revisedSource.FindNoteIndex(id) >= 0),
+            appendOnly
+                ? patchStore.ReadValues(scope.Token).Where(static value => !value.Deleted).Select(static value => value.Value.Id)
+                : planned.Select(static value => value.Value.Id).Where(id => revisedSource.FindNoteIndex(id) >= 0),
             publishResult, scope);
 
         IEnumerable<BoundedDirectNoteCollision> CollisionCandidates()
