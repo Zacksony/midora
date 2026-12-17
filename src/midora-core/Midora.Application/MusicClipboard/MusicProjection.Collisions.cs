@@ -5,7 +5,7 @@ namespace Midora.Application.MusicClipboard;
 // keep their original order and remapping doesn't need a per-event dictionary.
 internal sealed partial class MusicProjection
 {
-    private enum Collision { Logical, Midi, Channel }
+    private enum Collision { Logical, Midi, Channel, Template }
     private readonly record struct CollisionKey(long Tick, long Source, int Target);
     private readonly record struct Candidate(CollisionKey Key, int Ordinal);
     private readonly record struct Ranked<T>(T Item, int Ordinal) where T : unmanaged;
@@ -27,7 +27,7 @@ internal sealed partial class MusicProjection
         {
             int c = a.Key.Tick.CompareTo(b.Key.Tick);
             if (c == 0) c = a.Key.Target.CompareTo(b.Key.Target);
-            if (c == 0) c = kind == Collision.Channel
+            if (c == 0) c = kind == Collision.Channel || kind == Collision.Template && a.Key.Target >= 0
                 ? b.Key.Source.CompareTo(a.Key.Source) : a.Key.Source.CompareTo(b.Key.Source);
             return c != 0 ? c : a.Ordinal.CompareTo(b.Ordinal);
         }), scope.Resources, scope.Token);
@@ -46,9 +46,18 @@ internal sealed partial class MusicProjection
         }
         IEnumerable<int> Drops()
         {
-            CollisionKey? winner = null;
+            CollisionKey? winner = null, fullBank = null;
             foreach (var item in sorted.ReadValues(scope.Token))
             {
+                if (kind == Collision.Template)
+                {
+                    // A full Bank (target 0) sorts before either single component.
+                    // Never discard its other component to resolve a partial conflict.
+                    if (item.Key.Target == 0 && fullBank?.Tick != item.Key.Tick) fullBank = item.Key;
+                    if (item.Key.Target is TemplateEventExactCollision.BankMsb or TemplateEventExactCollision.BankLsb
+                        && fullBank is { } pair && pair.Tick == item.Key.Tick && pair.Source != item.Key.Source)
+                        throw new InvalidOperationException($"Ambiguous Bank collision at tick {pair.Tick}. Try Keep Original Ticks.");
+                }
                 if (winner is not { } first || first.Tick != item.Key.Tick || first.Target != item.Key.Target)
                     winner = item.Key;
                 else if (kind == Collision.Logical || first.Source != item.Key.Source)
@@ -58,7 +67,7 @@ internal sealed partial class MusicProjection
     }
 
     private static IEnumerable<T> Survivors<T>(IEnumerable<T> input, BoundedEditRecordStore<int>? removed,
-        CancellationToken cancel)
+        CancellationToken cancel, Action<T>? onDrop = null)
     {
         using var drops = removed?.ReadValues(cancel).GetEnumerator();
         bool more = drops?.MoveNext() == true;
@@ -66,7 +75,7 @@ internal sealed partial class MusicProjection
         foreach (var item in input)
         {
             cancel.ThrowIfCancellationRequested();
-            if (more && drops!.Current == i) more = drops.MoveNext();
+            if (more && drops!.Current == i) { onDrop?.Invoke(item); more = drops.MoveNext(); }
             else yield return item;
             i++;
         }
@@ -77,7 +86,7 @@ internal sealed partial class MusicProjection
 
     private static IReadOnlyList<InstrumentChangeClipboardRecord> RemapGroups(
         IReadOnlyList<InstrumentChangeClipboardRecord> groups, BoundedEditRecordStore<int> removed,
-        BulkEditPreparationContext scope)
+        BulkEditPreparationContext scope, bool direct = true)
     {
         using var byEvent = BoundedEditSort.Sort(Original(), Comparer<Member>.Create(static (a, b) =>
             a.Ordinal.CompareTo(b.Ordinal)), scope.Resources, scope.Token);
@@ -91,7 +100,7 @@ internal sealed partial class MusicProjection
             foreach (var group in groups)
             {
                 yield return new(group.BankOrdinal, position++);
-                yield return new(group.LsbOrdinal, position++);
+                if (direct) yield return new(group.LsbOrdinal, position++);
                 yield return new(group.ProgramOrdinal, position++);
             }
         }
@@ -119,8 +128,10 @@ internal sealed partial class MusicProjection
             int Next() => mapped.MoveNext() ? mapped.Current.Ordinal : throw new InvalidDataException("Incomplete group.");
             for (int i = 0; i < groups.Count; i++)
             {
-                int bank = Next(), low = Next(), program = Next();
-                if (bank >= 0 && low >= 0 && program >= 0) yield return new(bank, low, program);
+                int bank = Next(), low = direct ? Next() : -1, program = Next();
+                if (!direct && (bank >= 0) != (program >= 0))
+                    throw new InvalidOperationException("Rounding would split a SubVoice Instrument Change. Try Keep Original Ticks.");
+                if (bank >= 0 && (!direct || low >= 0) && program >= 0) yield return new(bank, low, program);
             }
         }
     }

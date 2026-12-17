@@ -8,12 +8,15 @@ namespace Midora.Application.Tests;
 public sealed partial class MusicTimelineTests
 {
     [Theory]
-    [InlineData(Kind.MappingStep)]
-    [InlineData(Kind.MappingChain)]
-    [InlineData(Kind.LogicalParameterMapping)]
-    public void StructureReplacementPreservesOwnersAndInsertsOnlyOneStep(Kind kind)
+    [InlineData(Kind.MappingStep, 480)]
+    [InlineData(Kind.MappingChain, 480)]
+    [InlineData(Kind.LogicalParameterMapping, 480)]
+    [InlineData(Kind.MappingStep, 960)]
+    [InlineData(Kind.MappingChain, 960)]
+    [InlineData(Kind.LogicalParameterMapping, 960)]
+    public void StructureReplacementPreservesOwnersAndInsertsOnlyOneStep(Kind kind, int tpqn)
     {
-        using Song a = new(), b = new();
+        using Song a = new(), b = new(tpqn);
         var src = Populate(a);
         var target = Populate(b);
         target.Route.Target = MidiValueTarget.PitchBend;
@@ -33,16 +36,19 @@ public sealed partial class MusicTimelineTests
         {
             long next = b.Project.NextStableId;
             Assert.Throws<InvalidOperationException>(() => Request(b, endpoint).Prepare(_slot));
-            Assert.ThrowsAny<OperationCanceledException>(() => Request(b, endpoint).Prepare(_slot, confirmStructure: _ => false));
+            Assert.ThrowsAny<OperationCanceledException>(() => Request(b, endpoint).Prepare(_slot,
+                confirmStructure: _ => false, confirmTiming: _ => false));
             Assert.False(b.Doc.CanUndo);
             Assert.Equal(next, b.Project.NextStableId);
             Assert.Equal(current, _slot.Query());
         }
-        using var paste = Request(b, endpoint).Prepare(_slot, confirmStructure: question =>
+        bool Accept(MusicStructureQuestion question)
         {
             Assert.Equal(1, question.ReplacedSteps);
             return true;
-        });
+        }
+        using var paste = Request(b, endpoint).Prepare(_slot, confirmStructure: Accept,
+            confirmTiming: q => Accept(q.Structure!.Dependencies!));
         var selected = Assert.Single(paste.ResultIds);
         paste.Commit(b.Doc);
         var host = Live(b);
@@ -66,6 +72,7 @@ public sealed partial class MusicTimelineTests
             Assert.Equal(route.Steps.Id, selected);
             Assert.False(route.Steps.IsEnabled);
             Assert.Equal(host.Envelopes[1].Id, route.Steps[1].EnvelopeId);
+            Assert.Equal(5 * tpqn / 480, host.Envelopes[1].ReleaseTicks);
             Assert.Equal(host.LogicalParameters[1].Id, route.Steps[2].LogicalParameterId);
         }
         else
@@ -142,10 +149,12 @@ public sealed partial class MusicTimelineTests
         Assert.Equal(Kind.MappingChain, _slot.Query().Objects!.Value.Family);
     }
 
-    [Fact]
-    public void StructureIndependentResourcesAndSameSessionReferencesAreDistinctPolicies()
+    [Theory]
+    [InlineData(480)]
+    [InlineData(960)]
+    public void StructureIndependentResourcesAndSameSessionReferencesAreDistinctPolicies(int tpqn)
     {
-        using Song a = new(), b = new();
+        using Song a = new(), b = new(tpqn);
         var src = Populate(a);
         Populate(b);
         src.Function.Name = string.Concat(Enumerable.Repeat("🎹", 256));
@@ -171,10 +180,14 @@ public sealed partial class MusicTimelineTests
         Assert.Equal(src.Function.Id, Live(a).SubVoices[0].EventMappings.Single(m => m.Steps.Id == src.Chain.Id).Steps[^1].MappingFunctionId);
     }
 
-    [Fact]
-    public void StructureCurveRetainsInterpolationAndRejectsWrongTargetsOrOverlap()
+    [Theory]
+    [InlineData(480, 429)]
+    [InlineData(240, 454)]
+    [InlineData(960, 379)]
+    public void StructureCurveRetainsInterpolationAndRejectsWrongTargetsOrOverlap(int tpqn, long lastLanding)
     {
-        using Song a = new(), b = new();
+        using Song a = new(), b = new(tpqn);
+        b.Instrument.TemplateLengthTicks = 480; // Fix the host limit independently of TPQN.
         ValueCurve Add(Song song, MidiValueTarget target)
         {
             var curve = new ValueCurve(song.Project) { Target = target };
@@ -189,13 +202,13 @@ public sealed partial class MusicTimelineTests
         MusicEndpoint Curve(Song song, ValueCurve c) => Structure(song, Kind.ValueCurveContent, song.Voice.Id) with { Curve = c.Id };
         Share(a, Curve(a, source), source.Points.Select(x => x.Id).ToArray());
         Assert.Throws<InvalidOperationException>(() => Request(b, Curve(b, mismatch)).Prepare(_slot));
-        Assert.Throws<InvalidOperationException>(() => Request(b, Curve(b, dest), 430));
-        var ids = Insert(b, Curve(b, dest), 429);
+        Assert.Throws<InvalidOperationException>(() => Request(b, Curve(b, dest), lastLanding + 1));
+        var ids = Insert(b, Curve(b, dest), lastLanding);
         var result = Live(b).SubVoices[0].Curves[0].Points;
         Assert.Equal(ids, result.Select(p => p.Id));
-        Assert.Equal((429L, -2.5, CurveInterpolation.Linear), (result[0].Tick, result[0].Value, result[0].Interpolation));
+        Assert.Equal((lastLanding, -2.5, CurveInterpolation.Linear), (result[0].Tick, result[0].Value, result[0].Interpolation));
         Assert.Equal((479L, 3d, CurveInterpolation.Step), (result[1].Tick, result[1].Value, result[1].Interpolation));
-        Assert.Throws<InvalidOperationException>(() => Request(b, Curve(b, dest), 429).Prepare(_slot));
+        Assert.Throws<InvalidOperationException>(() => Request(b, Curve(b, dest), lastLanding).Prepare(_slot));
         b.Doc.Undo();
         Assert.Empty(Live(b).SubVoices[0].Curves[0].Points);
     }

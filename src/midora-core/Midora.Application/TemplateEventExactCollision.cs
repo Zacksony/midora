@@ -21,8 +21,8 @@ internal static class TemplateEventExactCollision
         _ => (checked(OtherBase + (int)value.Kind), 0, 1)
     };
 
-    private const int BankMsb = 1;
-    private const int BankLsb = 2;
+    internal const int BankMsb = 1;
+    internal const int BankLsb = 2;
     private const int Program = 3;
     private const int PitchBend = 4;
     private const int PitchBendRangeOrRpnZero = 5;

@@ -8,14 +8,16 @@ internal sealed partial class MusicProjection
     internal MusicArrangement Arrangement(MusicArrangement source, MidoraProject project, MusicEndpoint target,
         BulkEditPreparationContext scope)
     {
-        // Older writers didn't distinguish empty parameter lanes in the fixed header.
-        // Do this before projecting even the first row or offering a lossy conversion.
-        if (source.Type == MusicType.LogicalTrack || source.Instruments.Length != 0 || source.Parameters.Length != 0)
-            throw new InvalidOperationException(Unsupported);
-        foreach (var item in source.Segments)
+        if (source.Instruments.Length != 0)
         {
-            scope.Token.ThrowIfCancellationRequested();
-            if (item.Logical is { ParameterLanes.Length: > 0 }) throw new InvalidOperationException(Unsupported);
+            ClipboardCaptureScope.ReserveMetadata(source.Instruments.Length);
+            var copies = new MusicInstrumentCopy[source.Instruments.Length];
+            for (int i = 0; i < copies.Length; i++)
+            {
+                var item = source.Instruments[i];
+                copies[i] = item with { Instrument = Structure(item.Instrument, scope) };
+            }
+            source = source with { Instruments = copies };
         }
         if (Scale.Mode == MusicTimingMode.KeepTicks) return source;
         void Report(int done) => scope.Report(new TimelineEditPreparationProgress(TimelineEditPreparationPhase.Planning,
@@ -32,7 +34,7 @@ internal sealed partial class MusicProjection
             int index = checked(anchor + row.Offset);
             if (!source.Whole && (uint)index >= project.ArrangementTracks.Count)
                 throw new InvalidOperationException("Cannot preserve the relative Track offsets at the target.");
-            bool direct = source.Whole || project.ArrangementTracks[index].Kind == ArrangementTrackKind.PureMidiTrack;
+            bool direct = source.Whole ? row.Direct : project.ArrangementTracks[index].Kind == ArrangementTrackKind.PureMidiTrack;
             ClipboardCaptureScope.ReserveMetadata(row.Segments.Length, 1024);
             var segments = new ArrangementSegmentClipboardSnapshot[row.Segments.Length];
             long previousEnd = 0;
@@ -139,11 +141,32 @@ internal sealed partial class MusicProjection
             _plan._notes += removed?.Count ?? 0;
             var notes = ordered != null ? ordered.Select(n => n.Item) : Survivors(input, removed, scope.Token);
             return value with { StartOffset = Start, LengthTicks = Length, ContentOffsetTick = _crop,
+                ParameterLanes = Lanes(value.ParameterLanes, direct, scope),
                 Notes = Store(notes.Select(n =>
                 {
                     var (tick, length) = Note(n.StartOffset, n.LengthTicks);
                     return n with { StartOffset = tick, LengthTicks = length };
                 }), input.Count - (removed?.Count ?? 0)) };
+        }
+
+        private LogicalParameterLaneClipboardSnapshot[] Lanes(LogicalParameterLaneClipboardSnapshot[] lanes,
+            bool direct, BulkEditPreparationContext scope)
+        {
+            if (lanes.Length == 0) return lanes;
+            ClipboardCaptureScope.ReserveMetadata(lanes.Length);
+            var projected = new LogicalParameterLaneClipboardSnapshot[lanes.Length];
+            for (int i = 0; i < lanes.Length; i++)
+            {
+                scope.Token.ThrowIfCancellationRequested();
+                var input = lanes[i].Points;
+                // Cross-kind conversion accounts for every discarded point, even coincident ones.
+                using var removed = !direct && _plan.Scale.Reduces && input.Count > 1
+                    ? Rejected(input, p => new(Local(p.Tick), p.Tick, 0), Collision.Channel, scope) : null;
+                _plan._events += removed?.Count ?? 0;
+                projected[i] = lanes[i] with { Points = Store(Survivors(input, removed, scope.Token)
+                    .Select(p => p with { Tick = Point(p.Tick) }), input.Count - (removed?.Count ?? 0)) };
+            }
+            return projected;
         }
 
         internal MidiSegmentClipboardSnapshot Midi(MidiSegmentClipboardSnapshot value, bool direct, BulkEditPreparationContext scope)

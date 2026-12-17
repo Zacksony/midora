@@ -331,7 +331,8 @@ public static partial class ProjectDomainEditCommands
         SubVoiceClipboardSnapshot snapshot,
         IReadOnlyDictionary<MidoraId, MidoraId> parameters,
         IReadOnlyDictionary<MidoraId, MidoraId> envelopes,
-        IReadOnlyDictionary<MidoraId, MidoraId> functions)
+        IReadOnlyDictionary<MidoraId, MidoraId> functions,
+        bool projected = false)
     {
         SubVoice result = new(project)
         {
@@ -355,14 +356,17 @@ public static partial class ProjectDomainEditCommands
         }
         using var scope = BulkEditPreparationContext.Enter(BulkEditPreparationContext.Current?.Token ?? default, project: project);
         long firstEventId = project.NextStableId;
-        var events = FreezeClipboardSource(FirstTemplateClipboardValues(snapshot.Events.Select(value =>
+        var values = snapshot.Events.Select(value =>
         {
             var item = new TemplateEventSnapshotValue(default, value.Kind, value.TickOffset,
                 value.LengthTicks, value.Number, value.Value, value.SecondaryValue,
                 value.HasBankMsb, value.HasBankLsb, value.FollowPitchDelta);
             ValidateTemplateEventValue(item);
             return item with { Id = project.AllocateStableId() };
-        })), static value => value.Id);
+        });
+        // Cross-resolution projection has already adjudicated new collisions. Keep the
+        // original simultaneous members and their wrapper ordinals together.
+        var events = FreezeClipboardSource(projected ? values : FirstTemplateClipboardValues(values), static value => value.Id);
         result.Events.AdoptSource(project, events, scope.Token);
         result.InstrumentChanges = InstrumentChangeCopies.Restore(project, snapshot.InstrumentChanges, firstEventId, false,
             group => InstrumentChangeResolver.TryRead(result, group, out _));

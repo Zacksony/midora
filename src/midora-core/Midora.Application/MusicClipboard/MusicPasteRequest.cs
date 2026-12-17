@@ -76,7 +76,10 @@ internal sealed class MusicPasteRequest
                     timing?.Arrangement(arrangement, _document.Project, _target, scope) ?? arrangement, _target,
                     _observed.IsLocal(_document), _tick, roots, chooseParameter, confirmArrangement, scope, timing),
                 new(_observed.Objects!.Value.Family, _target.Owner), new()),
-            MusicStructureStaging structure => StructureCommand(structure.Root, roots, confirmStructure),
+            MusicStructureStaging structure => StructureCommand(
+                timing?.Structure(structure.Root, scope,
+                    ProjectDomainEditCommands.MusicStepDestinationEnabled(_document.Project, _target)) ?? structure.Root,
+                roots, confirmStructure, timing),
             MusicEventStaging events => EventCommand(events, scope.Token, chooseParameter, originalSelection),
             MusicTimelineStaging timeline => Command(timeline, scope.Token),
             _ => throw new NotSupportedException()
@@ -149,7 +152,8 @@ internal sealed class MusicPasteRequest
             throw new InvalidOperationException("The destination project changed. Nothing was pasted.");
     }
 
-    private PasteCommand StructureCommand(MusicStructure root, MidoraId[]? roots, Func<MusicStructureQuestion, bool>? confirm)
+    private PasteCommand StructureCommand(MusicStructure root, MidoraId[]? roots, Func<MusicStructureQuestion, bool>? confirm,
+        MusicProjection? timing)
     {
         var info = _observed.Objects!.Value;
         bool local = _observed.IsLocal(_document);
@@ -160,7 +164,7 @@ internal sealed class MusicPasteRequest
                 new(info.Family, _target.Instrument, _target.Owner, MidiTarget: curve.Target),
                 new(OnlyEventPoints: true, MidiTarget: curve.Target));
         }
-        var plan = ProjectDomainEditCommands.PlanMusicStructure(_document.Project, root, info, _target, local, confirm);
+        var plan = ProjectDomainEditCommands.PlanMusicStructure(_document.Project, root, info, _target, local, confirm, timing);
         return new(ProjectDomainEditCommands.PasteMusicStructure(root, _target, plan, roots!),
             new(info.Family, _target.Instrument, _target.Owner), new());
     }

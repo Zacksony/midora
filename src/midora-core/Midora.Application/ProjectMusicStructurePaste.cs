@@ -42,14 +42,38 @@ public static partial class ProjectDomainEditCommands
         return string.Concat(name.AsSpan(0, n), suffix);
     }
 
-    internal sealed record StructurePlan(bool KeepReferences, MusicReference[] Missing);
+    internal sealed record StructurePlan(bool KeepReferences, MusicReference[] Missing, long? ExpandedLength = null);
+
+    internal static bool MusicStepDestinationEnabled(MidoraProject project, MusicEndpoint endpoint) =>
+        endpoint.Family != Kind.MappingStep ||
+        FindMappingChain(FindEventInstrument(project, endpoint.Instrument), endpoint.Owner).IsEnabled;
 
     internal static StructurePlan PlanMusicStructure(MidoraProject project, MusicStructure source, MusicObjectDescriptor info,
-        MusicEndpoint endpoint, bool local, Func<MusicStructureQuestion, bool>? confirm)
+        MusicEndpoint endpoint, bool local, Func<MusicStructureQuestion, bool>? confirm, MusicProjection? timing)
     {
         EventInstrument? host = source.Definition != null ? null : FindEventInstrument(project, endpoint.Instrument);
+        long? expanded = null;
         if (!local && endpoint.Family == Kind.SubVoice && source.RequiredTemplateLength > host!.TemplateLengthTicks)
-            throw new InvalidOperationException("The SubVoice would extend the destination template.");
+        {
+            if (timing == null) throw new InvalidOperationException("The SubVoice would extend the destination template.");
+            expanded = source.RequiredTemplateLength;
+            var scope = BulkEditPreparationContext.Current!;
+            var token = scope.Token;
+            using var budget = scope.Resources.ReserveWorking(64L * project.EventInstrumentUsages.Count);
+            HashSet<MidoraId> usages = new(project.EventInstrumentUsages.Count);
+            foreach (var usage in project.EventInstrumentUsages)
+            {
+                token.ThrowIfCancellationRequested();
+                if (usage.EventInstrumentId == host.Id) usages.Add(usage.Id);
+            }
+            int tracks = 0;
+            foreach (var track in project.Tracks)
+            {
+                token.ThrowIfCancellationRequested();
+                if (track.EventInstrumentUsageId is { } id && usages.Contains(id)) tracks++;
+            }
+            timing.Risks.Expansion = new(host.Name, host.TemplateLengthTicks, expanded.Value, host.SubVoices.Count, tracks);
+        }
         int replaced = endpoint.Family switch
         {
             Kind.LogicalParameterMapping => FindLogicalParameterMapping(host!, endpoint.Owner).Steps.Count,
@@ -72,10 +96,14 @@ public static partial class ProjectDomainEditCommands
         {
             var question = new MusicStructureQuestion(endpoint.Family, replaced, omitted, keep ? 0 : source.Parameters.Length,
                 keep ? 0 : source.Envelopes.Length, keep ? 0 : source.Functions.Length, missing.Select(r => r.Type).ToArray());
-            if (confirm is null) throw new InvalidOperationException("Review the instrument paste summary before continuing.");
-            if (!confirm(question)) throw new OperationCanceledException("Instrument paste cancelled.");
+            if (timing != null) timing.Risks.Dependencies = question;
+            else
+            {
+                if (confirm is null) throw new InvalidOperationException("Review the instrument paste summary before continuing.");
+                if (!confirm(question)) throw new OperationCanceledException("Instrument paste cancelled.");
+            }
         }
-        return new(keep, missing);
+        return new(keep, missing, expanded);
     }
 
     internal static IProjectEditCommand PasteMusicStructure(MusicStructure source, MusicEndpoint endpoint,
@@ -100,6 +128,7 @@ public static partial class ProjectDomainEditCommands
                 var target = source.Definition is { } definition
                     ? CreateMusicDefinition(draft, definition, endpoint.InsertionIndex)
                     : FindEventInstrument(draft, endpoint.Instrument);
+                if (plan.ExpandedLength is { } length) target.TemplateLengthTicks = length;
                 selection[0] = InstallMusicStructure(draft, target, source, endpoint, plan);
                 if (selection[0] == default) throw new InvalidDataException("Missing instrument paste result.");
                 scope.Token.ThrowIfCancellationRequested();
@@ -199,7 +228,7 @@ public static partial class ProjectDomainEditCommands
         {
             cancel.ThrowIfCancellationRequested();
             EnsureSubVoiceCapacity(host);
-            var copy = CreateSubVoiceCopy(project, v.Value, parameters, envelopes, functions);
+            var copy = CreateSubVoiceCopy(project, v.Value, parameters, envelopes, functions, source.Projected);
             voices.Add(v.SourceId, copy.Id);
             host.SubVoices.Insert(Index(Kind.SubVoice, host.SubVoices.Count), copy);
             if (endpoint.Family == Kind.SubVoice) result = copy.Id;

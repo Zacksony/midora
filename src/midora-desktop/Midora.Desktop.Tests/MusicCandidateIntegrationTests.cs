@@ -233,6 +233,38 @@ public static partial class TimelineObjectListIntegrationTests
             Assert.NotNull(arrangement.SelectedArrangementTrackId);
             Assert.NotEqual(sourceTrack.Id, arrangement.SelectedArrangementTrackId);
             Assert.False(header.IsOpen);
+            CurrentTestStage = "C3h logical header: both modes from the same frozen generation";
+            using (var other = new MidoraProject(384))
+            {
+                var instrument = EventInstrumentLibrary.Create(other, "C3h");
+                var logical = new LogicalTrack(other) { Name = "Other logical" };
+                ProjectGraphConstruction.AddIndependentLogicalTrack(other, logical, instrument.Id);
+                logical.Segments.Add(new(other) { LengthTicks = 144 });
+                using var compilation = new Midora.Playback.ProjectCompilationSession(other);
+                using var source = new ProjectDocumentSession(compilation);
+                using var receipt = new MusicCopyRequest(source, new(ProjectObjectClipboardKind.LogicalTrack,
+                    logical.Id), CompressedMidoraIdSet.Create([logical.Id])).Publish(slot);
+                Assert.Equal(MusicOutcome.Copied, receipt.Complete(source).Outcome);
+            }
+            arrangement.SelectedArrangementTrackId = null;
+            Invoke(window, "BindObjectMenu", header, MusicCommandContext.For(session.Document, arrangement,
+                MusicCommandContext.Site.Arrangement));
+            Settle();
+            Assert.True(pasteTrack.IsEnabled, pasteTrack.ToolTip as string);
+            var keepLogical = Get(header, "Paste (Keep Original Ticks)");
+            Assert.Equal(Visibility.Visible, keepLogical.Visibility);
+            Click(keepLogical);
+            Assert.Equal(144, session.Project.Tracks.Last().Segments.Single().LengthTicks);
+            Assert.Equal(definitions + 1, session.Project.EventInstruments.Count);
+            session.Undo();
+            Settle();
+            arrangement.SelectedArrangementTrackId = null;
+            Invoke(window, "EnterRegion", arrangementSurface, false);
+            Invoke(window, "OnPasteClick", window, new RoutedEventArgs());
+            Settle();
+            Assert.Equal(72, session.Project.Tracks.Last().Segments.Single().LengthTicks);
+            Assert.Equal(definitions + 1, session.Project.EventInstruments.Count);
+            Assert.False(header.IsOpen);
             Assert.Null(Field(window, "_projectClipboard"));
             Assert.Null(PresentationSource.FromVisual(window));
 

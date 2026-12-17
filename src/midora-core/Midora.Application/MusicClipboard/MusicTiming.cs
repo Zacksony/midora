@@ -13,8 +13,6 @@ internal readonly record struct MusicTimeScale
     internal int Destination { get; }
     internal MusicTimingMode Mode { get; }
     internal bool Reduces => Mode == MusicTimingMode.PreserveBeats && Destination < Source;
-    internal const string Unsupported = "Different TPQN: complete Logical Tracks, instrument structures and Segments " +
-        "with parameter lanes require matching TPQN. Copy individual notes or event points instead.";
 
     internal MusicTimeScale(int source, int destination, MusicTimingMode mode)
     {
@@ -33,12 +31,8 @@ internal readonly record struct MusicTimeScale
         scale = default;
         if (mode.HasValue && !Enum.IsDefined(mode.Value)) return new("Unknown paste timing mode.");
         int source = current.Objects?.Tpqn ?? current.Timeline!.Value.Tpqn;
-        if (source != destination)
-        {
-            if (mode == null) return new("The source and destination TPQN must match. No timing conversion was made.");
-            if (current.Objects is { IsStructure: true, Type: not (MusicType.Segments or MusicType.MidiSegments
-                or MusicType.ArrangementSegments or MusicType.PureMidiTrack) }) return new(Unsupported);
-        }
+        if (source != destination && mode == null)
+            return new("The source and destination TPQN must match. No timing conversion was made.");
         scale = new(source, destination, mode ?? MusicTimingMode.PreserveBeats);
         return default;
     }
@@ -58,10 +52,11 @@ internal enum MusicAdjustment { MinimumSegment, BecameVisible, BecameHidden, Cli
 internal readonly record struct MusicTimingSample(MusicAdjustment Reason, int TrackOffset, long SegmentTick, long ContentTick);
 internal sealed record MusicTimingReview(MusicTimeScale Scale, long Landing, long MinimumGates, long ExtendedSegments,
     long BecameVisible, long BecameHidden, long ClippingChanged, long DroppedNotes, long DroppedEvents,
-    long LostWrappers, SegmentConversionLossSummary Losses, IReadOnlyList<MusicTimingSample> Examples)
+    long LostWrappers, SegmentConversionLossSummary Losses, IReadOnlyList<MusicTimingSample> Examples,
+    MusicStructureReview? Structure = null)
 {
     internal bool NeedsConfirmation => ExtendedSegments + BecameVisible + BecameHidden + ClippingChanged +
-        LostWrappers != 0 || Losses.HasLoss;
+        LostWrappers != 0 || Losses.HasLoss || Structure != null;
 }
 
 internal sealed partial class MusicProjection
@@ -133,5 +128,5 @@ internal sealed partial class MusicProjection
         Sample(MusicAdjustment.Conversion, segment.Source.TrackOffset, segment.StartTick);
 
     internal MusicTimingReview Snapshot() => new(Scale, Landing, _minimum, _extended, _visible, _hidden, _clipping,
-        _notes, _events, _wrappers, Losses, _samples.AsReadOnly());
+        _notes, _events, _wrappers, Losses, _samples.AsReadOnly(), _structure?.Review());
 }

@@ -30,6 +30,9 @@ internal sealed class MusicParticipant(string root, EventWaitHandle barrier) : I
                 }, parts[1], parts[2]);
             case "arrangement":
                 return MusicArrangementProbe.Exchange(new MusicSlot(_paths), parts[1], parts[2] == "cut");
+            case "logical-load":
+                Pause();
+                return LogicalTimingProbe.Measure(_paths, parts[1], int.Parse(parts[2]), parts[3] == "sparse");
             case "timing-load":
             case "arrangement-load":
                 Pause();

@@ -17,7 +17,7 @@ public static partial class ProjectDomainEditCommands
         var question = new MusicArrangementQuestion(plan.Losses, plan.Missing.Count);
         if (timing != null)
         {
-            if (question.MissingReferences != 0) throw new InvalidOperationException(MusicTimeScale.Unsupported);
+            if (question.MissingReferences != 0) timing.Risks.MissingReferences = question.MissingReferences;
             timing.Losses = question.Losses;
         }
         else if (question.Losses.HasLoss || question.MissingReferences > 0)

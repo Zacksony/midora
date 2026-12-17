@@ -221,10 +221,12 @@ public sealed partial class MusicTimelineTests
         return track;
     }
 
-    [Fact]
-    public async Task ArrangementLogicalSubsetSharesOnlyTheOriginalUsageAndDefinition()
+    [Theory]
+    [InlineData(480)]
+    [InlineData(960)]
+    public async Task ArrangementLogicalSubsetSharesOnlyTheOriginalUsageAndDefinition(int tpqn)
     {
-        using Song b = new();
+        using Song b = new(tpqn);
         var after = AddShared(b, "Target group", 1);
         using (Song a = new())
         {
@@ -258,7 +260,13 @@ public sealed partial class MusicTimelineTests
             Assert.NotEqual(project.EventInstruments[0].Id, host.Id);
             Assert.All(created, t => Assert.Equal(host.Id, project.ResolveEventInstrumentDefinitionId(t)));
             var segment = Assert.Single(created[0].Segments);
-            Assert.Equal(760, segment.ProjectStartTick);
+            int factor = tpqn / 480;
+            Assert.Equal(760 * factor, segment.ProjectStartTick);
+            Assert.Equal(192 * factor, host.LoopEndTick);
+            Assert.Equal(8 * factor, host.PreRollTicks);
+            Assert.Equal(5 * factor, host.Envelopes.Single().ReleaseTicks);
+            Assert.Equal(10 * factor, host.SubVoices.Single().Events.Single().LengthTicks);
+            Assert.Equal([17L * factor, 24L * factor], segment.ParameterLanes.Single().Points.Select(p => p.Tick));
             var parameterId = Assert.Single(host.LogicalParameters).Id;
             Assert.Equal(parameterId, Assert.Single(segment.ParameterLanes).ParameterId);
             Assert.Equal(parameterId, Assert.Single(host.ParameterMappings).ParameterId);
@@ -442,11 +450,13 @@ public sealed partial class MusicTimelineTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void ArrangementPasteMatchesFullCompileBeforeAndAfterHistory(bool midi)
+    [InlineData(true, 480)]
+    [InlineData(false, 480)]
+    [InlineData(false, 960)]
+    [InlineData(false, 240)]
+    public void ArrangementPasteMatchesFullCompileBeforeAndAfterHistory(bool midi, int tpqn)
     {
-        using Song a = new(), b = new();
+        using Song a = new(), b = new(tpqn);
         a.Voice.Events.Add(TemplateEvent.Note(a.Project, 0, 15, 60, 100));
         a.Segment.Notes.Add(new LogicalNote(a.Project) { Note = 60, LengthTicks = 64, Velocity = 90 });
         a.Note();

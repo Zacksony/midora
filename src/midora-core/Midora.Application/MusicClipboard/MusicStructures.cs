@@ -22,6 +22,7 @@ internal sealed record MusicStructure(
 {
     // Measured while validating the incoming stream, never trusted from the header.
     internal long RequiredTemplateLength { get; init; }
+    internal bool Projected { get; init; }
 
     internal IEnumerable<MusicReference> Resources()
     {
@@ -46,7 +47,7 @@ internal sealed record MusicStructure(
         }
     }
 
-    private IEnumerable<MappingChainClipboardSnapshot> Chains()
+    internal IEnumerable<MappingChainClipboardSnapshot> Chains()
     {
         if (Chain != null) yield return Chain;
         foreach (var route in Routes) yield return route.Steps;

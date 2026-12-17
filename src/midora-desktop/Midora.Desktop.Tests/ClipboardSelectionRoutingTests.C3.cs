@@ -174,7 +174,7 @@ public sealed partial class ClipboardSelectionRoutingTests
     }
 
     [Fact]
-    public async Task C3SuppliedProjectsKeepTicksOrBeatsAndRefuseEntireLogicalTrackWithoutConsumingHistory()
+    public async Task C3SuppliedProjectsKeepTicksOrBeatsForNotesAndEntireLogicalTrack()
     {
         using var storage = new PrivateSlot();
         string root = storage.Paths.TemporaryRoot;
@@ -233,20 +233,87 @@ public sealed partial class ClipboardSelectionRoutingTests
             Assert.Single(c.Project.PureMidiTracks.Single().Segments.Single().Notes);
         }
         await src.Copy(src.Header(a.Project.Tracks.Single().Id));
-        var entry = dst.Header();
         var state = c.Document!.CurrentStateId;
         var current = storage.Slot.Query();
         foreach (var mode in Enum.GetValues<MusicTimingMode>())
-            Assert.False(entry.Paste(c.Document, current, false, out _, mode).Allowed);
-        Assert.Equal(state, c.Document.CurrentStateId);
-        Assert.True(c.Document.CanRedo);
-        Assert.Single(c.Project.Tracks);
+        {
+            var entry = dst.Header();
+            Assert.True(entry.Paste(c.Document, current, false, out _, mode).Allowed);
+            Assert.False(entry.Paste(c.Document, current, true, out _, mode).Allowed);
+            Assert.True(c.Document.CanRedo);
+            await dst.Paste(entry, mode);
+            int factor = mode == MusicTimingMode.KeepTicks ? 1 : 2;
+            var track = c.Project.Tracks.Last();
+            Assert.Equal(track.Id, dst.Arrangement.SelectedArrangementTrackId);
+            var segment = Assert.Single(track.Segments);
+            Assert.Equal(1920 * factor, segment.LengthTicks);
+            Assert.Equal(720 * factor, segment.Notes.Single().LengthTicks);
+            var lane = Assert.Single(segment.ParameterLanes);
+            Assert.Equal(48 * factor, lane.Points.Single().Tick);
+            Assert.Equal(100, lane.Points.Single().Value);
+            var host = c.Project.EventInstruments.Last();
+            Assert.Equal(host.LogicalParameters.Single().Id, lane.ParameterId);
+            Assert.Equal(60, host.RootNote);
+            Assert.Equal(120 * factor, host.LoopStartTick);
+            Assert.Equal(360 * factor, host.LoopEndTick);
+            Assert.Equal(360 * factor, host.SubVoices.Single().Events.Single().LengthTicks);
+            Assert.Equal("value * 0.9", host.MappingFunctions.Single().Body);
+            Assert.Equal(48, c.Project.EventInstruments.First().RootNote);
+            c.Undo();
+            Assert.Equal(state, c.Document.CurrentStateId);
+            Assert.True(c.Document.CanRedo);
+            Assert.Single(c.Project.Tracks);
+        }
         await using var b = new DesktopSessionController();
         await b.OpenProjectAsync(Path.Combine(root, "B-480.midora"));
         var same = new Exchange(b, storage.Slot);
         await same.Paste(same.Header());
         Assert.Equal(2, b.Project!.Tracks.Count);
     }
+    [Fact]
+    public async Task C3hRiskSamplesConfirmOnceCancelAndRetryWithoutDamagingHistory()
+    {
+        using var storage = new PrivateSlot();
+        string root = storage.Paths.TemporaryRoot;
+        await MusicSamples.CreateTrioAsync(root);
+        await MusicSamples.CreateTimingAsync(root);
+        await using var d = new DesktopSessionController();
+        await using var b = new DesktopSessionController();
+        await d.OpenProjectAsync(Path.Combine(root, "D-960.midora"));
+        await b.OpenProjectAsync(Path.Combine(root, "B-480.midora"));
+        var src = new Exchange(d, storage.Slot);
+        var dst = new Exchange(b, storage.Slot);
+        int calls = 0;
+        bool accept = false;
+        MusicPrompts prompts = new(_ => null, _ => false, _ => false, r =>
+        {
+            calls++;
+            Assert.Contains("Clock dynamics", MainWindow.DescribeStructureRisks(r.Structure));
+            Assert.Equal(1, r.Structure!.ActiveTimeSources);
+            return accept;
+        });
+        var state = b.Document!.CurrentStateId;
+        await src.Copy(src.Header(d.Project!.Tracks[0].Id));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => dst.Paste(dst.Header(), questions: prompts));
+        Assert.Equal(state, b.Document.CurrentStateId);
+        accept = true;
+        await dst.Paste(dst.Header(), questions: prompts);
+        var added = b.Project!.EventInstruments.Last();
+        Assert.Equal(60, added.SubVoices.Single().Events.Single().Tick);
+        Assert.Equal("value + context.TemplateTick / 120", added.MappingFunctions.Single().Body);
+        b.Undo();
+        await src.Copy(src.Header(d.Project.Tracks[1].Id));
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => dst.Paste(dst.Header(), questions: prompts));
+        Assert.Contains("Loop", MainWindow.MusicFailure(error));
+        Assert.Equal(state, b.Document.CurrentStateId);
+        Assert.True(b.Document.CanRedo);
+        Assert.Single(b.Project.Tracks);
+        Assert.Single(b.Project.EventInstruments);
+        await dst.Paste(dst.Header(), MusicTimingMode.KeepTicks, prompts);
+        Assert.Equal(2, b.Project.EventInstruments.Last().LoopEndTick);
+        Assert.Equal(2, calls);
+    }
+
     [Fact]
     public async Task C3ExplicitParameterMappingAndStructureReviewAreAtomic()
     {

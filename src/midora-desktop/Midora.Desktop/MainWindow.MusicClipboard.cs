@@ -289,16 +289,41 @@ public partial class MainWindow
     }
 
     private MusicPrompts MusicQuestions(Action<MusicTimingReview> summary) => new(PairMusicParameter,
-        q => ConfirmMusic($"Paste {MusicCapability.Query(q.Kind).Scope}?\nSteps replaced: {q.ReplacedSteps:N0}. " +
-            $"External routes omitted: {q.OmittedRoutes:N0}. Missing references: {q.Missing.Count:N0}.\n" +
-            $"New dependencies: {q.NewParameters:N0} parameters, {q.NewEnvelopes:N0} envelopes, {q.NewFunctions:N0} functions."),
+        q => ConfirmMusic($"Paste {MusicCapability.Query(q.Kind).Scope}?\n" + DescribeDependencies(q)),
         q => ConfirmMusic((q.MissingReferences == 0 ? "" : $"Unresolved references: {q.MissingReferences:N0}.\n") +
             (q.Losses.HasLoss ? FormatSegmentConversionLosses(q.Losses) : "Paste with these unresolved references?")),
-        q => ConfirmMusic(DescribeTiming(q) +
+        q => ConfirmMusic(DescribeTiming(q) + DescribeStructureRisks(q.Structure) +
             $"\nExtended Segments: {q.ExtendedSegments:N0}. Newly visible: {q.BecameVisible:N0}. Newly hidden: {q.BecameHidden:N0}. " +
             $"Clipping changed: {q.ClippingChanged:N0}. Lost Instrument Changes: {q.LostWrappers:N0}." +
             string.Concat(q.Examples.Take(4).Select(s => $"\n{s.Reason}: track offset {s.TrackOffset}, Segment {s.SegmentTick}, tick {s.ContentTick}")) +
             (q.Losses.HasLoss ? "\n" + FormatSegmentConversionLosses(q.Losses) : "\nPaste with these changes?")), summary);
+
+    private static string DescribeDependencies(MusicStructureQuestion q) =>
+        $"Steps replaced: {q.ReplacedSteps:N0}. External routes omitted: {q.OmittedRoutes:N0}. " +
+        $"Missing references: {q.Missing.Count:N0}.\nNew dependencies: {q.NewParameters:N0} parameters, " +
+        $"{q.NewEnvelopes:N0} envelopes, {q.NewFunctions:N0} functions.";
+
+    internal static string DescribeStructureRisks(MusicStructureReview? review)
+    {
+        if (review is not { } r) return "";
+        var lines = new List<string>();
+        if (r.Expansion is { } host)
+            lines.Add($"Extend {host.Name} from {host.Previous} to {host.Required} ticks? " +
+                $"This affects {host.Voices:N0} existing SubVoices and {host.Tracks:N0} tracks. Loop bounds will not change.");
+        if (r.ActiveTimeSources + r.PotentialTimeSources > 0)
+            lines.Add($"Time-dependent mappings: {r.ActiveTimeSources:N0} active, {r.PotentialTimeSources:N0} potential. " +
+                "Expressions and constants will not be rewritten. Playback may change.");
+        if (r.InstantStages + r.LostPreRolls + r.LoopChanges > 0)
+            lines.Add($"Envelope stages reduced to zero: {r.InstantStages:N0}. Pre-Rolls reduced to zero: {r.LostPreRolls:N0}. " +
+                $"Loop membership or clipping changes: {r.LoopChanges:N0}.");
+        if (r.TemplateNotes + r.TemplateEvents > 0)
+            lines.Add($"Template collisions: {r.TemplateNotes:N0} notes and {r.TemplateEvents:N0} events will be removed. " +
+                "Earliest notes and latest events survive. This affects every trigger.");
+        if (r.MissingReferences != 0) lines.Add($"Unresolved references: {r.MissingReferences:N0}.");
+        if (r.Dependencies != null) lines.Add(DescribeDependencies(r.Dependencies));
+        lines.AddRange(r.Examples);
+        return "\n" + string.Join("\n", lines);
+    }
 
     private static string DescribeTiming(MusicTimingReview q) =>
         $"TPQN {q.Scale.Source} → {q.Scale.Destination}, {(q.Scale.Mode == MusicTimingMode.KeepTicks ? "original ticks" : "preserve beats")}, tick {q.Landing}. " +
@@ -419,7 +444,8 @@ public partial class MainWindow
                 var binding = new MusicBinding(value, current, new(workspace!), value.Lane.HasValue && surface != null ? new(surface) : null, RegionVersion: version);
                 var problem = value.Paste(document, current, _session.IsPlaybackActive, out _).Reason;
                 var source = current.Objects?.Tpqn ?? current.Timeline?.Tpqn;
-                var different = source != null && source != document.Project.TicksPerQuarterNote;
+                var different = source != null && source != document.Project.TicksPerQuarterNote
+                    && current.Objects?.Type is not (MusicType.LogicalParameterDefinition or MusicType.MappingFunction);
                 var label = MusicDescription(current);
                 SetMusicItem(destination, binding, problem, different ? label + " · Preserve beats" : label);
                 if (alternate == null || !different || !MusicTimelinePolicy.Read(current).Allowed ||

@@ -870,7 +870,7 @@ Mapping Step 继续引用同一个 Event Instrument 内的 Envelope Preset
 Envelope Preset 属于 Event Instrument 级共享定义，不属于单条 SubVoice。
 ```
 ### 10.14.5 跨 Event Instrument 复制 SubVoice
-初版不支持跨 Event Instrument 复制 SubVoice。
+允许按 §20.6.4、§20.6.9、§20.6.11 将独立 SubVoice 复制到另一 Event Instrument，保留其必要依赖与完整的显式乐器变化关联，不反向复制外部 Logical Parameter Mapping；跨项目省略、缺失的引用须按既有规则审查。跨 TPQN 时，若独立声部的实际所需长度超过宿主模板，在其它条件合法时必须列明原长度、最小新长度、对宿主已有声部与引用轨道的影响。用户明确确认后才可在同一 Paste／Undo 中扩长，保留原 Loop、Pre-Roll 和既有内容。禁止截断来适配；拒绝、失败或取消均不改宿主。不扩大裸事件或曲线粘贴的权限。
 ---
 ## 10.15 Rendered Instance Length 计算口径
 Rendered Instance Length 由生命周期规则共同决定，而不是由单一长度决定。

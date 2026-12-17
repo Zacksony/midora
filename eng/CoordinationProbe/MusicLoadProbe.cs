@@ -23,11 +23,11 @@ internal static class MusicLoadProbe
     [DllImport("kernel32.dll")]
     private static extern bool GlobalMemoryStatusEx(ref Status status);
 
-    internal static async Task<int> RunAsync(Fixtures files, EventWaitHandle barrier, bool markers, bool parameters, bool structures, bool arrangement, bool timing)
+    internal static async Task<int> RunAsync(Fixtures files, EventWaitHandle barrier, bool markers, bool parameters, bool structures, bool arrangement, bool timing, bool logical)
     {
         var paths = MidoraProgramData.Resolve(files.A);
         MusicSlot slot = new(paths);
-        string command = timing ? "music-timing-load" : arrangement ? "music-arrangement-load" : structures ? "music-structure-load" : parameters ? "music-parameter-load" : markers ? "music-marker-load" : "music-load";
+        string command = logical ? "music-logical-load" : timing ? "music-timing-load" : arrangement ? "music-arrangement-load" : structures ? "music-structure-load" : parameters ? "music-parameter-load" : markers ? "music-marker-load" : "music-load";
         using MusicSlotFiles storage = new(paths);
         using var parent = Process.GetCurrentProcess();
         foreach (var (count, workers) in new[] { (0,1), (1,1), (4095,1), (4096,1), (4097,4), (400000,2), (1000000,1) })
@@ -35,11 +35,12 @@ internal static class MusicLoadProbe
             List<Peer> peers = [];
             try
             {
-                for (int i = 0; i < workers; ++i) peers.Add(new Peer(files, i));
+                for (int i = 0; i < (logical ? 1 : workers); ++i) peers.Add(new Peer(files, i));
                 await Task.WhenAll(peers.Select(p => p.ReadyAsync()));
                 foreach (var shape in count == 0 ? new[] { "dense" } : new[] { "dense", "sparse" })
                 {
-                    foreach (var mode in count == 0 ? new[] { "empty" } : markers || parameters || structures || arrangement || timing
+                    foreach (var mode in count == 0 ? new[] { "empty" } : logical
+                        ? new[] { "copy", "equal", "up", "down", "down", "cancel" } : markers || parameters || structures || arrangement || timing
                         ? new[] { "copy", "paste", "copy", "paste", "cut" } : new[] { "local", "copy", "paste", "copy", "paste", "cut" })
                     {
                         barrier.Reset();
@@ -62,7 +63,7 @@ internal static class MusicLoadProbe
                             maxWorking = Math.Max(resident, maxWorking);
                             Status status = new() { Size = (uint)Marshal.SizeOf<Status>() };
                             if (!GlobalMemoryStatusEx(ref status) || status.Available < 2UL << 30 ||
-                                Math.Max(maxPrivate, maxWorking) > 6L << 30)
+                                Math.Max(maxPrivate, maxWorking) >= 6L << 30)
                             {
                                 await Task.WhenAll(peers.Select(p => p.AbortAsync()));
                                 throw new IOException("Stopped at memory guard.");

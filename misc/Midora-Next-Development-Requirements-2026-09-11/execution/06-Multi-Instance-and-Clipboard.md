@@ -1,6 +1,6 @@
 # 多实例、持久音乐剪贴板与文件打开：执行边界
 
-更新：2026-12-17。状态：**[C1 执行计划](06c-Multi-Instance-Foundation-C1.md) 已实施 C1a 基础、C1b 项目文件所有权/安全保存、C1c 共享资源及 C1d 持久音乐槽底层，综合门见实测 §7；[C2 任务与验收](06d-Multi-Instance-and-Basic-Clipboard-C2.md) 已实施 C2a 隔离工程宿主、C2b 正式音乐载荷、C2c 编辑事务、C2d 候选接线并通过两项人工验收；[C3 计划](06e-Complex-Clipboard-and-TPQN-C3.md) 已实施 C3a～C3f 隔离候选，两项人工验收均通过；C3g 三项已验收，C3h 已答待实施；C4、OPEN 仍为后续轮廓** 。普通入口仍不开放多实例。
+更新：2026-12-17。状态：**[C1 执行计划](06c-Multi-Instance-Foundation-C1.md) 已实施 C1a 基础、C1b 项目文件所有权/安全保存、C1c 共享资源及 C1d 持久音乐槽底层，综合门见实测 §7；[C2 任务与验收](06d-Multi-Instance-and-Basic-Clipboard-C2.md) 已实施 C2a 隔离工程宿主、C2b 正式音乐载荷、C2c 编辑事务、C2d 候选接线并通过两项人工验收；[C3 计划](06e-Complex-Clipboard-and-TPQN-C3.md) 已实施 C3a～C3f 隔离候选，两项人工验收均通过；C3g、C3h 各三项人工验收均通过；C4、OPEN 仍为后续轮廓** 。普通入口仍不开放多实例。
 
 入口：[执行总计划](00-Execution-Plan.md)。需求／源码依据：[03](../03-Multi-Instance-and-Workspace-State.md)；唯一原答：[04](../04-Decisions-and-Preparation.md) D-MI01～07、D-OPEN01；[D-MI08～09](../04-Decisions-and-Preparation.md#c3-questions) 8 项已答。本文件保留 C1～C4 的父任务与验收编号，不重开Q1/Q2，不承诺未经实测的协议吞吐。 [D-MI10～11](../04-Decisions-and-Preparation.md#c3gh-questions) 10 项已答。
 
@@ -17,7 +17,7 @@
 | 同文件保护 | 一个项目文件一个可写会话；不同安装目录也不能绕过文件身份保护；保存检测外部修改，明确取消／Save Copy／确认备份后覆盖 |
 | 非目标 | 不做跨目录／跨exe音乐剪贴板、云同步、历史素材库或自动恢复项目；文本框保持Windows文本剪贴板，外部文字Copy不改变音乐槽 |
 
-正式最终范围仍含全部当前可复制对象：Note、适用Event/Parameter、Segment、Track、Definition、SubVoice及现有Mapping／曲线入口。首切片同TPQN基础对象不代表全部完成；在 C3f 合同下复杂逻辑依赖仍限同TPQN，基础对象及适用Pure MIDI的跨TPQN按已确认比例与取整处理。 变更建议见 [C3h](06g-Logical-Clipboard-Time-Conversion-C3h.md)，不追溯改写旧验收。
+正式最终范围仍含全部当前可复制对象：Note、适用Event/Parameter、Segment、Track、Definition、SubVoice及现有Mapping／曲线入口。首切片同TPQN基础对象不代表全部完成；在 C3f 合同下复杂逻辑依赖仍限同TPQN，基础对象及适用Pure MIDI的跨TPQN按已确认比例与取整处理。 上述同 TPQN 限制现已由获批的跨 TPQN 规则替代，见 [C3h](06g-Logical-Clipboard-Time-Conversion-C3h.md)，不追溯改写旧验收。
 
 2026-12-14 C1a 已同步分阶段 SRS 和 [ADR-MI-001](../../Midora-C1-Coordination-ADR-2026-12-14.md)。不得仅删 Mutex 就暴露多实例；配置、缓存、Worker 隔离仍是必要正确性门。
 
@@ -66,14 +66,14 @@ R04可先接单实例既有路由，待多实例正式接通后再验新增窗�
 
 ## 5. 人工验收批次轮廓
 
-2026-12-14 用户已确认 C2 两项通过，含重复打开时的前台定位补验。两项合为[一次双窗口验收](06d-Multi-Instance-and-Basic-Clipboard-C2.md#uat-c2)，具体样本、步骤及结果以该页为准；[C3](06e-Complex-Clipboard-and-TPQN-C3.md#uat-c3) 一轮两项于 2026-12-17 通过。C3g、C3h 各设一轮三项。C4、OPEN 后续单独细化。
+2026-12-14 用户已确认 C2 两项通过，含重复打开时的前台定位补验。两项合为[一次双窗口验收](06d-Multi-Instance-and-Basic-Clipboard-C2.md#uat-c2)，具体样本、步骤及结果以该页为准；[C3](06e-Complex-Clipboard-and-TPQN-C3.md#uat-c3) 一轮两项于 2026-12-17 通过。C3g、C3h 各三项均通过。C4、OPEN 后续单独细化。
 
 - [x] UAT-C2-01：打开两个项目窗口，重复打开同一项目时定位已有窗口；同TPQN复制音符/事件至另一窗口；目标碰撞与选中结果正确，两窗口Undo分别作用于自身。
 - [x] UAT-C2-02：复制后关源项目／窗口，目标仍可粘贴；外部复制文字不改变音乐槽，文本框仍能粘贴文字。
 - [x] [UAT-C3-01](06e-Complex-Clipboard-and-TPQN-C3.md#uat-c3)：使用提供的对象矩阵样本，复制Track和Definition/SubVoice等代表性完整对象；目标独立、共享子集另由 E10 自动验证，不错误按名称合并。
 - [x] [UAT-C3-02](06e-Complex-Clipboard-and-TPQN-C3.md#uat-c3)：基础音符跨不同TPQN，节拍比例与保留Tick两种方式符合预期；按 C3f 原合同，复杂逻辑依赖不同TPQN明确拒绝，不部分粘贴。
 - [x] [UAT-C3g-01～03](06f-Command-Focus-and-Region-Highlight-C3g.md#uat-c3g)：乐器栏粘贴、命令目标与焦点恢复。2026-12-17 用户确认通过，追加微调另记。
-- [ ] [UAT-C3h-01～03](06g-Logical-Clipboard-Time-Conversion-C3h.md#uat-c3h)：逻辑整轨保拍、保留原 Tick、风险确认与失败原子性。
+- [x] [UAT-C3h-01～03](06g-Logical-Clipboard-Time-Conversion-C3h.md#uat-c3h)：逻辑整轨保拍、保留原 Tick、风险确认与失败原子性。2026-12-17 用户确认全部通过。
 - [ ] UAT-C4-01：在独立测试副本上验证重启后的当前音乐槽和显式Clear；同项目文件重复打开定位已有可写窗口；出现冲突时提示可理解。
 - [ ] UAT-OPEN-01：拖入单项目/MIDI与多文件，确认成功路由和整批拒绝；当前有未保存修改时保留确认流程。
 

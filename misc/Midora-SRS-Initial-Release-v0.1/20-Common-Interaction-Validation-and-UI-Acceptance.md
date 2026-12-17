@@ -665,7 +665,12 @@ Cut 和 Paste 分别形成独立 Undo；Clipboard 本身不受 Undo 影响。
 Timeline Payload 最早 tick 对齐 Edit Cursor；`Paste Here` 使用右键位置。
 Paste 后 Clipboard 保留；不自动增加 Grid Step 偏移。
 
-C3 允许基础音符、可表达事件与不含复杂逻辑依赖的 Pure MIDI Segment/Track 跨 TPQN：默认保节拍，也可选原 Tick；精确比例换算起止，各一次 AwayFromZero，按边界推 Gate，复核最小长度、溢出与既有精确碰撞。复杂逻辑依赖仍限同 TPQN；不猜改表达式。
+基础音符、可表达事件、Segment（含空参数 Lane 和混合选择）、Pure MIDI／Logical 整轨、独立 Event Instrument、SubVoice、参数定义与映射、Mapping Chain／Step／Function、曲线内容及 Envelope 均可按其原入口跨 TPQN。原有配对、目标、依赖、覆盖、缺失引用与跨类型损失审查不变；完整核验后才可按 §20.6.14 舍弃非共同字段。完整轨带入必要的共享子集及其 Definition（含未使用的自有资源），同一快照内按来源身份投影一次；独立片段不迁入整个乐器。
+
+- 异 TPQN 默认保节拍，可明确选择保留原 Tick。按原时间边界计算 Q(x) = x × 目标 TPQN / 源 TPQN，精确取最近整数，半值远离零；保 Tick 为恒等。整轨、模板各从零开始，独立内容从最早 Tick 起，落点不换算。段相对起止 s、e 及内容原点 o = s − ContentOffsetTick（可负）给出新相对起点 Q(s)、长度 Q(e) − Q(s)、偏移 Q(s) − Q(o) 和局部时间 Q(o + u) − Q(o)。音符由投影后起止相减，Gate 至少一 Tick。段零长仅在可合法补至一 Tick 时确认，不推移相邻段。
+- 模板长度、Loop、Pre-Roll、模板事件及曲线按模板边界投影。包络 Delay、Attack、Hold、Decay 按累计端点作差，Release 独立投影。保留非时间值、插值类型和表达式原文。不得补齐单端 Loop 草稿。模板或完整 Loop 压扁、非法边界、溢出、段重叠、歧义曲线或无法保持完整的模板 Inst. 组拒绝整批。独立 SubVoice 的宿主扩长依 §10.14.5。
+- 新碰撞以原时间及正式顺序决定：音符留先，参数和同目标标量事件留后；原本合法的同刻组不因此拆散。新增模板碰撞丢点、合法的阶段或提前量归零、循环归属、段显隐和截断变化须汇总确认。两种模式均按普通步骤实际来源及 ABI v3 的已验证依赖识别 GateLength、TemplateTick、ProjectTick 和表达式的 SegmentLocalTick，区分当前与潜在（禁用或未引用）影响；发现时汇总确认，不运行、改写表达式或猜测常数含义。
+- 确认显示模式、两侧 TPQN、总量和有限示例。拒绝、取消、过期或超预算不改目标选择、身份或历史；换模式从原快照重新准备。Redo 不再读槽或询问。相同 TPQN 沿用原路径。
 ### 20.6.12 Code Editor
 C# Code Editor 只粘贴 Plain Text 到 Draft Buffer，不自动 Apply。
 外部文本、文件和未知格式不被 Workspace 猜测转换成 Midora 对象。

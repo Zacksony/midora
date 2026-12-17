@@ -6,14 +6,14 @@ namespace Midora.CoordinationProbe;
 
 internal static class MusicProbe
 {
-    internal static async Task<int> RunAsync(Fixtures files, bool timeline, bool transactions, bool load, bool markerLoad, bool parameterLoad, bool structureLoad, bool arrangementLoad, bool timingLoad)
+    internal static async Task<int> RunAsync(Fixtures files, bool timeline, bool transactions, bool load, bool markerLoad, bool parameterLoad, bool structureLoad, bool arrangementLoad, bool timingLoad, bool logical)
     {
         var paths = MidoraProgramData.Resolve(files.A);
         MidoraProgramData.EnsureReadyAndProbe(paths);
         using var barrier = new EventWaitHandle(false, EventResetMode.ManualReset, files.Barrier);
         try
         {
-            if (load) return await MusicLoadProbe.RunAsync(files, barrier, markerLoad, parameterLoad, structureLoad, arrangementLoad, timingLoad);
+            if (load) return await MusicLoadProbe.RunAsync(files, barrier, markerLoad, parameterLoad, structureLoad, arrangementLoad, timingLoad, logical);
             if (timeline) return await TimelineProbe.RunAsync(files);
             if (transactions) return await TimelineProbe.TransactionsAsync(files, barrier);
             await CrashAsync(files, barrier);

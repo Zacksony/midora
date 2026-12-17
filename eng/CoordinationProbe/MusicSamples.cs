@@ -14,12 +14,55 @@ internal static class MusicSamples
         return 0;
     }
 
-    internal static async Task<int> WriteTrioAsync()
+    internal static async Task<int> WriteTrioAsync(bool includeTiming = false)
     {
-        var name = "UAT-C3-" + Guid.NewGuid().ToString("N")[..8];
+        var name = (includeTiming ? "UAT-C3h-" : "UAT-C3-") + Guid.NewGuid().ToString("N")[..8];
         string directory = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, name)).FullName;
         await CreateTrioAsync(directory);
+        if (includeTiming) await CreateTimingAsync(directory);
         return 0;
+    }
+
+    internal static async Task CreateTimingAsync(string directory)
+    {
+        var version = typeof(MusicSamples).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
+        var packages = new MidoraProjectPackageV1(version);
+        using var project = new MidoraProject(960);
+        foreach (var name in new[] { "Clock", "Collapse" })
+        {
+            var host = EventInstrumentLibrary.Create(project, name);
+            host.RequiresChannelIsolation = true;
+            var voice = host.SubVoices.Single();
+            if (name == "Clock")
+            {
+                var function = new CSharpMappingFunction(project) { Name = "Clock dynamics", Body = "value + context.TemplateTick / 120" };
+                function.DeclaredContextFields.Add("TemplateTick");
+                host.MappingFunctions.Add(function);
+                var chain = voice.GetOrCreateEventMapping(new(TemplateEventKind.Note, 0, TemplateEventMappingParameter.Value)).Steps;
+                chain.Add(new(project) { Operation = MappingOperation.CustomCSharp, MappingFunctionId = function.Id });
+            }
+            else
+            {
+                host.LoopStartTick = 1;
+                host.LoopEndTick = 2;
+            }
+            voice.Events.Add(TemplateEvent.Note(project, name == "Clock" ? 120 : 0, 120, 60, 90));
+            var track = new LogicalTrack(project) { Name = name };
+            ProjectGraphConstruction.AddIndependentLogicalTrack(project, track, host.Id);
+            Segment segment = new(project) { LengthTicks = 960 };
+            track.Segments.Add(segment);
+            segment.Notes.Add(new LogicalNote(project) { Note = 60, Velocity = 100, LengthTicks = 480 });
+        }
+        string path = Path.Combine(directory, "D-960.midora");
+        if (File.Exists(path)) throw new IOException("Choose a new, empty sample directory.");
+        await packages.SaveCopyAsync(project, ProjectPresentationStateV3.Empty, path);
+        await using var reopened = await packages.OpenAsync(path);
+        using var compiler = new Midora.Compiler.MidoraCompiler();
+        var result = compiler.CompileFull(reopened.Project);
+        if (!result.IsConsumable || reopened.Project.EventInstruments[1].LoopEndTick != 2 ||
+            reopened.Project.EventInstruments[0].MappingFunctions.Single().DeclaredContextFields.Single() != "TemplateTick")
+            throw new InvalidDataException("C3h sample round trip failed.");
+        Console.WriteLine("Verified: " + path);
     }
 
     internal static async Task CreateTrioAsync(string directory)

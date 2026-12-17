@@ -261,31 +261,57 @@ public sealed partial class MusicTimelineTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void TimingNeverStripsDependenciesToQualifyForEitherMode(bool keep)
+    public void TimingLogicalRootsUseTheirActualTypeAndReviewCrossTypeLosses(bool keep)
     {
         using Song a = new(), b = new(240);
         var mode = keep ? MusicTimingMode.KeepTicks : MusicTimingMode.PreserveBeats;
         var empty = AddLane(a, Define(a));
         var target = Pieces(b.Project.PureMidiTracks.Single().Id);
-        void Reject(MusicEndpoint where, MusicCurrent seen)
+        void Eligible(MusicEndpoint where, MusicCurrent seen)
         {
-            Assert.False(MusicTimelinePolicy.Paste(b.Doc, where, seen, 100, mode: mode).Allowed);
-            Assert.Contains("TPQN", Assert.Throws<InvalidOperationException>(() =>
-                new MusicPasteRequest(b.Doc, where, seen, 100, mode: mode)).Message);
+            Assert.True(MusicTimelinePolicy.Paste(b.Doc, where, seen, 100, mode: mode).Allowed);
+            Assert.False(MusicTimelinePolicy.Paste(b.Doc, where, seen, 100, mode: null).Allowed);
         }
         var mixed = Share(a, Pieces(a.Midi.Id), a.Midi.Id, a.Segment.Id);
         Assert.Equal(MusicType.ArrangementSegmentsWithLanes, mixed.Objects!.Value.Type);
         Assert.Throws<InvalidDataException>(() => CopyRequest(a,
             Pieces(a.Segment.Id, Kind.MidiSegments), a.Segment.Id).Publish(_slot));
         Assert.Equal(mixed, _slot.Query());
-        Reject(target, mixed);
-        Reject(target, Share(a, Pieces(a.Segment.Id, Kind.Segments), a.Segment.Id));
-        Reject(Header(false), Share(a, Header(false), a.Project.Tracks[0].Id));
-        Reject(Structure(b, Kind.EventInstrument), Share(a, Structure(a, Kind.EventInstrument), a.Instrument.Id));
+        Eligible(target, mixed);
+        var single = Share(a, Pieces(a.Segment.Id, Kind.Segments), a.Segment.Id);
+        Eligible(target, single);
+        Assert.ThrowsAny<OperationCanceledException>(() => new MusicPasteRequest(b.Doc, target, single, 100, mode: mode)
+            .Prepare(_slot, confirmTiming: review =>
+            {
+                Assert.Equal(1, review.Losses.LogicalParameterLanes);
+                return false;
+            }));
+        SourceNote(a, 5, 14);
+        var track = Share(a, Header(false), a.Project.Tracks[0].Id);
+        Eligible(Header(false), track);
+        using (var whole = new MusicPasteRequest(b.Doc, Header(false), track, long.MaxValue, mode: mode).Prepare(_slot))
+        {
+            Assert.Equal(0, whole.Timing!.Landing);
+            whole.Commit(b.Doc);
+            var copied = b.Project.Tracks.Last().Segments.Single();
+            Assert.Equal(keep ? 96 : 48, copied.LengthTicks);
+            Assert.Equal(keep ? 5 : 3, copied.Notes.Single().StartTick);
+            Assert.Equal(keep ? 14 : 7, copied.Notes.Single().LengthTicks);
+            Assert.Equal(b.Project.EventInstruments.Last().LogicalParameters.Single().Id, copied.ParameterLanes.Single().ParameterId);
+            b.Doc.Undo();
+        }
+        Eligible(Structure(b, Kind.EventInstrument), Share(a, Structure(a, Kind.EventInstrument), a.Instrument.Id));
         var shell = new LogicalTrack(a.Project) { Name = "Shell" };
         a.Project.Tracks.Add(shell);
         a.Project.ArrangementTracks.Add(new(ArrangementTrackKind.LogicalTrack, shell.Id));
-        Reject(Header(false), Share(a, Header(false), shell.Id));
+        var unbound = Share(a, Header(false), shell.Id);
+        Eligible(Header(false), unbound);
+        using (var pasteShell = new MusicPasteRequest(b.Doc, Header(false), unbound, 0, mode: mode).Prepare(_slot))
+        {
+            pasteShell.Commit(b.Doc);
+            Assert.Null(b.Project.Tracks.Last().EventInstrumentUsageId);
+            b.Doc.Undo();
+        }
         var dest = Define(b);
         var seen = Share(a, Lane(a, empty), empty.Id);
         using var paste = new MusicPasteRequest(b.Doc, Lane(b), seen, 0, mode: mode)
@@ -611,7 +637,11 @@ public sealed partial class MusicTimelineTests
         foreach (var mode in Enum.GetValues<MusicTimingMode>())
         {
             var request = new MusicPasteRequest(b.Doc, target, _slot.Query(), 99, mode: mode);
-            Assert.Contains("TPQN", Assert.Throws<InvalidOperationException>(() => request.Prepare(_slot)).Message);
+            Assert.ThrowsAny<OperationCanceledException>(() => request.Prepare(_slot, confirmTiming: review =>
+            {
+                Assert.Equal(1, review.Losses.LogicalParameterLanes);
+                return false;
+            }));
         }
         Assert.False(b.Doc.CanUndo);
     }
