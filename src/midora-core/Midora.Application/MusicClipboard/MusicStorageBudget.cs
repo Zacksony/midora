@@ -67,6 +67,32 @@ internal sealed class MusicStorageBudget(MusicSlotFiles files, long quota, bool 
             && leaf == id.ToString("N") + suffix;
     }
 
+    internal void RequireRecoverySpace(bool newEvidence)
+    {
+        // Leave room for another known generation, including its index and ticket.
+        RequireRoomForCopy(newEvidence ? 1 : 0);
+        Check((newEvidence ? MusicCodec.IndexBytes : 0) + MusicCodec.SingleTimelineItemBytes);
+    }
+
+    internal void RequireRoomForCopy(int evidence = 0)
+    {
+        // Another writer can finish outside the gate. Reserve a Data slot for
+        // every pending body and a Work slot for its not-yet-created proposal.
+        var work = Entries(files.Work).ToHashSet(StringComparer.Ordinal);
+        var data = Entries(files.Data).ToArray();
+        int prepared = 0, proposals = 0;
+        foreach (string entry in work)
+        {
+            if (!Recognized(entry, ".part", out Guid id)) continue;
+            prepared++;
+            if (!work.Contains(files.Proposal(id))) proposals++;
+        }
+        int pointer = data.Contains(files.Index, StringComparer.Ordinal) ? 0 : 1;
+        if (work.Count + proposals + 3 > MaxFiles ||
+            data.Length + prepared + pointer + evidence + 1 > MaxFiles)
+            throw new IOException("Not enough space for music clipboard entries. Preserve and move old evidence offline.");
+    }
+
     // Bound metadata work even if the tree contains unexpected entries.
     private static IEnumerable<string> Entries(string path)
     {
@@ -128,7 +154,15 @@ internal sealed class MusicStorageBudget(MusicSlotFiles files, long quota, bool 
         {
             if (!Recognized(path, ".music", out var id)) continue;
             using var placed = files.Open(path);
-            try { RequirePlaced(id, placed); }
+            try
+            {
+                RequirePlaced(id, placed);
+                // A killed writer can leave a ticket even *after* switching.
+                // Only an unconsumed proposal proves that this was never current.
+                using var proposal = files.Open(files.Proposal(id));
+                var pending = MusicCodec.ReadIndex(proposal, files.Scope);
+                if (pending.Generation != id || pending.Length != placed.Length) throw InvalidTicket();
+            }
             catch (FileNotFoundException ex)
             {
                 throw new InvalidDataException("Missing current music clipboard index. Preserved existing data.", ex);
@@ -138,10 +172,13 @@ internal sealed class MusicStorageBudget(MusicSlotFiles files, long quota, bool 
 
     // Caller holds the short gate and already validated current. An unrecognized file is never a candidate.
     internal bool NeedsRetry { get; private set; }
+    internal bool Occupied { get; private set; }
+    internal bool SharingConflict { get; private set; }
+    internal bool Unverified { get; private set; }
 
     internal int Collect(Guid current)
     {
-        NeedsRetry = false;
+        NeedsRetry = Occupied = SharingConflict = Unverified = false;
         int removed = 0;
         foreach (string path in Entries(files.Data).Concat(Entries(files.Work)).ToArray())
         {
@@ -151,8 +188,16 @@ internal sealed class MusicStorageBudget(MusicSlotFiles files, long quota, bool 
             if (!ticket && !proposal && (work || !Recognized(path, ".music", out _))) continue;
             Guid id = Guid.ParseExact(Path.GetFileNameWithoutExtension(path), "N");
             if (!work && id == current) continue;
-            using var claim = CoordinationLease.TryAcquire(files.Claim(id)).Lease;
-            if (claim is null) continue;
+            var result = CoordinationLease.TryAcquire(files.Claim(id));
+            using var claim = result.Lease;
+            if (claim is null)
+            {
+                // A killed writer may have exited before the last observer handle
+                // closes. Retry only in bounded maintenance; never steal a lease.
+                if (result.Status == ClaimStatus.Occupied) Occupied = NeedsRetry = true;
+                else Unverified = true;
+                continue;
+            }
             try
             {
                 using var owner = files.Open(path, reclaim: true);
@@ -175,6 +220,7 @@ internal sealed class MusicStorageBudget(MusicSlotFiles files, long quota, bool 
                 {
                     MusicVersion version = MusicCodec.ReadIndex(owner, files.Scope);
                     if ((version.Empty ? version.Change : version.Generation) != id) continue;
+                    if (current == Guid.Empty && File.Exists(files.Snapshot(id))) continue;
                 }
                 else
                 {
@@ -186,12 +232,17 @@ internal sealed class MusicStorageBudget(MusicSlotFiles files, long quota, bool 
             catch (Exception ex) when (Recoverable(ex))
             {
                 // Sharing violations can briefly outlive a dead reader. Unknown formats are not transient.
-                if (ex.InnerException is System.ComponentModel.Win32Exception { NativeErrorCode: 32 or 33 })
-                    NeedsRetry = true;
+                if (IsSharingConflict(ex))
+                    SharingConflict = NeedsRetry = true;
+                else Unverified = true;
             }
         }
         return removed;
     }
+
+    internal static bool IsSharingConflict(Exception ex) =>
+        ex.InnerException is System.ComponentModel.Win32Exception { NativeErrorCode: 32 or 33 } ||
+        ex is IOException && (ex.HResult & 0xffff) is 32 or 33;
 
     internal static bool Recoverable(Exception ex) =>
         ex is IOException or InvalidDataException or NotSupportedException

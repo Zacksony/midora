@@ -21,6 +21,8 @@ internal sealed class MusicSlotFiles : IDisposable
     internal string Work { get; }
     internal string Index => Path.Combine(Data, "current");
     internal string Snapshot(Guid id) => Path.Combine(Data, $"{id:N}.music");
+    internal string Isolated(Guid id) => Path.Combine(Data, $"{id:N}.damaged-music");
+    internal string Evidence(string digest) => Path.Combine(Data, $"{digest}.damaged-index");
     internal string Pending(Guid id) => Path.Combine(Work, $"{id:N}.part");
     internal string Ticket(Guid id) => Path.Combine(Work, $"{id:N}.hold");
     internal string Proposal(Guid id) => Path.Combine(Work, $"{id:N}.index");
@@ -129,6 +131,19 @@ internal sealed class MusicSlotFiles : IDisposable
         }
     }
 
+    // FILE_RENAME_INFO for win-x64: FALSE at 0, null RootDirectory at 8,
+    // UTF-16 byte length at 16, FileName at 20. Rename the validated handle,
+    // never a second lookup of an untrusted source name. No replacement.
+    internal void Isolate(FileStream exclusive, Guid generation)
+    {
+        string path = Isolated(generation);
+        int length = checked(path.Length * sizeof(char));
+        byte[] info = new byte[checked(24 + length)];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(info.AsSpan(16), length);
+        System.Text.Encoding.Unicode.GetBytes(path, info.AsSpan(20));
+        if (!Rename(exclusive.SafeFileHandle, 3, info, (uint)info.Length)) throw Error();
+    }
+
     internal static void Unlink(FileStream exclusive)
     {
         int delete = 1;
@@ -158,6 +173,8 @@ internal sealed class MusicSlotFiles : IDisposable
     [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern SafeFileHandle CreateFileW(string name, uint access, FileShare share,
         nint security, uint creation, uint flags, nint template);
+    [DllImport("kernel32.dll", EntryPoint = "SetFileInformationByHandle", ExactSpelling = true, SetLastError = true)]
+    private static extern bool Rename(SafeFileHandle file, int infoClass, byte[] info, uint size);
     [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
     private static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInfoNative info);
     [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]

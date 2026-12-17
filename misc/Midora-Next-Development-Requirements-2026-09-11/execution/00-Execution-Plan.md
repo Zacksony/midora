@@ -1,6 +1,6 @@
 # 下一批开发：主题执行计划与验收批次总索引
 
-更新：2026-12-17。状态：**A1～A4b 及已归档追加修订、B1、B2 已验收；B3 已实施，人工与自动证据分列；[C1](06c-Multi-Instance-Foundation-C1.md) 已实施 C1a～d、未签收总门；[C2](06d-Multi-Instance-and-Basic-Clipboard-C2.md) 隔离候选已通过两项人工验收；[C3](06e-Complex-Clipboard-and-TPQN-C3.md) 已完成 C3a～C3e 内部命令与 C3f 隔离候选接线，UAT-C3 两项通过；C3g、C3h 各三项人工验收均通过；逻辑参数写入约束继续延期** 。A2b/A3/A4a/A4b 实际工程门分别见 §10/§11/§12/§13；B1 见 §15；B2 见 [06](06-Workspace-State-Persistence-B2.md)；B3 见 [06b](06b-Workspace-State-Restore-B3.md)。当前交接见 [§17](#c3gh-handoff)。
+更新：2026-12-17。状态：**A1～A4b 及已归档追加修订、B1、B2 已验收；B3 已实施，人工与自动证据分列；[C1](06c-Multi-Instance-Foundation-C1.md) 已实施 C1a～d、未签收总门；[C2](06d-Multi-Instance-and-Basic-Clipboard-C2.md) 隔离候选已通过两项人工验收；[C3](06e-Complex-Clipboard-and-TPQN-C3.md) 已完成 C3a～C3e 内部命令与 C3f 隔离候选接线，UAT-C3 两项通过；C3g、C3h 各三项人工验收均通过；[C4](06h-Multi-Instance-Stability-and-Rollout-C4.md) 已实施 C4a～C4d，平台验证未闭合；逻辑参数写入约束继续延期** 。A2b/A3/A4a/A4b 实际工程门分别见 §10/§11/§12/§13；B1 见 §15；B2 见 [06](06-Workspace-State-Persistence-B2.md)；B3 见 [06b](06b-Workspace-State-Restore-B3.md)。当前交接见 [§18](#c4-handoff)。
 
 本目录按用户要求将32项需求拆为9份主题执行文档，临近实施时补齐具体代码落点、样本、验证入口及预算冻结方式。**工程子任务数不等于用户验收轮数** 。A1～A4b 的归档见 §8～13；B1 的前序文档细化见 §14，实施交接见 §15。本轮不提交、推送、发布或使用 computer-use。
 
@@ -25,7 +25,7 @@
 | [03 Lane Tabs与事件显示](03-Lane-Tabs-and-Event-Display.md) | R28、R12、R29 | P1/P2 | R28/A2b 全部人工通过；A4a 原清单大体通过，Lines 范围／开关返修验收通过；样例已自动验证，逻辑参数约束强化延期，证据/缺测见 §12 |
 | [04 手势与浮动工具](04-Gestures-and-Selection-Tools.md) | R18、R19、R20、R21 | P1；R20为P2 | A3 主清单及局部返修全部验收通过，见 04 §5。R20因关联而合并，不改变优先级 |
 | [05 工作区状态与轨道导航](05-Workspace-State-and-Track-Navigation.md) | R06、R07、R30 | P2；R30为P3 | B1、B2 已验收；B2 任务记录见 [06](06-Workspace-State-Persistence-B2.md)；B3 细化见 [06b](06b-Workspace-State-Restore-B3.md)；R30 独立 TRACK |
-| [06 多实例与共享剪贴板](06-Multi-Instance-and-Clipboard.md) | R01、R04 | P2；R04为P3 | [06c C1](06c-Multi-Instance-Foundation-C1.md) 四个内部增量，无独立人工轮；[06d C2](06d-Multi-Instance-and-Basic-Clipboard-C2.md) 四个内部增量、一次双窗口验收；[06e C3](06e-Complex-Clipboard-and-TPQN-C3.md) 六个内部增量、一轮两项通过；[06f C3g](06f-Command-Focus-and-Region-Highlight-C3g.md)、[06g C3h](06g-Logical-Clipboard-Time-Conversion-C3h.md) 各一轮三项通过；C4、R04 独立 OPEN 后续细化 |
+| [06 多实例与共享剪贴板](06-Multi-Instance-and-Clipboard.md) | R01、R04 | P2；R04为P3 | [06c C1](06c-Multi-Instance-Foundation-C1.md) 四个内部增量，无独立人工轮；[06d C2](06d-Multi-Instance-and-Basic-Clipboard-C2.md) 四个内部增量、一次双窗口验收；[06e C3](06e-Complex-Clipboard-and-TPQN-C3.md) 六个内部增量、一轮两项通过；[06f C3g](06f-Command-Focus-and-Region-Highlight-C3g.md)、[06g C3h](06g-Logical-Clipboard-Time-Conversion-C3h.md) 各一轮三项通过；[06h C4](06h-Multi-Instance-Stability-and-Rollout-C4.md) 五个内部增量，一轮人工验收；R04 独立 OPEN 后续细化 |
 | [07 模板、标尺与编译反馈](07-Template-Timeline-and-Compile-Feedback.md) | R15、R22、R31、R32 | P2；R22为P3 | A4b 及新增手柄/编译提示、Template 标签/圆角柔化全部验收通过，见 §13 |
 | [08 连续跟随与琴键染色](08-Playback-Follow-and-Key-Highlights.md) | R10、R11 | P3 | 后续独立性能门；FOLLOW、KEYCOLOR |
 | [09 窗口、菜单、快捷键与动效](09-Window-Menus-and-Effects.md) | R02、R03、R08、R09 | P3；R02为P4 | 条件化后续；WINDOW、MENU、HOTKEY、FX |
@@ -67,7 +67,7 @@
 | [C3 复杂对象与跨 TPQN](06e-Complex-Clipboard-and-TPQN-C3.md) | C2 正式对象合同、复杂包装接口接 R27 | T-MI-09～11：快照 → 事件与参数 → 乐器 → 片段与轨道 → 换算 → 统一入口；逐对象补齐能力并验并发与失败后态，不能推迟到 C4。 |
 | [C3g 命令区域与高亮](06f-Command-Focus-and-Region-Highlight-C3g.md) | C3f 路由、D-MI10.a～c | T-MI-13：输入目标、区域标识、快捷键和失效恢复，独立于时间换算。 |
 | [C3h 跨 TPQN 逻辑整轨](06g-Logical-Clipboard-Time-Conversion-C3h.md) | C3g、D-MI11.a～g、规格变更确认 | T-MI-14：依赖投影、时间风险、整批事务与大规模验证。 |
-| C4综合稳定性 | C2、C3a～h 能力完整 | 长会话/跨进程/大规模最终组合，不代替前面切片测试。 |
+| [C4 综合稳定性](06h-Multi-Instance-Stability-and-Rollout-C4.md) | C1 复核、C2 与 C3a～h；[D-MI12](../04-Decisions-and-Preparation.md#c4-questions) 已答 | T-MI-12a～e：先核基线和故障，复验多进程与长会话；满足前置门后才同次切普通入口，不自动发布。 |
 | TRACK、OPEN | 各自轨头/统一打开入口；未来状态/多实例适配点明确 | 可独立交付，不为了依赖圈把R30或R04擅自升优先级。 |
 | FOLLOW、KEYCOLOR | 各自冷/热对照性能门 | 五类跟随与三类琴键矩阵分开，组合再测；性能不合格可暂缓。 |
 | WINDOW、MENU、HOTKEY、FX | OS能力、用户其余图标、命令键表、正式发布稳定等各自条件 | 不阻塞近期音乐编辑。新按钮涉及的既有焦点/快捷键回归不能等HOTKEY才测。 |
@@ -211,3 +211,14 @@ Event 工具 profile/numeric contract 升至 v2，Mapping ABI、Project Format�
 1. [C3g](06f-Command-Focus-and-Region-Highlight-C3g.md)：已统一乐器栏 Ctrl+V、可见区域与命令目标，已通过 [01～03](06f-Command-Focus-and-Region-Highlight-C3g.md#uat-c3g)。
 2. [C3h](06g-Logical-Clipboard-Time-Conversion-C3h.md)：隔离候选已开放整轨及乐器依赖的换算、风险确认和失败保护，已通过 [01～03](06g-Logical-Clipboard-Time-Conversion-C3h.md#uat-c3h)。
 3. C4 综合稳定性仍需复核 [C3f 工程门](06e-Complex-Clipboard-and-TPQN-C3.md#c3f-report) 的未覆盖项和 C1 准入，上述人工验收不代表切换日常入口。
+
+<a id="c4-handoff"></a>
+
+## 18. 2026-12-17｜C4 交接（C4d 已实施）
+
+[06h 任务书](06h-Multi-Instance-Stability-and-Rollout-C4.md) · [四项决策，04 §19](../04-Decisions-and-Preparation.md#c4-questions) · [验证门与记录格式](06h-Multi-Instance-Stability-and-Rollout-C4.md#c4-gates) · [UAT-C4-01](06h-Multi-Instance-Stability-and-Rollout-C4.md#uat-c4)。
+
+1. [C4a 实测及逐门交接](../../Midora-C4a-Baseline-Verification-2026-12-17.md)：冻结 Schema 原始哈希已恢复，受控复现两种残留；不能反推历史首次残留的确切原因。
+2. [C4b 实测](../../Midora-C4b-Slot-Verification-2026-12-17.md)：正式载荷中断、坏槽重置、回收和多实例协议换版。区分退出瞬间和最后句柄释放，保留所有失败记录和跨账号、注销、重启缺口。
+3. [C4c 实测](../../Midora-C4c-Coordination-Verification-2026-12-17.md)：跨根项目争用、交接、迁移与外改；同根缓存、实窗定位、双 Worker 与共享设置。保留平台实测缺口，不以设备测试代替长会话。
+4. [C4d 实测](../../Midora-C4d-Clipboard-Verification-2026-12-17.md)：同文档、换项目和同根多进程复验、长会话与停止线验证已实施。跨 Windows 账户／会话、注销重启、完整多实例包换版等证据未齐；当前仍为隔离候选。C4e 仅满足前置门并获实施指令后切换、对照并一次验收。

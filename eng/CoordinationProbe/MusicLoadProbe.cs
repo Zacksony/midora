@@ -23,6 +23,12 @@ internal static class MusicLoadProbe
     [DllImport("kernel32.dll")]
     private static extern bool GlobalMemoryStatusEx(ref Status status);
 
+    internal static ulong AvailableBytes()
+    {
+        Status status = new() { Size = (uint)Marshal.SizeOf<Status>() };
+        return GlobalMemoryStatusEx(ref status) ? status.Available : throw new IOException("Cannot sample physical memory.");
+    }
+
     internal static async Task<int> RunAsync(Fixtures files, EventWaitHandle barrier, bool markers, bool parameters, bool structures, bool arrangement, bool timing, bool logical)
     {
         var paths = MidoraProgramData.Resolve(files.A);
@@ -92,9 +98,24 @@ internal static class MusicLoadProbe
         return 0;
     }
 
-    internal static string Measure(MidoraProgramDataPaths paths, string mode, int count, bool sparse, Action pause)
+    internal static void SourcePages(MidoraProgramDataPaths paths, MidoraProject project,
+        MidiSegment segment, int count, Func<int, long> tick, int gate, int velocity)
     {
-        pause();
+        Directory.CreateDirectory(paths.SessionContentDirectory);
+        string path = Path.Combine(paths.SessionContentDirectory, $"{Guid.NewGuid():N}.mpk");
+        using var writer = new PureMidiContentPackWriter(path);
+        for (int i = 0; i < count; i++)
+            writer.AddNote(segment.Id, new(project.AllocateStableId(), tick(i), gate, i % 128, velocity, 73, i * 2L, i * 2L + 1));
+        var pack = writer.Complete();
+        project.RegisterRuntimeResource(pack);
+        segment.AttachPagedContent(pack.GetSegmentSource(segment.Id));
+    }
+
+    internal static string Measure(MidoraProgramDataPaths paths, string mode, int count, bool sparse, Action pause, bool paged = false)
+    {
+        bool pinned = mode == "pinned";
+        if (pinned) mode = "paste";
+        else pause();
         using MidoraProject project = new(480);
         PureMidiTrack track = new(project) { Name = "MIDI" };
         ProjectGraphConstruction.AddPureMidiTrack(project, new(project) { Name = "Root" }, track, addRoot: true);
@@ -104,20 +125,75 @@ internal static class MusicLoadProbe
         track.Segments.Add(source);
         track.Segments.Add(target);
         long Tick(int i) => sparse ? 4L * i : i / 128;
-        if (mode != "paste")
+        long firstId = project.NextStableId;
+        if (paged && mode is "copy" or "cut")
+            SourcePages(paths, project, source, count, Tick, 1, 100);
+        else if (mode is "local" or "copy" or "cut")
             for (int i = 0; i < count; ++i)
                 source.Notes.Add(new(project) { StartTick = Tick(i), LengthTicks = 1, Key = i % 128,
                     NoteOnVelocity = 100, NoteOffVelocity = 73, NoteOnOrder = 2L*i, NoteOffOrder = 2L*i+1 });
         using ProjectCompilationSession compilation = new(project, executionMode: ProjectCompilationExecutionMode.Background,
             backgroundDebounce: TimeSpan.FromMinutes(1));
         using ProjectDocumentSession document = new(compilation);
-        var ids = source.Notes.Select(n => n.Id).ToFrozenSet();
+        var resources = new BoundedEditResources(temporaryRoot: paths.CompilerRunsDirectory);
+        using var scope = BulkEditPreparationContext.Enter(resources: resources);
+        var ids = paged
+            ? Enumerable.Range(0, source.Notes.Count).Select(i => new MidoraId(firstId + i)).ToFrozenSet()
+            : source.Notes.Select(n => n.Id).ToFrozenSet();
         MusicEndpoint from = new(Kind.DirectMidiNotes, source.Id);
         MusicEndpoint to = new(Kind.DirectMidiNotes, target.Id);
         List<string> marks = [];
         var watch = Stopwatch.StartNew();
         void Mark(string part) => marks.Add($"{part}={watch.Elapsed.TotalMilliseconds:F1}");
-        MusicSlot slot = new(paths) { Checkpoint = stage => Mark(stage.ToString()) };
+        long signal = 0;
+        using var cancellation = new CancellationTokenSource();
+        void Signal()
+        {
+            if (signal != 0) return;
+            signal = Stopwatch.GetTimestamp();
+            cancellation.Cancel();
+        }
+        MusicSlot slot = new(paths)
+        {
+            Checkpoint = stage =>
+            {
+                Mark(stage.ToString());
+                if (pinned && stage == MusicStage.Reading)
+                {
+                    pause();
+                    Mark("released");
+                }
+            },
+            PageRead = _ => { if (mode == "cancel-page") Signal(); }
+        };
+        if (mode is "cancel-page" or "cancel-ready")
+        {
+            var original = slot.Query();
+            try
+            {
+                using var cancelled = new MusicPasteRequest(document, to, original, 0)
+                    .Prepare(slot, cancellation.Token, prepareSelection: mode == "cancel-ready" ? (_, _) => Signal() : null);
+                throw new InvalidOperationException("Cancelled paste was accepted.");
+            }
+            catch (OperationCanceledException) when (signal != 0)
+            {
+                double stopped = Stopwatch.GetElapsedTime(signal).TotalMilliseconds;
+                if (document.CanUndo || target.Notes.Count != 0 || slot.Query() != original)
+                    throw new InvalidDataException("Partial edit or changed generation.");
+                AssertReleased();
+                double released = Stopwatch.GetElapsedTime(signal).TotalMilliseconds;
+                document.Execute(ProjectDomainEditCommands.RenamePureMidiTrack(track.Id, "Re-entry"));
+                if (!document.CanUndo || project.PureMidiTracks.Single().Name != "Re-entry")
+                    throw new InvalidDataException("Cannot edit after cancelling.");
+                return $"OK {string.Join(',', marks)} signalToStop={stopped:F3} released={released:F3} edited={Stopwatch.GetElapsedTime(signal).TotalMilliseconds:F3}";
+            }
+        }
+        void AssertReleased()
+        {
+            if (resources.WorkingBytes != 0 || resources.ResidentBytes != 0 || resources.SpillBytes != 0 ||
+                resources.BorrowedPayloadBytes != 0)
+                throw new InvalidDataException($"Retained staging {resources.WorkingBytes}/{resources.ResidentBytes}/{resources.SpillBytes}/{resources.BorrowedPayloadBytes}.");
+        }
         long start = GC.GetTotalAllocatedBytes(true);
         if (mode == "empty")
         {
@@ -165,9 +241,34 @@ internal static class MusicLoadProbe
             if (Current().Notes.Count != (mode == "cut" ? 0 : count)) throw new InvalidDataException("Redo count");
         }
         long allocated = GC.GetTotalAllocatedBytes(true) - start;
-        if (mode is "local" or "paste" && !Current().Notes.All(n => n.NoteOffVelocity == 73 && n.LengthTicks == 1))
-            throw new InvalidDataException("Bad release or gate");
+        if (mode is "local" or "paste")
+        {
+            var notes = Current().Notes.CreateObjectSource();
+            for (int i = 0; i < count; i++)
+            {
+                var note = notes.GetByOrdinal(i);
+                if (note.LengthTicks != 1 || note.NoteOffVelocity != 73 || note.NoteOnVelocity != 100 ||
+                    note.Key != i % 128 || note.StartTick != Tick(i) || note.NoteOnOrder != i * 2L || note.NoteOffOrder != i * 2L + 1)
+                    throw new InvalidDataException($"Unexpected direct note at {i}.");
+            }
+        }
         using var process = Process.GetCurrentProcess();
-        return $"OK {string.Join(',', marks)} alloc={allocated/MiB} live={GC.GetTotalMemory(true)/MiB} handles={process.HandleCount}";
+        long retained = resources.SpillBytes;
+        if (mode == "paste")
+        {
+            document.Undo();
+            long redoBytes = resources.SpillBytes;
+            document.Execute(ProjectDomainEditCommands.RenamePureMidiTrack(track.Id, "Drop redo"));
+            if (document.CanRedo) throw new InvalidDataException("Redo survived a new edit.");
+            // Eviction drops history's reference. A published page may still have a live compiler
+            // or query reader. Only cancellation and closing the project demand immediate release.
+            marks.Add($"redoSpillBytes={redoBytes},evictedSpillBytes={resources.SpillBytes}");
+        }
+        document.Dispose();
+        compilation.Dispose();
+        project.Dispose();
+        AssertReleased();
+        return $"OK {string.Join(',', marks)} alloc={allocated/MiB} live={GC.GetTotalMemory(true)/MiB} handles={process.HandleCount} " +
+            $"spill={resources.PeakSpillBytes/MiB} working={resources.PeakWorkingBytes/MiB} retainedBytes={retained} afterClose=0";
     }
 }

@@ -154,6 +154,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
     private DesktopTaskViewModel? _foregroundTask;
 
     internal long ModelRefreshPassCount { get; private set; }
+    internal long CompilationOnlyRefreshPassCount { get; private set; }
     internal long WorkspaceRebuildCount { get; private set; }
     internal long ProjectTreeRefreshCount { get; private set; }
     internal long DiagnosticRefreshCount { get; private set; }
@@ -3502,6 +3503,8 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         try
         {
             ModelRefreshPassCount++;
+            if (kinds == ModelRefreshKind.Compilation && selectionHistoryCaptureStateId is null)
+                CompilationOnlyRefreshPassCount++;
             List<WorkspaceViewModel> selectionChanged = restoreStateId is long stateId
                 && Document?.CurrentStateId == stateId
                 ? RestoreWorkspaceSelections(stateId)

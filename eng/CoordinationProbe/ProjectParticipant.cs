@@ -32,6 +32,11 @@ internal sealed class ProjectParticipant(Fixtures files) : IMidoraPackageFaultIn
             switch (command)
             {
                 case "open": return await OpenAsync(packages, files.P, token);
+                case "relative": return await OpenAsync(packages, Path.GetFullPath(Path.Combine("..", "p.MIDORA")), token);
+                case "dirty": _document!.MarkExternallyModified("probe edit"); return "OK";
+                case "status":
+                    string name = _saver!.OwnsFile(files.P) ? "P" : _saver.OwnsFile(files.Q) ? "Q" : "lost";
+                    return $"{name}:{_document!.IsModified}";
                 case "alias": return await OpenAsync(packages, files.Alias, token);
                 case "short": return await OpenAsync(packages, files.ShortAlias()!, token);
                 case "copy-alias":
@@ -39,6 +44,16 @@ internal sealed class ProjectParticipant(Fixtures files) : IMidoraPackageFaultIn
                     catch (InvalidOperationException) { return "Rejected"; }
                     return "Copied";
                 case "q": return await OpenAsync(packages, files.Q, token);
+                case "hold-next":
+                    // Stop at the actual detached handoff: P is still the current document,
+                    // Q has a lease, but Q has not yet replaced P in this window.
+                    await using (var next = await new ProjectOpenCoordinator(packages).OpenAsync(files.Q, cancellationToken: token))
+                    {
+                        if (_saver?.OwnsFile(files.P) != true || _document?.IsModified != true)
+                            throw new InvalidOperationException("Lost the old project before the switch.");
+                        Console.WriteLine("HANDOFF");
+                        return await Console.In.ReadLineAsync(token) == "cancel" ? "Cancelled" : "Closed";
+                    }
                 case "busy": _busy = true; return "OK";
                 case "ready": _busy = false; return "OK";
                 case "close": Dispose(); return "OK";

@@ -27,7 +27,7 @@ internal static class MusicStructureProbe
         }
     }
 
-    internal static string Exchange(MusicSlot slot, string sample, bool send)
+    internal static string Exchange(MusicSlot slot, string sample, bool send, Action? beforeConfirm = null, bool local = false)
     {
         using MidoraProject project = new(480);
         if (!send) EventInstrumentLibrary.Create(project, "Existing");
@@ -54,6 +54,19 @@ internal static class MusicStructureProbe
             route.Steps.Add(new(project) { Operation = MappingOperation.CustomCSharp, MappingFunctionId = function.Id });
             curve.Points.Add(new(project, 10, -15, CurveInterpolation.Linear));
         }
+        MusicEndpoint? destination = null;
+        if (local && kind == Kind.LogicalParameterMapping)
+        {
+            var other = new LogicalParameterMapping(project) { ParameterId = parameter.Id,
+                SubVoiceId = voice.Id, Target = MidiValueTarget.ControlChange(7) };
+            host.ParameterMappings.Add(other);
+            destination = new(kind, other.Id, host.Id);
+        }
+        if (local && kind == Kind.MappingChain)
+        {
+            var other = voice.GetOrCreateEventMapping(new(TemplateEventKind.ControlChange, 7, TemplateEventMappingParameter.Value));
+            destination = new(kind, other.Steps.Id, host.Id);
+        }
         var endpoint = new MusicEndpoint(kind, kind switch
         {
             Kind.MappingStep or Kind.MappingChain => chain.Id,
@@ -78,6 +91,7 @@ internal static class MusicStructureProbe
                 Kind.EnvelopePreset => env.Id,
                 _ => throw new ArgumentException(sample)
             };
+            if (local) return MusicInPlace.Check(slot, doc, endpoint, [id], destination);
             using var receipt = new MusicCopyRequest(doc, endpoint, new[] { id }.ToFrozenSet(), cut: true,
                 deletionConfirmed: true).Publish(slot);
             if (receipt.Complete(doc).Outcome != MusicOutcome.Cut) throw new InvalidDataException("Cut failed.");
@@ -86,7 +100,7 @@ internal static class MusicStructureProbe
             return "Cut";
         }
         var seen = slot.Query();
-        using var paste = new MusicPasteRequest(doc, endpoint, seen, 25).Prepare(slot, confirmStructure: _ => true);
+        using var paste = new MusicPasteRequest(doc, endpoint, seen, 25).Prepare(slot, confirmStructure: _ => { beforeConfirm?.Invoke(); return true; });
         var selected = paste.ResultIds.Single();
         if (!paste.Commit(doc).Changed || !slot.Clear(seen)) throw new InvalidDataException("Paste or Clear failed.");
         doc.Undo();

@@ -31,18 +31,35 @@ internal static class MusicProbe
         }
         finally
         {
-            files.Verify();
-            foreach (string root in new[] { paths.DataRoot, paths.TemporaryRoot })
-            {
-                if (!Directory.Exists(root)) continue;
-                if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
-                    throw new IOException("Unexpected probe root.");
-                Directory.Delete(root, recursive: true);
-            }
+            CleanupStorage(files);
         }
     }
 
-    private static async Task CrashAsync(Fixtures files, EventWaitHandle barrier)
+    internal static void CleanupStorage(Fixtures files, bool secondInstallation = false)
+    {
+        files.Verify();
+        var paths = MidoraProgramData.Resolve(secondInstallation ? files.B : files.A);
+        foreach (string root in new[] { paths.DataRoot, paths.TemporaryRoot })
+        {
+            if (!Directory.Exists(root)) continue;
+            if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("Unexpected probe root.");
+            Directory.Delete(root, recursive: true);
+        }
+    }
+    internal static async Task<int> AfterReleaseAsync(Fixtures files)
+    {
+        MidoraProgramData.EnsureReadyAndProbe(MidoraProgramData.Resolve(files.A));
+        using var barrier = new EventWaitHandle(false, EventResetMode.ManualReset, files.Barrier);
+        try
+        {
+            await CrashAsync(files, barrier, observeRelease: true);
+            return 0;
+        }
+        finally { CleanupStorage(files); }
+    }
+
+    private static async Task CrashAsync(Fixtures files, EventWaitHandle barrier, bool observeRelease = false)
     {
         await using var survivor = new Peer(files, 0);
         await survivor.ReadyAsync();
@@ -54,7 +71,16 @@ internal static class MusicProbe
             await using var victim = new Peer(files, 1);
             await victim.ReadyAsync();
             await victim.ExpectAsync("music-wait next " + stage, "ARMED");
-            await victim.AbortAsync();
+            if (observeRelease)
+            {
+                using var view = new MusicSlotFiles(MidoraProgramData.Resolve(files.A));
+                string ticket = Directory.GetFiles(view.Work, "*.hold").Single();
+                Guid writer = Guid.ParseExact(Path.GetFileNameWithoutExtension(ticket), "N");
+                await victim.AbortAsync();
+                Console.WriteLine($"exit at {stage}: work={string.Join(',', Directory.GetFiles(view.Work).Select(Path.GetExtension))}");
+                await MusicBaselineProbe.ObserveReleaseAsync(view, writer);
+            }
+            else await victim.AbortAsync(); // Preserve the original unconditioned C1 gate.
             await survivor.ExpectAsync("music-read", stage == MusicStage.Switched ? "next:D" : "base:D");
             // Process exit and release of Windows file/claim handles can be
             // observed at different times. Keep the immediate gate strict; if

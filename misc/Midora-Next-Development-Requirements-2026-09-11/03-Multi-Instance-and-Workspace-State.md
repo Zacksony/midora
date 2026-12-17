@@ -6,6 +6,8 @@
 
 2026-09-20 补充入口：[主题05](execution/05-Workspace-State-and-Track-Navigation.md) 的 B1 已实施并通过用户验收，提交 `a6ac12a` 已推送；[实施证据](../Midora-B1-Workspace-State-Implementation-2026-09-18.md) 记录资源预算与验证。[B2 执行文档](execution/06-Workspace-State-Persistence-B2.md) 记录 schema 3 codec、Save/Copy、损坏隔离、Mute/Solo、保存省略诊断及 UAT-B2-01～06 全部通过。后续更新（2026-12-14）：[B3 §10.7](execution/06b-Workspace-State-Restore-B3.md) 记录恢复修复、人工与自动验收边界；[C1 任务书](execution/06c-Multi-Instance-Foundation-C1.md) 补充当前启动和保存审计、文件所有权、共享目录、额度和剪贴板验证。下文行号保留原调查基线。
 
+2026-12-17：[C4 任务书](execution/06h-Multi-Instance-Stability-and-Rollout-C4.md) 接续已通过的 C3g／C3h，按 T-MI-12a～e 复核原有缺口并准备有条件切换。[04 §19](04-Decisions-and-Preparation.md#c4-questions) 四项已确认。整个 C 专题不做旧单例版与新版衔接；项目旧格式、非协作外改和多实例协议版本检查仍保留。[C4a 实测](../Midora-C4a-Baseline-Verification-2026-12-17.md)、[C4b 实测](../Midora-C4b-Slot-Verification-2026-12-17.md) 及 [C4c 实测](../Midora-C4c-Coordination-Verification-2026-12-17.md) 已记录。[C4d 实测](../Midora-C4d-Clipboard-Verification-2026-12-17.md) 已归并逐门判定，平台证据未齐，普通入口未切换。
+
 2026-09-14 Q1/Q2 答复归并：用户已经逐项填写 Q1/Q2，并明确“同意”表示同意对应推荐；原回答保留在 `04`，本文不改写、不另建第二套回答。Q2 的用户修正优先于此前推荐，当前工具按 D-UI01.d 的最终共享 Draw 方案解释。相关产品边界已定，不再以旧 Q2 待答项阻塞实施规划；方向获批不等于协议/schema 已冻结、SRS 已更新、代码已实施或测试已通过。原答与前轮归并已提交推送至 `7227090`；本轮仅归并文档，不提交／推送，不运行发布。
 
 ## 1. 多实例：现状不是“只有一个 Mutex”
@@ -113,7 +115,7 @@ D-MI05.a/b 结合 D-MI02.d 的用户修正：完整文件快照发布后，不�
 
 ### 2.6 多实例验证门
 
-真实2 / 4实例并发启动、同文件同路径 / 别名打开和保存、配置冲突、Recent合并、关闭一个实例不杀另一个Worker / 删除另一个临时目录；源退出/崩溃/文件发布中断/Clipboard替换/目标取消；注销重启后有效文件继续粘贴、不同ProgramRoot及不同用户拒绝互通；恶意文件头/版本不兼容/超限长度/路径注入；百万Note Copy/Cut/Paste与Undo、各种Root/Usage闭包、同TPQN/获批的基础跨TPQN换算/复杂依赖拒绝差异、源/目标revision race。按 D-MI06 定案覆盖槽替换、显式清空、外部文字复制不影响音乐槽、接收 lease、预算／磁盘不足保留旧项、原地升级兼容／拒绝及未知文件不删除矩阵。按切片实际能力报告，不把首切片拒绝跨TPQN等同于最终范围完成。
+真实2 / 4实例并发启动、同文件同路径 / 别名打开和保存、配置冲突、Recent合并、关闭一个实例不杀另一个Worker / 删除另一个临时目录；源退出/崩溃/文件发布中断/Clipboard替换/目标取消；注销重启后有效文件继续粘贴、不同ProgramRoot及不同用户拒绝互通；恶意文件头/版本不兼容/超限长度/路径注入；百万Note Copy/Cut/Paste与Undo、各种Root/Usage闭包、同 TPQN／基础换算／C3h 复杂逻辑依赖的合法换算、风险预审与非法输入拒绝、源/目标revision race。按 D-MI06 定案覆盖槽替换、显式清空、外部文字复制不影响音乐槽、接收 lease、预算／磁盘不足保留旧项、原地升级兼容／拒绝及未知文件不删除矩阵。按切片实际能力报告，不把首切片拒绝跨TPQN等同于最终范围完成。 现行验证分工见 [C4 工程门](execution/06h-Multi-Instance-Stability-and-Rollout-C4.md#c4-gates)。
 
 同时播放和设备丢失须真实测试，不能从WASAPI Shared Mode推定所有隔离成立。记录全进程树资源而不是只主进程；全局quota必须对并发实例仍成立。
 

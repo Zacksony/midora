@@ -3,6 +3,9 @@ using System.IO;
 using System.Windows;
 using System.Windows.Threading;
 using Midora.Application;
+using Midora.Audio.Bass;
+using Midora.AudioDevice.Wave;
+using Midora.AudioRender;
 using Midora.Desktop;
 using Midora.Testing;
 
@@ -108,6 +111,36 @@ internal static class Participant
         window.Top = -24000;
     }
 
+    // The runner reports the first rendering update after its preparation child
+    // has exited and before the file Worker is dispatched. Hold that boundary
+    // without relying on the speed of a render or a progress timer.
+    private sealed class RenderBarrier : IProgress<AudioRenderTaskProgress>
+    {
+        public bool Reached { get; private set; }
+
+        public void Report(AudioRenderTaskProgress value)
+        {
+            if (Reached || value.Status != AudioRenderTaskStatus.Rendering) return;
+            Reached = true;
+            Console.WriteLine("RENDERING");
+            if (Console.ReadLine() != "continue-render") throw new IOException("Missing render release.");
+        }
+    }
+
+    private static async Task RenderWithPeerChangesAsync(DesktopSessionController session)
+    {
+        string path = Path.Combine(AppContext.BaseDirectory, "test mix.wav");
+        await using var prepared = await session.PrepareAudioRenderAsync(new(
+            Midora.Domain.AudioRenderMode.WholeMix, path, 0, 3840, 48_000, 500, false));
+        if (!prepared.Succeeded) throw new IOException("Failed to prepare the fixture.");
+        var barrier = new RenderBarrier();
+        var result = await session.ExecuteAudioRenderAsync(prepared, overwriteAuthorized: false, progress: barrier);
+        if (!barrier.Reached || result.Status != AudioRenderTaskStatus.Completed || result.SuccessCount != 1)
+            throw new IOException($"Expected a completed mix, got {result.Status}.");
+        // The fixture has TPQN=192 and one 120 BPM state: 3840 ticks = 10 s.
+        WaveFileValidation.ValidateInitialReleaseFile(path, 48_000, 480_000);
+    }
+
     private static async void Serve(MainWindow window, bool single)
     {
         try
@@ -117,42 +150,152 @@ internal static class Participant
                 await Task.Delay(20);
             if (!window.IsVisible || (window.NewWindowMenuItem.Visibility == Visibility.Visible) == single)
                 throw new InvalidOperationException("Unexpected window mode.");
+            int applied = 0;
+            session.PropertyChanged += (_, change) =>
+            {
+                // Raised once by ApplyApplicationPreferencesAsync, not by the disk writer.
+                if (change.PropertyName == nameof(session.ShowEventLaneLines)) applied++;
+            };
+            var presets = new BatchEditPresetStore();
+            BatchEditPresetInfo? preset = null;
+            (long Starts, int ProcessId, long StartedUtc)? worker = null;
             Console.WriteLine(session.Document is null ? "EMPTY" : "OPEN");
             while (await Task.Run(Console.ReadLine) is { } request)
             {
                 switch (request)
                 {
+                    case "cancel-close":
+                    {
+                        var current = session.Document ?? throw new InvalidOperationException("No document.");
+                        if (!current.IsModified) throw new InvalidOperationException("Expected an unsaved edit.");
+                        // Run only in this window's nested dialog frame. No desktop input or other HWNDs.
+                        bool cancelled = false;
+                        var prompt = window.Dispatcher.InvokeAsync(() =>
+                        {
+                            var dialog = window.OwnedWindows.OfType<MessageDialog>().Single();
+                            var button = dialog.ButtonPanel.Children.OfType<System.Windows.Controls.Button>()
+                                .Single(b => b.IsCancel && b.Content is "Cancel");
+                            cancelled = dialog.Title == "Unsaved Project Changes";
+                            button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent, button));
+                        }, DispatcherPriority.Background);
+                        window.Close();
+                        await prompt;
+                        if (!cancelled || !window.IsVisible || !ReferenceEquals(session.Document, current)
+                            || !current.IsModified || session.ActiveForegroundTask is not null)
+                            throw new InvalidOperationException("Cancel retired a live document.");
+                        break;
+                    }
+                    case "recent-clear":
+                        if (new RecentProjectsService(new RecentProjectsStore()).Clear().Status != RecentProjectsUpdateStatus.Applied)
+                            throw new IOException("Could not clear Recent.");
+                        break;
+                    case "recent-count":
+                        Console.WriteLine(new RecentProjectsService(new RecentProjectsStore()).Current.Count);
+                        continue;
                     case "new-window":
                         await CheckMenuAsync(window);
                         break;
+                    case "preset-write":
+                        preset = presets.Save(new(1, "Shared", BatchEditPresetKind.Note, "+4", "", "", "", ""));
+                        break;
+                    case "preset-load":
+                        preset = presets.Load(BatchEditPresetKind.Note).Single();
+                        break;
+                    case "preset-replace":
+                        presets.Delete(preset!);
+                        preset = presets.Save(preset!.Preset);
+                        break;
+                    case "preset-stale":
+                        try { presets.Delete(preset!); }
+                        catch (IOException) when (presets.Load(BatchEditPresetKind.Note).Count == 1) { break; }
+                        throw new InvalidDataException("Stale preset delete succeeded.");
+                    case "observe-worker":
+                    case "same-worker":
+                    case "next-worker":
+                    {
+                        InteractiveAudio.Require();
+                        _ = AudioWorkerProcessGroup.CaptureResources();
+                        var current = AudioWorkerProcessGroup.ObserveSingleWorker();
+                        if (request == "same-worker" && worker != current ||
+                            request == "next-worker" && (worker is not { } previous ||
+                                current.Starts != previous.Starts + 1 || current.StartedUtc == previous.StartedUtc))
+                            throw new InvalidOperationException($"Unexpected Worker transition: {worker} -> {current}.");
+                        worker = current;
+                        Console.WriteLine($"{current.Starts}:{current.ProcessId}:{current.StartedUtc}");
+                        continue;
+                    }
+                    case "render-mix":
+                    {
+                        InteractiveAudio.Require();
+                        if (worker is not { } before) throw new InvalidOperationException("No prior Worker.");
+                        session.BeginTask("Render Audio", true, DesktopTaskLockLevel.FullApplication);
+                        await RenderWithPeerChangesAsync(session);
+                        _ = AudioWorkerProcessGroup.CaptureResources();
+                        var after = AudioWorkerProcessGroup.ObserveSingleWorker();
+                        if (after != (before.Starts + 2, before.ProcessId, before.StartedUtc))
+                            throw new IOException($"Unexpected file Worker lifecycle: {before} -> {after}.");
+                        worker = after;
+                        break;
+                    }
+                    case "render-busy":
+                        session.BeginTask("Audio Rendering", true, DesktopTaskLockLevel.FullApplication);
+                        break;
+                    case "watch":
+                        applied = 0;
+                        break;
                     case "change-settings":
+                    case "render-settings":
+                    case "appearance":
                     {
                         var store = new ApplicationPreferencesStore();
-                        var draft = store.Load();
-                        var audio = draft.Preferences.RealtimeAudio with { RenderAheadMilliseconds = 307 };
-                        var saved = store.Save(draft.Preferences with { RealtimeAudio = audio }, draft);
-                        if (!saved.Succeeded) throw new IOException(saved.Notice?.Message);
+                        int[] values = request switch
+                        {
+                            "appearance" => [0],
+                            "render-settings" => [211, 212, 213],
+                            _ => [305, 306, 307]
+                        };
+                        foreach (int value in values)
+                        {
+                            var draft = store.Load();
+                            var current = draft.Preferences;
+                            var next = value == 0
+                                ? current with { Appearance = current.Appearance with
+                                    { ShowEventLaneLines = !current.Appearance.ShowEventLaneLines } }
+                                : current with { RealtimeAudio = current.RealtimeAudio with
+                                    { RenderAheadMilliseconds = value } };
+                            var saved = store.Save(next, draft);
+                            if (!saved.Succeeded) throw new IOException(saved.Notice?.Message);
+                        }
                         break;
                     }
                     case "frozen":
+                    case "frozen-render":
+                    case "frozen-preview":
                     case "reloaded":
+                    case "reloaded-render":
+                    case "appearance-applied":
                     {
                         var latest = new ApplicationPreferencesStore().Load().Preferences;
-                        if (latest.RealtimeAudio.RenderAheadMilliseconds != 307)
+                        bool ui = request == "appearance-applied";
+                        if (!ui && latest.RealtimeAudio.RenderAheadMilliseconds != (request.EndsWith("-render") ? 213 : 307))
                             throw new InvalidOperationException("A shared update was overwritten.");
-                        if (request == "frozen")
+                        if (request.StartsWith("frozen", StringComparison.Ordinal))
                         {
-                            if (!session.IsPlaybackActive || !session.RequiresAudioWorkerRebuild(latest))
-                                throw new InvalidOperationException("Live playback lost its frozen settings.");
+                            if (session.CanReceiveSharedSettings || applied != 0 ||
+                                request == "frozen" && !session.IsPlaybackActive ||
+                                !session.RequiresAudioWorkerRebuild(latest))
+                                throw new InvalidOperationException("Task lost its frozen settings.");
                             break;
                         }
                         var wait = Stopwatch.StartNew();
-                        while (session.RequiresAudioWorkerRebuild(latest) || session.ActiveForegroundTask is not null)
+                        while (session.RequiresAudioWorkerRebuild(latest) || session.ActiveForegroundTask is not null
+                            || session.ShowEventLaneLines != latest.Appearance.ShowEventLaneLines)
                         {
                             if (wait.Elapsed > TimeSpan.FromSeconds(12))
                                 throw new TimeoutException("Shared settings were not applied on idle.");
                             await Task.Delay(50);
                         }
+                        if (applied != 1) throw new InvalidDataException($"Expected one application, saw {applied}.");
                         break;
                     }
                     case "edit":
@@ -171,6 +314,29 @@ internal static class Participant
                         if (session.Workspaces.Count != 1 || session.ActiveWorkspace is not TimelineWorkspaceViewModel)
                             throw new InvalidOperationException("The other project's tabs crossed over.");
                         break;
+                    case "fail-preparation":
+                    {
+                        InteractiveAudio.Require();
+                        // Reject before device start, but exercise the real pending-compile and task unwinding paths.
+                        bool deferred = false;
+                        void Observe(object? sender, System.ComponentModel.PropertyChangedEventArgs change)
+                        {
+                            if (change.PropertyName == nameof(session.CanPlayback) && !session.IsPlaybackActive &&
+                                !session.CanReceiveSharedSettings) deferred = true;
+                        }
+                        if (!session.CanReceiveSharedSettings) throw new InvalidOperationException("Window not idle.");
+                        session.PropertyChanged += Observe;
+                        try
+                        {
+                            await session.StartPlaybackAsync(-1);
+                            throw new InvalidOperationException("Negative playback cursor accepted.");
+                        }
+                        catch (ArgumentOutOfRangeException error) when (error.ParamName == "cursorTick") { }
+                        finally { session.PropertyChanged -= Observe; }
+                        if (!deferred || !session.CanReceiveSharedSettings || session.IsPlaybackActive)
+                            throw new InvalidOperationException("Preparation did not restore settings admission.");
+                        break;
+                    }
                     case "play":
                         InteractiveAudio.Require();
                         await session.StartPlaybackAsync(0);

@@ -6,16 +6,20 @@ try
     if (args is ["--c3-samples"]) return await MusicSamples.WriteTrioAsync();
     if (args is ["--c2-samples"]) return await MusicSamples.WriteAsync();
     if (args is ["--participant", var run, var child] && Guid.TryParseExact(run, "N", out var id)
-        && int.TryParse(child, out int role) && role is >= 0 and < 4 && Console.IsInputRedirected)
+        && int.TryParse(child, out int role) && role is (>= 0 and <= 4) or 6 && Console.IsInputRedirected)
     {
         await using var participant = new Participant(new Fixtures(id), role);
         await participant.RunAsync();
         return 0;
     }
 
+    if (args is ["--music-faults"]) return await MusicFaultProbe.RunAsync();
+    if (args is ["--music-baseline"]) return await MusicBaselineProbe.RunAsync();
+    bool owners = args is ["--project-owners"];
     bool benchmark = args is ["--project-io"];
     bool resources = args is ["--resources"];
     bool music = args is ["--music"];
+    bool released = args is ["--music-released"];
     bool timeline = args is ["--timeline"];
     bool transactions = args is ["--transactions"];
     bool markerLoad = args is ["--marker-load"];
@@ -25,21 +29,32 @@ try
     bool timingLoad = args is ["--timing-load"];
     bool logical = args is ["--logical-load"];
     bool load = logical || timingLoad || arrangementLoad || structureLoad || markerLoad || parameterLoad || args is ["--music-load"];
-    if (!benchmark && !resources && !music && !timeline && !transactions && !load && args.Length != 0)
-        throw new ArgumentException("Use no arguments, --project-io, --resources, --music, --timeline, --transactions, --music-load, --marker-load, --parameter-load, --structure-load, --arrangement-load, --timing-load, --logical-load, --c3h-samples, --c2-samples or --c3-samples.");
+    bool session = args is ["--music-guard" or "--music-smoke" or "--music-soak" or "--music-matrix" or "--music-sizes"]
+        or ["--music-sizes", _];
+    if (!owners && !benchmark && !resources && !music && !released && !timeline && !transactions && !load && args.Length != 0 && !session)
+        throw new ArgumentException("Use no arguments, --project-owners, --project-io, --resources, --music, --music-released, --music-baseline, --music-faults, --timeline, --transactions, --music-guard, --music-smoke, --music-soak, --music-matrix, --music-sizes [family], --music-load, --marker-load, --parameter-load, --structure-load, --arrangement-load, --timing-load, --logical-load, --c3h-samples, --c2-samples or --c3-samples.");
 
     var files = new Fixtures(Guid.NewGuid());
     files.Create();
+    bool clean = !session;
     try
     {
+        if (session)
+        {
+            int exit = await MusicSessionProbe.RunAsync(files, args[0], args.ElementAtOrDefault(1));
+            clean = exit == 0;
+            return exit;
+        }
         if (benchmark) return await ProjectIoProbe.RunAsync(files);
         if (resources) return await ResourceProbe.RunAsync(files);
+        if (released) return await MusicProbe.AfterReleaseAsync(files);
         if (music || timeline || transactions || load) return await MusicProbe.RunAsync(files, timeline, transactions, load, markerLoad, parameterLoad, structureLoad, arrangementLoad, timingLoad, logical);
-        return await new Probe(files).RunAsync();
+        return await new Probe(files).RunAsync(projectsOnly: owners);
     }
     finally
     {
-        files.Cleanup();
+        if (clean) files.Cleanup();
+        else Console.Error.WriteLine($"Isolated fixture retained: {files.Id:N}");
     }
 }
 catch (Exception ex)

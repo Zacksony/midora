@@ -15,6 +15,7 @@ internal sealed class Peer : IAsyncDisposable
     internal string Instance { get; private set; } = "";
     internal string Root { get; private set; } = "";
     internal int ProcessId => _process.Id;
+    internal Process Child => _process;
 
     internal Peer(Fixtures files, int role)
     {
@@ -87,13 +88,18 @@ internal sealed class Peer : IAsyncDisposable
         return _process.HasExited ? 0 : _process.PeakWorkingSet64;
     }
 
-    internal async Task AbortAsync()
+    internal void Terminate()
     {
         if (!_process.HasExited)
         {
             _process.Kill();
             _aborted = true;
         }
+    }
+
+    internal async Task AbortAsync()
+    {
+        Terminate();
         await _process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
     }
 

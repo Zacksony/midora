@@ -90,6 +90,7 @@ public static partial class TimelineObjectListIntegrationTests
             Invoke(window, "OnEditMusicMenuOpened", window.EditMenu, new RoutedEventArgs(MenuItem.SubmenuOpenedEvent, window.EditMenu));
             Settle();
             Assert.True(window.ClearMusicMenu.IsEnabled);
+            Assert.Equal(Visibility.Collapsed, window.ResetMusicMenu.Visibility);
             Assert.True(window.EditCopy.IsEnabled && window.EditCut.IsEnabled && window.EditPaste.IsEnabled);
             var clear = window.ClearMusicMenu;
             var ids = workspace.Selection.SharedIds;
@@ -267,6 +268,38 @@ public static partial class TimelineObjectListIntegrationTests
             Assert.False(header.IsOpen);
             Assert.Null(Field(window, "_projectClipboard"));
             Assert.Null(PresentationSource.FromVisual(window));
+
+            CurrentTestStage = "C4b detached recovery menu; no dialog";
+            using var storage = new MusicSlotFiles(paths);
+            var index = File.ReadAllBytes(storage.Index);
+            var unknown = (byte[])index.Clone();
+            unknown[8]++;
+            File.WriteAllBytes(storage.Index, unknown);
+            InspectEdit();
+            Assert.Equal(Visibility.Collapsed, window.ResetMusicMenu.Visibility);
+            Assert.False(window.ClearMusicMenu.IsEnabled);
+            Assert.Contains("compatible version", window.ClearMusicMenu.ToolTip as string);
+            File.WriteAllBytes(storage.Index, index);
+            File.Delete(Assert.Single(Directory.GetFiles(storage.Data, "*.music")));
+            InspectEdit();
+            Assert.False(window.ClearMusicMenu.IsEnabled);
+            Assert.True(window.ResetMusicMenu.IsEnabled);
+            Assert.Equal(Visibility.Visible, window.ResetMusicMenu.Visibility);
+            var damage = Assert.IsType<MusicDamage>(window.ResetMusicMenu.Tag);
+            Assert.Equal(index, File.ReadAllBytes(storage.Index));
+            slot.ResetDamage(damage);
+            InspectEdit();
+            Assert.Null(window.ResetMusicMenu.Tag);
+            Assert.Equal(Visibility.Collapsed, window.ResetMusicMenu.Visibility);
+            Assert.True(slot.Query().Empty);
+            Assert.Null(PresentationSource.FromVisual(window));
+
+            void InspectEdit()
+            {
+                Invoke(window, "OnEditMusicMenuOpened", window.EditMenu, new RoutedEventArgs(MenuItem.SubmenuOpenedEvent, window.EditMenu));
+                Settle();
+                PumpUntil(() => !Equals(window.ClearMusicMenu.ToolTip, "Reading music clipboard…"));
+            }
 
             ContextMenu Build()
             {

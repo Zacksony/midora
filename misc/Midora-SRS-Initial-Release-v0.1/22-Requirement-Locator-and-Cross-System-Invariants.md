@@ -137,7 +137,7 @@
 | INV-124 | B3 当前 `settings/project-presentation.json` writer 使用 schema 4，继续读取 schema 1/2/3；`workspaceNavigation` 只保存有序 Workspace key、ActiveTab 和批准的页面/viewport 纯值，不保存 VM、选择、Undo/Redo、任务、焦点、菜单、缓存、编译结果或音频资源。Arrangement 始终首位；失效 owner、重复/非法 key 或失效 ActiveTab 不创建幽灵 Workspace，活动项回退 Arrangement 并给出独立状态提示。打开只物化 Arrangement 与 Active Workspace，其余 Tab 以有限轻量描述懒激活；隐藏页不预热大型内容，Active Compiled 只沿既有可取消后台链路准备。导航 section 参加 64 MiB presentation 总预算，超限完整省略而不静默截断。导航恢复不改变音乐 source、canonical、Project Modified、Undo、MIDI/WAV 或音频语义。 |
 | INV-125 | 文件实际身份与名字共同保护唯一可写会话，冲突定位不授予写权。普通外改须经 §16.22 冲突处理；迁移保护优先。 |
 | INV-126 | 同根配置防丢更新，Recent 合并；音频任务按实例冻结，其他实例空闲后接收。reusable 合计受限，临时目录跨进程清理不得误删。 |
-| INV-127 | §20.6 同根同用户持久音乐单槽，独立版本/数值/能力校验；可靠原子发布、读者保护、非当前且无人使用才回收。 |
+| INV-127 | §20.6 同根同用户持久音乐单槽，独立版本/数值/能力校验；可靠原子发布、读者保护、非当前且无人使用才回收。损坏重置须按 §20.6.3 单独确认、复核归属及占用、保留原证据后才发布空代；未知或不确定时拒绝。 |
 | INV-128 | Cut 发布后才删源；Paste 独立原子提交与 Undo。跨项目依赖显式重映射，不能按名称或数字 ID 猜绑定，不能降低 ABI 或资源限制。 |
 | INV-129 | 跨 TPQN 的逻辑整轨、Segment、事件乐器和内部结构按 §20.6.11 换算并预审。完整核验后以原始边界一次投影，按身份去重依赖，保留表达式与初始值；新模板碰撞、时间读取等风险确认后才可提交。独立 SubVoice 所需的最小扩长与新增必须在同一事务（§10.14.5），不改既有 Loop。 |
 

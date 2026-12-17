@@ -16,6 +16,41 @@ public sealed class AudioWorkerProcessGroupTests
     }
 
     [Fact]
+    public async Task WorkerAccountingDistinguishesAReplacementFromAStableLiveCount()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe")
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true
+        };
+        start.ArgumentList.Add("/d");
+        start.ArgumentList.Add("/q");
+        // No /c: the child waits on its private stdin until the pipe closes.
+        async Task<long> OneLifetime()
+        {
+            using var child = AudioWorkerProcessGroup.Start(start, "Cannot start isolated child.");
+            try
+            {
+                Assert.False(child.HasExited);
+                var identity = AudioWorkerProcessGroup.ObserveSingleWorker();
+                Assert.Equal(child.Id, identity.ProcessId);
+                Assert.Equal(child.StartTime.ToUniversalTime().Ticks, identity.StartedUtc);
+                Assert.Equal(identity, AudioWorkerProcessGroup.ObserveSingleWorker());
+                return identity.Starts;
+            }
+            finally
+            {
+                child.StandardInput.Close();
+                await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.Equal(0, AudioWorkerProcessGroup.CaptureResources().ActiveProcessCount);
+            }
+        }
+        long first = await OneLifetime();
+        Assert.Equal(first + 1, await OneLifetime());
+        Assert.Throws<InvalidOperationException>(() => AudioWorkerProcessGroup.ObserveSingleWorker());
+    }
+
+    [Fact]
     public void StartedWorkerIsTrackedUntilItExits()
     {
         if (!OperatingSystem.IsWindows())

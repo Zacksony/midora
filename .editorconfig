@@ -30,5 +30,12 @@ indent_style = space
 indent_size = 2
 tab_width = 2
 
+[src/midora-core/Midora.Persistence/Schemas/Json/*.schema.json]
+end_of_line = lf
+
+# Preserve the original mixed line endings; see .gitattributes.
+[src/midora-core/Midora.Persistence/Schemas/Json/manifest-v1.schema.json]
+end_of_line = unset
+
 [*.{g.cs,g.i.cs,designer.cs,generated.cs}]
 generated_code = true

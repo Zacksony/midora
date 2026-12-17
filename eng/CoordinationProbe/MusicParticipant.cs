@@ -19,9 +19,29 @@ internal sealed class MusicParticipant(string root, EventWaitHandle barrier) : I
     internal string Execute(string command)
     {
         string[] parts = command.Split(' ');
-        MusicSlot slot = new(_paths, fixture: true);
+        bool formalControl = parts[0] == "official";
+        if (formalControl) parts = parts[1..];
+        MusicSlot slot = new(_paths, fixture: !formalControl);
         switch (parts[0])
         {
+            case "in-place":
+                var self = new MusicSlot(_paths);
+                return parts[1] switch
+                {
+                    "event" => MusicEventProbe.Exchange(self, parts[2], true, local: true),
+                    "structure" => MusicStructureProbe.Exchange(self, parts[2], true, local: true),
+                    "arrangement" => MusicArrangementProbe.Exchange(self, parts[2], true, local: true),
+                    _ => TimelineProbe.Exchange(self, parts[1], true, local: true)
+                };
+            case "read-pinned":
+                var pinned = new MusicSlot(_paths) { Checkpoint = state => { if (state == MusicStage.Reading) Pause(); } };
+                return TimelineProbe.Exchange(pinned, parts[1], false, transaction: true, replaced: true);
+            case "empty":
+                return new MusicSlot(_paths).Query().Empty.ToString();
+            case "confirm":
+                return MusicStructureProbe.Exchange(new MusicSlot(_paths), "SubVoice", false, Pause);
+            case "fault":
+                return MusicFaultProbe.Execute(_paths, parts, Pause);
             case "marker":
                 MusicStage? pauseAt = parts.Length > 3 ? Enum.Parse<MusicStage>(parts[3]) : null;
                 return MarkerProbe.Exchange(new MusicSlot(_paths)
@@ -36,7 +56,7 @@ internal sealed class MusicParticipant(string root, EventWaitHandle barrier) : I
             case "timing-load":
             case "arrangement-load":
                 Pause();
-                return MusicArrangementProbe.Measure(_paths, parts[1], int.Parse(parts[2]), parts[3] == "sparse", parts[0] == "timing-load");
+                return MusicArrangementProbe.Measure(_paths, parts[1], int.Parse(parts[2]), parts[3] == "sparse", parts[0] == "timing-load", parts.Length > 4 && parts[4] == "paged");
             case "structure":
                 return MusicStructureProbe.Exchange(new MusicSlot(_paths), parts[1], parts[2] == "cut");
             case "structure-load":
@@ -51,7 +71,7 @@ internal sealed class MusicParticipant(string root, EventWaitHandle barrier) : I
                 Pause();
                 return MarkerProbe.Measure(_paths, parts[1], int.Parse(parts[2]), parts[3] == "sparse");
             case "load":
-                return MusicLoadProbe.Measure(_paths, parts[1], int.Parse(parts[2]), parts[3] == "sparse", Pause);
+                return MusicLoadProbe.Measure(_paths, parts[1], int.Parse(parts[2]), parts[3] == "sparse", Pause, parts.Length > 4 && parts[4] == "paged");
             case "send-timeline":
             case "verify-timeline":
                 return TimelineProbe.Exchange(new MusicSlot(_paths), parts[1], parts[0] == "send-timeline");

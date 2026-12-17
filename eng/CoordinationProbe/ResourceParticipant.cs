@@ -46,6 +46,15 @@ internal sealed class ResourceParticipant(string root, int role, EventWaitHandle
                 var result = _settings.Save(next, _draft);
                 return result.Notice?.Error is { } failure
                     ? result.Notice.Code + ":" + failure.Message : result.Notice?.Code ?? "OK";
+            case "drop-font":
+                var before = _settings.Load();
+                return _settings.Save(before.Preferences with { SoundFonts = [] }, before).Notice?.Code ?? "OK";
+            case "limit-500":
+            case "limit-zero":
+                var baseline = _settings.Load();
+                var limit = baseline.Preferences.AudioCache with
+                    { MaximumReusableBytes = command == "limit-zero" ? 0 : 500 };
+                return _settings.Save(baseline.Preferences with { AudioCache = limit }, baseline).Notice?.Code ?? "OK";
             case "scan":
                 return _catalog.Save(InstrumentCatalogState.Default, _scan!, _settings, _draft!).Notice?.Code ?? "OK";
             case "auto":
@@ -68,6 +77,11 @@ internal sealed class ResourceParticipant(string root, int role, EventWaitHandle
                 File.WriteAllText(Path.Combine(_content.DirectoryPath, "mt_1.mpk"), "midi");
                 File.WriteAllText(Path.Combine(_exchange.DirectoryPath, "soundfonts.masf"), "exchange");
                 return "OK";
+            case "retire":
+                Dispose();
+                _temp = _content = _exchange = null;
+                _cache = null;
+                return "OK";
             case "verify":
                 return File.ReadAllText(Path.Combine(_temp!.DirectoryPath, "records.pages"))
                     + File.ReadAllText(Path.Combine(_content!.DirectoryPath, "mt_1.mpk"))
@@ -78,7 +92,8 @@ internal sealed class ResourceParticipant(string root, int role, EventWaitHandle
                     + OwnedWorkDirectory.Clear(Child("exchange"), WorkArea.Temporary)
                     + AudioCacheSessionStore.ClearInactiveSessions(Child("cache"))).ToString();
             case "open":
-                _cache = new(Child("cache"), 1000);
+                if (_cache is not null) throw new InvalidOperationException("Session is already open.");
+                _cache = new(Child("cache"), 1000, _settings.CreateCacheLimitReader());
                 return "OK";
             case "close":
                 _cache?.Dispose();
@@ -87,6 +102,30 @@ internal sealed class ResourceParticipant(string root, int role, EventWaitHandle
             case "budget":
                 var q = Cache.ReadSharedBudget();
                 return $"{q.Live}/{q.Reserved}";
+            case "measure":
+                var sample = Cache.MeasureRootUsage();
+                var total = sample.Budget;
+                if (!sample.Complete) throw new InvalidDataException("Incomplete quota sample.");
+                return $"{total.Live}/{total.Reserved}/{total.Limit}/{total.Available}/{sample.PackRecordBytes}/{sample.OverLimitBytes}";
+            case "read-seed":
+                return Cache.TryReadReusable(AudioCacheSessionStore.ComputeKey([100]), out var data)
+                    ? data.Length.ToString() : "Absent";
+            case "cancel":
+                try
+                {
+                    using var source = new BarrierStream(() =>
+                    {
+                        Synchronize();
+                        throw new OperationCanceledException();
+                    });
+                    Cache.PublishReusable(AudioCacheSessionStore.ComputeKey([88]), source, 108);
+                    return "Unexpected completion";
+                }
+                catch (OperationCanceledException)
+                {
+                    return Cache.TryReadReusable(AudioCacheSessionStore.ComputeKey([88]), out _)
+                        ? "Phantom" : "Cancelled";
+                }
             case "allocation":
                 using (var spool = Cache.CreateRecoverySpool(16384))
                 {

@@ -28,7 +28,7 @@ internal sealed class Probe(Fixtures files)
         _unavailable++;
     }
 
-    internal async Task<int> RunAsync()
+    internal async Task<int> RunAsync(bool projectsOnly)
     {
         using var barrier = new EventWaitHandle(false, EventResetMode.ManualReset, files.Barrier, out bool created);
         Check(created, "Barrier collision");
@@ -38,24 +38,30 @@ internal sealed class Probe(Fixtures files)
         await using var c = new Peer(files, 2);
         await Task.WhenAll(a.ReadyAsync(), c.ReadyAsync());
         Check(a.Instance != c.Instance && a.Root == c.Root, "Two processes in one test root required");
-        await a.ExpectAsync("legacy", "Primary");
-        await c.ExpectAsync("legacy-marker", "Present");
-        string legacy = await c.SendAsync("legacy");
-        if (legacy == "ERROR UnauthorizedAccessException 5")
-            Missing("same-user legacy v1 forwarding", legacy);
-        else
+        if (!projectsOnly)
         {
-            Check(legacy == "Forwarded", legacy);
-            await a.ExpectAsync("received", "test");
-            Report("PASS two real processes: original v1 forwarding on the same application key");
+            await a.ExpectAsync("legacy", "Primary");
+            await c.ExpectAsync("legacy-marker", "Present");
+            string legacy = await c.SendAsync("legacy");
+            if (legacy == "ERROR UnauthorizedAccessException 5")
+                Missing("same-user legacy v1 forwarding", legacy);
+            else
+            {
+                Check(legacy == "Forwarded", legacy);
+                await a.ExpectAsync("received", "test");
+                Report("PASS two real processes: original v1 forwarding on the same application key");
+            }
         }
 
         await using var b = new Peer(files, 1);
         await using var d = new Peer(files, 3);
         Peer[] peers = [a, b, c, d];
         await Task.WhenAll(b.ReadyAsync(), d.ReadyAsync());
-        await b.ExpectAsync("legacy-marker", "Missing");
-        Report("PASS real legacy startup marker isolation, same/different root");
+        if (!projectsOnly)
+        {
+            await b.ExpectAsync("legacy-marker", "Missing");
+            Report("PASS real legacy startup marker isolation, same/different root");
+        }
         Check(a.Root == c.Root && b.Root == d.Root && peers.Select(p => p.Instance).Distinct().Count() == 4,
             "Root isolation");
         foreach (string key in new[] { "quota", "slot" })
@@ -75,11 +81,27 @@ internal sealed class Probe(Fixtures files)
         files.PrepareProject();
         await HandoffAsync(a, b, useReplace: false);
         await FirstSaveAsync(a, b);
-        await PinnedAsync(a, c, useReplace: true);
-        await PinnedAsync(a, c, useReplace: false);
+        if (!projectsOnly)
+        {
+            await PinnedAsync(a, c, useReplace: true);
+            await PinnedAsync(a, c, useReplace: false);
+        }
         await ProjectTransactionsAsync(a, b, c, barrier);
         Sample(peers);
-        await d.ExpectAsync("p", Won);
+        if (projectsOnly)
+        {
+            await d.ExpectAsync("editor-open", "Opened");
+            await d.ExpectAsync("editor-dirty", "OK");
+            await d.ExpectAsync("editor-hold-next", "HANDOFF");
+            await a.ExpectAsync("q", Taken);
+            await d.ExpectAsync("cancel", "Cancelled");
+            await d.ExpectAsync("editor-status", "P:True");
+            await b.ExpectAsync("q", Won);
+            await b.ExpectAsync("release", "OK");
+            await d.ExpectAsync("editor-hold-next", "HANDOFF");
+            await c.ExpectAsync("q", Taken);
+        }
+        else await d.ExpectAsync("p", Won);
         for (int i = 0; i < 10; i++)
         {
             await b.ExpectAsync("p", Taken);
@@ -101,6 +123,15 @@ internal sealed class Probe(Fixtures files)
         Report($"reacquired after {attempts} attempts, {recovery.ElapsedMilliseconds}ms");
         await a.ExpectAsync("p", Taken);
         Report("PASS process death releases all handles; new owner still exclusive");
+        if (projectsOnly)
+        {
+            await b.ExpectAsync("release", "OK");
+            await Task.WhenAll(a.ExpectAsync("editor-open", "Opened"), c.ExpectAsync("editor-q", "Opened"));
+            await Task.WhenAll(b.ExpectAsync("p", Taken), a.ExpectAsync("q", Taken));
+            await Task.WhenAll(a.ExpectAsync("editor-status", "P:False"), c.ExpectAsync("editor-status", "Q:False"));
+            await Task.WhenAll(a.ExpectAsync("editor-close", "OK"), c.ExpectAsync("editor-close", "OK"));
+            Report("PASS cancelled switch kept P; death during detached handoff released both P and Q for reopening");
+        }
         Report($"childPeakSumMiB={_peak / 1048576.0:F1} unavailable={_unavailable}");
         return _unavailable == 0 ? 0 : 2;
     }
@@ -127,7 +158,11 @@ internal sealed class Probe(Fixtures files)
         await Race("race-open", "Opened", "Located", "InUse");
         await Task.WhenAll(a.ExpectAsync("editor-close", "OK"), b.ExpectAsync("editor-close", "OK"));
         await Task.WhenAll(a.ExpectAsync("editor-open", "Opened"), b.ExpectAsync("editor-q", "Opened"));
+        await Task.WhenAll(a.ExpectAsync("editor-dirty", "OK"), b.ExpectAsync("editor-dirty", "OK"));
         await Task.WhenAll(a.ExpectAsync("editor-q", "Located"), b.ExpectAsync("editor-open", "Located"));
+        await b.ExpectAsync("editor-relative", "Located");
+        await c.ExpectAsync("editor-relative", "Located");
+        await Task.WhenAll(a.ExpectAsync("editor-status", "P:True"), b.ExpectAsync("editor-status", "Q:True"));
         // No desktop calls. Record the process the desktop would authorize, including
         // a race caught only by OpenAsync, with two real, separate live owners.
         List<uint> offered = [];
@@ -170,14 +205,28 @@ internal sealed class Probe(Fixtures files)
             Report("PASS short and long name identify the same active project");
         }
         else Report("NOT TESTABLE: no distinct short file alias on this volume");
+        var previous = WindowsStorageIdentity.Observe(files.P).File;
         await a.ExpectAsync("editor-publish", "BeforePublish");
+        string staged = Directory.EnumerateFiles(files.Base, ".*.midora-temp-*").Single();
+        var prepared = WindowsStorageIdentity.Observe(staged).File;
+        Check(prepared.HasValue && prepared != previous, "Distinct staged project required");
         foreach (var step in new[] { "BeforeAtomicReplace", "AfterPublish", "Published" })
         {
-            await c.ExpectAsync("p", Taken);
-            await c.ExpectAsync("p-object", Taken);
-            await c.ExpectAsync("alias", Taken);
+            bool installed = step == "Published";
+            Check(WindowsStorageIdentity.Observe(files.P).File == (installed ? prepared : previous)
+                && WindowsStorageIdentity.Observe(files.Alias).File == previous, "Unexpected Replace identities");
+            // Check each key separately: losing a composite claim only proves one is held.
+            foreach (var contender in new[] { b, c })
+            {
+                await contender.ExpectAsync("p-name", Taken);
+                await contender.ExpectAsync("p-object", Taken);
+                await contender.ExpectAsync("alias-object", Taken);
+                if (!installed) await contender.ExpectAsync("staged-object", Taken);
+            }
             await a.ExpectAsync("resume", step);
         }
+        await a.ExpectAsync("editor-status", "P:False");
+        await b.ExpectAsync("editor-status", "Q:True");
         await b.ExpectAsync("editor-open", "Located");
         await c.ExpectAsync("editor-alias", "Opened");
         await Task.WhenAll(a.ExpectAsync("editor-close", "OK"), b.ExpectAsync("editor-close", "OK"),
@@ -241,6 +290,7 @@ internal sealed class Probe(Fixtures files)
         {
             ("listen", "locate", "Located"),
             ("busy", "locate", "Busy"),
+            ("deny", "locate", "ForegroundDenied"),
             ("listen", "other-version", "Incompatible")
         })
         {

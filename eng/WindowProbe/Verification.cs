@@ -43,6 +43,21 @@ internal static class Verification
             using (var duplicate = new Peer(root, p))
                 await duplicate.ExpectExit();
             await a.Send("edit");
+            await a.Send("cancel-close");
+            await CheckOccupied(p, null);
+            await a.Send("recent-count", "2");
+            string independent = Directory.CreateDirectory(Path.Combine(root, "second install")).FullName;
+            DeployTestRoot(independent, null);
+            using (var alternate = new Peer(independent, Path.ChangeExtension(p, ".MIDORA"), appHost: true))
+                await alternate.ExpectExit();
+            using (var other = new Peer(independent))
+            {
+                await other.Expect("EMPTY");
+                await other.Send("recent-count", "0");
+                await other.Close();
+            }
+            await b.Send("recent-count", "2");
+            Console.WriteLine("PASS cancelled close retained project, cross-root duplicate exited without adding Recent");
             await a.Send("new-window");
             Console.WriteLine("PASS File / New Window from modified project (empty child)");
             using (var blank = new Peer(root))
@@ -72,8 +87,47 @@ internal static class Verification
             await a.Send("state", "0:False:Normal");
             await a.Send("save-tabs");
             await b.Send("check-default");
+            await a.Send("preset-write");
+            await b.Send("preset-load");
+            await a.Send("preset-replace");
+            await b.Send("preset-stale");
+            Console.WriteLine("PASS same-name preset recreated, stale deletion refused across windows");
+            bool audio = workerDirectory is not null;
+            using var firstA = audio ? await a.Worker("observe-worker") : null;
+            using var firstB = audio ? await b.Worker("observe-worker") : null;
+            if (audio && firstA!.Id == firstB!.Id) throw new IOException("Shared a Worker.");
+            await Task.WhenAll(a.Send("watch"), b.Send("watch"));
+            await a.Send("appearance");
+            await Task.WhenAll(a.Send("appearance-applied"), b.Send("appearance-applied"));
+            if (audio) (await b.Worker("same-worker")).Dispose();
+            Console.WriteLine("PASS appearance refreshed once without changing audio configuration");
+            await Task.WhenAll(a.Send("watch"), b.Send("watch"));
+            if (audio) await b.Send("render-mix", "RENDERING");
+            else await b.Send("render-busy");
+            await a.Send("render-settings");
+            if (audio)
+            {
+                await b.Send("continue-render");
+                Console.WriteLine("PASS file render with concurrent settings, 480000 frames and unchanged realtime Worker");
+            }
+            await a.Send("reloaded-render");
+            await b.Send("frozen-render");
+            if (audio) (await b.Worker("same-worker")).Dispose();
+            await b.Send("idle");
+            await b.Send("reloaded-render");
+            using var nextA = audio ? await a.Worker("next-worker") : null;
+            using var nextB = audio ? await b.Worker("next-worker") : null;
+            if (audio)
+            {
+                await Exited(firstA!);
+                await Exited(firstB!);
+            }
+            Console.WriteLine("PASS render task gate: three commits, one application after idle");
             if (workerDirectory is not null)
             {
+                await b.Send("fail-preparation");
+                (await b.Worker("same-worker")).Dispose();
+                Console.WriteLine("PASS settings deferred through failed playback preparation and released on idle");
                 await b.Send("play");
                 await b.Send("progress");
                 await b.Send("new-window");
@@ -81,11 +135,30 @@ internal static class Verification
                 Console.WriteLine("PASS File / New Window during playback (empty child)");
                 await a.Send("audition");
                 await b.Send("progress");
+                await b.Send("watch");
+                await a.Send("watch");
+                // A third, idle window publishes while A auditions and B plays.
+                using (var publisher = new Peer(root))
+                {
+                    await publisher.Expect("EMPTY");
+                    await publisher.Send("change-settings");
+                    await publisher.Close();
+                }
+                await a.Send("frozen-preview");
+                await b.Send("frozen");
+                (await a.Worker("same-worker")).Dispose();
+                (await b.Worker("same-worker")).Dispose();
                 await a.Send("release");
-                await a.Send("change-settings");
+                await a.Send("reloaded");
+                await Exited(nextA!);
             }
             else await b.Send("edit");
+            await b.Send("recent-clear");
+            using var lastA = audio ? await a.Worker("next-worker") : null;
             await a.Close();
+            if (audio) await Exited(lastA!);
+            await b.Send("recent-count", "0");
+            Console.WriteLine("PASS closing the stale window did not resurrect cleared Recent");
             if (workerDirectory is not null) await b.Send("progress");
             else await b.Send("state", "1:True:Normal");
             await CheckOccupied(q, null);
@@ -95,20 +168,26 @@ internal static class Verification
                 await replacement.Send("check-tabs");
                 await b.Send("check-default");
                 Console.WriteLine("PASS independent saved tabs, clean history on reopen");
+                using var orphan = audio ? await replacement.Worker("observe-worker") : null;
                 replacement.Terminate();
+                if (audio) await Exited(orphan!);
             }
             if (workerDirectory is not null)
             {
                 await b.Send("progress");
                 await b.Send("frozen");
+                (await b.Worker("same-worker")).Dispose();
                 await b.Send("stop");
                 await b.Send("reloaded");
-                Console.WriteLine("PASS settings frozen during playback and reloaded after stop");
+                await Exited(nextB!);
+                Console.WriteLine("PASS two frozen Workers through audition/playback, one replacement per idle handoff");
                 Console.WriteLine("PASS playback across peer audition, normal close and peer death");
             }
             else await b.Send("undo");
             await b.Send("state", clean);
+            using var lastB = audio ? await b.Worker("next-worker") : null;
             await b.Close();
+            if (audio) await Exited(lastB!);
             foreach (string path in new[] { p, q })
                 await using (await new ProjectOpenCoordinator(packages).OpenAsync(path)) { }
             Console.WriteLine("PASS restore, Undo isolation, normal close, peer death and reacquisition");
@@ -131,6 +210,12 @@ internal static class Verification
                 && (File.GetAttributes(root) & FileAttributes.ReparsePoint) == 0)
                 Directory.Delete(root, recursive: true);
         }
+    }
+
+    private static async Task Exited(Process worker)
+    {
+        await worker.WaitForExitAsync().WaitAsync(Limit);
+        Console.WriteLine($"PASS Worker {worker.Id} exited");
     }
 
     private static void DeployTestRoot(string root, string? workerDirectory)
@@ -174,13 +259,13 @@ internal static class Verification
 
     private static async Task CheckOccupied(string path, string? expected)
     {
-        try { await ProjectOpenCoordinator.CheckAvailabilityAsync(path); }
+        try { await ProjectWindowActivation.CheckAvailabilityAsync(path, default); }
         catch (ProjectInUseException ex)
         {
-            if (expected is null ? ex.Located || ex.Message.Contains("foreground")
+            if (expected is null ? ex.Located || ex.Message.Contains("foreground") && ex.Message.Contains("taskbar")
                 : ex.Message.Contains(expected))
             {
-                Console.WriteLine($"Owner reply: {ex.Message}");
+                Console.WriteLine($"Owner reply: {(ex.Located ? "FOREGROUND" : expected ?? "DENIED")} {ex.Message}");
                 return;
             }
             throw;
@@ -216,6 +301,24 @@ internal static class Verification
             string? line = await _process.StandardOutput.ReadLineAsync().WaitAsync(Limit);
             if (line != expected)
                 throw new InvalidOperationException($"Expected '{expected}', received '{line ?? "EOF"}'.");
+        }
+
+        public async Task<Process> Worker(string command)
+        {
+            await _process.StandardInput.WriteLineAsync(command);
+            string result = await _process.StandardOutput.ReadLineAsync().WaitAsync(Limit)
+                ?? throw new IOException($"No worker observation: {command}");
+            var fields = result.Split(':');
+            var worker = Process.GetProcessById(int.Parse(fields[1]));
+            // Retain the original process handle through termination, even if Windows reuses its PID.
+            _ = worker.SafeHandle;
+            if (worker.StartTime.ToUniversalTime().Ticks != long.Parse(fields[2]))
+            {
+                worker.Dispose();
+                throw new IOException("Worker identity changed.");
+            }
+            Console.WriteLine($"Window {_process.Id} {command}: Worker {worker.Id}, cumulative starts={fields[0]}");
+            return worker;
         }
 
         public async Task Send(string command, string expected = "OK")

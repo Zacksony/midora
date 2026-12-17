@@ -41,7 +41,7 @@ internal readonly record struct MusicCurrent(Guid Change, bool Empty, long Bytes
 // One service per application instance. All operations are synchronous on the task thread;
 // revision callbacks do not dispatch or wait. A callback committing an edit must itself be atomic.
 [SupportedOSPlatform("windows")]
-internal sealed class MusicSlot
+internal sealed partial class MusicSlot
 {
     internal static MusicSlot Current { get; } = new(MidoraProgramData.Current);
 
@@ -66,9 +66,18 @@ internal sealed class MusicSlot
         }
     }
 
-    internal async Task MaintainAfterStartupAsync(CancellationToken cancel)
+    private sealed record Maintenance(CancellationToken Lifetime);
+    private Maintenance? _maintenance;
+
+    internal Task MaintainAfterStartupAsync(CancellationToken cancel)
     {
-        try { await CollectInactiveAsync(cancel).ConfigureAwait(false); }
+        Volatile.Write(ref _maintenance, new Maintenance(cancel));
+        return MaintainAsync(cancel);
+    }
+
+    private async Task MaintainAsync(CancellationToken cancel, bool firstPassDone = false)
+    {
+        try { await CollectInactiveAsync(cancel, firstPassDone).ConfigureAwait(false); }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
         catch (Exception ex) when (Recoverable(ex)) { } // Preserve unavailable data for explicit inspection.
     }
@@ -78,6 +87,7 @@ internal sealed class MusicSlot
     private readonly bool _fixture;
     private int _busy, _collecting;
     internal Action<MusicStage>? Checkpoint { get; init; }
+    internal Action<int>? PageRead { get; init; }
 
     internal MusicSlot(MidoraProgramDataPaths paths, long quota = MusicLimits.Quota, bool fixture = false)
     {
@@ -109,8 +119,8 @@ internal sealed class MusicSlot
         try { file = files.Open(files.Index); }
         catch (FileNotFoundException)
         {
-            // A missing pointer is only a fresh slot if every placed file still has
-            // its matching pre-publication reservation. Never guess the newest file.
+            // A placed body with no pointer needs both a reservation and an unused
+            // proposal. A crash after switching can leave a reservation by itself.
             new MusicStorageBudget(files, MusicLimits.Quota, _fixture).CheckFreshSlot();
             return default;
         }
@@ -137,12 +147,7 @@ internal sealed class MusicSlot
         return MusicCurrent.From(value);
     }
 
-    internal int Collect()
-    {
-        if (Interlocked.Exchange(ref _collecting, 1) != 0) return 0;
-        try { return CollectOnce(out _); }
-        finally { Volatile.Write(ref _collecting, 0); }
-    }
+    internal int Collect() => CollectOnce(out _);
 
     private int CollectOnce(out bool retry)
     {
@@ -156,17 +161,27 @@ internal sealed class MusicSlot
 
     // Background maintenance only. Reopen and revalidate on each pass. Never sleep under the gate
     // or delay Copy waiting for another instance's legitimate long-running transfer.
-    internal async Task<int> CollectInactiveAsync(CancellationToken cancel = default)
+    internal async Task<int> CollectInactiveAsync(CancellationToken cancel = default, bool firstPassDone = false)
     {
         if (Interlocked.Exchange(ref _collecting, 1) != 0) return 0;
         try
         {
             int removed = 0;
-            foreach (int delay in new[] { 0, 25, 100, 400 })
+            int[] delays = [0, 25, 100, 400];
+            foreach (int delay in delays)
             {
+                if (firstPassDone && delay == 0) continue;
                 await Task.Delay(delay, cancel).ConfigureAwait(false);
-                removed += CollectOnce(out bool retry);
-                if (!retry) break;
+                try
+                {
+                    removed += CollectOnce(out bool retry);
+                    if (!retry) break;
+                }
+                catch (IOException ex) when (IsSharingConflict(ex) && delay != delays[^1])
+                {
+                    // Even 'current' can still be exclusively open just after exit.
+                    // Only the bounded background path retries the whole inspection.
+                }
             }
             return removed;
         }
@@ -211,6 +226,7 @@ internal sealed class MusicSlot
             using (files.Enter())
             {
                 budget.Collect(Inspect(files).Generation);
+                budget.RequireRoomForCopy();
                 budget.Check(size);
                 body = files.Create(files.Pending(id));
                 try { budget.Register(id, size, body); }
@@ -288,15 +304,33 @@ internal sealed class MusicSlot
 
     private void TryCollect()
     {
-        try { Collect(); }
-        catch (Exception ex) when (Recoverable(ex)) { } // Committed data never depends on cleanup.
+        try
+        {
+            // The synchronous pass and every delayed pass are serialized by
+            // files.Enter(), never by holding an in-process flag across a delay.
+            CollectOnce(out bool retry);
+            if (!retry) return;
+        }
+        catch (IOException ex) when (IsSharingConflict(ex)) { }
+        catch (Exception ex) when (Recoverable(ex)) { return; } // Cleanup cannot undo a commit.
+        if (Volatile.Read(ref _maintenance) is { Lifetime.IsCancellationRequested: false } run)
+            _ = MaintainAsync(run.Lifetime, firstPassDone: true);
     }
 
     private static void WriteProposal(MusicSlotFiles files, Guid id, MusicVersion version)
     {
         using var proposal = files.Create(files.Proposal(id));
-        proposal.Write(MusicCodec.Index(files.Scope, version));
-        proposal.Flush(true);
+        try
+        {
+            proposal.Write(MusicCodec.Index(files.Scope, version));
+            proposal.Flush(true);
+        }
+        catch
+        {
+            try { MusicSlotFiles.Unlink(proposal); }
+            catch (IOException) { }
+            throw;
+        }
     }
 
     private static void VerifyProposal(MusicSlotFiles files, Guid id, MusicVersion expected)
@@ -319,11 +353,11 @@ internal sealed class MusicSlot
         try
         {
             using var writer = Writer(files, empty.Change);
-            WriteProposal(files, empty.Change, empty);
             using var gate = files.Enter();
             MusicVersion current = Inspect(files);
             if (current.Empty || current.Change != expectedChange
                 || observed.HasValue && observed.Value != MusicCurrent.From(current)) return false;
+            WriteProposal(files, empty.Change, empty);
             VerifyProposal(files, empty.Change, empty);
             File.Move(files.Proposal(empty.Change), files.Index, overwrite: true);
             return true;
@@ -347,7 +381,7 @@ internal sealed class MusicSlot
                 || (observed.HasValue && observed.Value != MusicCurrent.From(version)))
                 throw new InvalidOperationException("The music clipboard changed. Retry paste.");
             return new MusicRead(transfer, files.Open(files.Snapshot(version.Generation)),
-                files.Scope, version, TryCollect, _fixture, Checkpoint);
+                files.Scope, version, TryCollect, _fixture, Checkpoint, PageRead);
         }
         catch
         {
@@ -373,7 +407,7 @@ internal sealed class MusicSlot
 }
 
 internal sealed class MusicRead(IDisposable transfer, FileStream lease, byte[] scope,
-    MusicVersion version, Action release, bool fixture, Action<MusicStage>? checkpoint) : IDisposable
+    MusicVersion version, Action release, bool fixture, Action<MusicStage>? checkpoint, Action<int>? pageRead) : IDisposable
 {
     private int _disposed;
     internal MusicLayout Decode(MusicStaging? staging = null, CancellationToken cancel = default)
@@ -428,7 +462,7 @@ internal sealed class MusicRead(IDisposable transfer, FileStream lease, byte[] s
                         or { Type: MusicType.PureMidiTrack or MusicType.LogicalTrack } ? 0 : tick, host.TemplateLength);
             }
             checkpoint?.Invoke(MusicStage.Reading);
-            MusicCodec.Read(lease, scope, version, result, context.Token);
+            MusicCodec.Read(lease, scope, version, result, context.Token, pageRead: pageRead);
             result.Seal(context.Token);
             checkpoint?.Invoke(MusicStage.ReadComplete);
             if (!document.IsMusicRevision(revision)) throw new InvalidOperationException("The destination project changed.");

@@ -385,6 +385,8 @@ public partial class MainWindow
         const string reading = "Reading music clipboard…";
         if (edit)
         {
+            ResetMusicMenu.Visibility = Visibility.Collapsed;
+            ResetMusicMenu.Tag = null;
             SetMusicItem(ClearMusicMenu, pending, reading);
             ClearMusicMenu.InputGestureText = "";
         }
@@ -392,6 +394,7 @@ public partial class MainWindow
         SetMusicItem(copy, pending, unavailable ?? "Reading selection…");
         SetMusicItem(paste, pending, unavailable ?? reading);
         SetMusicItem(here, pending, unavailable ?? reading);
+        object? copyTicket = null, cutTicket = null;
         try
         {
             if (text is not null)
@@ -431,6 +434,8 @@ public partial class MainWindow
                 else BindCopyItems(frozen, workspace, cut, copy, resolved);
             }
             if (!edit && unavailable != null) return;
+            copyTicket = copy?.Tag;
+            cutTicket = cut?.Tag;
             var current = await ReadMusicAsync();
             if (edit && ReferenceEquals(ClearMusicMenu.Tag, pending)) DisplayMusicState(current);
             if (text != null || unavailable != null || !ReferenceEquals(paste.Tag, pending) || context is not { } target) return;
@@ -460,6 +465,24 @@ public partial class MainWindow
         catch (Exception ex)
         {
             var message = MusicFailure(ex);
+            if (edit && ReferenceEquals(ClearMusicMenu.Tag, pending)
+                && ex is InvalidDataException or FileNotFoundException or EndOfStreamException)
+            {
+                try
+                {
+                    var damage = await Task.Run(SharedMusic.InspectDamage);
+                    if (!ReferenceEquals(ClearMusicMenu.Tag, pending)) return;
+                    ResetMusicMenu.Tag = damage;
+                    ResetMusicMenu.IsEnabled = !_session.IsForegroundTaskRunning && !_operationInProgress;
+                    ResetMusicMenu.Visibility = Visibility.Visible;
+                    message = "The music clipboard is damaged. Use Edit → Reset Damaged Music Clipboard.";
+                }
+                catch (Exception reason) { message = MusicFailure(reason); }
+            }
+            // Copy and Cut may already have been bound by selection classification.
+            // Never revoke a newer menu's bindings, or the separate text commands.
+            if (copyTicket is MusicBinding && ReferenceEquals(copy?.Tag, copyTicket)) SetMusicItem(copy, null, message);
+            if (cutTicket is MusicBinding && ReferenceEquals(cut?.Tag, cutTicket)) SetMusicItem(cut, null, message);
             foreach (var item in new[] { cut, copy, paste, here, edit ? ClearMusicMenu : null })
                 if (item != null && ReferenceEquals(item.Tag, pending)) SetMusicItem(item, null, message);
         }
@@ -467,10 +490,14 @@ public partial class MainWindow
 
     internal static string MusicFailure(Exception ex) => ex switch
     {
-        InvalidDataException or EndOfStreamException or NotSupportedException =>
-            "Music clipboard data is damaged or incompatible. Copy again with the same version of Midora.",
-        UnauthorizedAccessException => "Music clipboard storage is not accessible. Check folder permissions and retry.",
-        TimeoutException => "The music clipboard is busy. Try again.",
+        NotSupportedException => "This music clipboard format is not supported. Use a compatible version of Midora to replace it.",
+        InvalidDataException or EndOfStreamException or FileNotFoundException =>
+            "Cannot verify the music clipboard. Check Edit: if Clear Music Clipboard is enabled, copy again. " +
+            "Otherwise use Reset Damaged Music Clipboard only if offered. If neither is available, preserve the files.",
+        UnauthorizedAccessException or IOException { InnerException: System.ComponentModel.Win32Exception { NativeErrorCode: 5 } } =>
+            "Music clipboard storage is not accessible. Check folder permissions and retry.",
+        TimeoutException or IOException { InnerException: System.ComponentModel.Win32Exception { NativeErrorCode: 32 or 33 } } =>
+            "The music clipboard is busy. Try again.",
         IOException io when (io.HResult & 0xffff) is 39 or 112 || io.Message.Contains("space", StringComparison.OrdinalIgnoreCase) =>
             "Not enough free space or music clipboard budget. Free space or finish other transfers and retry.",
         IOException io when io.Message.Contains("busy", StringComparison.OrdinalIgnoreCase)
@@ -481,6 +508,25 @@ public partial class MainWindow
         OverflowException or ArgumentOutOfRangeException => "The selection exceeds the destination or transfer limits.",
         _ => "Could not complete the music clipboard operation. Check the selection and try again."
     };
+
+    private async void OnResetMusicClick(object sender, RoutedEventArgs e)
+    {
+        if (!IsMusicCandidate || _operationInProgress || _session.IsForegroundTaskRunning
+            || sender is not MenuItem { Tag: MusicDamage damage }) return;
+        try
+        {
+            if (MessageDialog.Show(this,
+                "The damaged music cannot be pasted. Preserve the damaged files and reset the music clipboard for all windows? " +
+                "You will need to copy again. Projects and system text will not change.",
+                "Reset Damaged Music Clipboard", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                return;
+            if (await RunOperationAsync("Reset Music Clipboard", _ => Task.Run(() => SharedMusic.ResetDamage(damage)),
+                canCancel: false, handledException: MusicFailure))
+                _session.SetStatusMessage("Music clipboard reset. Damaged files were preserved. You can copy again.");
+        }
+        catch (Exception ex) { _session.SetStatusMessage(MusicFailure(ex), isError: true); }
+        finally { RefreshMusicState(); }
+    }
 
     private async void OnClearMusicClick(object sender, RoutedEventArgs e) =>
         await InvokeMusicAsync(sender, MusicAction.Clear);

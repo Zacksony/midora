@@ -28,7 +28,7 @@ internal static class MusicEventProbe
         }
     }
 
-    internal static string Exchange(MusicSlot slot, string sample, bool send)
+    internal static string Exchange(MusicSlot slot, string sample, bool send, bool local = false)
     {
         using MidoraProject project = new(480);
         if (!send) EventInstrumentLibrary.Create(project, "Unrelated");
@@ -42,6 +42,7 @@ internal static class MusicEventProbe
         ProjectGraphConstruction.AddPureMidiTrack(project, new(project) { Name = "Root" }, track, addRoot: true);
         MidiSegment midi = new(project) { LengthTicks = 480 };
         track.Segments.Add(midi);
+        if (local && sample == "lane") logical.Segments.Add(new(project) { ProjectStartTick = 480, LengthTicks = 480 });
         LogicalParameterDefinition parameter = new(project) { Name = "Gain", Maximum = 127 };
         instrument.LogicalParameters.Add(parameter);
         LogicalParameterLane lane = new(project) { ParameterId = parameter.Id };
@@ -112,6 +113,11 @@ internal static class MusicEventProbe
                     ? ProjectDomainEditCommands.SetSubVoiceInstrumentChange(instrument.Id, voice.Id, 10, new(2, 3, 4))
                     : ProjectDomainEditCommands.SetMidiInstrumentChange(midi.Id, 10, new(2, 3, 4)));
                 ids.AddRange(InstrumentChangeSelectionQuery.Capture(project, endpoint.GroupOwner).Groups.Values.Single().MemberIds);
+            }
+            if (local)
+            {
+                var target = sample == "lane" ? endpoint with { ParameterLane = default, Owner = logical.Segments[1].Id } : endpoint;
+                return MusicInPlace.Check(slot, doc, endpoint, ids, target);
             }
             int original = Count();
             using var receipt = new MusicCopyRequest(doc, endpoint, ids.ToFrozenSet(), cut: true).Publish(slot);

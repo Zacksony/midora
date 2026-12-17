@@ -27,14 +27,24 @@ internal sealed class Participant(Fixtures files, int role) : IAsyncDisposable
         using var barrier = EventWaitHandle.OpenExisting(files.Barrier);
         using var resources = new ResourceParticipant(Root, role, barrier);
         using var music = new MusicParticipant(files.A, barrier);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        // The older music scenarios intentionally share A, regardless of participant role.
+        // Scope checks must instead use this process's own physical installation.
+        using var localMusic = new MusicParticipant(Root, barrier);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(4));
         Console.WriteLine($"READY {_instance:N} {WindowsStorageIdentity.DirectoryId(Root).Token}");
         while (await Console.In.ReadLineAsync().WaitAsync(timeout.Token) is { } command)
         {
+            // Bound each request and the subsequent idle wait, not the lifetime of a healthy session.
+            timeout.CancelAfter(TimeSpan.FromMinutes(4));
             if (command == "exit")
                 break;
             try
             {
+                if (command.StartsWith("local-music-", StringComparison.Ordinal))
+                {
+                    Console.WriteLine(localMusic.Execute(command[12..]));
+                    continue;
+                }
                 if (command.StartsWith("music-", StringComparison.Ordinal))
                 {
                     Console.WriteLine(music.Execute(command[6..]));
@@ -82,6 +92,11 @@ internal sealed class Participant(Fixtures files, int role) : IAsyncDisposable
         switch (command)
         {
             case "p": return Claim(command, Observe(files.P).Keys);
+            case "p-name": return Claim(command, Observe(files.P).Name);
+            case "alias-object": return Claim(command, CoordinationKey.File(Observe(files.Alias).File!.Value));
+            case "staged-object":
+                string staged = Directory.EnumerateFiles(files.Base, ".*.midora-temp-*").Single();
+                return Claim(command, CoordinationKey.File(Observe(staged).File!.Value));
             case "p-object": return Claim(command, CoordinationKey.File(Observe(files.P).File!.Value));
             case "first": return Claim(command, Observe(Path.Combine(files.B, "first.midora")).Keys);
             case "first-object": return Claim(command, CoordinationKey.File(
@@ -97,6 +112,7 @@ internal sealed class Participant(Fixtures files, int role) : IAsyncDisposable
                 _held.Clear();
                 return "OK";
             case "listen":
+            case "deny":
             case "listen-for-offer":
             case "busy":
                 if (!_held.ContainsKey("p"))
@@ -105,6 +121,7 @@ internal sealed class Participant(Fixtures files, int role) : IAsyncDisposable
                 _service = OwnerLocator.ServeOnceAsync(_server, _instance, () =>
                 {
                     if (command == "busy") return LocateStatus.Busy;
+                    if (command == "deny") return LocateStatus.ForegroundDenied;
                     if (command != "listen-for-offer") return LocateStatus.Located;
                     using var offered = EventWaitHandle.OpenExisting(files.Barrier);
                     return offered.WaitOne(0) ? LocateStatus.Located : LocateStatus.ForegroundDenied;

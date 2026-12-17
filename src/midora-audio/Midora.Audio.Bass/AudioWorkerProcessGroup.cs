@@ -22,6 +22,7 @@ public static partial class AudioWorkerProcessGroup
 
     private static readonly object Gate = new();
     private static readonly Dictionary<int, WorkerRegistration> Registrations = [];
+    private static long _workerStarts;
     private static SafeFileHandle? _jobHandle;
     private static bool _jobInitializationAttempted;
     private static bool _shuttingDown;
@@ -154,6 +155,7 @@ public static partial class AudioWorkerProcessGroup
             {
                 assignedToJob = TryAssignToJobLocked(process);
                 Registrations[processId] = new(processId, startTimeUtcTicks, assignedToJob);
+                _workerStarts++;
             }
         }
 
@@ -234,6 +236,17 @@ public static partial class AudioWorkerProcessGroup
 
         _jobHandle = handle;
         return handle;
+    }
+
+    // Count direct children registered by this process. OS job totals can include
+    // descendants such as a console host, which are not new audio Workers.
+    internal static (long Starts, int ProcessId, long StartedUtc) ObserveSingleWorker()
+    {
+        lock (Gate)
+        {
+            var worker = Registrations.Values.Single();
+            return (_workerStarts, worker.ProcessId, worker.StartTimeUtcTicks);
+        }
     }
 
     private static bool TryReadJobProcessorTimeLocked(out TimeSpan processorTime)

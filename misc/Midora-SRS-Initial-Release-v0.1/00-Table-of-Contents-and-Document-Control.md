@@ -54,6 +54,7 @@
 
 - [D-UI04.b 修订 2 与 D-UI04.c](../Midora-Next-Development-Requirements-2026-09-11/execution/04-Gestures-and-Selection-Tools.md) 已确认：仅 Select 默认显示浮动工具，增加活动区按钮和 `T`，明确拖动期间暂隐、命中与 Follow 避让（§20.4.12、§20.12，INV-098）。不变更音乐命令和持久化格式。
 - [D-MI11.a～g](../Midora-Next-Development-Requirements-2026-09-11/04-Decisions-and-Preparation.md#c3h-questions) 已确认：§10.14.5、§20.6.11 与 INV-129 同步 C3h 跨 TPQN 整轨、乐器及结构依赖的换算、碰撞、确认和原子扩长。多实例开放仍受独立验收门约束。
+- [D-MI12.a](../Midora-Next-Development-Requirements-2026-09-11/04-Decisions-and-Preparation.md#d-mi12-a) A：§20.6.3、INV-127 同步经独占复核、保留证据、用户确认的音乐剪贴板损坏重置；不改变正常 Clear、槽格式或工程文件。
 
 ## 2026-12-14 修订摘要
 

@@ -60,8 +60,8 @@ internal static class MarkerProbe
             await victim.AbortAsync();
             string expected = reading || stage == MusicStage.Switched ? "new" : "old";
             await survivor.ExpectAsync("music-marker paste " + expected, "Redone");
-            slot.Collect();
             using var storage = new MusicSlotFiles(paths);
+            await MusicFaultProbe.CheckReclamationAsync(slot, storage, 0);
             if (Directory.GetFiles(storage.Work).Length != 0 || Directory.GetFiles(storage.Data, "*.music").Length != 0)
                 throw new InvalidDataException("Abandoned marker transaction retained files.");
             Console.WriteLine($"PASS marker: abrupt exit at {stage}, recovered {expected}");

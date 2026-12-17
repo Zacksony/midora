@@ -203,6 +203,7 @@ public sealed partial class WpfInteractionRegressionTests
                 session.ProjectTree.CollectionChanged += (_, _) =>
                     collectionChangeThreads.Add(Environment.CurrentManagedThreadId);
                 long refreshPassBeforeEdit = session.ModelRefreshPassCount;
+                long compilationBeforeEdit = session.CompilationOnlyRefreshPassCount;
 
                 session.Execute(ProjectDomainEditCommands.CreateLogicalTrack("Track", instrument.Id));
 
@@ -210,7 +211,7 @@ public sealed partial class WpfInteractionRegressionTests
                 Assert.Empty(tracks.Children);
                 Assert.Equal(refreshPassBeforeEdit, session.ModelRefreshPassCount);
                 DrainDispatcher();
-                Assert.Equal(refreshPassBeforeEdit + 1, session.ModelRefreshPassCount);
+                AssertSingleEditRefresh(session, refreshPassBeforeEdit, compilationBeforeEdit);
 
                 ProjectTreeNode refreshedTracks = session.ProjectTree.Single(
                     item => item.Kind == ProjectTreeNodeKind.LogicalTracks);
@@ -243,8 +244,10 @@ public sealed partial class WpfInteractionRegressionTests
         });
     }
 
-    [Fact]
-    public void MultipleContentChangesInOneDispatcherFrameMergeWithoutLosingAffectedWorkspaces()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MultipleContentChangesInOneDispatcherFrameMergeWithoutLosingAffectedWorkspaces(bool notifyAfterEdits)
     {
         RunOnSta(() =>
         {
@@ -288,6 +291,7 @@ public sealed partial class WpfInteractionRegressionTests
                 TimelineWorkspaceViewModel firstWorkspace = session.OpenSegment(firstSegment.Id);
                 TimelineWorkspaceViewModel secondWorkspace = session.OpenSegment(secondSegment.Id);
                 long passesBeforeEdits = session.ModelRefreshPassCount;
+                long compilationBeforeEdits = session.CompilationOnlyRefreshPassCount;
                 long rebuildsBeforeEdits = session.WorkspaceRebuildCount;
 
                 session.Execute(ProjectDomainEditCommands.MoveLogicalNotes(
@@ -311,9 +315,19 @@ public sealed partial class WpfInteractionRegressionTests
                 Assert.Equal(0, firstBeforeDrain.StartTick);
                 Assert.Equal(0, secondBeforeDrain.StartTick);
 
+                if (notifyAfterEdits)
+                {
+                    // Queue after the coalesced render callback, but before the idle barrier.
+                    var notify = typeof(Midora.Playback.ProjectCompilationSession).GetMethod("NotifyCompilationChanged",
+                        System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+                    _ = dispatcher.BeginInvoke(DispatcherPriority.Render,
+                        new Action(() => notify.Invoke(session.Document!.Compilation, null)));
+                }
                 DrainDispatcher();
 
-                Assert.Equal(passesBeforeEdits + 1, session.ModelRefreshPassCount);
+                if (notifyAfterEdits)
+                    Assert.True(session.CompilationOnlyRefreshPassCount > compilationBeforeEdits);
+                AssertSingleEditRefresh(session, passesBeforeEdits, compilationBeforeEdits);
                 Assert.Equal(rebuildsBeforeEdits + 3, session.WorkspaceRebuildCount);
                 Assert.True(firstWorkspace.Snapshot!.TryGetItem(
                     firstNote.Id,
@@ -773,6 +787,7 @@ public sealed partial class WpfInteractionRegressionTests
                 session.RefreshWorkspaceSelection(workspace);
                 long selectionRefreshesBeforeUndo = session.WorkspaceSelectionRefreshCount;
                 long passesBeforeUndo = session.ModelRefreshPassCount;
+                long compilationBeforeUndo = session.CompilationOnlyRefreshPassCount;
 
                 session.Undo();
 
@@ -783,7 +798,7 @@ public sealed partial class WpfInteractionRegressionTests
                 DrainDispatcher();
 
                 Assert.Contains(note.Id, workspace.Selection.Ids);
-                Assert.Equal(passesBeforeUndo + 1, session.ModelRefreshPassCount);
+                AssertSingleEditRefresh(session, passesBeforeUndo, compilationBeforeUndo);
                 Assert.Equal(selectionRefreshesBeforeUndo, session.WorkspaceSelectionRefreshCount);
 
                 session.ExecutePreservingWorkspaceSelection(
@@ -2022,6 +2037,14 @@ public sealed partial class WpfInteractionRegressionTests
             TaskScheduler.Default);
         Dispatcher.PushFrame(frame);
         task.GetAwaiter().GetResult();
+    }
+
+    // The idle barrier also drains independent background compilation notices.
+    // A second Content, History, selection or other refresh must still fail the test.
+    private static void AssertSingleEditRefresh(DesktopSessionController session, long passesBefore, long compilationBefore)
+    {
+        long notifications = session.CompilationOnlyRefreshPassCount - compilationBefore;
+        Assert.Equal(passesBefore + 1 + notifications, session.ModelRefreshPassCount);
     }
 
     private static void DrainDispatcher()

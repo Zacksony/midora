@@ -20,6 +20,7 @@
     <InternalsVisibleTo Include="Midora.Audio.Bass.Tests" />
     <InternalsVisibleTo Include="Midora.Audio.Bass.Tests.Console" />
     <InternalsVisibleTo Include="Midora.Playback.BassWasapi" />
+    <InternalsVisibleTo Include="Midora.WindowProbe" />
   </ItemGroup>
 
   <ItemGroup>

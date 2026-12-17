@@ -27,7 +27,7 @@ internal static class MusicArrangementProbe
         }
     }
 
-    internal static string Exchange(MusicSlot slot, string sample, bool send)
+    internal static string Exchange(MusicSlot slot, string sample, bool send, bool local = false)
     {
         using MidoraProject project = new(480);
         if (!send) EventInstrumentLibrary.Create(project, "Existing");
@@ -64,6 +64,9 @@ internal static class MusicArrangementProbe
         using ProjectDocumentSession doc = new(session);
         if (send)
         {
+            if (local)
+                return MusicInPlace.Check(slot, doc, new(kind, ids[^1]), ids,
+                    whole ? new(kind, default) : new(Kind.ArrangementSegments, hasMidi ? midi.Id : logical.Id));
             using var receipt = new MusicCopyRequest(doc, new(kind, ids[^1]), ids.ToFrozenSet(), cut: true,
                 deletionConfirmed: true).Publish(slot);
             if (receipt.Complete(doc).Outcome != MusicOutcome.Cut) throw new InvalidDataException("Cut failed.");
@@ -97,7 +100,7 @@ internal static class MusicArrangementProbe
         return "Redone";
     }
 
-    internal static string Measure(MidoraProgramDataPaths paths, string mode, int count, bool sparse, bool timing)
+    internal static string Measure(MidoraProgramDataPaths paths, string mode, int count, bool sparse, bool timing, bool paged = false)
     {
         const long MiB = 1 << 20;
         using MidoraProject project = new(timing && mode == "paste" ? 240 : 480);
@@ -108,9 +111,11 @@ internal static class MusicArrangementProbe
         {
             MidiSegment midi = new(project) { LengthTicks = Tick(count) + 480 };
             track.Segments.Add(midi);
-            for (int i = 0; i < count; ++i)
-                midi.Notes.Add(new(project) { StartTick = Tick(i), LengthTicks = 2, Key = i % 128,
-                    NoteOnVelocity = 99, NoteOffVelocity = 73, NoteOnOrder = 2L*i, NoteOffOrder = 2L*i+1 });
+            if (paged) MusicLoadProbe.SourcePages(paths, project, midi, count, Tick, 2, 99);
+            else
+                for (int i = 0; i < count; ++i)
+                    midi.Notes.Add(new(project) { StartTick = Tick(i), LengthTicks = 2, Key = i % 128,
+                        NoteOnVelocity = 99, NoteOffVelocity = 73, NoteOnOrder = 2L*i, NoteOffOrder = 2L*i+1 });
         }
         using ProjectCompilationSession compilation = new(project, executionMode: ProjectCompilationExecutionMode.Background,
             backgroundDebounce: TimeSpan.FromMinutes(2));

@@ -64,8 +64,8 @@ internal static class TimelineProbe
             var expected = reading || stage == MusicStage.Switched ? "direct" : "logical";
             await survivor.ExpectAsync("music-paste " + expected, "Redone");
             var slot = new MusicSlot(Midora.Common.MidoraProgramData.Resolve(files.A));
-            slot.Collect();
             using var paths = new MusicSlotFiles(Midora.Common.MidoraProgramData.Resolve(files.A));
+            await MusicFaultProbe.CheckReclamationAsync(slot, paths, 0);
             if (Directory.GetFiles(paths.Work).Length != 0 || Directory.GetFiles(paths.Data, "*.music").Length != 0)
                 throw new InvalidDataException("Abandoned transaction retained files.");
             Console.WriteLine($"PASS abrupt peer exit: {stage}, recovered {expected}");
@@ -74,7 +74,7 @@ internal static class TimelineProbe
     }
 
     private static string Transaction(MusicSlot slot, string sample, bool send, MusicEndpoint endpoint,
-        ProjectDocumentSession document, List<MidoraId> ids)
+        ProjectDocumentSession document, List<MidoraId> ids, bool replaced)
     {
         var project = document.Project;
         MidiSegment Midi() => project.PureMidiTracks.Single().Segments.Single();
@@ -101,7 +101,7 @@ internal static class TimelineProbe
         var observed = slot.Query();
         using var paste = new MusicPasteRequest(document, endpoint, observed, 7).Prepare(slot);
         var selected = paste.ResultIds.ToHashSet();
-        if (!paste.Commit(document).Changed || !slot.Clear(observed.Change)) return "Not pasted";
+        if (!paste.Commit(document).Changed || slot.Clear(observed.Change) == replaced) return "Not pasted";
         document.Undo();
         if (Count() != 0) return "Not undone";
         document.Redo();
@@ -119,10 +119,10 @@ internal static class TimelineProbe
             "template-point" => Voice().Events.Single() is { Tick: 7, Value: -7001 } p && selected.Contains(p.Id),
             _ => false
         };
-        return valid && Count() == selected.Count && slot.Query().Empty ? "Redone" : "Bad paste history";
+        return valid && Count() == selected.Count && slot.Query().Empty != replaced ? "Redone" : "Bad paste history";
     }
 
-    internal static string Exchange(MusicSlot slot, string sample, bool send, bool transaction = false)
+    internal static string Exchange(MusicSlot slot, string sample, bool send, bool transaction = false, bool replaced = false, bool local = false)
     {
         using MidoraProject project = new(480);
         if (!send) EventInstrumentLibrary.Create(project, "Unrelated");
@@ -182,7 +182,8 @@ internal static class TimelineProbe
 
         using ProjectCompilationSession compilation = new(project);
         using ProjectDocumentSession document = new(compilation);
-        if (transaction) return Transaction(slot, sample, send, endpoint, document, ids);
+        if (local) return MusicInPlace.Check(slot, document, endpoint, ids);
+        if (transaction) return Transaction(slot, sample, send, endpoint, document, ids, replaced);
         if (send)
         {
             using var frozen = FrozenMusic.Capture(document, endpoint, ids);

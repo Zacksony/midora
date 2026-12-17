@@ -68,6 +68,63 @@ public sealed class ProjectFileCoordinationTests : IDisposable
         await using var reopened = await Opener.OpenAsync(PathP);
     }
 
+    [Fact]
+    public async Task ReadOnlyOriginalRetainsOwnershipAndCanStillSaveCopyAndRetry()
+    {
+        await using var candidate = await OpenAsync();
+        using var compilation = new ProjectCompilationSession(candidate.Project);
+        using var document = candidate.CreateDocumentSession(compilation);
+        var persistence = candidate.CreatePersistenceCoordinator(document);
+        document.MarkExternallyModified("edit");
+        byte[] before = File.ReadAllBytes(PathP);
+        FileAttributes attributes = File.GetAttributes(PathP);
+        try
+        {
+            File.SetAttributes(PathP, attributes | FileAttributes.ReadOnly);
+            await Assert.ThrowsAnyAsync<MidoraPackageExceptionV1>(() => persistence.SaveProjectAsync());
+            Assert.Equal(before, File.ReadAllBytes(PathP));
+            Assert.True(document.IsModified);
+            await Assert.ThrowsAsync<ProjectInUseException>(() => Opener.OpenAsync(PathP));
+            await persistence.SaveCopyAsync(At("copy"));
+            await using var copy = await Opener.OpenAsync(At("copy"));
+            Assert.True(document.IsModified);
+            Assert.True(persistence.OwnsFile(PathP));
+        }
+        finally { File.SetAttributes(PathP, attributes); }
+        await persistence.SaveProjectAsync();
+        Assert.False(document.IsModified);
+    }
+
+    [Fact]
+    public async Task ConfirmedReplacementRetainsAReopenableExternalVersionAndPublishesTheEditedProject()
+    {
+        await using var candidate = await OpenAsync();
+        using var compilation = new ProjectCompilationSession(candidate.Project);
+        using var document = candidate.CreateDocumentSession(compilation);
+        var persistence = candidate.CreatePersistenceCoordinator(document);
+        document.Execute(ProjectDomainEditCommands.CreateLogicalTrack("private edit"));
+        using (var replacement = new MidoraProject(480))
+            await _packages.SaveCopyAsync(replacement, At("external"));
+        File.Move(At("external"), PathP, overwrite: true);
+        byte[] external = File.ReadAllBytes(PathP);
+        var conflict = await Assert.ThrowsAsync<ProjectFileConflictException>(() => persistence.SaveProjectAsync());
+        await persistence.SaveCopyAsync(At("copy"));
+        Assert.Equal(external, File.ReadAllBytes(PathP));
+        Assert.True(document.IsModified);
+        Assert.False(File.Exists(conflict.PermanentBackupPath));
+        var retry = await Assert.ThrowsAsync<ProjectFileConflictException>(() => persistence.SaveProjectAsync());
+        var saved = await persistence.SaveProjectAsync(confirmedConflict: retry);
+        Assert.Equal(external, File.ReadAllBytes(saved.ExternalBackupPath!));
+        await using var original = await _packages.OpenAsync(saved.ExternalBackupPath!);
+        Assert.Empty(original.Project.Tracks);
+        foreach (string path in new[] { PathP, At("copy") })
+        {
+            await using var edited = await _packages.OpenAsync(path);
+            Assert.Equal("private edit", Assert.Single(edited.Project.Tracks).Name);
+        }
+        Assert.False(document.IsModified);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

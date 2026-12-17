@@ -17,13 +17,14 @@ internal static partial class MusicCodec
 {
     private static readonly UTF8Encoding Utf8 = new(false, true);
     internal const int IndexBytes = 192;
+    internal const int SingleTimelineItemBytes = Header + Entry + TimelineWidth;
     private static int I(ReadOnlySpan<byte> p) => BinaryPrimitives.ReadInt32LittleEndian(p);
     private static long L(ReadOnlySpan<byte> p) => BinaryPrimitives.ReadInt64LittleEndian(p);
     private static void Put(Span<byte> p, int value) => BinaryPrimitives.WriteInt32LittleEndian(p, value);
     private static void Put(Span<byte> p, long value) => BinaryPrimitives.WriteInt64LittleEndian(p, value);
     private static void Require(bool ok)
     {
-        if (!ok) throw new InvalidDataException("Invalid music clipboard snapshot. Copy the selection again.");
+        if (!ok) throw new InvalidDataException("Invalid music clipboard snapshot.");
     }
 
     internal static byte[] Index(ReadOnlySpan<byte> scope, MusicVersion version)
@@ -58,7 +59,7 @@ internal static partial class MusicCodec
     }
 
     private static NotSupportedException Unsupported() =>
-        new("Unsupported music clipboard version or capabilities. Copy again using a compatible version.");
+        new("Unsupported music clipboard version or capabilities. Use a compatible version to replace the clipboard.");
 
     // Each section is contiguous and has exactly the prescribed split, even at page boundaries.
     private readonly record struct Section(int Tag, int Count, int Width)
@@ -183,7 +184,7 @@ internal static partial class MusicCodec
     }
 
     internal static MusicLayout Read(Stream file, byte[] scope, MusicVersion version,
-        MusicStaging? staging, CancellationToken cancel, bool fixture = false)
+        MusicStaging? staging, CancellationToken cancel, bool fixture = false, Action<int>? pageRead = null)
     {
         cancel.ThrowIfCancellationRequested();
         var layout = ReadManifest(file, scope, version.Generation, out var hash, out var digest, fixture);
@@ -191,14 +192,14 @@ internal static partial class MusicCodec
         using var validation = layout.Objects is { IsStructure: true } && BulkEditPreparationContext.Current == null
             ? BulkEditPreparationContext.Enter(cancel) : null;
         staging?.Begin(layout);
-        Require(Transfer(file, layout, null, staging, cancel, null).AsSpan().SequenceEqual(hash)
+        Require(Transfer(file, layout, null, staging, cancel, null, pageRead).AsSpan().SequenceEqual(hash)
             && file.Position == file.Length);
         cancel.ThrowIfCancellationRequested();
         return layout;
     }
 
     private static byte[] Transfer(Stream stream, MusicLayout layout, MusicSource? source,
-        MusicStaging? staging, CancellationToken cancel, Action? firstPage)
+        MusicStaging? staging, CancellationToken cancel, Action? firstPage, Action<int>? pageRead = null)
     {
         bool writing = source is not null;
         var pool = System.Buffers.ArrayPool<byte>.Shared;
@@ -264,6 +265,7 @@ internal static partial class MusicCodec
                         if (objects != null) objects.Process(section.Tag, bytes, cancel);
                         else if (timeline is null) Decode(layout, section, first, count, bytes, depths, ref last, staging, cancel);
                         else timeline.Process(bytes, cancel);
+                        pageRead?.Invoke(ordinal);
                     }
                 }
             }

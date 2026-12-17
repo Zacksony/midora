@@ -20,7 +20,7 @@ internal static class LogicalTimingProbe
         var endpoint = new MusicEndpoint(Kind.LogicalTrack, default);
         const int chunk = 65536;
         long Tick(int index) => sparse ? 480L * index : index / 128;
-        if (mode == "copy")
+        if (mode is "copy" or "cut")
         {
             var host = EventInstrumentLibrary.Create(project, "Shared");
             host.SubVoices[0].Events.Add(TemplateEvent.Note(project, 10, 14, 60, 100));
@@ -69,23 +69,42 @@ internal static class LogicalTimingProbe
         }
         if (mode == "empty")
             return slot.Query().Empty ? "OK empty" : throw new InvalidDataException();
-        if (mode == "copy")
+        if (mode is "copy" or "cut")
         {
-            using var receipt = new MusicCopyRequest(doc, endpoint, project.Tracks.Select(t => t.Id).ToFrozenSet()).Publish(slot);
+            using var receipt = new MusicCopyRequest(doc, endpoint, project.Tracks.Select(t => t.Id).ToFrozenSet(),
+                cut: mode == "cut", deletionConfirmed: true).Publish(slot);
             var result = receipt.Complete(doc);
-            if (result.Outcome != MusicOutcome.Copied) throw new IOException("Copy failed.", result.Reason);
-            Mark("copy");
+            if (result.Outcome != (mode == "cut" ? MusicOutcome.Cut : MusicOutcome.Copied))
+                throw new IOException("Publication failed.", result.Reason);
+            Mark(mode);
+            if (mode == "cut")
+            {
+                if (project.Tracks.Count != 0) throw new InvalidDataException("Incomplete deletion.");
+                doc.Undo();
+                Mark("undo");
+                if (project.Tracks.Count != 16 || project.Tracks[0].Segments.Sum(s => s.Notes.Count) != count)
+                    throw new InvalidDataException("Incomplete restoration.");
+                doc.Redo();
+                Mark("redo");
+                if (project.Tracks.Count != 0) throw new InvalidDataException("Incomplete redo.");
+            }
         }
         else if (mode == "cancel")
         {
+            long signal = 0;
             using var cancellation = new CancellationTokenSource();
             try
             {
                 using var paste = new MusicPasteRequest(doc, endpoint, slot.Query(), 0)
-                    .Prepare(slot, cancellation.Token, prepareRoots: (_, _) => cancellation.Cancel());
+                    .Prepare(slot, cancellation.Token, prepareRoots: (_, _) => { signal = Stopwatch.GetTimestamp(); cancellation.Cancel(); });
                 throw new InvalidDataException("Cancellation ignored.");
             }
-            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { Mark("cancel"); }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+            {
+                var latency = Stopwatch.GetElapsedTime(signal);
+                Mark("cancel");
+                marks.Add($"signalToStop={latency.TotalMilliseconds:F2}");
+            }
             if (doc.CanUndo || project.Tracks.Count != 0) throw new InvalidDataException("Partial commit.");
         }
         else
