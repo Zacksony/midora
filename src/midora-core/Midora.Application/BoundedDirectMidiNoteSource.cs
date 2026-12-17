@@ -169,6 +169,7 @@ internal sealed class BoundedDirectMidiNoteSource : IPureMidiSegmentContentSourc
     public string ContentFingerprint { get; }
     public long MaximumNoteEndTick => Math.Max(_baseline.Query.MaximumEndTick, _overlayMaximumEndTick);
     internal int FormalExtent => _formalExtent;
+    internal int VisibleOrdinal(int slot) => slot - _ordinals.CountDeletedBefore(new(slot, false, default, default));
     internal int SharedBaselineCount => _baseline.Objects.Count;
     internal object BaselineIdentity => _baseline;
     internal IReadOnlyList<BoundedDirectMidiIndex<BoundedDirectNoteDelta>.Leaf> OrdinalLeaves => _ordinals.Leaves;

@@ -264,10 +264,22 @@ public static partial class ProjectTimelineReadPreparation
     private static int ReadBatchCapacity(int count, BulkEditPreparationContext context) =>
         checked((int)Math.Max(1, Math.Min(Math.Min(4096, count), context.Resources.Budget.MaximumWorkingBytes / 256)));
 
-    private static IReadOnlySet<MidoraId>? TryGetDenseIds(SelectionReadIds ids, int sourceCount)
+    internal static bool HasInMemoryMembership(IReadOnlyCollection<MidoraId> ids) => ids switch
+    {
+        // Membership must mean equality of stable IDs. A custom set comparer
+        // can match a neighbouring note the caller never enumerated.
+        HashSet<MidoraId> set => ReferenceEquals(set.Comparer, EqualityComparer<MidoraId>.Default),
+        FrozenSet<MidoraId> set => ReferenceEquals(set.Comparer, EqualityComparer<MidoraId>.Default),
+        ITimelineInMemoryIdSet => true,
+        _ => false
+    };
+
+    internal static bool ReadsInOrdinalOrder(IReadOnlySet<MidoraId> ids, int sourceCount)
         => ids.Count >= 4096 && (long)ids.Count * 8 >= sourceCount
-            && ids.Values is IReadOnlySet<MidoraId> set
-            && set is ITimelineInMemoryIdSet or HashSet<MidoraId> or FrozenSet<MidoraId> ? set : null;
+            && HasInMemoryMembership(ids);
+
+    private static IReadOnlySet<MidoraId>? TryGetDenseIds(SelectionReadIds ids, int sourceCount)
+        => ids.Values is IReadOnlySet<MidoraId> set && ReadsInOrdinalOrder(set, sourceCount) ? set : null;
 
     private static IEnumerable<T> ReadDenseSelection<T>(ITimelineObjectSource<T> source,
         IReadOnlySet<MidoraId> ids, Func<T, MidoraId> getId, BulkEditPreparationContext context, bool requireAll)

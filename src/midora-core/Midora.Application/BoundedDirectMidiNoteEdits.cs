@@ -218,8 +218,7 @@ public static partial class ProjectDomainEditCommands
             ProjectTimelineOwnerChangeSetBuilder.AddAppendedDirectNotes(changes, location.Segment, replacement,
                 source.FormalExtent, patchStore.ReadValues(scope.Token));
         else
-            ProjectTimelineOwnerChangeSetBuilder.AddDirectNotes(changes, location.Segment, replacement,
-                patch.Select(static value => value.Value.Id));
+            ProjectTimelineOwnerChangeSetBuilder.AddDirectNotePatch(changes, location.Segment, replacement, source, patch);
         var prepared = ProjectTimelineOwnerRootReplacement.PrepareDirectMidiSegment(project, location.Track,
             location.Segment, replacement, changes,
             nextStableId.HasValue ? project.NextStableId : null, nextStableId,
@@ -228,7 +227,8 @@ public static partial class ProjectDomainEditCommands
             selectionBefore ?? planned.Where(value => value.Ordinal < source.FormalExtent).Select(static value => value.Value.Id),
             appendOnly
                 ? patchStore.ReadValues(scope.Token).Where(static value => !value.Deleted).Select(static value => value.Value.Id)
-                : planned.Select(static value => value.Value.Id).Where(id => revisedSource.FindNoteIndex(id) >= 0),
+                : DirectSelectionSurvivors(planned, discardedStore, scope.Token,
+                    static item => (item.Ordinal, item.Deleted, item.Value.Id)),
             publishResult, scope);
 
         IEnumerable<BoundedDirectNoteCollision> CollisionCandidates()
@@ -297,6 +297,23 @@ public static partial class ProjectDomainEditCommands
                 if ((formalCollisions || !candidate.Incumbent) && occupied) yield return candidate.Ordinal;
                 occupied = true;
             }
+        }
+    }
+
+    // Both streams are in physical slot order for this one frozen revision.
+    // The patch alone omits unchanged winners and also includes displaced
+    // incumbents. Only candidates in the plan can enter the new selection.
+    private static IEnumerable<MidoraId> DirectSelectionSurvivors<T>(
+        BoundedImmutableValueSource<T> planned, BoundedEditRecordStore<int> discarded,
+        CancellationToken token, Func<T, (int Ordinal, bool Deleted, MidoraId Id)> describe) where T : unmanaged
+    {
+        using var removals = discarded.ReadValues(token).GetEnumerator();
+        bool more = removals.MoveNext();
+        foreach (var item in planned)
+        {
+            var (ordinal, deleted, id) = describe(item);
+            while (more && removals.Current < ordinal) more = removals.MoveNext();
+            if (!deleted && (!more || removals.Current != ordinal)) yield return id;
         }
     }
 }

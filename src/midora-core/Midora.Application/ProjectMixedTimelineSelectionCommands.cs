@@ -94,10 +94,10 @@ public static class ProjectTimelineObjectSelection
 
 public static partial class ProjectDomainEditCommands
 {
-    private static readonly AsyncLocal<TimelineObjectOwner?> RequestedTimelineSelectionOwner = new();
+    private static readonly AsyncLocal<(TimelineObjectOwner Owner, IReadOnlyCollection<MidoraId> Ids)?> RequestedTimelineSelection = new();
 
     private static SelectionPublisher? RequestedTimelineSelectionPublisher(TimelineObjectOwner owner) =>
-        RequestedTimelineSelectionOwner.Value == owner ? static ids => ids : null;
+        RequestedTimelineSelection.Value?.Owner == owner ? static ids => ids : null;
 
     /// <summary>
     /// Adapts legacy identity-preserving edits to exact selection publication.
@@ -159,8 +159,8 @@ public static partial class ProjectDomainEditCommands
 
             IPreparedProjectEdit PrepareOn(MidoraProject target)
             {
-                var previous = RequestedTimelineSelectionOwner.Value;
-                RequestedTimelineSelectionOwner.Value = owner;
+                var previous = RequestedTimelineSelection.Value;
+                RequestedTimelineSelection.Value = (owner, ids);
                 try
                 {
                     return command switch
@@ -170,7 +170,7 @@ public static partial class ProjectDomainEditCommands
                         _ => command.Prepare(target)
                     };
                 }
-                finally { RequestedTimelineSelectionOwner.Value = previous; }
+                finally { RequestedTimelineSelection.Value = previous; }
             }
         });
 

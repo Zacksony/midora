@@ -29,7 +29,10 @@ try
     bool timingLoad = args is ["--timing-load"];
     bool logical = args is ["--logical-load"];
     bool load = logical || timingLoad || arrangementLoad || structureLoad || markerLoad || parameterLoad || args is ["--music-load"];
-    bool session = args is ["--music-guard" or "--music-smoke" or "--music-soak" or "--music-matrix" or "--music-sizes"]
+    if (args is ["--bulk", ..] and not ["--bulk", _, _, ..])
+        throw new ArgumentException("Use --bulk <count> <case> [case ...]. See eng/Testing/BulkEditPerformance.md.");
+    bool bulk = args is ["--bulk", _, _, ..];
+    bool session = bulk || args is ["--music-guard" or "--music-smoke" or "--music-soak" or "--music-matrix" or "--music-sizes"]
         or ["--music-sizes" or "--music-paste", _];
     if (!owners && !benchmark && !resources && !music && !released && !timeline && !transactions && !load && args.Length != 0 && !session)
         throw new ArgumentException("Use no arguments, --project-owners, --project-io, --resources, --music, --music-released, --music-baseline, --music-faults, --timeline, --transactions, --music-guard, --music-smoke, --music-soak, --music-matrix, --music-sizes [family], --music-paste local|same|reopen|cross, --music-load, --marker-load, --parameter-load, --structure-load, --arrangement-load, --timing-load, --logical-load, --c3h-samples, --c2-samples or --c3-samples.");
@@ -37,11 +40,18 @@ try
     var files = new Fixtures(Guid.NewGuid());
     files.Create();
     bool clean = !session;
+    bool ownsMidiCopy = false;
     try
     {
         if (session)
         {
-            int exit = await MusicSessionProbe.RunAsync(files, args[0], args.ElementAtOrDefault(1));
+            if (bulk && args is ["--bulk", _, "--9kx2", string midi, _, ..])
+            {
+                BulkProbe.CopyFixture(midi, files, out ownsMidiCopy);
+                args = [args[0], args[1], .. args[4..]];
+            }
+            int exit = bulk ? await BulkProbe.RunAsync(files, args[1], args[2..])
+                : await MusicSessionProbe.RunAsync(files, args[0], args.ElementAtOrDefault(1));
             clean = exit == 0;
             return exit;
         }
@@ -53,6 +63,13 @@ try
     }
     finally
     {
+        // The optional user's MIDI is not diagnostic evidence. Drop only our own
+        // CreateNew copy, even when an assertion/guard retains the other fixtures.
+        if (ownsMidiCopy)
+        {
+            files.Verify();
+            File.Delete(files.Copy);
+        }
         if (clean) files.Cleanup();
         else Console.Error.WriteLine($"Isolated fixture retained: {files.Id:N}");
     }

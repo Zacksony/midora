@@ -40,6 +40,17 @@ internal sealed class Participant(Fixtures files, int role) : IAsyncDisposable
                 break;
             try
             {
+                if (command.StartsWith("bulk ", StringComparison.Ordinal))
+                {
+                    // Large spilled edits are bounded by the controller's
+                    // 600 s deadline; start the idle deadline after the edit.
+                    timeout.CancelAfter(Timeout.InfiniteTimeSpan);
+                    Console.WriteLine("ACK");
+                    Console.WriteLine(command == "bulk retained" ? BulkProbe.RetentionSample()
+                        : BulkProbe.Measure(MidoraProgramData.Resolve(Root), command[5..], files));
+                    timeout.CancelAfter(TimeSpan.FromMinutes(4));
+                    continue;
+                }
                 if (command.StartsWith("local-music-", StringComparison.Ordinal))
                 {
                     Console.WriteLine(localMusic.Execute(command[12..]));

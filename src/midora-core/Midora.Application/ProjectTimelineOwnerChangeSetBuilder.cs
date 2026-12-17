@@ -9,7 +9,7 @@ namespace Midora.Application;
 /// Stable IDs through the old/new indexes. It never enumerates the complete
 /// owner merely to discover an invalidation footprint.
 /// </summary>
-internal static class ProjectTimelineOwnerChangeSetBuilder
+internal static partial class ProjectTimelineOwnerChangeSetBuilder
 {
     public static bool TryAddLogicalNoteValueEdits(ProjectChangeSet changes, Segment previous, Segment current,
         IImmutableTimelineValueSource<TimelineValueEdit<LogicalNoteSnapshotValue>> edits) => TryAddValueOnlyEdits(
@@ -184,17 +184,17 @@ internal static class ProjectTimelineOwnerChangeSetBuilder
             laneOrCurveId: null,
             previous.ChannelEvents.Generation,
             current.ChannelEvents.Generation,
-            ReconcileDirectInstrumentChanges(previous, current, candidateIds),
+            ReconcileDirectInstrumentChanges(previous, current, candidateIds, static id => id),
             ids => ResolveDirectEvents(previous.ChannelEvents, ids),
             ids => ResolveDirectEvents(current.ChannelEvents, ids));
 
-    private static IEnumerable<MidoraId> ReconcileDirectInstrumentChanges(MidiSegment previous,
-        MidiSegment current, IEnumerable<MidoraId> affected)
+    private static IEnumerable<T> ReconcileDirectInstrumentChanges<T>(MidiSegment previous,
+        MidiSegment current, IEnumerable<T> affected, Func<T, MidoraId> getId)
     {
         current.InstrumentChanges = previous.InstrumentChanges;
         if (previous.InstrumentChanges.Count == 0)
         {
-            foreach (var id in affected) yield return id;
+            foreach (var item in affected) yield return item;
             current.InstrumentChanges = current.InstrumentChanges.ValidatedAt(current.ChannelEvents.Generation);
             yield break;
         }
@@ -202,14 +202,15 @@ internal static class ProjectTimelineOwnerChangeSetBuilder
         using var recentBudget = BulkEditPreparationContext.Current!.Resources.ReserveWorking(131072);
         var recent = new HashSet<MidoraId>(4096);
         using var invalid = new BoundedEditRecordStore<MidoraId>(BulkEditPreparationContext.Current!.Resources);
-        foreach (var id in affected)
+        foreach (var item in affected)
         {
+            MidoraId id = getId(item);
             if (current.InstrumentChanges.TryGetByMember(id, out var group) && recent.Add(group.Id))
             {
                 if (!InstrumentChangeResolver.TryRead(source, group, out _)) invalid.Add(group.Id, BulkEditPreparationContext.Current.Token);
                 if (recent.Count == 4096) recent.Clear();
             }
-            yield return id;
+            yield return item;
         }
         invalid.Seal();
         if (invalid.Count != 0) current.InstrumentChanges = BoundedInstrumentChangeStorage.RemoveAffected(current.InstrumentChanges, invalid);
@@ -490,24 +491,34 @@ internal static class ProjectTimelineOwnerChangeSetBuilder
         catch { result.Dispose(); throw; }
     }
 
-    private static IReadOnlyList<ProjectTimelineContentChangeRange> MergeRanges(
-        IEnumerable<ProjectTimelineContentChangeRange> ranges)
-    {
-        BulkEditPreparationContext scope = BulkEditPreparationContext.Current!;
-        using var ordered = BoundedEditSort.Sort(ranges, Comparer<ProjectTimelineContentChangeRange>.Create((a, b) =>
+    private static readonly IComparer<ProjectTimelineContentChangeRange> RangeOrder =
+        Comparer<ProjectTimelineContentChangeRange>.Create(static (a, b) =>
         {
             int value = a.MinimumLane.CompareTo(b.MinimumLane);
             if (value == 0) value = a.MaximumLane.CompareTo(b.MaximumLane);
             if (value == 0) value = a.StartTick.CompareTo(b.StartTick);
             return value == 0 ? a.EndTick.CompareTo(b.EndTick) : value;
-        }), scope.Resources, scope.Token);
-        if (ordered.Count == 0) return [];
+        });
+
+    private static IReadOnlyList<ProjectTimelineContentChangeRange> MergeRanges(
+        IEnumerable<ProjectTimelineContentChangeRange> ranges)
+    {
+        BulkEditPreparationContext scope = BulkEditPreparationContext.Current!;
+        using var ordered = BoundedEditSort.Sort(ranges, RangeOrder, scope.Resources, scope.Token);
+        return ordered.Count == 0 ? [] : CoalesceRanges(ordered.ReadValues(scope.Token));
+    }
+
+    private static IReadOnlyList<ProjectTimelineContentChangeRange> CoalesceRanges(
+        IEnumerable<ProjectTimelineContentChangeRange> ordered)
+    {
+        BulkEditPreparationContext scope = BulkEditPreparationContext.Current!;
         var result = new BoundedEditRecordStore<ProjectTimelineContentChangeRange>(scope.Resources);
         try
         {
             ProjectTimelineContentChangeRange? current = null;
-            foreach (ProjectTimelineContentChangeRange next in ordered.ReadValues(scope.Token))
+            foreach (ProjectTimelineContentChangeRange next in ordered)
             {
+                scope.Token.ThrowIfCancellationRequested();
                 if (current is not { } value) { current = next; continue; }
                 if (next.MinimumLane == value.MinimumLane && next.MaximumLane == value.MaximumLane
                     && next.StartTick <= value.EndTick)

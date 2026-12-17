@@ -87,7 +87,8 @@ internal sealed class BoundedDirectMidiEventSource : IPureMidiSegmentContentSour
         foreach (var value in formal.Added.Enumerate(BulkEditPreparationContext.Current?.Token ?? default))
             hash += StrongHash(new(index++, false, default, value));
         string identity = $"{formal.Source?.ContentFingerprint}|{formal.ClearsSource}|{formal.Count}|{hash}";
-        return new(new(events.CreateObjectSource(), events.CreateQuerySnapshot(), identity, requireOrderedChannelEvents),
+        return new(new(events.CreateObjectSource(), events.CreateQuerySnapshot(), identity, requireOrderedChannelEvents,
+                events.IsPristinePagedSource ? events.PagedSource : null),
             BoundedDirectMidiIndex<BoundedDirectEventDelta>.Empty(OrdinalComparer, static x => Bounds(x.Value),
                 static x => Hash(x.Value), static x => x.Deleted, StrongHash, static x => x.Ordinal),
             BoundedDirectMidiIndex<BoundedDirectNoteId>.Empty(IdComparer, static _ => (0, 1, 0), static x => (ulong)x.Id.Value),
@@ -143,6 +144,7 @@ internal sealed class BoundedDirectMidiEventSource : IPureMidiSegmentContentSour
         if (_baseline.Objects.TryFindOrdinalById(id, out ordinal)) { value = _baseline.Objects.GetByOrdinal(ordinal); return true; }
         value = default; return false;
     }
+    internal int VisibleOrdinal(int slot) => slot - _ordinals.CountDeletedBefore(new(slot, false, default, default));
     internal DirectMidiChannelEventValue GetPhysical(int ordinal) =>
         _ordinals.TryGet(new(ordinal, false, default, default), out var changed)
             ? changed.Deleted ? throw new ArgumentOutOfRangeException(nameof(ordinal)) : changed.Value
@@ -301,10 +303,41 @@ internal sealed class BoundedDirectMidiEventSource : IPureMidiSegmentContentSour
             else { yield return right.Current.Value; b = right.MoveNext(); }
         }
     }
+    // Only a pristine paged baseline guarantees its query ordinal is the
+    // frozen physical slot. An existing overlay may hide or reorder slots.
+    internal IEnumerable<BoundedDirectEventDelta> ResolveStartKeys(
+        IReadOnlySet<DirectMidiEventStartKey> keys, CancellationToken token)
+    {
+        if (_baseline.Pristine is not { } pages)
+        {
+            foreach (var match in ResolveValues(QueryStartKeys(keys), token)) yield return match;
+            yield break;
+        }
+        foreach (var match in pages.QueryChannelEventsAtStarts(keys))
+        {
+            token.ThrowIfCancellationRequested();
+            if (!Changed(match.Value.Id))
+                yield return new(match.Index, false, match.Value, match.Value);
+        }
+        if (_spatial.Count == 0) yield break;
+        foreach (var value in EditedAtStarts(keys))
+        {
+            token.ThrowIfCancellationRequested();
+            if (!_ids.TryGet(new(value.Id, 0, false), out var item) || item.Deleted)
+                throw new InvalidOperationException("A frozen event query returned an unknown or deleted identity.");
+            yield return new(item.Ordinal, false, value, value);
+        }
+    }
+
     internal IEnumerable<DirectMidiChannelEventValue> QueryStartKeys(IReadOnlySet<DirectMidiEventStartKey> keys)
     {
         foreach (var value in _baseline.Query.QueryStartKeys(keys))
             if (!Changed(value.Id)) yield return value;
+        if (_spatial.Count == 0) yield break;
+        foreach (var value in EditedAtStarts(keys)) yield return value;
+    }
+    private IEnumerable<DirectMidiChannelEventValue> EditedAtStarts(IReadOnlySet<DirectMidiEventStartKey> keys)
+    {
         foreach (long tick in keys.Select(static key => key.Tick).Distinct())
             foreach (var item in QuerySpatial(tick, tick == long.MaxValue ? tick : tick + 1))
                 if (keys.Contains(Key(item.Value))) yield return item.Value;
@@ -459,5 +492,5 @@ internal sealed class BoundedDirectMidiEventSource : IPureMidiSegmentContentSour
     public void PrefetchNotesByIds(IReadOnlySet<MidoraId> ids, CancellationToken token) { }
     public void PrefetchOpaqueEventsByIds(IReadOnlySet<MidoraId> ids, CancellationToken token) { }
     private sealed record Baseline(DirectMidiChannelEventObjectSource Objects, DirectMidiChannelEventQuerySnapshot Query,
-        string Identity, bool RequireOrderedChannelEvents);
+        string Identity, bool RequireOrderedChannelEvents, IPureMidiSegmentContentSource? Pristine);
 }

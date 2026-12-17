@@ -111,25 +111,27 @@ public static partial class ProjectDomainEditCommands
         long left = selected.Min(v => v.Value.StartTick), right = selected.Max(v => checked(v.Value.StartTick + v.Value.LengthTicks));
         using var knives = CreateBoundedSplitKnives(left, checked(right - left), options, scope);
         using var boundaries = new BoundedEditRecordStore<DirectSplitBoundary>(scope.Resources);
-        using var candidates = BoundedEditSort.Sort(Candidates(), Comparer<DirectSplitFragment>.Create((a, b) =>
+        static int CompareFragments(DirectSplitFragment a, DirectSplitFragment b)
         {
             int order = a.Value.StartTick.CompareTo(b.Value.StartTick);
             if (order == 0) order = a.Value.Key.CompareTo(b.Value.Key);
             if (order == 0) order = DirectFormalCompare(a.Original, b.Original);
             return order != 0 ? order : a.FragmentIndex.CompareTo(b.FragmentIndex);
-        }), scope.Resources, token);
+        }
+        using var candidates = BoundedEditSort.Sort(Candidates(), Comparer<DirectSplitFragment>.Create(CompareFragments),
+            scope.Resources, token);
         boundaries.Seal();
         using var winners = new BoundedEditRecordStore<DirectSplitFragment>(scope.Resources);
         using var displaced = new BoundedEditRecordStore<BoundedDirectNoteDelta>(scope.Resources);
-        using var collisions = BoundedEditSort.Sort(CollisionRows(), Comparer<DirectSplitCollision>.Create((a, b) =>
-        {
-            int order = a.Fragment.Value.StartTick.CompareTo(b.Fragment.Value.StartTick);
-            if (order == 0) order = a.Fragment.Value.Key.CompareTo(b.Fragment.Value.Key);
-            if (order == 0) order = DirectFormalCompare(a.Fragment.Original, b.Fragment.Original);
-            return order != 0 ? order : a.Fragment.FragmentIndex.CompareTo(b.Fragment.FragmentIndex);
-        }), scope.Resources, token);
+        // SelectBoundedDirectNotes verified every slot and rejected duplicates.
+        // With no incumbents left to mix in, the candidates are already sorted
+        // by the exact collision order. Still resolve fragment/fragment ties.
+        using var collisions = selected.Count == source.NoteCount ? null : BoundedEditSort.Sort(CollisionRows(),
+            Comparer<DirectSplitCollision>.Create(static (a, b) => CompareFragments(a.Fragment, b.Fragment)),
+            scope.Resources, token);
         DirectMidiNoteStartKey? previousKey = null;
-        foreach (var row in collisions.ReadValues(token))
+        foreach (var row in collisions?.ReadValues(token) ??
+            candidates.ReadValues(token).Select(static candidate => new DirectSplitCollision(candidate, false)))
         {
             var candidate = row.Fragment;
             var key = new DirectMidiNoteStartKey(candidate.Value.StartTick, candidate.Value.Key);
@@ -254,6 +256,10 @@ public static partial class ProjectDomainEditCommands
         }
         IEnumerable<DirectSplitCollision> CollisionRows()
         {
+            // Reuse only an already materialized, I/O-free membership test.
+            // Other IReadOnlySet implementations can be backed by spill files.
+            var members = ProjectTimelineReadPreparation.HasInMemoryMembership(ids)
+                ? (IReadOnlySet<MidoraId>)ids : null;
             using var budget = scope.Resources.ReserveWorking(4096L * 64);
             HashSet<DirectMidiNoteStartKey> keys = [];
             DirectMidiNoteStartKey? lastKey = null;
@@ -271,31 +277,32 @@ public static partial class ProjectDomainEditCommands
             IEnumerable<DirectSplitCollision> Incumbents()
             {
                 if (keys.Count == 0) yield break;
-                foreach (var existing in source.ResolveIds(source.QueryStartKeys(keys).Select(static v => v.Id), token))
-                    if (!IsSelected(existing.Ordinal))
+                foreach (var existing in source.ResolveIds(PossibleIncumbents(), token))
+                    if (members is not null || !IsSelected(existing.Ordinal))
                         yield return new(new(existing.Ordinal, -1, existing.Value, existing.Value), true);
+            }
+            IEnumerable<MidoraId> PossibleIncumbents()
+            {
+                foreach (var value in source.QueryStartKeys(keys))
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (members is null || !members.Contains(value.Id)) yield return value.Id;
+                }
             }
         }
         IEnumerable<DirectSplitTickOrder> OriginalEndpointOrders()
         {
             if (cutTicks.Count == 0) yield break;
-            long first = cutTicks[0], endTick = checked(cutTicks[cutTicks.Count - 1] + 1);
+            using var cuts = new BoundedSplitTickIndex(cutTicks, scope.Resources, scope.Token);
+            long first = cuts.First, endTick = checked(cuts.Last + 1);
             foreach (var value in source.QueryNoteStarts(first, endTick))
-            { token.ThrowIfCancellationRequested(); if (IsCut(value.StartTick)) yield return new(value.StartTick, value.NoteOnOrder); }
+            { token.ThrowIfCancellationRequested(); if (cuts.Contains(value.StartTick)) yield return new(value.StartTick, value.NoteOnOrder); }
             foreach (var value in source.QueryNoteEnds(first, endTick))
-            { token.ThrowIfCancellationRequested(); long tick = checked(value.StartTick + value.LengthTicks); if (IsCut(tick)) yield return new(tick, value.NoteOffOrder); }
+            { token.ThrowIfCancellationRequested(); long tick = checked(value.StartTick + value.LengthTicks); if (cuts.Contains(tick)) yield return new(tick, value.NoteOffOrder); }
             foreach (var value in location.Segment.ChannelEvents.QueryValues(first, endTick))
-            { token.ThrowIfCancellationRequested(); if (IsCut(value.Tick)) yield return new(value.Tick, value.Order); }
+            { token.ThrowIfCancellationRequested(); if (cuts.Contains(value.Tick)) yield return new(value.Tick, value.Order); }
             foreach (var value in location.Segment.OpaqueEvents.QueryValues(first, endTick))
-            { token.ThrowIfCancellationRequested(); if (IsCut(value.Tick)) yield return new(value.Tick, value.Order); }
-            bool IsCut(long tick)
-            {
-                int low = 0, high = cutTicks.Count - 1;
-                while (low <= high)
-                { int mid = low + (high - low) / 2; long found = cutTicks[mid];
-                    if (found < tick) low = mid + 1; else if (found > tick) high = mid - 1; else return true; }
-                return false;
-            }
+            { token.ThrowIfCancellationRequested(); if (cuts.Contains(value.Tick)) yield return new(value.Tick, value.Order); }
         }
         IEnumerable<DirectSplitFragment> WithEndpoints()
         {
