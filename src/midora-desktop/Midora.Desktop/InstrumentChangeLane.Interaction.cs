@@ -342,7 +342,7 @@ public partial class InstrumentChangeLane
         if (Keyboard.Modifiers == ModifierKeys.Control && e.Key is Key.E or Key.T) { e.Handled = true; return true; }
         return false;
     }
-    private async void SelectAll()
+    internal async void SelectAll()
     { try { await SelectRangeAsync(0, long.MaxValue, ModifierKeys.None); } catch (OperationCanceledException) { } catch (Exception e) { Host?.ReportInstrumentLaneFailure(e); } }
     private void RefreshAndFocus() { Refresh(); if (IsVisible) Focus(); }
     internal void DrawGesture(DrawingContext dc, Typeface typeface, double dpi)

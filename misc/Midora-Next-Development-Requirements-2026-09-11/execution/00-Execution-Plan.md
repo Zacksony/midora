@@ -1,6 +1,6 @@
 # 下一批开发：主题执行计划与验收批次总索引
 
-更新：2026-12-17。状态：**A1～A4b 及已归档追加修订、B1、B2 已验收；B3 已实施，人工与自动证据分列；[C1](06c-Multi-Instance-Foundation-C1.md) 已实施 C1a～d、未签收总门；[C2](06d-Multi-Instance-and-Basic-Clipboard-C2.md) 隔离候选已通过两项人工验收；[C3](06e-Complex-Clipboard-and-TPQN-C3.md) 已完成 C3a～C3e 内部命令与 C3f 隔离候选接线，UAT-C3 两项通过；C3g／h 已细化待答；逻辑参数写入约束继续延期** 。A2b/A3/A4a/A4b 实际工程门分别见 §10/§11/§12/§13；B1 见 §15；B2 见 [06](06-Workspace-State-Persistence-B2.md)；B3 见 [06b](06b-Workspace-State-Restore-B3.md)。当前交接见 [§17](#c3gh-handoff)。
+更新：2026-12-17。状态：**A1～A4b 及已归档追加修订、B1、B2 已验收；B3 已实施，人工与自动证据分列；[C1](06c-Multi-Instance-Foundation-C1.md) 已实施 C1a～d、未签收总门；[C2](06d-Multi-Instance-and-Basic-Clipboard-C2.md) 隔离候选已通过两项人工验收；[C3](06e-Complex-Clipboard-and-TPQN-C3.md) 已完成 C3a～C3e 内部命令与 C3f 隔离候选接线，UAT-C3 两项通过；C3g 三项已验收，C3h 已答待实施；逻辑参数写入约束继续延期** 。A2b/A3/A4a/A4b 实际工程门分别见 §10/§11/§12/§13；B1 见 §15；B2 见 [06](06-Workspace-State-Persistence-B2.md)；B3 见 [06b](06b-Workspace-State-Restore-B3.md)。当前交接见 [§17](#c3gh-handoff)。
 
 本目录按用户要求将32项需求拆为9份主题执行文档，临近实施时补齐具体代码落点、样本、验证入口及预算冻结方式。**工程子任务数不等于用户验收轮数** 。A1～A4b 的归档见 §8～13；B1 的前序文档细化见 §14，实施交接见 §15。本轮不提交、推送、发布或使用 computer-use。
 
@@ -206,8 +206,8 @@ Event 工具 profile/numeric contract 升至 v2，Mapping ABI、Project Format�
 
 ## 17. 2026-12-17｜C3 验收与 C4 前追加工作
 
-[UAT-C3-01、02](06e-Complex-Clipboard-and-TPQN-C3.md#c3-accepted) 用户均确认通过。保留旧合同的测试预期。新增父任务使用 T-MI-13、14，不重排 C4 的 T-MI-12。先答 [04 §18 修订 1](../04-Decisions-and-Preparation.md#c3gh-questions) 相应组，按组实施、独立验收；不要求等 C3h 全答完才开始 C3g。
+[UAT-C3-01、02](06e-Complex-Clipboard-and-TPQN-C3.md#c3-accepted) 用户均确认通过。保留旧合同的测试预期。新增父任务使用 T-MI-13、14，不重排 C4 的 T-MI-12。[04 §18 修订 1](../04-Decisions-and-Preparation.md#c3gh-questions) 两组均已作答，按组实施、独立验收。
 
-1. [C3g](06f-Command-Focus-and-Region-Highlight-C3g.md)：复现乐器栏 Ctrl+V 的键盘／菜单差异，统一可见区域与命令目标，验 [01～03](06f-Command-Focus-and-Region-Highlight-C3g.md#uat-c3g)。
+1. [C3g](06f-Command-Focus-and-Region-Highlight-C3g.md)：已统一乐器栏 Ctrl+V、可见区域与命令目标，已通过 [01～03](06f-Command-Focus-and-Region-Highlight-C3g.md#uat-c3g)。
 2. [C3h](06g-Logical-Clipboard-Time-Conversion-C3h.md)：替代已明确放开的同 TPQN 限制，验证整轨及乐器换算、依赖和失败保护，验 [01～03](06g-Logical-Clipboard-Time-Conversion-C3h.md#uat-c3h)。
 3. C4 综合稳定性仍需复核 [C3f 工程门](06e-Complex-Clipboard-and-TPQN-C3.md#c3f-report) 的未覆盖项和 C1 准入，不因两项用户通过就切换日常入口。

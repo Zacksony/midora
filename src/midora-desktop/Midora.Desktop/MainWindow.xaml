@@ -359,7 +359,7 @@
                          MinHeight="{Binding BottomEditorMinimumHeight}"
                          MaxHeight="{Binding BottomEditorMaximumHeight}" />
         </Grid.RowDefinitions>
-        <Border Grid.ColumnSpan="3" Style="{StaticResource PanelHeader}">
+        <Border x:Name="EditorTools" Grid.ColumnSpan="3" Style="{StaticResource PanelHeader}">
           <Grid>
             <StackPanel VerticalAlignment="Center" Orientation="Horizontal">
               <TextBlock VerticalAlignment="Center" FontWeight="SemiBold" Text="{Binding Header}">
@@ -449,12 +449,12 @@
             <RowDefinition Height="*" />
             <RowDefinition Height="22" />
           </Grid.RowDefinitions>
-          <Border Grid.RowSpan="2" Margin="0,0,1,0" Background="{StaticResource Brush.Surface.1}" BorderBrush="{StaticResource Brush.Border}" BorderThickness="0,0,1,0">
+          <Border x:Name="BrowserRegion" Focusable="True" KeyboardNavigation.IsTabStop="False" Grid.RowSpan="2" Margin="0,0,1,0" Background="{StaticResource Brush.Surface.1}" BorderBrush="{StaticResource Brush.Border}" BorderThickness="0,0,1,0">
             <Border.Style><Style TargetType="Border"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><MultiDataTrigger><MultiDataTrigger.Conditions><Condition Binding="{Binding IsArrangement}" Value="True"/><Condition Binding="{Binding IsEventInstrumentPaneVisible}" Value="True"/></MultiDataTrigger.Conditions><Setter Property="Visibility" Value="Visible"/></MultiDataTrigger></Style.Triggers></Style></Border.Style>
             <Grid>
               <Grid.RowDefinitions><RowDefinition Height="32"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-              <Border Padding="9,0" BorderBrush="{StaticResource Brush.Border}" BorderThickness="0,0,0,1"><Grid><TextBlock VerticalAlignment="Center" FontWeight="SemiBold" Text="Event Instruments"/><Button Width="24" Height="22" HorizontalAlignment="Right" Padding="0" ToolTip="New Event Instrument" IsEnabled="{Binding DataContext.CanEditProject, RelativeSource={RelativeSource AncestorType={x:Type Window}}}" Click="OnNewInstrumentClick"><ui:FluentIcon Width="13" Height="13" Data="{StaticResource Fluent.Add20Regular}"/></Button></Grid></Border>
-              <ListBox Grid.Row="1" Padding="5" Background="Transparent" BorderThickness="0" ItemsSource="{Binding EventInstrumentBrowser}" SelectedValuePath="Id" SelectedValue="{Binding SelectedBrowserInstrumentId, Mode=TwoWay}" ItemContainerStyle="{StaticResource EventInstrumentBrowserItemStyle}" MouseDoubleClick="OnEventInstrumentBrowserDoubleClick" PreviewMouseLeftButtonDown="OnInstrumentListMouseLeftButtonDown" MouseMove="OnInstrumentListMouseMove" PreviewMouseRightButtonDown="OnEventInstrumentBrowserRightButtonDown" AllowDrop="True" DragOver="OnEventInstrumentBrowserDragOver" DragLeave="OnEventInstrumentBrowserDragLeave" Drop="OnEventInstrumentBrowserDrop" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
+              <Border Background="Transparent" Padding="9,0" BorderBrush="{StaticResource Brush.Border}" BorderThickness="0,0,0,1"><Grid><TextBlock VerticalAlignment="Center" FontWeight="SemiBold" Text="Event Instruments"/><Button Width="24" Height="22" HorizontalAlignment="Right" Padding="0" ToolTip="New Event Instrument" IsEnabled="{Binding DataContext.CanEditProject, RelativeSource={RelativeSource AncestorType={x:Type Window}}}" Click="OnNewInstrumentClick"><ui:FluentIcon Width="13" Height="13" Data="{StaticResource Fluent.Add20Regular}"/></Button></Grid></Border>
+              <ListBox x:Name="BrowserList" Grid.Row="1" Padding="5" Background="Transparent" BorderThickness="0" ItemsSource="{Binding EventInstrumentBrowser}" SelectedValuePath="Id" SelectedValue="{Binding SelectedBrowserInstrumentId, Mode=TwoWay}" ItemContainerStyle="{StaticResource EventInstrumentBrowserItemStyle}" MouseDoubleClick="OnEventInstrumentBrowserDoubleClick" PreviewMouseLeftButtonDown="OnInstrumentListMouseLeftButtonDown" MouseMove="OnInstrumentListMouseMove" PreviewMouseRightButtonDown="OnEventInstrumentBrowserRightButtonDown" AllowDrop="True" DragOver="OnEventInstrumentBrowserDragOver" DragLeave="OnEventInstrumentBrowserDragLeave" Drop="OnEventInstrumentBrowserDrop" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
                 <ListBox.ItemTemplate><DataTemplate><Grid Margin="4,3"><Grid.ColumnDefinitions><ColumnDefinition Width="3"/><ColumnDefinition Width="8"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><Grid.RowDefinitions><RowDefinition/><RowDefinition/></Grid.RowDefinitions><Border Grid.RowSpan="2" Background="{Binding ColorText}" CornerRadius="1" IsHitTestVisible="False"/><TextBlock Grid.Column="2" Text="{Binding Name}" TextTrimming="CharacterEllipsis"/><TextBlock Grid.Row="1" Grid.Column="2" Style="{StaticResource Text.Caption}" Text="{Binding Detail}" TextTrimming="CharacterEllipsis"/></Grid></DataTemplate></ListBox.ItemTemplate>
                 <ListBox.ContextMenu>
                   <ContextMenu Opened="OnStructureMusicMenuOpened" DataContext="{Binding PlacementTarget.SelectedItem, RelativeSource={RelativeSource Self}}">
@@ -836,16 +836,16 @@
             </StackPanel>
           </ScrollViewer>
           <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" />
-          <TabControl Grid.Column="2" Focusable="True" FocusVisualStyle="{x:Null}" SelectedIndex="{Binding ActiveSectionIndex, Mode=TwoWay}" Loaded="OnInstrumentSectionsLoaded" SelectionChanged="OnInstrumentSectionSelectionChanged">
+          <TabControl x:Name="InstrumentSections" Grid.Column="2" Focusable="True" FocusVisualStyle="{x:Null}" SelectedIndex="{Binding ActiveSectionIndex, Mode=TwoWay}" Loaded="OnInstrumentSectionsLoaded" SelectionChanged="OnInstrumentSectionSelectionChanged">
             <TabItem x:Name="InstrumentSubVoicesTab" Header="SubVoice">
               <Grid><Grid.RowDefinitions><RowDefinition Height="42"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                 <Border Padding="10,0" Background="{StaticResource Brush.Surface.1}" BorderBrush="{StaticResource Brush.Border}" BorderThickness="0,0,0,1">
                   <Grid><StackPanel VerticalAlignment="Center"><TextBlock FontWeight="SemiBold" Text="{Binding ActiveSubVoiceName}"/><TextBlock Style="{StaticResource Text.Caption}" Text="{Binding ActiveSubVoiceContext}"/></StackPanel><CheckBox HorizontalAlignment="Right" VerticalAlignment="Center" Style="{StaticResource InstrumentProjectCheckBox}" Content="Follow Instance Velocity" IsChecked="{Binding ActiveSubVoiceFollowsInstanceVelocity, Mode=OneWay}" ToolTip="Use the Logical Note instance velocity as the base of this SubVoice's Note Velocity Mapping" Click="OnFollowInstanceVelocityClick"/></Grid>
                 </Border>
-                <TabControl Grid.Row="1">
+                <TabControl x:Name="SubVoiceSections" Grid.Row="1">
                   <TabItem Header="Timeline">
                     <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="{Binding ObjectList.ColumnWidth, Mode=TwoWay}"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><Grid.RowDefinitions><RowDefinition Height="34"/><RowDefinition Height="*"/><RowDefinition Height="5"/><RowDefinition Height="{Binding BottomEditorRowHeight, Mode=TwoWay}" MinHeight="{Binding BottomEditorMinimumHeight}" MaxHeight="{Binding BottomEditorMaximumHeight}"/></Grid.RowDefinitions>
-                      <Border Grid.ColumnSpan="3" Height="34" Style="{StaticResource PanelHeader}">
+                      <Border x:Name="EditorTools" Grid.ColumnSpan="3" Height="34" Style="{StaticResource PanelHeader}">
                         <Grid>
                           <StackPanel HorizontalAlignment="Right" VerticalAlignment="Center" Orientation="Horizontal">
                             <StackPanel Orientation="Horizontal">
@@ -1225,7 +1225,7 @@
               <MenuItem x:Name="EditCopy" Header="Copy" InputGestureText="Ctrl+C" IsEnabled="{Binding HasProject}" Click="OnCopyClick"/>
               <MenuItem x:Name="EditPaste" Header="Paste" InputGestureText="Ctrl+V" IsEnabled="{Binding CanEditProject}" Click="OnPasteClick"/>
               <MenuItem x:Name="ClearMusicMenu" Header="Clear Music Clipboard" Visibility="Collapsed" Click="OnClearMusicClick"/>
-              <MenuItem Header="Select All" InputGestureText="Ctrl+A" IsEnabled="{Binding HasProject}" Click="OnSelectAllClick"/><MenuItem Header="Duplicate Selection" InputGestureText="Ctrl+D" IsEnabled="{Binding CanEditProject}" Click="OnDuplicateClick"/></MenuItem>
+              <MenuItem x:Name="EditSelectAll" Header="Select All" InputGestureText="Ctrl+A" IsEnabled="{Binding HasProject}" Click="OnSelectAllClick"/><MenuItem x:Name="EditDuplicate" Header="Duplicate Selection" InputGestureText="Ctrl+D" IsEnabled="{Binding CanEditProject}" Click="OnDuplicateClick"/></MenuItem>
             <MenuItem Header="View"><MenuItem Header="Arrangement" IsEnabled="{Binding HasProject}" Click="OnOpenArrangementClick"/><MenuItem Header="Diagnostics" IsEnabled="{Binding HasProject}" Click="OnOpenDiagnosticsClick"/><Separator/><MenuItem x:Name="ProjectPanelMenuItem" Header="Project Panel" Visibility="Collapsed" IsCheckable="True" Click="OnToggleProjectPanelClick"/><MenuItem x:Name="SnapMenuItem" Header="Snap to Grid" IsCheckable="True" Click="OnToggleSnapClick"/><MenuItem x:Name="FollowPlaybackMenuItem" Header="Follow Playback" IsCheckable="True" Click="OnToggleFollowPlaybackClick"/><Separator/><MenuItem Header="Reset Layout" Click="OnResetLayoutClick"/><MenuItem Header="Reset Editor View Preferences" Click="OnResetEditorPreferencesClick"/><MenuItem Header="Reset All UI Preferences…" Click="OnResetAllUiPreferencesClick"/></MenuItem>
             <MenuItem Header="Project" IsEnabled="{Binding HasProject}"><MenuItem Header="New Event Instrument" IsEnabled="{Binding CanEditProject}" Click="OnNewInstrumentClick"/><Separator/><MenuItem Header="New Logical Track" IsEnabled="{Binding CanEditProject}" Click="OnNewTrackClick"/><MenuItem Header="New Logical Track with Instrument…" IsEnabled="{Binding CanEditProject}" Click="OnNewTrackWithInstrumentClick"/><MenuItem Header="New Raw MIDI Track…" IsEnabled="{Binding CanEditProject}" Click="OnNewRawMidiTrackClick"/><Separator/><MenuItem Header="Project Settings" Click="OnOpenSettingsClick"/></MenuItem>
             <MenuItem Header="Playback"><MenuItem Header="Play" InputGestureText="Space" IsEnabled="{Binding CanPlayback}" Click="OnPlayClick"/><MenuItem Header="Stop" InputGestureText="Space" IsEnabled="{Binding IsPlaybackActive}" Click="OnStopClick"/><Separator/><MenuItem Header="Reset Playback Engine" Click="OnResetPlaybackClick"/></MenuItem>
@@ -1379,11 +1379,13 @@
         </Grid>
         <GridSplitter x:Name="ProjectPanelSplitter" Grid.Column="1" Visibility="Collapsed" HorizontalAlignment="Stretch"/>
         <Grid Grid.Column="2">
+          <AdornerDecorator ClipToBounds="True">
           <TabControl x:Name="WorkspaceTabs" Style="{StaticResource SingleLineWorkspaceTabs}" ItemContainerStyle="{StaticResource WorkspaceTabItemStyle}" FocusVisualStyle="{x:Null}" AutomationProperties.Name="Workspaces" Visibility="{Binding HasProject, Converter={StaticResource BooleanToVisibility}}" ItemsSource="{Binding Workspaces}" SelectedItem="{Binding ActiveWorkspace, Mode=TwoWay}"
                       SelectionChanged="OnWorkspaceTabsSelectionChanged"
                       AllowDrop="True" PreviewMouseLeftButtonDown="OnWorkspaceTabsLeftButtonDown" PreviewMouseMove="OnWorkspaceTabsMouseMove" DragOver="OnWorkspaceTabsDragOver" Drop="OnWorkspaceTabsDrop">
             <TabControl.ItemTemplate><DataTemplate><StackPanel Orientation="Horizontal"><StackPanel.ContextMenu><ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}"><MenuItem Header="Close" IsEnabled="{Binding CanClose}" Click="OnCloseWorkspaceClick"/><MenuItem Header="Close Other Workspaces" Click="OnCloseOtherWorkspacesClick"/></ContextMenu></StackPanel.ContextMenu><ui:FluentIcon Width="16" Height="16" Margin="0,0,6,0" VerticalAlignment="Center" Style="{StaticResource Icon.Stepper}" Data="{Binding TabIconKind, Converter={StaticResource WorkspaceTabIconConverter}}"/><TextBlock VerticalAlignment="Center" Text="{Binding Header}"/><Button Width="20" Height="20" Margin="7,0,0,0" Padding="0" Style="{StaticResource Button.Ghost}" ToolTip="Close Workspace" Visibility="{Binding CanClose, Converter={StaticResource BooleanToVisibility}}" Click="OnCloseWorkspaceClick"><ui:FluentIcon Width="10" Height="10" Data="{StaticResource Fluent.Dismiss20Regular}"/></Button></StackPanel></DataTemplate></TabControl.ItemTemplate>
           </TabControl>
+          </AdornerDecorator>
           <Border x:Name="EmptyState" Margin="48" HorizontalAlignment="Center" VerticalAlignment="Center" Background="Transparent">
             <StackPanel Width="460">
               <TextBlock Margin="0,0,0,18" HorizontalAlignment="Stretch" FontSize="24" FontWeight="Light"

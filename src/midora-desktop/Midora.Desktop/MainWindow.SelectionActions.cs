@@ -64,6 +64,8 @@ public partial class MainWindow
         args.Handled = true;
         if (args.OriginalSource is not TimelineSurface surface || surface.DataContext is not WorkspaceViewModel workspace
             || !ReferenceEquals(_session.ActiveWorkspace, workspace)) return;
+        EnterRegion(surface);
+        long version = _regionVersion;
         var selectionRevision = workspace.Selection.Revision;
         var source = surface.Snapshot;
         ContextMenu menu = new() { PlacementTarget = surface, Placement = PlacementMode.RelativePoint,
@@ -88,7 +90,7 @@ public partial class MainWindow
                 if (!menu.IsOpen) return;
             }
             else OnTimelineContextMenuOpened(menu, new RoutedEventArgs(ContextMenu.OpenedEvent, menu));
-            if (workspace.Selection.Revision != selectionRevision || !ReferenceEquals(surface.Snapshot, source)
+            if (version != _regionVersion || workspace.Selection.Revision != selectionRevision || !ReferenceEquals(surface.Snapshot, source)
                 || !ReferenceEquals(_session.ActiveWorkspace, workspace)) { menu.IsOpen = false; return; }
             string label = TimelineSelectionActions.All[(int)args.Action].Label;
             if (args.Action == TimelineSelectionAction.Delete
@@ -107,7 +109,7 @@ public partial class MainWindow
             }
             else if (targets.Length != 0)
             {
-                menu.Closed += (_, _) => { if (ReferenceEquals(_session.ActiveWorkspace, workspace) && surface.IsVisible) surface.Focus(); };
+                menu.Closed += (_, _) => { if (version == _regionVersion) RestoreRegionLater(); };
                 menu.IsOpen = true;
             }
             else

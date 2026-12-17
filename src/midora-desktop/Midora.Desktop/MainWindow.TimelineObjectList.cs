@@ -25,15 +25,13 @@ public partial class MainWindow
 
     private IDisposable? PreserveObjectListCommandFocus()
     {
-        TimelineObjectListPane? pane = _pendingObjectListCommandFocus
-            ?? FindVisualAncestor<TimelineObjectListPane>(Keyboard.FocusedElement as DependencyObject);
-        if (pane?.DataContext is not WorkspaceViewModel workspace || !pane.IsVisible) return null;
-        return new ObjectListFocusRestoration(() => Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
+        TimelineObjectListPane? pane = _pendingObjectListCommandFocus ?? CommandElement as TimelineObjectListPane;
+        if (pane?.DataContext is not WorkspaceViewModel || !pane.IsVisible) return null;
+        var version = _regionVersion;
+        return new ObjectListFocusRestoration(() =>
         {
-            if (ReferenceEquals(_session.ActiveWorkspace, workspace)
-                && ReferenceEquals(pane.DataContext, workspace) && pane.IsVisible && pane.IsEnabled)
-                pane.Focus();
-        })));
+            if (version == _regionVersion && CommandElement == pane) RestoreRegionLater();
+        });
     }
 
     private sealed class ObjectListInteraction
@@ -203,8 +201,8 @@ public partial class MainWindow
     private bool IsObjectListSelectionCommandContext(WorkspaceViewModel workspace) =>
         TryGetTimelineObjectOwner(workspace, out _)
         && (GetCachedObjectListSelection(workspace) is not null
-            || FindVisualAncestor<TimelineObjectListPane>(Keyboard.FocusedElement as DependencyObject) is not null
-            || workspace.Selection.Ids.Count > 1 && IsTimelineInteractionFocus());
+            || ActiveArea == EditorArea.Objects
+            || workspace.Selection.Ids.Count > 1 && CommandSurface != null);
 
     private async void InvokeObjectListShortcut(Key key, WorkspaceViewModel workspace)
     {
@@ -213,14 +211,15 @@ public partial class MainWindow
         {
             // An edit/Undo invalidates the cached partition. Re-resolve off the
             // Dispatcher instead of requiring another click to enable tools.
-            var pane = FindVisualAncestor<TimelineObjectListPane>(Keyboard.FocusedElement as DependencyObject);
+            var pane = CommandElement as TimelineObjectListPane;
+            var version = _regionVersion;
             CancellationToken token = pane is null ? default : _objectListInteractions.GetOrCreateValue(pane).Cancellation.Token;
             var selection = await ReadObjectListSelectionAsync(workspace, token);
-            if (selection is null || selection.Ids.Count == 0 || selection.IsMixed
+            if (version != _regionVersion || selection is null || selection.Ids.Count == 0 || selection.IsMixed
                 || !ReferenceEquals(_session.ActiveWorkspace, workspace) || IsTransientInputSurfaceOpen()) return;
             if (selection.InstrumentMembers.Count != 0)
             {
-                if (key is Key.P or Key.Q) RunInstrumentAction(workspace, key == Key.P ? "Properties" : "Scale", () => pane?.Focus());
+                if (key is Key.P or Key.Q) RunInstrumentAction(workspace, key == Key.P ? "Properties" : "Scale", RestoreRegionLater);
                 return;
             }
             if (key == Key.P)
@@ -321,11 +320,12 @@ public partial class MainWindow
                 ShowActiveEventLaneTab(workspace);
             }
         }
+        var input = InputVersion;
         _ = Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
         {
             if (!ReferenceEquals(_session.ActiveWorkspace, workspace)) return;
             _lastTimelineCommandSurface = ObjectListCommandSurface(workspace, row.IsNote);
-            _lastTimelineCommandSurface?.Focus();
+            if (_lastTimelineCommandSurface is { } target) ActivateCommandLane(target, input);
         }));
     }
 

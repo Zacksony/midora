@@ -12,8 +12,12 @@
  </UserControl.Resources>
  <Border Background="{DynamicResource Brush.Surface.1}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1">
   <Grid>
-   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-   <ListBox x:Name="Tabs" BorderThickness="0" Background="Transparent" Padding="0" VerticalAlignment="Center"
+   <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+   <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="3,0,4,0">
+    <Button x:Name="AddButton" Style="{StaticResource LaneHeaderButton}" ToolTip="Add Lane" Click="OnAddLane"><ui:FluentIcon Width="14" Height="14" Data="{DynamicResource Fluent.Add20Regular}"/></Button>
+    <Button x:Name="DirectoryButton" Style="{StaticResource LaneHeaderButton}" ToolTip="Lane Directory" Click="OnDirectory"><ui:FluentIcon Width="14" Height="14" Data="{DynamicResource Fluent.MoreHorizontal20Regular}"/></Button>
+   </StackPanel>
+   <ListBox Grid.Column="1" x:Name="Tabs" BorderThickness="0" Background="Transparent" Padding="0" VerticalAlignment="Center"
     ScrollViewer.HorizontalScrollBarVisibility="Hidden" ScrollViewer.VerticalScrollBarVisibility="Disabled"
     ScrollViewer.CanContentScroll="True" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
     PreviewMouseWheel="OnTabWheel" PreviewMouseLeftButtonDown="OnTabDown" PreviewMouseMove="OnTabMove"
@@ -23,13 +27,11 @@
     <ListBox.ItemContainerStyle><Style TargetType="ListBoxItem"><Setter Property="Padding" Value="7,0"/><Setter Property="Height" Value="26"/><Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem"><Border x:Name="Border" Padding="{TemplateBinding Padding}" CornerRadius="3" BorderThickness="1" BorderBrush="{DynamicResource Brush.Border}" Background="{DynamicResource Brush.Surface.0}"><ContentPresenter VerticalAlignment="Center"/></Border><ControlTemplate.Triggers><Trigger Property="IsSelected" Value="True"><Setter TargetName="Border" Property="BorderBrush" Value="{DynamicResource Brush.Red}"/></Trigger><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Border" Property="Background" Value="{DynamicResource Brush.Surface.2}"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style></ListBox.ItemContainerStyle>
     <ListBox.ItemTemplate><DataTemplate><StackPanel Orientation="Horizontal" ToolTip="{Binding Description}"><TextBlock Text="{Binding Name}" VerticalAlignment="Center" MaxWidth="200" TextTrimming="CharacterEllipsis"/><Button Width="18" Height="20" Padding="0" Margin="5,0,0,0" Tag="{Binding}" Click="OnCloseTab" ToolTip="Hide Lane (keep its data)"><Button.Style><Style TargetType="Button" BasedOn="{StaticResource LaneHeaderButton}"><Style.Triggers><DataTrigger Binding="{Binding Key.Type}" Value="0"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger><DataTrigger Binding="{Binding Key.Type}" Value="1"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers></Style></Button.Style><ui:FluentIcon Width="10" Height="10" Data="{DynamicResource Fluent.Dismiss20Regular}"/></Button></StackPanel></DataTemplate></ListBox.ItemTemplate>
    </ListBox>
-   <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="4,0,3,0">
+   <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="4,0,3,0">
     <TextBlock x:Name="Coordinates" VerticalAlignment="Center" Margin="0,0,6,0" Style="{DynamicResource Text.Mono}" Foreground="White"/>
     <local:ValueTraceShapeSelector x:Name="Shapes" Shape="{Binding ValueTraceShape, Mode=TwoWay}" ShapeChosen="OnShapeChosen"/>
     <ToggleButton x:Name="Snap" Content="Snap" Height="24" ToolTip="Enable/Disable Snap (A)" Click="OnSnapClick"/>
     <ComboBox x:Name="Subdivision" Width="86" Height="24" Margin="4,0" IsEditable="True" Tag="LaneOperation" LostKeyboardFocus="OnSubdivisionLostFocus"/>
-    <Button x:Name="AddButton" Style="{StaticResource LaneHeaderButton}" ToolTip="Add Lane" Click="OnAddLane"><ui:FluentIcon Width="14" Height="14" Data="{DynamicResource Fluent.Add20Regular}"/></Button>
-    <Button x:Name="DirectoryButton" Style="{StaticResource LaneHeaderButton}" ToolTip="Lane directory" Click="OnDirectory"><ui:FluentIcon Width="14" Height="14" Data="{DynamicResource Fluent.ChevronDown20Regular}"/></Button>
    </StackPanel>
    <Popup x:Name="DirectoryPopup" PlacementTarget="{Binding ElementName=DirectoryButton}" Placement="Bottom" StaysOpen="False" AllowsTransparency="True" Closed="OnDirectoryClosed">
     <Border Width="430" MaxHeight="480" Padding="8" Background="{DynamicResource Brush.Surface.1}" BorderBrush="{DynamicResource Brush.Border.Strong}" BorderThickness="1" CornerRadius="4">

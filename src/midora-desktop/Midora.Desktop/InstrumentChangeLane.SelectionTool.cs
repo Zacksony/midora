@@ -57,16 +57,15 @@ public partial class InstrumentChangeLane
         _instrumentToolbarButtons[_instrumentPinButton!] = _instrumentToolbarPinned ? "Follow viewport" : "Pin toolbar position";
         if (_instrumentToolbarPinned) _instrumentPinButton!.SetResourceReference(BackgroundProperty, "Brush.Red.Subtle");
         else _instrumentPinButton!.ClearValue(BackgroundProperty);
-        int columns = TimelineSelectionActions.Columns(Points.ActualWidth - 98);
+        int columns = TimelineSelectionActions.Columns(Points.ActualWidth - 64 - 8);
         foreach (var row in _instrumentToolbarGroups!.Children.OfType<WrapPanel>())
             row.Width = Math.Min(columns, row.Children.Count) * TimelineSelectionActions.ButtonSize;
-        _instrumentToolbar.MaxHeight = Math.Min(TimelineSelectionActions.HeaderHeight + TimelineSelectionActions.MaximumBodyHeight + 2,
-            Math.Max(TimelineSelectionActions.HeaderHeight + TimelineSelectionActions.ButtonSize, Points.ActualHeight - 32));
-        double contentHeight = TimelineSelectionActions.HeaderHeight + TimelineSelectionActions.BodyHeight(columns, 2) + 2;
-        double height = Math.Min(_instrumentToolbar.MaxHeight, contentHeight);
-        double width = columns * TimelineSelectionActions.ButtonSize + TimelineSelectionActions.Padding * 2 + 2
-            + (contentHeight > height ? 18 : 0);
+        double fullHeight = TimelineSelectionActions.HeaderHeight + TimelineSelectionActions.BodyHeight(columns, 2);
+        double height = Math.Min(fullHeight, Math.Min(TimelineSelectionActions.HeaderHeight + TimelineSelectionActions.MaximumBodyHeight,
+            Math.Max(TimelineSelectionActions.HeaderHeight + TimelineSelectionActions.ButtonSize, Points.ActualHeight - 28)));
+        double width = columns * TimelineSelectionActions.ButtonSize + TimelineSelectionActions.Padding * 2;
         _instrumentToolbar.Width = width;
+        _instrumentToolbar.MaxHeight = height;
         double x = TickX(_instrumentToolbarPinned ? _instrumentToolbarAnchorTick : _floatingAnchor!.Value.Tick) + _instrumentToolbarOffset.X;
         double y = 24 + (Points.ActualHeight - 24) / 2 + 12 + _instrumentToolbarOffset.Y;
         if (!_instrumentToolbarPinned)
@@ -80,27 +79,44 @@ public partial class InstrumentChangeLane
     private void CreateInstrumentToolbar()
     {
         // Constant-size command UI: never one control per point or selected ID.
-        _instrumentToolbarGroups = new StackPanel { Margin = new(0, TimelineSelectionActions.Padding, 0, TimelineSelectionActions.Padding) };
-        var grip = new Thumb { Cursor = Cursors.SizeAll, Background = Brushes.Transparent };
+        // The outer 1 DIP border occupies part of the title and bottom padding.
+        _instrumentToolbarGroups = new StackPanel
+        {
+            Margin = new(0, TimelineSelectionActions.Padding, 0, TimelineSelectionActions.Padding - 1)
+        };
+        var grip = new Thumb { Cursor = Cursors.SizeAll, Focusable = false, Template = (ControlTemplate)FindResource("SelectionToolGrip") };
         grip.DragDelta += (_, args) =>
         { _instrumentToolbarOffset += new Vector(args.HorizontalChange, args.VerticalChange); UpdateInstrumentToolbar(); };
-        _instrumentToolbarName = new TextBlock { Text = "Selection", FontSize = 11, Margin = new(7, 0, 18, 0),
-            IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Center };
+        _instrumentToolbarName = new TextBlock { Text = "Selection", FontSize = 11, FontWeight = FontWeights.Normal,
+            Margin = new(6, 0, 18, 0), IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Center };
         _instrumentToolbarName.SetResourceReference(TextBlock.ForegroundProperty, "Brush.Text.Primary");
-        var title = new Grid { Height = TimelineSelectionActions.HeaderHeight };
-        title.Children.Add(grip); title.Children.Add(_instrumentToolbarName);
-        title.Children.Add(new TextBlock { Text = "⋮", HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Center, Margin = new(0, 0, 6, 0), IsHitTestVisible = false });
+        var title = new Grid { Height = TimelineSelectionActions.HeaderHeight - 1, ClipToBounds = true };
+        title.Children.Add(grip);
+        title.Children.Add(_instrumentToolbarName);
         var content = new Grid();
         content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        var scroll = new ScrollViewer { Content = _instrumentToolbarGroups, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        var scroll = new ScrollViewer
+        {
+            Content = _instrumentToolbarGroups, Template = (ControlTemplate)FindResource("SelectionToolScroll"),
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Focusable = false, Background = Brushes.Transparent
+        };
         Grid.SetRow(scroll, 1); content.Children.Add(title); content.Children.Add(scroll);
         _instrumentToolbar = new Border { HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
             Padding = new(0), CornerRadius = new(4), BorderThickness = new(1), Child = content };
-        _instrumentToolbar.SetResourceReference(Border.BackgroundProperty, "Brush.Surface.1");
+        _instrumentToolbar.SetResourceReference(Border.BackgroundProperty, "Brush.Surface.2");
         _instrumentToolbar.SetResourceReference(Border.BorderBrushProperty, "Brush.Border");
+        _instrumentToolbar.PreviewMouseWheel += (_, args) =>
+        {
+            if (scroll.ScrollableHeight <= 0) return;
+            scroll.ScrollToVerticalOffset(scroll.VerticalOffset - Math.Sign(args.Delta) * TimelineSelectionActions.ButtonSize);
+            args.Handled = true;
+        };
+        scroll.ScrollChanged += (_, _) =>
+        {
+            if (_instrumentToolbar.IsMouseOver) UpdateInstrumentToolbarHover(Mouse.GetPosition(_instrumentToolbar));
+        };
         _instrumentToolbar.PreviewMouseMove += (_, args) => UpdateInstrumentToolbarHover(args.GetPosition(_instrumentToolbar));
         _instrumentToolbar.MouseLeave += (_, _) => _instrumentToolbarName.Text = "Selection";
         var row = AddGroup();
@@ -147,8 +163,9 @@ public partial class InstrumentChangeLane
         Button AddButton(string iconName, string name)
         {
             var icon = new FluentIcon { Width = TimelineSelectionActions.IconSize, Height = TimelineSelectionActions.IconSize };
+            icon.SetResourceReference(ForegroundProperty, "Brush.Text.Primary");
             icon.SetResourceReference(FluentIcon.DataProperty, "Fluent." + iconName);
-            var button = new Button { Content = icon, Width = TimelineSelectionActions.ButtonSize, Height = TimelineSelectionActions.ButtonSize, MinWidth = 0, MinHeight = 0,
+            var button = new Button { Style = (Style)FindResource("SelectionToolButton"), Content = icon, Width = TimelineSelectionActions.ButtonSize, Height = TimelineSelectionActions.ButtonSize, MinWidth = 0, MinHeight = 0,
                 Margin = new(0), Padding = new(0), Focusable = false,
                 HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center };
             _instrumentToolbarButtons.Add(button, name); row.Children.Add(button); return button;

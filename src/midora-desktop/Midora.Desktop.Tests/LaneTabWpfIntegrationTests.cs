@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Input;
 using Midora.Application;
 using Midora.Desktop.Presentation.Controls;
 using Xunit;
@@ -9,6 +10,70 @@ namespace Midora.Desktop.Tests;
 
 public static partial class TimelineObjectListIntegrationTests
 {
+    private static void VerifyDetachedLaneHeader(MainWindow window, WorkspaceViewModel owner, TimelineSurface piano, bool hasInst)
+    {
+        CurrentTestStage = "C3g Lane header blank click and Inst. selection toolbar";
+        var host = new LaneTabHost { Style = (Style)window.FindResource("LaneTabs"), DataContext = owner };
+        var velocity = new TimelineSurface { SurfaceMode = TimelineSurfaceMode.Velocity };
+        var events = new TimelineSurface { SurfaceMode = TimelineSurfaceMode.EventLanes };
+        var inst = new InstrumentChangeLane();
+        host.Items.Add(new TabItem { Content = velocity });
+        if (hasInst) host.Items.Add(new TabItem { Content = inst });
+        host.Items.Add(new TabItem { Content = new Grid { Children = { events } } });
+        host.SelectedIndex = 0;
+        host.ApplyTemplate();
+        var header = Assert.IsType<LaneTabHeader>(host.Header);
+        header.Tabs.ItemsSource = new[] { new LaneTabDescriptor(LaneTabKey.Velocity, "Vel.", 0) };
+        var selected = owner.Selection.SharedIds;
+        foreach (TabItem tab in host.Items)
+        {
+            host.SelectedItem = tab;
+            host.Measure(new Size(1024, 220));
+            host.Arrange(new Rect(0, 0, 1024, 220));
+            host.UpdateLayout();
+            Assert.Null(PresentationSource.FromVisual(host));
+            var expected = tab.Content == inst ? (FrameworkElement)inst : tab.Content == velocity ? velocity : events;
+            Assert.Same(expected, host.ActiveEditor);
+            var add = header.AddButton;
+            var directory = header.DirectoryButton;
+            Assert.Equal("Add Lane", add.ToolTip);
+            Assert.Equal("Lane Directory", directory.ToolTip);
+            Assert.Same(header.FindResource("Fluent.MoreHorizontal20Regular"), Assert.IsType<FluentIcon>(directory.Content).Data);
+            Assert.True(add.TranslatePoint(new Point(add.ActualWidth, 0), header).X <= directory.TranslatePoint(default, header).X);
+            Assert.True(directory.TranslatePoint(new Point(directory.ActualWidth, 0), header).X <= header.Tabs.TranslatePoint(default, header).X);
+            // InputHitTest excludes detached visuals (IsVisible == false).
+            // Hit the actual arranged strip without attaching it to an HWND.
+            Assert.True(header.Tabs.ActualWidth > 160);
+            var blank = VisualTreeHelper.HitTest(header.Tabs, new Point(header.Tabs.ActualWidth - 10, 12))?.VisualHit;
+            Assert.NotNull(blank);
+            Assert.Null(ItemsControl.ContainerFromElement(header.Tabs, blank));
+            Invoke(window, "EnterRegion", piano, false);
+            static MouseButtonEventArgs Click() => new(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                { RoutedEvent = UIElement.PreviewMouseDownEvent };
+            var click = Click();
+            Invoke(window, "TrackCommandInput", blank, click);
+            Assert.True(click.Handled);
+            Assert.True(((WeakReference<FrameworkElement>)Field(window, "_regionElement")!).TryGetTarget(out var target));
+            Assert.Same(expected, target);
+            foreach (var control in new DependencyObject[] { add, directory, header.Snap, header.Subdivision,
+                         Assert.IsType<ListBoxItem>(header.Tabs.ItemContainerGenerator.ContainerFromIndex(0)) })
+            {
+                var controlClick = Click();
+                Invoke(window, "TrackCommandInput", control, controlClick);
+                Assert.False(controlClick.Handled);
+            }
+            Assert.Same(selected, owner.Selection.SharedIds);
+            Assert.Same(tab, host.SelectedItem);
+            if (expected == inst)
+            {
+                Set(inst, "_workspace", owner);
+                try { VerifyInstrumentToolbarLayout(inst, owner); }
+                finally { Set(inst, "_workspace", null); }
+            }
+        }
+        Invoke(window, "EnterRegion", piano, false);
+    }
+
     private static void VerifyLaneHeader(MainWindow window, FrameworkElement content, WorkspaceViewModel workspace, TimelineObjectListOwnerKind kind)
     {
         if (workspace is TimelineWorkspaceViewModel t) t.IsLowerEditorVisible = true;
@@ -29,7 +94,7 @@ public static partial class TimelineObjectListIntegrationTests
             Assert.Null(compact.FindName("StepLines"));
             ((TextBlock)compact.FindName("Coordinates")).Text = "(9223372036854775806, 16383)";
             compact.Measure(new Size(640, 32)); compact.Arrange(new Rect(0, 0, 640, 32)); compact.UpdateLayout();
-            foreach (var name in new[] { "Snap", "Subdivision", "DirectoryButton" })
+            foreach (var name in new[] { "Snap", "Subdivision", "AddButton", "DirectoryButton" })
             {
                 var control = (FrameworkElement)compact.FindName(name);
                 var corner = control.TranslatePoint(new Point(control.ActualWidth, control.ActualHeight), compact);

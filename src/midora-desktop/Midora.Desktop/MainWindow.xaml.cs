@@ -137,6 +137,9 @@ public partial class MainWindow : Window
         PreviewKeyUp += OnPreviewKeyUp;
         PreviewMouseDown += OnPreviewMouseDownForPlaybackShortcut;
         Deactivated += OnWindowDeactivated;
+        Activated += (_, _) => UpdateOutline();
+        IsEnabledChanged += (_, _) => UpdateOutline();
+        Loaded += (_, _) => QueueRegionRecovery();
         ContextMenuOpening += OnEditingSurfaceContextMenuOpening;
         AddHandler(TimelineSurface.SelectionActionRequestedEvent,
             new EventHandler<TimelineSelectionActionEventArgs>(OnSelectionActionRequested));
@@ -327,6 +330,7 @@ public partial class MainWindow : Window
         _session.TryLocateProject = null;
         _session.PropertyChanged -= OnClipboardSessionChanged;
         ClearTimelineCommandTargets();
+        ResetRegion();
         _projectClipboard?.Dispose();
         _projectClipboard = null;
         _clipboardDocument = null;
@@ -827,11 +831,33 @@ public partial class MainWindow : Window
         }
         menu.IsOpen = true;
     }
-    private void OnCutClick(object sender, RoutedEventArgs e) => CutOrCopyProjectSelection(cut: true, sender);
-    private void OnCopyClick(object sender, RoutedEventArgs e) => CutOrCopyProjectSelection(cut: false, sender);
-    private void OnPasteClick(object sender, RoutedEventArgs e) => PasteProjectSelection(sender);
-    private void OnSelectAllClick(object sender, RoutedEventArgs e) => SelectAllInFocusedScope();
-    private void OnDuplicateClick(object sender, RoutedEventArgs e) => DuplicateFocusedSelection();
+    private void OnCutClick(object sender, RoutedEventArgs e)
+    {
+        if (!HandledByEditor(sender, ApplicationCommands.Cut)) CutOrCopyProjectSelection(true, sender);
+    }
+
+    private void OnCopyClick(object sender, RoutedEventArgs e)
+    {
+        if (!HandledByEditor(sender, ApplicationCommands.Copy)) CutOrCopyProjectSelection(false, sender);
+    }
+
+    private void OnPasteClick(object sender, RoutedEventArgs e)
+    {
+        if (!HandledByEditor(sender, ApplicationCommands.Paste)) PasteProjectSelection(sender);
+    }
+
+    private void OnSelectAllClick(object sender, RoutedEventArgs e)
+    {
+        if (HandledByEditor(sender, ApplicationCommands.SelectAll)) return;
+        if (CommandElement is InstrumentChangeLane inst) inst.SelectAll();
+        else SelectAllInFocusedScope();
+    }
+
+    private void OnDuplicateClick(object sender, RoutedEventArgs e)
+    {
+        if (sender == EditDuplicate && EditDuplicate.Tag is EditTarget ticket && !IsCurrent(ticket)) return;
+        if (_session.ActiveWorkspace is { } workspace) InvokeRegionSelectionCommand(workspace, Key.D);
+    }
 
     private async void OnPlayClick(object sender, RoutedEventArgs e)
     {
@@ -1712,6 +1738,7 @@ public partial class MainWindow : Window
         if (menu.Tag is not TimelineSelectionAction && PopulateTemplateMarkerMenu(menu, surface, contextPoint)) return;
         double headerWidth = surface.LaneHeaderWidth;
         bool isLaneHeader = contextPoint.X < headerWidth;
+        if (menu.Tag is not TimelineSelectionAction) EnterRegion(surface, isLaneHeader);
         if (surface.SurfaceMode == TimelineSurfaceMode.Arrangement && menu.Tag is not TimelineSelectionAction)
         {
             if (surface.IsArrangementEmptyBackground(contextPoint)
@@ -2383,7 +2410,11 @@ public partial class MainWindow : Window
     private void OnInstrumentListMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         _instrumentListDragStart = e.GetPosition((IInputElement)sender);
-        _instrumentListDragId = FindListBoxItem(e.OriginalSource as DependencyObject)?.DataContext switch
+        var source = e.OriginalSource as DependencyObject;
+        var itemUnderMouse = FindListBoxItem(source);
+        if (sender is ListBox list && itemUnderMouse == null && FindVisualAncestor<ScrollBar>(source) == null)
+            ActivateBrowserBlank(list);
+        _instrumentListDragId = itemUnderMouse?.DataContext switch
         {
             InstrumentListItem item => item.Id,
             EventInstrumentBrowserRow row => row.Id,
@@ -2391,14 +2422,8 @@ public partial class MainWindow : Window
         };
     }
 
-    private static ListBoxItem? FindListBoxItem(DependencyObject? current)
-    {
-        while (current is not null && current is not ListBoxItem)
-        {
-            current = VisualTreeHelper.GetParent(current);
-        }
-        return current as ListBoxItem;
-    }
+    private static ListBoxItem? FindListBoxItem(DependencyObject? current) =>
+        FindVisualAncestor<ListBoxItem>(current);
 
     private void OnInstrumentListMouseMove(object sender, MouseEventArgs e)
     {
@@ -2699,12 +2724,7 @@ public partial class MainWindow : Window
 
     private void OnListBoxRightButtonDown(object sender, MouseButtonEventArgs e)
     {
-        DependencyObject? current = e.OriginalSource as DependencyObject;
-        while (current is not null && current is not ListBoxItem)
-        {
-            current = VisualTreeHelper.GetParent(current);
-        }
-        if (current is ListBoxItem item)
+        if (FindListBoxItem(e.OriginalSource as DependencyObject) is { } item)
         {
             item.IsSelected = true;
             item.Focus();
@@ -3000,7 +3020,7 @@ public partial class MainWindow : Window
             if (index >= 0) return index + 1;
         }
         if (_logicalTrackShortcutTrackId is MidoraId shortcutTrackId
-            && GetFocusedTimelineSurface() is { SurfaceMode: TimelineSurfaceMode.Arrangement }
+            && ActiveArea == EditorArea.Headers && CommandSurface is { SurfaceMode: TimelineSurfaceMode.Arrangement }
             && _session.ActiveWorkspace is TimelineWorkspaceViewModel
             { Mode: TimelineWorkspaceMode.Arrangement })
         {
@@ -3038,7 +3058,7 @@ public partial class MainWindow : Window
         }
         else if (!requireTreeSelection
             && _logicalTrackShortcutTrackId is MidoraId shortcutTrackId
-            && GetFocusedTimelineSurface() is { SurfaceMode: TimelineSurfaceMode.Arrangement }
+            && ActiveArea == EditorArea.Headers && CommandSurface is { SurfaceMode: TimelineSurfaceMode.Arrangement }
             && _session.ActiveWorkspace is TimelineWorkspaceViewModel
             { Mode: TimelineWorkspaceMode.Arrangement })
         {
@@ -3471,9 +3491,10 @@ public partial class MainWindow : Window
     private void RestoreInstrumentConfigurationShortcutFocus(TabControl tabs)
     {
         if (tabs.SelectedItem is not TabItem { Header: "Configurations" }) return;
+        var input = InputVersion;
         _ = Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
         {
-            if (tabs.IsVisible
+            if (input == InputVersion && IsActive && ActiveArea != EditorArea.Structure && tabs.IsVisible
                 && tabs.IsEnabled
                 && tabs.SelectedItem is TabItem { Header: "Configurations" })
             {
@@ -4261,7 +4282,7 @@ public partial class MainWindow : Window
 
     private void OnToggleSnapClick(object sender, RoutedEventArgs e)
     {
-        GetActiveEditorSettings().SnapEnabled = SnapMenuItem.IsChecked;
+        GetFocusedEditorSettings().SnapEnabled = SnapMenuItem.IsChecked;
     }
 
     private void OnToggleFollowPlaybackClick(object sender, RoutedEventArgs e)
@@ -4580,7 +4601,7 @@ public partial class MainWindow : Window
 
     private void OnTimelineSnapClick(object sender, RoutedEventArgs e)
     {
-        SnapMenuItem.IsChecked = !GetActiveEditorSettings().SnapEnabled;
+        SnapMenuItem.IsChecked = !GetFocusedEditorSettings().SnapEnabled;
         OnToggleSnapClick(SnapMenuItem, e);
     }
 
@@ -4837,19 +4858,9 @@ public partial class MainWindow : Window
         MouseButtonEventArgs e)
     {
         if (sender is not ListBox list) return;
-        DependencyObject? current = e.OriginalSource as DependencyObject;
-        while (current is not null && current is not ListBoxItem)
-        {
-            current = VisualTreeHelper.GetParent(current);
-        }
-        if (current is ListBoxItem item)
-        {
-            list.SelectedItem = item.DataContext;
-        }
-        else
-        {
-            list.SelectedItem = null;
-        }
+        var source = e.OriginalSource as DependencyObject;
+        if (FindVisualAncestor<ScrollBar>(source) == null)
+            list.SetCurrentValue(Selector.SelectedItemProperty, FindListBoxItem(source)?.DataContext);
     }
 
     private void OnEventInstrumentBrowserDoubleClick(object sender, MouseButtonEventArgs e)
@@ -6674,15 +6685,9 @@ public partial class MainWindow : Window
     private TimelineSelectionOperationContext? ResolveTimelineSelectionOperationContext(
         TimelineSurface surface)
     {
-        if (_session.ActiveWorkspace is WorkspaceViewModel listWorkspace
-            && FindVisualAncestor<TimelineObjectListPane>(Keyboard.FocusedElement as DependencyObject) is not null
-            && GetCachedObjectListSelection(listWorkspace) is { HomogeneousSource: { } listSource } listSelection)
-            return CreateTimelineSelectionOperationContext(listSource, listSelection.Ids);
-        if (_session.ActiveWorkspace is not WorkspaceViewModel workspace
-            || workspace.Selection.Ids.Count == 0
-            || workspace.Selection.HomogeneousTimelineSource
-                is not WorkspaceTimelineSelectionSource source
-            || !IsTimelineSelectionSourceCompatible(workspace, surface, source))
+        if (_session.ActiveWorkspace is not { } workspace || workspace.Selection.Ids.Count == 0
+            || (workspace.Selection.HomogeneousTimelineSource ?? GetCachedObjectListSelection(workspace)?.HomogeneousSource)
+                is not { } source || !IsTimelineSelectionSourceCompatible(workspace, surface, source))
         {
             return null;
         }
@@ -7175,7 +7180,8 @@ public partial class MainWindow : Window
         WorkspaceViewModel workspace,
         TimelineSurface surface,
         WorkspaceTimelineSelectionSource source) =>
-        GetTimelineSelectionSource(workspace, surface) == source;
+        GetTimelineSelectionSource(workspace, surface) is { } target
+        && target == source with { PointMinimum = target.PointMinimum, PointMaximum = target.PointMaximum };
 
     private static bool IsTimelineSelectionQuantizeScopeCompatible(
         WorkspaceViewModel workspace,
@@ -8469,11 +8475,13 @@ public partial class MainWindow : Window
         _ => _session.ArrangementEditorSettings
     };
 
-    private TimelineEditorSettings GetFocusedEditorSettings()
-    {
-        TimelineSurface? focusedSurface = Keyboard.FocusedElement as TimelineSurface;
-        return GetEditorSettingsForSurface(focusedSurface);
-    }
+    private TimelineEditorSettings GetFocusedEditorSettings() =>
+        ActiveArea == EditorArea.InstrumentChanges ? _session.ActiveWorkspace switch
+        {
+            TimelineWorkspaceViewModel timeline => timeline.LaneEditorSettings,
+            InstrumentWorkspaceViewModel instrument => instrument.EventLaneEditorSettings,
+            _ => GetActiveEditorSettings()
+        } : GetEditorSettingsForSurface(CommandSurface);
 
     private TimelineEditorSettings GetEditorSettingsForSurface(TimelineSurface? surface) =>
         GetWorkspaceEditorSettingsForSurface(_session.ActiveWorkspace, surface) ?? _session.ArrangementEditorSettings;
@@ -8481,7 +8489,7 @@ public partial class MainWindow : Window
     internal static TimelineEditorSettings? GetWorkspaceEditorSettingsForSurface(
         WorkspaceViewModel? workspace, TimelineSurface? surface)
     {
-        bool eventLaneFocused = surface is { SurfaceMode: TimelineSurfaceMode.EventLanes };
+        bool eventLaneFocused = surface is { SurfaceMode: TimelineSurfaceMode.EventLanes or TimelineSurfaceMode.Velocity };
         return workspace switch
         {
             // Tempo uses an EventLanes renderer but shares the Conductor toolbar's
@@ -8912,15 +8920,6 @@ public partial class MainWindow : Window
                 target)))) return;
         if (!_session.ActivateCreatedSubVoiceEventLane(workspace, voiceId.Value, target)) return;
         ShowActiveEventLaneTab(workspace);
-        _ = Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
-        {
-            if (!IsActive || !ReferenceEquals(_session.ActiveWorkspace, workspace)
-                || workspace.ActiveSubVoiceId != voiceId.Value
-                || workspace.GetRenderLane(workspace.ActiveRenderLaneIndex)?.Target != target) return;
-            if (FindWorkspaceElement<TimelineSurface>("SubVoiceEvents") is { IsVisible: true, IsEnabled: true } surface
-                && ReferenceEquals(surface.DataContext, workspace))
-                surface.Focus();
-        }));
     }
 
     private void OnDeleteSubVoiceEventLaneClick(object sender, RoutedEventArgs e)
@@ -9664,57 +9663,22 @@ public partial class MainWindow : Window
         return await _session.TryInitializeAudioWorkerAsync(cancellationToken);
     }
 
-    private void OnSegmentLowerEditorSelectionChanged(
-        object sender,
-        SelectionChangedEventArgs e)
+    private void OnSegmentLowerEditorSelectionChanged(object sender, SelectionChangedEventArgs e) =>
+        OnLowerEditorChanged(sender, e);
+
+    private void OnSubVoiceLowerEditorSelectionChanged(object sender, SelectionChangedEventArgs e) =>
+        OnLowerEditorChanged(sender, e);
+
+    private void OnLowerEditorChanged(object sender, SelectionChangedEventArgs e)
     {
-        OnInstrumentLaneTabSelected(sender, e);
-        if (!ReferenceEquals(e.OriginalSource, sender)
-            || sender is not TabControl { SelectedItem: TabItem { Header: "Parameter Lane" } }
-            || _session.ActiveWorkspace is not TimelineWorkspaceViewModel
-            {
-                Mode: TimelineWorkspaceMode.Segment
-            } workspace)
+        if (sender != e.OriginalSource || sender is not LaneTabHost host || !host.IsKeyboardFocusWithin) return;
+        var input = InputVersion;
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
         {
-            return;
-        }
-
-        _ = Dispatcher.BeginInvoke(
-            DispatcherPriority.Input,
-            new Action(() =>
-            {
-                if (!ReferenceEquals(_session.ActiveWorkspace, workspace)) return;
-                TimelineSurface? timeline = FindWorkspaceElement<TimelineSurface>("ParameterLanes");
-                if (timeline is { IsVisible: true, IsEnabled: true, Focusable: true })
-                {
-                    timeline.Focus();
-                }
-            }));
-    }
-
-    private void OnSubVoiceLowerEditorSelectionChanged(
-        object sender,
-        SelectionChangedEventArgs e)
-    {
-        OnInstrumentLaneTabSelected(sender, e);
-        if (!ReferenceEquals(e.OriginalSource, sender)
-            || sender is not TabControl { SelectedItem: TabItem { Header: "Event Lane" } }
-            || _session.ActiveWorkspace is not InstrumentWorkspaceViewModel workspace)
-        {
-            return;
-        }
-
-        _ = Dispatcher.BeginInvoke(
-            DispatcherPriority.Input,
-            new Action(() =>
-            {
-                if (!ReferenceEquals(_session.ActiveWorkspace, workspace)) return;
-                TimelineSurface? timeline = FindWorkspaceElement<TimelineSurface>("SubVoiceEvents");
-                if (timeline is { IsVisible: true, IsEnabled: true, Focusable: true })
-                {
-                    timeline.Focus();
-                }
-            }));
+            if (input != InputVersion || !host.IsVisible || !host.IsKeyboardFocusWithin) return;
+            if (FindDescendant<FrameworkElement>(host, x => x.IsVisible && x is TimelineSurface or InstrumentChangeLane) is { } target)
+                ActivateCommandLane(target, input);
+        }));
     }
 
     private void ReportAudioWorkerInitializationFailure(Exception? failure)
@@ -9760,6 +9724,7 @@ public partial class MainWindow : Window
         {
             await Dispatcher.InvokeAsync(() =>
             {
+                if (!IsActive) return;
                 if (task.CanRequestCancel) TaskLockCancelButton.Focus();
                 else TaskLockOverlay.Focus();
             }, DispatcherPriority.Input);
@@ -9797,6 +9762,7 @@ public partial class MainWindow : Window
         finally
         {
             _operationInProgress = false;
+            if (lockLevel >= DesktopTaskLockLevel.MainWindow) RestoreRegionLater();
         }
     }
 
@@ -9854,8 +9820,12 @@ public partial class MainWindow : Window
 
     private void RestoreModalCommandFocus(
         WorkspaceViewModel? sourceWorkspace,
-        TimelineSurface? sourceSurface) =>
-        QueueTimelineCommandFocus(Dispatcher, _session, sourceWorkspace, sourceSurface);
+        TimelineSurface? sourceSurface)
+    {
+        if (ReferenceEquals(sourceWorkspace, _session.ActiveWorkspace) &&
+            (sourceSurface is null || ReferenceEquals(CommandSurface, sourceSurface) || CommandSurface is null))
+            RestoreRegionLater();
+    }
 
     internal static void QueueTimelineCommandFocus(
         Dispatcher dispatcher,
@@ -10110,19 +10080,13 @@ public partial class MainWindow : Window
 
         _pendingTimelineAltReleaseFocus = null;
         e.Handled = true;
-        TimelineCommandTarget target = new();
-        target.Set(surface);
-        _ = Dispatcher.BeginInvoke(
-            DispatcherPriority.Input,
-            new Action(() =>
-            {
-                if (IsActive) target.RestoreFocus(_session.ActiveWorkspace);
-            }));
+        if (ReferenceEquals(CommandSurface, surface)) RestoreRegionLater();
     }
 
     private void OnWindowDeactivated(object? sender, EventArgs e)
     {
         _pendingTimelineAltReleaseFocus = null;
+        UpdateOutline();
     }
 
     private static bool IsAltKey(KeyEventArgs e)
@@ -10139,8 +10103,6 @@ public partial class MainWindow : Window
 
     private void OnPreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (!_session.IsMainWindowTaskLocked && FindVisualAncestor<InstrumentChangeLane>(Keyboard.FocusedElement as DependencyObject) is { } instrumentLane
-            && instrumentLane.HandleShortcut(e)) return;
         if (IsAltF4(e))
         {
             _pendingTimelineAltReleaseFocus = null;
@@ -10154,6 +10116,7 @@ public partial class MainWindow : Window
             }
             return;
         }
+        if (e.Key == Key.Tab) _inputVersion++;
         if (_spaceStartedPlayback && e.Key == Key.Tab)
         {
             _spaceStartedPlayback = false;
@@ -10182,28 +10145,11 @@ public partial class MainWindow : Window
             e.Handled = true;
             return;
         }
-        if (e.Key == Key.F6)
-        {
-            WorkspaceTabs.Focus();
-            e.Handled = true;
-            return;
-        }
-        if (e.Key == Key.P
-            && Keyboard.Modifiers == ModifierKeys.Control
-            && !IsTransientInputSurfaceOpen())
-        {
-            if (!PrepareForModalSurface())
-            {
-                e.Handled = true;
-                return;
-            }
-            e.Handled = TryOpenActiveProperties();
-            if (e.Handled) return;
-        }
-        if (Keyboard.Modifiers == ModifierKeys.None
-            && !IsTextEditingFocus()
-            && !IsTransientInputSurfaceOpen()
-            && TryActivateTimelineTool(e.Key))
+        if (IsTransientInputSurfaceOpen() && !(EditMenu.IsSubmenuOpen
+            && Keyboard.Modifiers == ModifierKeys.Control && e.Key is Key.X or Key.C or Key.V)) return;
+        if (IsTextEditingFocus() && !EditMenu.IsSubmenuOpen) return;
+        if (TryHandleRegionKey(e)) return;
+        if (Keyboard.Modifiers == ModifierKeys.None && TryActivateTimelineTool(e.Key))
         {
             e.Handled = true;
             return;
@@ -10227,19 +10173,15 @@ public partial class MainWindow : Window
             }
             return;
         }
-        if (e.Key == Key.Delete && !IsTextEditingFocus())
+        if (e.Key == Key.Delete && ProjectTree.IsKeyboardFocusWithin)
         {
-            if (!_session.CanEditProject) return;
-            if (IsArrangementHeaderShortcutContext())
-                OnArrangementHeaderDeleteClick(this, new RoutedEventArgs());
-            else if (ProjectTree.IsKeyboardFocusWithin) DeleteSelectedTreeNode();
-            else DeleteWorkspaceSelection();
+            if (_session.CanEditProject) DeleteSelectedTreeNode();
             e.Handled = true;
             return;
         }
         if ((Keyboard.Modifiers & ModifierKeys.Control) == 0) return;
         bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
-        if (IsMusicCandidate && EditMenu.IsSubmenuOpen && e.Key is Key.X or Key.C or Key.V)
+        if (EditMenu.IsSubmenuOpen && e.Key is Key.X or Key.C or Key.V)
         {
             e.Handled = true;
             var item = e.Key == Key.X ? EditCut : e.Key == Key.C ? EditCopy : EditPaste;
@@ -10250,17 +10192,7 @@ public partial class MainWindow : Window
             }
             return;
         }
-        if (IsTextEditingFocus())
-        {
-            return;
-        }
-        if (Keyboard.Modifiers == ModifierKeys.Control
-            && !IsTransientInputSurfaceOpen()
-            && TryInvokeTimelineSelectionOperationShortcut(e.Key))
-        {
-            e.Handled = true;
-            return;
-        }
+        if (Keyboard.Modifiers != ModifierKeys.Control && e.Key is Key.C or Key.X or Key.V or Key.D or Key.A) return;
         switch (e.Key)
         {
             case Key.N: OnNewProjectClick(this, new RoutedEventArgs()); e.Handled = true; break;
@@ -10272,18 +10204,17 @@ public partial class MainWindow : Window
                 break;
             case Key.Z: OnUndoClick(this, new RoutedEventArgs()); e.Handled = true; break;
             case Key.Y: OnRedoClick(this, new RoutedEventArgs()); e.Handled = true; break;
-            case Key.X: OnCutClick(this, new RoutedEventArgs()); e.Handled = true; break;
-            case Key.C: OnCopyClick(this, new RoutedEventArgs()); e.Handled = true; break;
+            case Key.X when ProjectTree.IsKeyboardFocusWithin: OnCutClick(this, new()); e.Handled = true; break;
+            case Key.C when ProjectTree.IsKeyboardFocusWithin: OnCopyClick(this, new()); e.Handled = true; break;
             case Key.V: OnPasteClick(this, new RoutedEventArgs()); e.Handled = true; break;
             case Key.A: OnSelectAllClick(this, new RoutedEventArgs()); e.Handled = true; break;
-            case Key.D: OnDuplicateClick(this, new RoutedEventArgs()); e.Handled = true; break;
         }
     }
 
     private bool TryOpenActiveProperties()
     {
         if (_session.ActiveWorkspace is not WorkspaceViewModel workspace) return false;
-        if (FindVisualAncestor<TimelineObjectListPane>(Keyboard.FocusedElement as DependencyObject) is not null)
+        if (ActiveArea == EditorArea.Objects)
         {
             InvokeObjectListShortcut(Key.P, workspace);
             return true;
@@ -10293,7 +10224,7 @@ public partial class MainWindow : Window
             {
                 Mode: TimelineWorkspaceMode.Arrangement
             }
-            && _arrangementHeaderShortcut is { } trackShortcut
+            && IsArrangementHeaderShortcutContext() && _arrangementHeaderShortcut is { } trackShortcut
             && ArrangementShortcutTargetExists(trackShortcut))
         {
             _ = OpenArrangementTrackProperties(trackShortcut.Kind, trackShortcut.Id);
@@ -10331,16 +10262,13 @@ public partial class MainWindow : Window
     private bool TryInvokeTimelineSelectionOperationShortcut(Key key)
     {
         if (key is Key.Q or Key.T or Key.E
-            && FindVisualAncestor<TimelineObjectListPane>(Keyboard.FocusedElement as DependencyObject) is not null
+            && ActiveArea == EditorArea.Objects
             && _session.ActiveWorkspace is { } listWorkspace)
         {
             InvokeObjectListShortcut(key, listWorkspace);
             return true;
         }
-        if (key is not (Key.Q or Key.T or Key.E)
-            || (GetFocusedTimelineSurface()
-                ?? (FindVisualAncestor<TimelineObjectListPane>(Keyboard.FocusedElement as DependencyObject) is not null
-                    ? _lastTimelineCommandSurface : null)) is not TimelineSurface surface)
+        if (key is not (Key.Q or Key.T or Key.E) || CommandSurface is not { } surface)
         {
             return false;
         }
@@ -10376,6 +10304,8 @@ public partial class MainWindow : Window
 
     private bool TryActivateTimelineTool(Key key)
     {
+        if (ActiveArea is EditorArea.Browser or EditorArea.Structure or EditorArea.None or EditorArea.AllTracks)
+            return false;
         if (key == Key.A)
         {
             if (_session.ActiveWorkspace is not (TimelineWorkspaceViewModel
@@ -10420,7 +10350,14 @@ public partial class MainWindow : Window
 
     private void OnClipboardSessionChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(DesktopSessionController.ActiveWorkspace)) ClearTimelineCommandTargets();
+        if (e.PropertyName == nameof(DesktopSessionController.ActiveWorkspace))
+        {
+            ClearTimelineCommandTargets();
+            ResetRegion();
+            QueueRegionRecovery();
+        }
+        if (e.PropertyName == nameof(DesktopSessionController.IsMainWindowTaskLocked))
+            UpdateOutline();
         if (IsMusicCandidate && e.PropertyName == nameof(DesktopSessionController.Document))
             RefreshMusicSelectionTargets();
         if (_clipboardDocument is null || ReferenceEquals(_clipboardDocument, _session.Document)) return;
@@ -10452,6 +10389,7 @@ public partial class MainWindow : Window
             await InvokeMusicAsync(sender ?? this, cut ? MusicAction.Cut : MusicAction.Copy);
             return;
         }
+        if (BrowserListTarget is { } browser) { CopyEventInstrumentBrowserItem(browser, cut); return; }
         using IDisposable? objectListFocus = PreserveObjectListCommandFocus();
         if (IsArrangementHeaderShortcutContext()) { CopyArrangementHeader(cut); return; }
         if (CutOrCopySelectedLogicalTrack(cut)) return;
@@ -10645,6 +10583,8 @@ public partial class MainWindow : Window
             await InvokeMusicAsync(sender ?? this, MusicAction.Paste);
             return;
         }
+        if ((sender == this || sender == EditPaste) && !CanPasteLocal()) return;
+        if (BrowserListTarget is { } browser) { OnEventInstrumentBrowserPasteClick(browser, new()); return; }
         using IDisposable? objectListFocus = PreserveObjectListCommandFocus();
         if (IsArrangementHeaderShortcutContext()
             && TryGetArrangementHeaderContext(out ArrangementLaneDescriptor header)
@@ -11088,8 +11028,7 @@ public partial class MainWindow : Window
 
     private async void SelectAllInFocusedScope()
     {
-        if (FindVisualAncestor<TimelineObjectListPane>(Keyboard.FocusedElement as DependencyObject)
-            is { Source.Count: > 0 } objectList)
+        if (CommandElement is TimelineObjectListPane { Source.Count: > 0 } objectList)
         {
             await SelectObjectListRangeAsync(objectList,
                 new(0, objectList.Source.Count - 1, ModifierKeys.None, null, forceSingle: true));
@@ -11104,7 +11043,7 @@ public partial class MainWindow : Window
             return;
         }
         if (_session.ActiveWorkspace is not WorkspaceViewModel workspace
-            || Keyboard.FocusedElement is not TimelineSurface surface
+            || ActiveArea == EditorArea.Headers || CommandSurface is not TimelineSurface surface
             || surface.Snapshot is null)
         {
             return;
@@ -11283,6 +11222,7 @@ public partial class MainWindow : Window
 
     private async void DuplicateFocusedSelection()
     {
+        if (BrowserListTarget is { } browser) { OnEventInstrumentBrowserDuplicateClick(browser, new()); return; }
         if (_session.ActiveWorkspace is { } active && GetCachedObjectListSelection(active) is { IsMixed: true }) return;
         if (_session.CanEditProject && IsArrangementHeaderShortcutContext())
         {
@@ -11714,17 +11654,16 @@ public partial class MainWindow : Window
                 .SelectMany(voice => voice.EventMappings)
                 .Select(item => item.Steps));
 
-    private static bool IsTextEditingFocus()
-    {
-        DependencyObject? focused = Keyboard.FocusedElement as DependencyObject;
-        return focused is TextBoxBase or PasswordBox or ComboBox
-               || FindVisualAncestor<MappingFunctionCodeEditor>(focused) is not null;
-    }
+    private static bool IsTextEditingFocus() => IsTextClipboardTarget(Keyboard.FocusedElement as DependencyObject);
 
     private void OnKeyboardFocusChangedForInputMethod(
         object sender,
-        KeyboardFocusChangedEventArgs e) =>
+        KeyboardFocusChangedEventArgs e)
+    {
         ApplyInputMethodPolicy(e.NewFocus as DependencyObject);
+        TrackCommandInput(e.NewFocus as DependencyObject);
+        UpdateOutline();
+    }
 
     internal static void ApplyInputMethodPolicy(DependencyObject? focused)
     {
@@ -11781,6 +11720,11 @@ public partial class MainWindow : Window
     private void OnPreviewMouseDownForPlaybackShortcut(object sender, MouseButtonEventArgs e)
     {
         DependencyObject? source = e.OriginalSource as DependencyObject;
+        if (e.ChangedButton is MouseButton.Left or MouseButton.Right)
+        {
+            _inputVersion++;
+            TrackCommandInput(source, e);
+        }
         if (_session.ActiveWorkspace is InstrumentWorkspaceViewModel
             && (e.ChangedButton == MouseButton.Right
                 || e.ClickCount > 1
@@ -11824,16 +11768,25 @@ public partial class MainWindow : Window
         ProjectTree.IsKeyboardFocusWithin
         || _logicalTrackShortcutTrackId is MidoraId trackId
         && _session.Project?.Tracks.Any(value => value.Id == trackId) == true
-        && GetFocusedTimelineSurface() is { SurfaceMode: TimelineSurfaceMode.Arrangement }
+        && ActiveArea == EditorArea.Headers && CommandSurface is { SurfaceMode: TimelineSurfaceMode.Arrangement }
         && _session.ActiveWorkspace is TimelineWorkspaceViewModel
         { Mode: TimelineWorkspaceMode.Arrangement };
 
-    private bool IsArrangementHeaderShortcutContext() =>
-        _arrangementHeaderShortcut is { } shortcut
-        && ArrangementShortcutTargetExists(shortcut)
-        && GetFocusedTimelineSurface() is { SurfaceMode: TimelineSurfaceMode.Arrangement }
-        && _session.ActiveWorkspace is TimelineWorkspaceViewModel
-        { Mode: TimelineWorkspaceMode.Arrangement };
+    private bool IsArrangementHeaderShortcutContext()
+    {
+        // A context menu uses its hit row. Keyboard commands must resolve the
+        // selected identity again after reordering or right-clicking a brace.
+        if (ActiveArea != EditorArea.Headers ||
+            _session.ActiveWorkspace is not TimelineWorkspaceViewModel
+                { IsArrangement: true, IsConductorTrackSelected: false, SelectedArrangementTrackId: { } id } workspace ||
+            workspace.Snapshot?.ArrangementLanes.FirstOrDefault(item => item.ObjectId == id) is not
+                { Kind: ArrangementLaneKind.LogicalTrack or ArrangementLaneKind.PureMidiTrack } row ||
+            !ArrangementShortcutTargetExists((row.Kind, id))) return false;
+        _trackHeaderContextLane = row.Lane;
+        _arrangementHeaderShortcut = (row.Kind, id);
+        _logicalTrackShortcutTrackId = row.Kind == ArrangementLaneKind.LogicalTrack ? id : null;
+        return true;
+    }
 
     private bool ArrangementShortcutTargetExists((ArrangementLaneKind Kind, MidoraId Id) shortcut) =>
         _session.Project is MidoraProject project
@@ -11889,6 +11842,8 @@ public partial class MainWindow : Window
 
     private void RestorePlaybackShortcutFocus()
     {
+        if (!IsActive) return;
+        if (CommandElement is { } target) { FocusCommandElement(target); return; }
         TimelineSurface? timeline = FindDescendant<TimelineSurface>(
             WorkspaceTabs,
             candidate => candidate.IsVisible && candidate.IsEnabled);
@@ -11905,20 +11860,6 @@ public partial class MainWindow : Window
     private static bool IsOpenMenuBranch(MenuItem item) =>
         item.IsSubmenuOpen
         || item.Items.OfType<MenuItem>().Any(IsOpenMenuBranch);
-
-    private static bool IsTimelineInteractionFocus()
-    {
-        DependencyObject? current = Keyboard.FocusedElement as DependencyObject;
-        while (current is not null)
-        {
-            if (current is TimelineSurface)
-            {
-                return true;
-            }
-            current = GetUiParent(current);
-        }
-        return false;
-    }
 
     private void OnTitleBarMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {

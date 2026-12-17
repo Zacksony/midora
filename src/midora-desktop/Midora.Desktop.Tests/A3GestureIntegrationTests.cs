@@ -37,6 +37,7 @@ public static partial class TimelineObjectListIntegrationTests
             CurrentTestStage = $"A3 detached menu: {source}";
             var piano = new TimelineSurface { SurfaceMode = TimelineSurfaceMode.PianoRoll, DataContext = owner };
             if (owner is InstrumentWorkspaceViewModel) piano.Tag = "SubVoiceNotes";
+            VerifyDetachedLaneHeader(window, owner, piano, source.Kind != WorkspaceTimelineSelectionKind.LogicalNote);
             Set(piano, "<ContextTargetPosition>k__BackingField", new Point(piano.LaneHeaderWidth + 20, piano.TimelineRulerHeight + 20));
             Set(piano, "<ContextTargetHasObject>k__BackingField", false);
             foreach (bool mixed in new[] { false, true })
@@ -44,6 +45,22 @@ public static partial class TimelineObjectListIntegrationTests
                 if (mixed) owner.Selection.AdoptMaterialized([first, second, point]);
                 else owner.Selection.ApplyRange([first, second], WorkspaceSelectionRangeMode.Replace, source);
                 var ids = owner.Selection.SharedIds;
+                if (!mixed)
+                {
+                    // C3g: preserve the selection, but don't route it through an
+                    // unrelated point lane. Velocity edits the same notes.
+                    var events = new TimelineSurface { SurfaceMode = TimelineSurfaceMode.EventLanes, DataContext = owner };
+                    var velocity = new TimelineSurface { SurfaceMode = TimelineSurfaceMode.Velocity, DataContext = owner,
+                        Tag = owner is InstrumentWorkspaceViewModel ? "SubVoiceVelocity" : "Velocity" };
+                    Invoke(window, "EnterRegion", events, false);
+                    foreach (var key in new[] { Key.C, Key.X, Key.Delete, Key.P, Key.Q, Key.E, Key.T })
+                        Assert.Equal(false, Invoke(window, "AllowsRegionSelection", owner, key));
+                    Invoke(window, "EnterRegion", velocity, false);
+                    Assert.Equal(true, Invoke(window, "AllowsRegionSelection", owner, Key.C));
+                    Invoke(window, "EnterRegion", piano, false);
+                    Assert.Equal(true, Invoke(window, "AllowsRegionSelection", owner, Key.Delete));
+                    Assert.Same(ids, owner.Selection.SharedIds);
+                }
                 var available = Complete((Task<IReadOnlySet<TimelineSelectionAction>>)Invoke(window,
                     "ReadSelectionActionAvailabilityAsync", piano, CancellationToken.None)!);
                 foreach (var command in TimelineSelectionActions.All) Assert.Contains(command.Action, available);
@@ -249,8 +266,14 @@ public static partial class TimelineObjectListIntegrationTests
             Set(lane, "_floatingSelectionRevision", workspace.Selection.Revision);
             Invoke(lane, "UpdateInstrumentToolbar");
             var toolbar = (Border)Field(lane, "_instrumentToolbar")!;
+            Assert.Same(lane.FindResource("Brush.Surface.2"), toolbar.Background);
+            Assert.Same(lane.FindResource("Brush.Border"), toolbar.BorderBrush);
+            var location = toolbar.Margin;
+            toolbar.Margin = default;
             toolbar.Measure(new Size(toolbar.Width, toolbar.MaxHeight));
             toolbar.Arrange(new Rect(new Point(), toolbar.DesiredSize)); toolbar.UpdateLayout();
+            var grip = Descendants<Thumb>(toolbar).Single(t => t.Cursor == Cursors.SizeAll);
+            Assert.Equal(3, Descendants<System.Windows.Shapes.Ellipse>(grip).Count());
             var groups = (StackPanel)Field(lane, "_instrumentToolbarGroups")!;
             Assert.Equal(3, groups.Children.Count);
             var buttons = (Dictionary<Button, string>)Field(lane, "_instrumentToolbarButtons")!;
@@ -262,6 +285,11 @@ public static partial class TimelineObjectListIntegrationTests
             {
                 Assert.Null(pair.Key.ToolTip);
                 Assert.Equal(27, pair.Key.ActualWidth); Assert.Equal(27, pair.Key.ActualHeight);
+                var cell = Assert.IsType<Border>(pair.Key.Template.FindName("Cell", pair.Key));
+                Assert.Equal(Brushes.Transparent.Color, Assert.IsType<SolidColorBrush>(cell.Background).Color);
+                Assert.Equal(new CornerRadius(3), cell.CornerRadius);
+                var image = Assert.IsType<ContentPresenter>(pair.Key.Template.FindName("Icon", pair.Key));
+                Assert.Equal(pair.Key.IsEnabled ? 1d : .32, image.Opacity);
                 var icon = Assert.IsType<FluentIcon>(pair.Key.Content);
                 Assert.Equal(15, icon.ActualWidth); Assert.Equal(15, icon.ActualHeight);
                 Point iconOrigin = icon.TranslatePoint(new Point(), pair.Key);
@@ -275,6 +303,31 @@ public static partial class TimelineObjectListIntegrationTests
                 Invoke(lane, "UpdateInstrumentToolbarHover", pair.Key.TranslatePoint(new Point(14, 14), toolbar));
                 Assert.Equal(pair.Value, caption.Text); // Includes disabled Humanize, Split, etc.
             }
+            if (PresentationSource.FromVisual(toolbar) == null)
+            {
+                Assert.Equal(0, scroll.ScrollableHeight);
+                var width = toolbar.Width;
+                toolbar.MaxHeight = TimelineSelectionActions.HeaderHeight + TimelineSelectionActions.ButtonSize;
+                toolbar.Measure(new Size(width, toolbar.MaxHeight));
+                toolbar.Arrange(new Rect(0, 0, width, toolbar.MaxHeight));
+                toolbar.UpdateLayout();
+                Assert.Equal(Visibility.Visible, scroll.ComputedVerticalScrollBarVisibility);
+                // The per-cell hover checks above deliberately scrolled to the last
+                // row. WPF retains that requested offset when the viewport shrinks.
+                scroll.ScrollToTop();
+                toolbar.UpdateLayout();
+                Assert.Equal(0, scroll.VerticalOffset);
+                var wheel = new MouseWheelEventArgs(Mouse.PrimaryDevice, 0, -120) { RoutedEvent = Mouse.PreviewMouseWheelEvent };
+                scroll.RaiseEvent(wheel);
+                toolbar.UpdateLayout();
+                Assert.True(wheel.Handled);
+                Assert.Equal(TimelineSelectionActions.ButtonSize, scroll.VerticalOffset);
+                scroll.ScrollToEnd();
+                toolbar.UpdateLayout();
+                Assert.Equal(scroll.ScrollableHeight, scroll.VerticalOffset);
+                Assert.Equal(width, toolbar.ActualWidth);
+            }
+            toolbar.Margin = location;
         }
         finally
         {

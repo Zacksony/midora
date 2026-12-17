@@ -1,0 +1,316 @@
+using System.Runtime.CompilerServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Midora.Desktop.Presentation.Controls;
+using Midora.Desktop.Presentation.Interaction;
+using Kind = Midora.Application.ProjectObjectClipboardKind;
+
+namespace Midora.Desktop;
+
+internal enum EditorArea
+{
+    None, Browser, Headers, Arrangement, Piano, Velocity, Events, InstrumentChanges,
+    Objects, Structure, Tempo, Meta, ConductorList, AllTracks
+}
+
+internal readonly record struct CommandRegion(EditorArea Area, Kind? Structure = null)
+{
+    public static CommandRegion Identify(FrameworkElement element, bool headers = false)
+    {
+        if (element.DataContext is AllTracksWorkspaceViewModel) return new(EditorArea.AllTracks);
+        return element switch
+        {
+            TimelineSurface { SurfaceMode: TimelineSurfaceMode.Arrangement } =>
+                new(headers ? EditorArea.Headers : EditorArea.Arrangement),
+            TimelineSurface { Tag: "ConductorTempo" } => new(EditorArea.Tempo),
+            TimelineSurface { SurfaceMode: TimelineSurfaceMode.Conductor } => new(EditorArea.Meta),
+            TimelineSurface { SurfaceMode: TimelineSurfaceMode.PianoRoll } => new(EditorArea.Piano),
+            TimelineSurface { SurfaceMode: TimelineSurfaceMode.Velocity } => new(EditorArea.Velocity),
+            TimelineSurface { SurfaceMode: TimelineSurfaceMode.EventLanes } => new(EditorArea.Events),
+            InstrumentChangeLane => new(EditorArea.InstrumentChanges),
+            TimelineObjectListPane => new(EditorArea.Objects),
+            ConductorEventList => new(EditorArea.ConductorList),
+            ListBox { DataContext: TimelineWorkspaceViewModel { IsArrangement: true } a } list
+                when ReferenceEquals(list.ItemsSource, a.EventInstrumentBrowser) => new(EditorArea.Browser),
+            ListBox { DataContext: LibraryWorkspaceViewModel } => new(EditorArea.Browser),
+            ListBox { DataContext: InstrumentWorkspaceViewModel instrument } list
+                when StructureKind(list, instrument) is { } kind => new(EditorArea.Structure, kind),
+            _ => default
+        };
+    }
+
+    public static Kind? StructureKind(ListBox list, InstrumentWorkspaceViewModel instrument) =>
+        list.ItemsSource switch
+        {
+            var s when ReferenceEquals(s, instrument.SubVoices) => Kind.SubVoice,
+            var s when ReferenceEquals(s, instrument.Parameters) => Kind.LogicalParameterDefinition,
+            var s when ReferenceEquals(s, instrument.ParameterMappings) => Kind.LogicalParameterMapping,
+            var s when ReferenceEquals(s, instrument.MappingChains) => Kind.MappingChain,
+            var s when ReferenceEquals(s, instrument.MappingSteps) => Kind.MappingStep,
+            var s when ReferenceEquals(s, instrument.Envelopes) => Kind.EnvelopePreset,
+            var s when ReferenceEquals(s, instrument.MappingFunctions) => Kind.MappingFunction,
+            _ => null
+        };
+}
+
+// This is a single overlay, never a border in the editor's layout or raster layers.
+internal sealed class CommandRegionOutline(FrameworkElement target, EditorArea area) : Adorner(target)
+{
+    internal static Rect Bounds(Size size, EditorArea area, double header)
+    {
+        double split = Math.Clamp(header, 0, size.Width);
+        return area switch
+        {
+            EditorArea.Headers => new(0, 0, split, size.Height),
+            EditorArea.Arrangement => new(split, 0, size.Width - split, size.Height),
+            _ => new(size)
+        };
+    }
+
+    protected override void OnRender(DrawingContext drawingContext)
+    {
+        var rect = Bounds(AdornedElement.RenderSize, area,
+            (AdornedElement as TimelineSurface)?.LaneHeaderWidth ?? 0);
+        var dpi = VisualTreeHelper.GetDpi(this);
+        double x = 1 / dpi.DpiScaleX, y = 1 / dpi.DpiScaleY;
+        if (rect.Width < 2 * x || rect.Height < 2 * y) return;
+        var brush = target.TryFindResource("Brush.Red.Dark") as Brush ?? Brushes.DarkRed;
+        drawingContext.DrawRectangle(brush, null, new Rect(rect.Left, rect.Top, rect.Width, y));
+        drawingContext.DrawRectangle(brush, null, new Rect(rect.Left, rect.Bottom - y, rect.Width, y));
+        drawingContext.DrawRectangle(brush, null, new Rect(rect.Left, rect.Top + y, x, rect.Height - 2 * y));
+        drawingContext.DrawRectangle(brush, null, new Rect(rect.Right - x, rect.Top + y, x, rect.Height - 2 * y));
+    }
+}
+
+public partial class MainWindow
+{
+    private sealed class RegionHint { internal CommandRegion Region; }
+
+    private readonly ConditionalWeakTable<WorkspaceViewModel, RegionHint> _regionHints = new();
+    private WeakReference<FrameworkElement>? _regionElement;
+    private CommandRegion _region;
+    private CommandRegionOutline? _regionOutline;
+    private long _regionVersion;
+    private long _inputVersion;
+    private (long Version, long Input)? _pendingRecovery;
+    internal long InputVersion => _inputVersion;
+
+    internal void ActivateCommandLane(FrameworkElement target, long input)
+    {
+        if (InputVersion != input || !IsActive || !target.IsVisible || _session.IsMainWindowTaskLocked ||
+            !ReferenceEquals(target.DataContext, _session.ActiveWorkspace)) return;
+        EnterRegion(target);
+        FocusCommandElement(target);
+    }
+
+    private FrameworkElement? CommandElement =>
+        _regionElement?.TryGetTarget(out var element) == true
+        && element.DataContext is WorkspaceViewModel { IsDisposed: false, IsPresentationSuspended: false } workspace
+        && ReferenceEquals(workspace, _session.ActiveWorkspace)
+        && (!IsLoaded || element.IsVisible)
+            ? element : null;
+
+    private EditorArea ActiveArea => CommandElement is null ? EditorArea.None : _region.Area;
+    private TimelineSurface? CommandSurface => CommandElement as TimelineSurface;
+
+    private void UpdateOutline()
+    {
+        if (_regionOutline is not null)
+            _regionOutline.Opacity = _session.IsMainWindowTaskLocked || !IsEnabled || IsTextEditingFocus()
+                ? 0 : IsActive ? .9 : .35;
+    }
+
+    private void ResetRegion()
+    {
+        _regionVersion++;
+        _pendingRecovery = null;
+        if (_regionElement?.TryGetTarget(out var element) == true)
+        {
+            element.IsVisibleChanged -= OnRegionVisibilityChanged;
+            element.Unloaded -= OnRegionUnloaded;
+        }
+        if (_regionOutline is { } outline && VisualTreeHelper.GetParent(outline) is AdornerLayer layer)
+            layer.Remove(outline);
+        _regionOutline = null;
+        _regionElement = null;
+        _region = default;
+    }
+
+    private void OnRegionVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (e.NewValue is false && IsVisible) OnRegionUnloaded(sender, null);
+    }
+
+    private void OnRegionUnloaded(object sender, RoutedEventArgs? e)
+    {
+        if (_regionElement?.TryGetTarget(out var target) != true || target != sender) return;
+        ResetRegion();
+        QueueRegionRecovery();
+    }
+
+    private void EnterRegion(FrameworkElement target, bool headers = false)
+    {
+        if (target.DataContext is not WorkspaceViewModel { IsDisposed: false } workspace
+            || !ReferenceEquals(workspace, _session.ActiveWorkspace) || IsLoaded && !target.IsVisible) return;
+        var region = CommandRegion.Identify(target, headers);
+        if (region == default) return;
+        if (_region == region && ReferenceEquals(CommandElement, target)) return;
+        ResetRegion();
+        _region = region;
+        _regionHints.GetOrCreateValue(workspace).Region = region;
+        _regionElement = new(target);
+        target.IsVisibleChanged += OnRegionVisibilityChanged;
+        target.Unloaded += OnRegionUnloaded;
+        if (target is TimelineSurface surface) _lastTimelineCommandSurface = surface;
+        FrameworkElement framed = region.Area == EditorArea.Browser && FindVisualAncestor<Border>(GetUiParent(target))
+            is { Name: "BrowserRegion" } border ? border : target;
+        if (AdornerLayer.GetAdornerLayer(framed) is { } layer)
+        {
+            _regionOutline = new(framed, region.Area)
+            {
+                IsHitTestVisible = false, Focusable = false, IsClipEnabled = true,
+                SnapsToDevicePixels = true
+            };
+            layer.Add(_regionOutline);
+            UpdateOutline();
+        }
+    }
+
+    private void ActivateBrowserBlank(ListBox list)
+    {
+        if (list.DataContext is not TimelineWorkspaceViewModel { IsArrangement: true } browser ||
+            !ReferenceEquals(_session.ActiveWorkspace, browser)) return;
+        EnterRegion(list);
+        list.SetCurrentValue(Selector.SelectedIndexProperty, -1);
+        browser.SelectedBrowserInstrumentId = null;
+        FocusCommandElement(list);
+    }
+
+    private void TrackCommandInput(DependencyObject? source, MouseButtonEventArgs? mouse = null)
+    {
+        if (_session.ActiveWorkspace is not { } workspace || _session.IsMainWindowTaskLocked) return;
+        // WPF may focus the first focusable child of a newly attached TabItem
+        // before the saved target has been realized. A real click/Tab wins.
+        if (mouse == null && _pendingRecovery == (_regionVersion, InputVersion)) return;
+        bool insideLaneHeader = false;
+        bool interactiveChild = false;
+        for (var node = source; node != null; node = GetUiParent(node))
+        {
+            if (node is MenuBase or Popup || node == WorkspaceTabs) break;
+            if (node is LaneTabHeader) insideLaneHeader = true;
+            if (node is ListBoxItem or ButtonBase or TextBoxBase or ComboBox or Thumb or ScrollBar)
+                interactiveChild = true;
+            if (node is not FrameworkElement element || !ReferenceEquals(element.DataContext, workspace)) continue;
+            if (element is Border { Name: "BrowserRegion" } browser)
+            {
+                if (FindVisualAncestor<ButtonBase>(source) == null && FindDescendant<ListBox>(browser, _ => true) is { } list)
+                {
+                    EnterRegion(list);
+                    if (mouse != null && IsActive) browser.Focus();
+                }
+                return;
+            }
+            // The strip's ListBox is a navigation control, not an editor. Continue to
+            // its host instead of swallowing clicks after the last visible tab.
+            if (element is ListBox { Name: "Tabs" } && FindVisualAncestor<LaneTabHeader>(element) != null) continue;
+            if (element is TimelineSurface or InstrumentChangeLane or TimelineObjectListPane or ConductorEventList or ListBox)
+            {
+                var headers = element is TimelineSurface { SurfaceMode: TimelineSurfaceMode.Arrangement } surface
+                    && (mouse == null ? ActiveArea == EditorArea.Headers : mouse.GetPosition(surface).X < surface.LaneHeaderWidth);
+                EnterRegion(element, headers);
+                return;
+            }
+            if (element is LaneTabHost lanes)
+            {
+                if (lanes.ActiveEditor is { } editor)
+                {
+                    EnterRegion(editor);
+                    if (insideLaneHeader && !interactiveChild && mouse is { ChangedButton: MouseButton.Left })
+                    {
+                        FocusCommandElement(editor);
+                        mouse.Handled = true;
+                    }
+                }
+                return;
+            }
+            if (element is TabControl { Name: "InstrumentSections" or "SubVoiceSections" } tabs)
+            {
+                if (tabs.SelectedItem is TabItem { Header: "Configurations" or "Initial State" }
+                    || FindVisualAncestor<TabItem>(source) is { } tab && ItemsControl.ItemsControlFromItemContainer(tab) == tabs)
+                {
+                    _regionHints.Remove(workspace);
+                    ResetRegion();
+                    QueueRegionRecovery();
+                }
+                return;
+            }
+            if (element is Border { Name: "EditorTools" })
+            {
+                if (FindDescendant<TimelineSurface>(WorkspaceTabs, t => t.IsVisible && ReferenceEquals(t.DataContext, workspace)
+                    && t.SurfaceMode is TimelineSurfaceMode.PianoRoll or TimelineSurfaceMode.Arrangement) is { } main)
+                    EnterRegion(main);
+                return;
+            }
+        }
+    }
+
+    private void QueueRegionRecovery()
+    {
+        if (!IsLoaded || _session.ActiveWorkspace is not (TimelineWorkspaceViewModel or InstrumentWorkspaceViewModel
+            or LibraryWorkspaceViewModel or AllTracksWorkspaceViewModel)) return;
+        long version = _regionVersion;
+        var input = InputVersion;
+        _pendingRecovery = (version, input);
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+        {
+            if (version != _regionVersion || !IsLoaded || _session.ActiveWorkspace is not { } workspace
+                || workspace.IsDisposed || CommandElement != null) return;
+            _pendingRecovery = null;
+            if (input != InputVersion) return;
+            var hint = _regionHints.TryGetValue(workspace, out var value) ? value.Region : default;
+            FrameworkElement? fallback = null;
+            var target = FindDescendant<FrameworkElement>(WorkspaceTabs, candidate =>
+            {
+                if (candidate is not (TimelineSurface or InstrumentChangeLane or TimelineObjectListPane
+                    or ConductorEventList or ListBox) || !candidate.IsVisible
+                    || !ReferenceEquals(candidate.DataContext, workspace)) return false;
+                var region = CommandRegion.Identify(candidate, hint.Area == EditorArea.Headers);
+                if (region == default) return false;
+                if (candidate is TimelineSurface || workspace is LibraryWorkspaceViewModel)
+                    fallback ??= candidate;
+                return region == hint || hint == default && fallback != null;
+            }) ?? fallback;
+            if (target == null) return;
+            EnterRegion(target, hint.Area == EditorArea.Headers);
+            if (ActiveArea == EditorArea.Headers) RefreshMusicSelectionTargets();
+            if (input == InputVersion && !IsTextEditingFocus() && !IsTransientInputSurfaceOpen())
+                FocusCommandElement(target);
+        }));
+    }
+
+    private void FocusCommandElement(FrameworkElement element)
+    {
+        if (!IsActive || !IsEnabled || !element.IsVisible || !element.IsEnabled || _session.IsMainWindowTaskLocked
+            || !ReferenceEquals(_session.ActiveWorkspace, element.DataContext) || element.IsKeyboardFocusWithin) return;
+        if (element is ListBox { SelectedItem: null } && FindVisualAncestor<Border>(GetUiParent(element))
+            is { Name: "BrowserRegion" } parent)
+            parent.Focus();
+        else if (element.Focusable) element.Focus();
+    }
+
+    private void RestoreRegionLater()
+    {
+        var version = _regionVersion;
+        var input = InputVersion;
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
+        {
+            if (version == _regionVersion && input == InputVersion && CommandElement is { } element
+                && !IsTextEditingFocus() && !IsTransientInputSurfaceOpen()) FocusCommandElement(element);
+        }));
+    }
+}

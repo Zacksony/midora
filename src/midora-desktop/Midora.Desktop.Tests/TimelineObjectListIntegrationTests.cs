@@ -60,6 +60,7 @@ public static partial class TimelineObjectListIntegrationTests
             if (!interactive)
             {
                 VerifyClosedMenus(window, session, fixture.Logical, fixture.Midi, fixture.Instrument);
+                VerifyCommandRegions(window, session, fixture.Instrument);
                 Assert.Null(PresentationSource.FromVisual(window));
                 return;
             }

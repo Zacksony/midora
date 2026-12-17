@@ -37,7 +37,7 @@ public partial class MainWindow
     {
         if (lane.DataContext is WorkspaceViewModel workspace)
             EditInstrumentChange(workspace, tick, id, selectedTick => { lane.Refresh(); lane.SelectAt(selectedTick); });
-        _ = Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() => { if (lane.IsVisible) lane.Focus(); }));
+        RestoreRegionLater();
     }
 
     internal void EditInstrumentChange(WorkspaceViewModel workspace, long tick, MidoraId? id, Action<long>? accepted = null)
@@ -101,11 +101,5 @@ public partial class MainWindow
         var result = _preferenceStore.SaveAudition(_preferences.InstrumentAudition, values);
         if (result.Succeeded) _preferences = candidate;
         else _session.SetStatusMessage(result.Notice?.Message ?? "Preview preferences could not be saved.", isError: true);
-    }
-    private void OnInstrumentLaneTabSelected(object sender, SelectionChangedEventArgs e)
-    {
-        if (!ReferenceEquals(e.OriginalSource, sender) || sender is not TabControl { SelectedItem: TabItem { Header: "Inst." } tab }) return;
-        _ = Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
-        { if (tab.Content is InstrumentChangeLane { IsVisible: true } lane) lane.Focus(); }));
     }
 }

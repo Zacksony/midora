@@ -22,6 +22,7 @@ public partial class LaneTabHeader : UserControl
     private LaneTabKey? _restoreAxisKey;
     private long _presentationVersion;
     private bool _refreshPending, _syncing;
+    private (LaneTabKey Key, long Input)? _pendingFocus;
     private int _tabWheelRemainder, _directoryWheelRemainder;
     internal LaneTabHost? Owner { get; set; }
     internal MainWindow? CommandHost { get; set; }
@@ -48,6 +49,7 @@ public partial class LaneTabHeader : UserControl
     }
     private void Detach()
     {
+        _pendingFocus = null;
         if (_workspace is not null) _workspace.PropertyChanged -= OnChanged;
         if (_workspace is not null) _workspace.LaneViewStateCaptureRequested -= SaveAxis;
         if (_workspace is TimelineWorkspaceViewModel timeline) timeline.ParameterLaneOptions.CollectionChanged -= OnCollectionChanged;
@@ -110,6 +112,7 @@ public partial class LaneTabHeader : UserControl
     {
         if (_state is null || Owner is null || _workspace is null) return;
         var key = _state.EffectiveActive;
+        if (focus && Host is { } host) _pendingFocus = (key, host.InputVersion);
         Shapes.Visibility = key == LaneTabKey.Instrument ? Visibility.Collapsed : Visibility.Visible;
         int index = key.Type == 0 ? 0 : key.Type == 1 ? 1 : 2;
         bool restore = _restoreOwnerAxis || _restoreAxisKey == key || _displayed != key || Owner.SelectedIndex != index;
@@ -123,6 +126,8 @@ public partial class LaneTabHeader : UserControl
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
         {
             if (!IsLoaded || !ReferenceEquals(_state, state) || _state?.EffectiveActive != key || version != _presentationVersion) return;
+            var pending = _pendingFocus;
+            _pendingFocus = null;
             var surface = ActiveSurface;
             if (surface is not null)
             {
@@ -130,7 +135,7 @@ public partial class LaneTabHeader : UserControl
                 if (restore) surface.RestoreValueViewport(_state.Axis(key));
                 _restoreAxisKey = null;
                 Coordinates.SetBinding(TextBlock.TextProperty, new Binding(nameof(TimelineSurface.PointerPositionText)) { Source = surface });
-                if (focus) surface.Focus();
+                if (pending is { } request && request.Key == key) Host?.ActivateCommandLane(surface, request.Input);
             }
             else
             {
@@ -138,7 +143,7 @@ public partial class LaneTabHeader : UserControl
                 var lane = Find<InstrumentChangeLane>(Owner, static lane => lane.IsVisible);
                 if (lane is not null) Coordinates.SetBinding(TextBlock.TextProperty, new Binding(nameof(InstrumentChangeLane.PointerPositionText)) { Source = lane });
                 else { BindingOperations.ClearBinding(Coordinates, TextBlock.TextProperty); Coordinates.Text = ""; }
-                if (focus) lane?.Focus();
+                if (lane != null && pending is { } request && request.Key == key) Host?.ActivateCommandLane(lane, request.Input);
             }
         }));
     }
