@@ -8,6 +8,60 @@ public sealed class PersistentBassMidiAudioWorkerHostIntegrationTests
 {
     private const int TestSampleRate = 48_000;
 
+    [Fact]
+    public async Task IndependentHostsPublishAcceptanceAndFaultBeforeAnyDeviceAccess()
+    {
+        // Use only the offline-capable test binary. Deliberately fail the
+        // required plan-path check BEFORE device enumeration, opening or audio.
+        string native = NativeAudioIntegrationEnvironment.RequireNativeDirectory();
+        string font = NativeAudioIntegrationEnvironment.RequireSoundFontPath();
+        string? formal = Environment.GetEnvironmentVariable("MIDORA_TEST_NATIVE_AOT_FILE_WORKER");
+        bool managed = string.IsNullOrEmpty(formal);
+        string path = managed ? NativeAudioIntegrationEnvironment.RequireManagedWorkerPath() : formal!;
+        var timeout = TimeSpan.FromSeconds(15);
+        PersistentBassMidiAudioWorkerHost Open() =>
+            new(path, native, font, timeout, allowManagedTestWorker: managed);
+        using var first = Open();
+        using var second = Open();
+        Assert.NotEqual(first.ProcessId, second.ProcessId);
+        Assert.NotEqual(first.Control.Name, second.Control.Name);
+        using var ready = new Barrier(2);
+
+        Task Run(PersistentBassMidiAudioWorkerHost host, int count) => Task.Factory.StartNew(() =>
+        {
+            using var observer = SharedAudioWorkerControl.Open(host.Control.Name);
+            Assert.Equal(0, observer.ReadStatus().PersistentResponseGeneration);
+            string[] request = Enumerable.Repeat(string.Empty, 23).ToArray();
+            request[2] = "not-an-absolute-render-plan";
+            request[3] = font;
+            request[4] = native;
+            Assert.True(ready.SignalAndWait(timeout));
+            for (int i = 1; i <= count; i++)
+            {
+                long generation = host.StartPlayback(request);
+                Assert.Equal(i, generation);
+                AudioWorkerStatus accepted = observer.ReadStatus();
+                Assert.Equal(generation, accepted.PersistentPlaybackAcceptedGeneration);
+                Assert.InRange(accepted.PersistentResponseGeneration, generation - 1, generation);
+                Assert.True(accepted.State is AudioWorkerState.Preparing or AudioWorkerState.Faulted);
+                PersistentAudioWorkerResponse response = host.CompletePlayback(generation, timeout);
+                Assert.False(response.Succeeded);
+                Assert.Contains("fully qualified", response.Error, StringComparison.OrdinalIgnoreCase);
+                AudioWorkerStatus terminal = observer.ReadStatus();
+                Assert.Equal(AudioWorkerState.Faulted, terminal.State);
+                Assert.Equal(1, terminal.FaultCode);
+                Assert.Equal(generation, terminal.PersistentPlaybackAcceptedGeneration);
+                Assert.Equal(generation, terminal.PersistentResponseGeneration);
+            }
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+        await Task.WhenAll(Run(first, 24), Run(second, 39));
+        Assert.Equal(24, first.Status.PersistentResponseGeneration);
+        Assert.Equal(39, second.Status.PersistentResponseGeneration);
+        Assert.False(first.HasExited);
+        Assert.False(second.HasExited);
+    }
+
     [RealtimeAudioFact]
     [Trait("Category", "Interactive")]
     [Trait("Device", "RealtimeAudio")]

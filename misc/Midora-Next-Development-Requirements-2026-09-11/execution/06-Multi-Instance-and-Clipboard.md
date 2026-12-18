@@ -1,6 +1,6 @@
 # 多实例、持久音乐剪贴板与文件打开：执行边界
 
-更新：2026-12-17。状态：**[C1 执行计划](06c-Multi-Instance-Foundation-C1.md) 已实施 C1a 基础、C1b 项目文件所有权/安全保存、C1c 共享资源及 C1d 持久音乐槽底层，综合门见实测 §7；[C2 任务与验收](06d-Multi-Instance-and-Basic-Clipboard-C2.md) 已实施 C2a 隔离工程宿主、C2b 正式音乐载荷、C2c 编辑事务、C2d 候选接线并通过两项人工验收；[C3 计划](06e-Complex-Clipboard-and-TPQN-C3.md) 已实施 C3a～C3f 隔离候选，两项人工验收均通过；C3g、C3h 各三项人工验收均通过；[C4 综合验证](06h-Multi-Instance-Stability-and-Rollout-C4.md) 已实施 C4a～d，未放行 C4e；OPEN 仍为后续轮廓** 。普通入口仍不开放多实例。
+更新：2026-12-18。状态：**[C1 执行计划](06c-Multi-Instance-Foundation-C1.md) 已实施 C1a 基础、C1b 项目文件所有权/安全保存、C1c 共享资源及 C1d 持久音乐槽底层，综合门见实测 §7；[C2 任务与验收](06d-Multi-Instance-and-Basic-Clipboard-C2.md) 已实施 C2a 隔离工程宿主、C2b 正式音乐载荷、C2c 编辑事务、C2d 候选接线并通过两项人工验收；[C3 计划](06e-Complex-Clipboard-and-TPQN-C3.md) 已实施 C3a～C3f 隔离候选，两项人工验收均通过；C3g、C3h 各三项人工验收均通过；[C4 综合验证](06h-Multi-Instance-Stability-and-Rollout-C4.md) 已实施 C4a～d，[VM-12 已通过，剩 VM-07 受阻](06h-Multi-Instance-Stability-and-Rollout-C4.md#c4-vm)，未放行 C4e；OPEN 仍为后续轮廓** 。普通入口仍不开放多实例。
 
 入口：[执行总计划](00-Execution-Plan.md)。需求／源码依据：[03](../03-Multi-Instance-and-Workspace-State.md)；唯一原答：[04](../04-Decisions-and-Preparation.md) D-MI01～07、D-OPEN01；[D-MI08～09](../04-Decisions-and-Preparation.md#c3-questions) 8 项已答。本文件保留 C1～C4 的父任务与验收编号，不重开Q1/Q2，不承诺未经实测的协议吞吐。 [D-MI10～11](../04-Decisions-and-Preparation.md#c3gh-questions) 10 项已答。 [D-MI12.a～d](../04-Decisions-and-Preparation.md#c4-questions) 4 项已答，整个 C 专题不做旧单例版衔接。
 

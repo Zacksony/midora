@@ -1,5 +1,7 @@
 # Midora 共享音频 Worker 状态 seqlock 需求追踪
 
+> 历史记录。2026-12-18 起，Worker 状态读取按 [ADR-AUDIO-021 / ABI v8](Midora-Audio-Worker-Status-Publication-2026-12-18.md) 替代下述单副本读算法。
+
 日期：2026-08-07
 状态：已实施并通过专项自动测试
 关联决定：Q-NUI-011、ADR-AUDIO-005

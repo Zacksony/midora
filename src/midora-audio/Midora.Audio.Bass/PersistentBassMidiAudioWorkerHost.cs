@@ -337,7 +337,10 @@ internal sealed class PersistentBassMidiAudioWorkerHost : IDisposable
         long deadline = Environment.TickCount64 + checked((long)Math.Ceiling(timeout.TotalMilliseconds));
         while (true)
         {
-            AudioWorkerStatus status = _control.ReadStatus();
+            // Shutdown publishes its response immediately before exiting.
+            // Never pair a live (possibly pre-commit) read with a later exit.
+            bool exited = _process.HasExited;
+            AudioWorkerStatus status = exited ? _control.ReadFinalStatus() : _control.ReadStatus();
             if (status.PersistentResponseGeneration == generation)
             {
                 if (!PersistentAudioWorkerExchange.TryReadResponse(
@@ -355,7 +358,7 @@ internal sealed class PersistentBassMidiAudioWorkerHost : IDisposable
                 throw new InvalidDataException(
                     "The persistent audio worker published a future response generation.");
             }
-            if (_process.HasExited)
+            if (exited)
             {
                 throw WorkerExitedException();
             }
@@ -372,7 +375,8 @@ internal sealed class PersistentBassMidiAudioWorkerHost : IDisposable
         long deadline = Environment.TickCount64 + checked((long)Math.Ceiling(timeout.TotalMilliseconds));
         while (true)
         {
-            AudioWorkerStatus status = _control.ReadStatus();
+            bool exited = _process.HasExited;
+            AudioWorkerStatus status = exited ? _control.ReadFinalStatus() : _control.ReadStatus();
             if (status.PersistentPlaybackAcceptedGeneration == generation)
             {
                 return;
@@ -404,7 +408,7 @@ internal sealed class PersistentBassMidiAudioWorkerHost : IDisposable
                 throw new InvalidDataException(
                     "The persistent audio worker published a future response generation.");
             }
-            if (_process.HasExited)
+            if (exited)
             {
                 throw WorkerExitedException();
             }

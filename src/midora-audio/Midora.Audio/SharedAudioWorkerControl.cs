@@ -1,6 +1,7 @@
 using System.IO.MemoryMappedFiles;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using Microsoft.Win32.SafeHandles;
 using Midora.Midi;
 
 namespace Midora.Audio;
@@ -46,6 +47,7 @@ public readonly record struct AudioWorkerControlCommand(
     MidiMonitoringCommand MonitoringCommand,
     long Payload = 0);
 
+[StructLayout(LayoutKind.Sequential, Pack = 8)]
 public readonly record struct AudioWorkerStatus(
     AudioWorkerState State,
     int ActualSampleRate,
@@ -68,38 +70,42 @@ public readonly record struct AudioWorkerStatus(
 [SupportedOSPlatform("windows")]
 public sealed unsafe class SharedAudioWorkerControl : IDisposable
 {
-    public const int ProtocolVersion = 7;
+    public const int ProtocolVersion = 8;
     public const int CommandCapacity = 1_024;
-    public const int MaximumStatusReadAttempts = 1_024;
 
     private const int Magic = 0x4357414d;
     private const int HeaderByteCount = 128;
     private const int CommandByteCount = 16;
-    private const int TotalByteCount = HeaderByteCount + (CommandCapacity * CommandByteCount);
     private const int MagicOffset = 0;
     private const int VersionOffset = 4;
     private const int CapacityOffset = 8;
-    private const int StateOffset = 12;
-    private const int ActualSampleRateOffset = 16;
-    private const int ActualDeviceBufferFrameCountOffset = 20;
-    private const int PositionFrameOffset = 24;
-    private const int RenderPositionFrameOffset = 32;
-    private const int UnderrunCountOffset = 40;
-    private const int CallbackAllocatedBytesOffset = 48;
-    private const int RenderingAllocatedBytesOffset = 56;
-    private const int FaultCodeOffset = 64;
+    private const int PublicationOffset = 16;
     private const int StatusSequenceOffset = 68;
     private const int CommandReadPositionOffset = 72;
     private const int CommandWritePositionOffset = 80;
-    private const int HeldPreviewPlanGenerationOffset = 88;
-    private const int PersistentPlaybackAcceptedGenerationOffset = 96;
-    private const int PersistentResponseGenerationOffset = 104;
-    private const int HeaderReservedOffset = 112;
+
+    // Publication = [admissions mod 2^56 | slot:8]. Adding a reader can never
+    // change the slot, even when the admissions counter wraps.
+    private const long ReaderUnit = 1L << 8;
+    private const long SlotMask = ReaderUnit - 1;
+    private const int SlotCount = 64 + 2; // pinned history + current + staging
+    private const int SlotByteCount = 128;
+    private const int SlotsOffset = HeaderByteCount + (CommandCapacity * CommandByteCount);
+    private const int TotalByteCount = SlotsOffset + (SlotCount * SlotByteCount);
+
+    [StructLayout(LayoutKind.Explicit, Size = SlotByteCount)]
+    private struct StatusSlot
+    {
+        [FieldOffset(0)] public long Completed;
+        [FieldOffset(8)] public long RetiredAdmissions;
+        [FieldOffset(16)] public AudioWorkerStatus Value;
+    }
 
     private readonly MemoryMappedFile _mapping;
     private readonly MemoryMappedViewAccessor _view;
-    private byte* _basePointer;
-    private bool _disposed;
+    private readonly SafeMemoryMappedViewHandle _viewHandle;
+    private readonly byte* _basePointer;
+    private int _disposed;
 
     private SharedAudioWorkerControl(
         string name,
@@ -109,9 +115,10 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
         Name = name;
         _mapping = mapping;
         _view = view;
-        byte* pointer = null;
-        view.SafeMemoryMappedViewHandle.AcquirePointer(ref pointer);
-        _basePointer = pointer + view.PointerOffset;
+        _viewHandle = view.SafeMemoryMappedViewHandle;
+        // The view is private until Create/Open returns. After that every
+        // pointer-backed operation holds a ViewLease through its last use.
+        _basePointer = (byte*)_viewHandle.DangerousGetHandle() + view.PointerOffset;
     }
 
     public string Name { get; }
@@ -136,7 +143,7 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
             result.Int32At(MagicOffset) = Magic;
             result.Int32At(VersionOffset) = ProtocolVersion;
             result.Int32At(CapacityOffset) = CommandCapacity;
-            result.Int64At(PersistentResponseGenerationOffset) = -1;
+            result.SlotAt(0).Value = default(AudioWorkerStatus) with { PersistentResponseGeneration = -1 };
             return result;
         }
         catch
@@ -164,15 +171,18 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
         SharedAudioWorkerControl? result = null;
         try
         {
-            view = mapping.CreateViewAccessor(
-                0,
-                TotalByteCount,
-                MemoryMappedFileAccess.ReadWrite);
+            view = mapping.CreateViewAccessor(0, 0, MemoryMappedFileAccess.ReadWrite);
+            if (view.Capacity < TotalByteCount)
+            {
+                throw new InvalidDataException("The audio worker shared-memory ABI is incompatible.");
+            }
             result = new(name, mapping, view);
             if (result.Int32At(MagicOffset) != Magic
                 || result.Int32At(VersionOffset) != ProtocolVersion
                 || result.Int32At(CapacityOffset) != CommandCapacity
-                || !result.IsZeroedRange(HeaderReservedOffset, HeaderByteCount))
+                || !result.IsZeroedRange(12, PublicationOffset)
+                || !result.IsZeroedRange(24, StatusSequenceOffset)
+                || !result.IsZeroedRange(88, HeaderByteCount))
             {
                 throw new InvalidDataException("The audio worker shared-memory ABI is incompatible.");
             }
@@ -195,45 +205,47 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
 
     public AudioWorkerStatus ReadStatus()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        for (int attempt = 0; attempt < MaximumStatusReadAttempts; attempt++)
+        using ViewLease lease = new(this);
+        return ReadCommittedStatus();
+    }
+
+    private AudioWorkerStatus ReadCommittedStatus()
+    {
+        // Pin and select in ONE cross-process operation, not a load followed
+        // by a refcount increment (which could accidentally pin a reused slot).
+        long ticket = Interlocked.Add(ref Int64At(PublicationOffset), ReaderUnit);
+        ref StatusSlot slot = ref SlotAt(PublishedIndex(ticket));
+        try
         {
-            int before = Volatile.Read(ref Int32At(StatusSequenceOffset));
-            if ((before & 1) != 0)
-            {
-                continue;
-            }
-            AudioWorkerStatus result = new(
-                (AudioWorkerState)Volatile.Read(ref Int32At(StateOffset)),
-                Volatile.Read(ref Int32At(ActualSampleRateOffset)),
-                Volatile.Read(ref Int32At(ActualDeviceBufferFrameCountOffset)),
-                Volatile.Read(ref Int64At(PositionFrameOffset)),
-                Volatile.Read(ref Int64At(RenderPositionFrameOffset)),
-                Volatile.Read(ref Int64At(UnderrunCountOffset)),
-                Volatile.Read(ref Int64At(CallbackAllocatedBytesOffset)),
-                Volatile.Read(ref Int64At(RenderingAllocatedBytesOffset)),
-                Volatile.Read(ref Int32At(FaultCodeOffset)),
-                Volatile.Read(ref Int64At(HeldPreviewPlanGenerationOffset)),
-                Volatile.Read(ref Int64At(PersistentPlaybackAcceptedGenerationOffset)),
-                Volatile.Read(ref Int64At(PersistentResponseGenerationOffset)));
-            int after = Volatile.Read(ref Int32At(StatusSequenceOffset));
-            if (before != after || (after & 1) != 0)
-            {
-                continue;
-            }
-            if (!IsValidStatus(result))
+            AudioWorkerStatus snapshot = slot.Value;
+            if (!IsValidStatus(snapshot))
             {
                 throw new InvalidDataException("The audio worker shared-memory status is invalid.");
             }
-            return result;
+            return snapshot;
         }
-        throw new InvalidDataException(
-            "The audio worker shared-memory status did not stabilize within the bounded retry limit.");
+        finally
+        {
+            // Release this slot, never the possibly different current slot.
+            Interlocked.Add(ref slot.Completed, ReaderUnit);
+        }
+    }
+
+    // Only for a process whose exit has been observed. A live writer can be
+    // preempted inside a publication; a dead writer cannot finish it.
+    internal AudioWorkerStatus ReadFinalStatus()
+    {
+        using ViewLease lease = new(this);
+        if ((Volatile.Read(ref Int32At(StatusSequenceOffset)) & 1) != 0)
+        {
+            throw new InvalidDataException("The audio worker exited during status publication.");
+        }
+        return ReadCommittedStatus();
     }
 
     public void PublishPrepared(int actualSampleRate, int actualDeviceBufferFrameCount)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        using ViewLease lease = new(this);
         if (actualSampleRate <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(actualSampleRate));
@@ -242,20 +254,21 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
         {
             throw new ArgumentOutOfRangeException(nameof(actualDeviceBufferFrameCount));
         }
-        int sequence = BeginStatusPublication();
-        Volatile.Write(ref Int32At(ActualSampleRateOffset), actualSampleRate);
-        Volatile.Write(ref Int32At(ActualDeviceBufferFrameCountOffset), actualDeviceBufferFrameCount);
-        Volatile.Write(ref Int32At(StateOffset), (int)AudioWorkerState.Prepared);
-        EndStatusPublication(sequence);
+        using StatusPublication publication = new(this);
+        publication.Commit(publication.Current with
+        {
+            ActualSampleRate = actualSampleRate,
+            ActualDeviceBufferFrameCount = actualDeviceBufferFrameCount,
+            State = AudioWorkerState.Prepared
+        });
     }
 
     public void PublishState(AudioWorkerState state)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        using ViewLease lease = new(this);
         ValidateState(state);
-        int sequence = BeginStatusPublication();
-        Volatile.Write(ref Int32At(StateOffset), (int)state);
-        EndStatusPublication(sequence);
+        using StatusPublication publication = new(this);
+        publication.Commit(publication.Current with { State = state });
     }
 
     public void PublishRuntimeStatus(
@@ -266,7 +279,7 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
         long callbackAllocatedBytes,
         long renderingAllocatedBytes)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        using ViewLease lease = new(this);
         ValidateState(state);
         if (positionFrame < 0
             || renderPositionFrame < 0
@@ -276,14 +289,16 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
         {
             throw new ArgumentOutOfRangeException(nameof(positionFrame));
         }
-        int sequence = BeginStatusPublication();
-        Volatile.Write(ref Int64At(PositionFrameOffset), positionFrame);
-        Volatile.Write(ref Int64At(RenderPositionFrameOffset), renderPositionFrame);
-        Volatile.Write(ref Int64At(UnderrunCountOffset), underrunCount);
-        Volatile.Write(ref Int64At(CallbackAllocatedBytesOffset), callbackAllocatedBytes);
-        Volatile.Write(ref Int64At(RenderingAllocatedBytesOffset), renderingAllocatedBytes);
-        Volatile.Write(ref Int32At(StateOffset), (int)state);
-        EndStatusPublication(sequence);
+        using StatusPublication publication = new(this);
+        publication.Commit(publication.Current with
+        {
+            PositionFrame = positionFrame,
+            RenderPositionFrame = renderPositionFrame,
+            UnderrunCount = underrunCount,
+            CallbackAllocatedBytes = callbackAllocatedBytes,
+            RenderingAllocatedBytes = renderingAllocatedBytes,
+            State = state
+        });
     }
 
     /// <summary>
@@ -296,49 +311,50 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
         long positionFrame,
         long preparedThroughFrame)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        using ViewLease lease = new(this);
         if (positionFrame < 0 || preparedThroughFrame < positionFrame)
         {
             throw new ArgumentOutOfRangeException(nameof(preparedThroughFrame));
         }
-        int sequence = BeginStatusPublication();
-        Volatile.Write(ref Int64At(PositionFrameOffset), positionFrame);
-        Volatile.Write(ref Int64At(RenderPositionFrameOffset), preparedThroughFrame);
-        Volatile.Write(ref Int32At(StateOffset), (int)AudioWorkerState.Buffering);
-        EndStatusPublication(sequence);
+        using StatusPublication publication = new(this);
+        publication.Commit(publication.Current with
+        {
+            PositionFrame = positionFrame,
+            RenderPositionFrame = preparedThroughFrame,
+            State = AudioWorkerState.Buffering
+        });
     }
 
     public void PublishPersistentPlaybackAcceptance(long generation)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        using ViewLease lease = new(this);
         if (generation <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(generation));
         }
-        int sequence = BeginStatusPublication();
-        Volatile.Write(
-            ref Int64At(PersistentPlaybackAcceptedGenerationOffset),
-            generation);
-        Volatile.Write(ref Int32At(StateOffset), (int)AudioWorkerState.Preparing);
-        EndStatusPublication(sequence);
+        using StatusPublication publication = new(this);
+        publication.Commit(publication.Current with
+        {
+            PersistentPlaybackAcceptedGeneration = generation,
+            State = AudioWorkerState.Preparing
+        });
     }
 
     public void PublishPersistentResponse(long generation)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        using ViewLease lease = new(this);
         if (generation < 0)
         {
             throw new ArgumentOutOfRangeException(nameof(generation));
         }
-        long previous = Volatile.Read(ref Int64At(PersistentResponseGenerationOffset));
-        if (generation <= previous)
+        using StatusPublication publication = new(this);
+        AudioWorkerStatus current = publication.Current;
+        if (generation <= current.PersistentResponseGeneration)
         {
             throw new InvalidOperationException(
                 "Persistent audio worker response generations must increase monotonically.");
         }
-        int sequence = BeginStatusPublication();
-        Volatile.Write(ref Int64At(PersistentResponseGenerationOffset), generation);
-        EndStatusPublication(sequence);
+        publication.Commit(current with { PersistentResponseGeneration = generation });
     }
 
     public void PublishHeldPreviewStatus(
@@ -350,7 +366,7 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
         long renderingAllocatedBytes,
         long planGeneration)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        using ViewLease lease = new(this);
         if (state is not AudioWorkerState.HeldPreviewPaused
             and not AudioWorkerState.Playing
             and not AudioWorkerState.Buffering)
@@ -366,28 +382,32 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
         {
             throw new ArgumentOutOfRangeException(nameof(producerFrontierFrame));
         }
-        int sequence = BeginStatusPublication();
-        Volatile.Write(ref Int64At(PositionFrameOffset), positionFrame);
-        Volatile.Write(ref Int64At(RenderPositionFrameOffset), producerFrontierFrame);
-        Volatile.Write(ref Int64At(UnderrunCountOffset), underrunCount);
-        Volatile.Write(ref Int64At(CallbackAllocatedBytesOffset), callbackAllocatedBytes);
-        Volatile.Write(ref Int64At(RenderingAllocatedBytesOffset), renderingAllocatedBytes);
-        Volatile.Write(ref Int64At(HeldPreviewPlanGenerationOffset), planGeneration);
-        Volatile.Write(ref Int32At(StateOffset), (int)state);
-        EndStatusPublication(sequence);
+        using StatusPublication publication = new(this);
+        publication.Commit(publication.Current with
+        {
+            PositionFrame = positionFrame,
+            RenderPositionFrame = producerFrontierFrame,
+            UnderrunCount = underrunCount,
+            CallbackAllocatedBytes = callbackAllocatedBytes,
+            RenderingAllocatedBytes = renderingAllocatedBytes,
+            HeldPreviewPlanGeneration = planGeneration,
+            State = state
+        });
     }
 
     public void PublishFault(int faultCode)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        using ViewLease lease = new(this);
         if (faultCode <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(faultCode));
         }
-        int sequence = BeginStatusPublication();
-        Volatile.Write(ref Int32At(FaultCodeOffset), faultCode);
-        Volatile.Write(ref Int32At(StateOffset), (int)AudioWorkerState.Faulted);
-        EndStatusPublication(sequence);
+        using StatusPublication publication = new(this);
+        publication.Commit(publication.Current with
+        {
+            FaultCode = faultCode,
+            State = AudioWorkerState.Faulted
+        });
     }
 
     public bool TryEnqueueStop(bool flush = true)
@@ -468,7 +488,7 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
 
     public bool TryEnqueueMonitoringCommands(ReadOnlySpan<MidiMonitoringCommand> commands)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        using ViewLease lease = new(this);
         if (commands.IsEmpty)
         {
             return true;
@@ -500,7 +520,7 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
 
     public bool TryDequeue(out AudioWorkerControlCommand command)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        using ViewLease lease = new(this);
         long read = Int64At(CommandReadPositionOffset);
         long write = Volatile.Read(ref Int64At(CommandWritePositionOffset));
         ValidateCommandRingPositions(read, write);
@@ -522,7 +542,7 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
     /// </summary>
     public bool TryDequeuePendingStop(out bool flush)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        using ViewLease lease = new(this);
         long read = Int64At(CommandReadPositionOffset);
         long write = Volatile.Read(ref Int64At(CommandWritePositionOffset));
         ValidateCommandRingPositions(read, write);
@@ -545,7 +565,7 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
 
     public bool HasPendingStopCommand()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        using ViewLease lease = new(this);
         return HasPendingCommand(AudioWorkerControlCommandKind.Stop);
     }
 
@@ -557,7 +577,7 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
     /// </summary>
     public bool HasPendingMonitoringCommand()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        using ViewLease lease = new(this);
         return HasPendingCommand(AudioWorkerControlCommandKind.Monitoring);
     }
 
@@ -571,7 +591,7 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
         Span<MidiMonitoringCommand> destination,
         out int commandCount)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        using ViewLease lease = new(this);
         if (destination.IsEmpty)
         {
             throw new ArgumentException(
@@ -604,24 +624,34 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
 
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) == 0)
         {
-            return;
+            _view.Dispose();
+            _mapping.Dispose();
+        }
+    }
+
+    // A concurrent Close must not unmap the page between pinning a status
+    // slot and releasing it (or during a command-ring operation). SafeHandle
+    // keeps the native view alive, including across a process shutdown race.
+    private readonly ref struct ViewLease
+    {
+        private readonly SafeMemoryMappedViewHandle _handle;
+
+        public ViewLease(SharedAudioWorkerControl owner)
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref owner._disposed) != 0, owner);
+            _handle = owner._viewHandle;
+            bool acquired = false;
+            _handle.DangerousAddRef(ref acquired);
         }
 
-        _disposed = true;
-        if (_basePointer != null)
-        {
-            _view.SafeMemoryMappedViewHandle.ReleasePointer();
-            _basePointer = null;
-        }
-        _view.Dispose();
-        _mapping.Dispose();
+        public void Dispose() => _handle.DangerousRelease();
     }
 
     private bool TryEnqueue(AudioWorkerControlCommand command)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        using ViewLease lease = new(this);
         long write = Int64At(CommandWritePositionOffset);
         long read = Volatile.Read(ref Int64At(CommandReadPositionOffset));
         ValidateCommandRingPositions(read, write);
@@ -842,28 +872,83 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
 
     private ref long Int64At(int offset) => ref *(long*)(_basePointer + offset);
 
-    private int BeginStatusPublication()
+    private ref StatusSlot SlotAt(int index) =>
+        ref *(StatusSlot*)(_basePointer + SlotsOffset + (index * SlotByteCount));
+
+    private static int PublishedIndex(long publication)
     {
-        ref int sequence = ref Int32At(StatusSequenceOffset);
-        int even = Volatile.Read(ref sequence);
-        if ((even & 1) != 0)
+        int index = (int)(publication & SlotMask);
+        if (index >= SlotCount)
         {
-            throw new InvalidOperationException(
-                "The audio worker status has a concurrent or interrupted writer.");
+            throw new InvalidDataException("The audio worker published an invalid status slot.");
         }
-        int odd = unchecked(even + 1);
-        if (Interlocked.CompareExchange(ref sequence, odd, even) != even)
-        {
-            throw new InvalidOperationException(
-                "The audio worker status supports only one writer.");
-        }
-        return odd;
+        return index;
     }
 
-    private void EndStatusPublication(int oddSequence) =>
-        Volatile.Write(
-            ref Int32At(StatusSequenceOffset),
-            unchecked(oddSequence + 1));
+    // Only the writer uses this guard. Readers never wait for it, even if
+    // the writer is suspended halfway through copying the next snapshot.
+    private readonly ref struct StatusPublication
+    {
+        private readonly SharedAudioWorkerControl _control;
+        private readonly int _oddSequence;
+        private readonly int _current;
+
+        public StatusPublication(SharedAudioWorkerControl control)
+        {
+            _control = control;
+            ref int sequence = ref control.Int32At(StatusSequenceOffset);
+            int even = Volatile.Read(ref sequence);
+            int odd = unchecked(even + 1);
+            if ((even & 1) != 0 || Interlocked.CompareExchange(ref sequence, odd, even) != even)
+            {
+                throw new InvalidOperationException(
+                    "The audio worker status has a concurrent or interrupted writer.");
+            }
+
+            _oddSequence = odd;
+            try
+            {
+                _current = PublishedIndex(Volatile.Read(ref control.Int64At(PublicationOffset)));
+            }
+            catch
+            {
+                Volatile.Write(ref sequence, unchecked(odd + 1));
+                throw;
+            }
+        }
+
+        public AudioWorkerStatus Current => _control.SlotAt(_current).Value;
+
+        public void Commit(in AudioWorkerStatus value)
+        {
+            int next = _current;
+            for (int distance = 1; distance < SlotCount; distance++)
+            {
+                next = next + 1 == SlotCount ? 0 : next + 1;
+                ref StatusSlot slot = ref _control.SlotAt(next);
+                if (Volatile.Read(ref slot.Completed) != slot.RetiredAdmissions)
+                {
+                    continue;
+                }
+
+                // No reader can enter a retired slot. Once all admissions
+                // have completed, it stays exclusively ours until exchange.
+                slot.Completed = 0;
+                slot.RetiredAdmissions = 0;
+                slot.Value = value;
+                long previous = Interlocked.Exchange(ref _control.Int64At(PublicationOffset), next);
+                // The exchange closes admissions to the previous slot and
+                // returns their exact total, including any still copying.
+                _control.SlotAt(_current).RetiredAdmissions = previous & ~SlotMask;
+                return;
+            }
+
+            throw new InvalidOperationException("All audio worker status snapshots are still in use.");
+        }
+
+        public void Dispose() =>
+            Volatile.Write(ref _control.Int32At(StatusSequenceOffset), unchecked(_oddSequence + 1));
+    }
 
     private static void ValidateCommandRingPositions(long read, long write)
     {

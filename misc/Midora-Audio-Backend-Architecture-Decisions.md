@@ -314,6 +314,10 @@ Job 的累计 CPU accounting 与当前活动 Worker 进程的 Working Set / Priv
 
 理由：直接子进程关系本已存在，但 Windows Task Manager 的应用分组是系统 UI 启发式行为，单靠父 PID 或 Job Object 均不能保证折叠。共享 AppUserModelID 提供正确应用身份提示，Job Object 提供可靠生命周期边界，而应用内合计统计提供不依赖 Task Manager 分组策略的准确解释。
 
+## 10.12 ADR-AUDIO-021：Worker 状态改为原子发布固定快照（2026-12-18）
+
+C4 VM-12 证实 v7 单副本 seqlock 会在正常调度抢占时误报状态损坏。内部控制 ABI v8 将写者互斥与读者可见性分开，读者原子登记并持有已发布槽，写者仅复用已释放的历史槽。保留单写者、严格校验、有界空间及无分配读写；不同版本不得混用。详见[并发契约与复验](Midora-Audio-Worker-Status-Publication-2026-12-18.md)。不涉及 MIDI 事件文件的独立 seqlock。
+
 ## 11. 验证门
 
 - 相同事件计划以不同工作 block（含非 2 次幂）渲染必须逐 sample 相同。

@@ -19,6 +19,10 @@ public static partial class Program
     {
         try
         {
+            if (args is ["status-publication-peer", string controlName])
+            {
+                return RunStatusPublicationPeer(controlName);
+            }
             string repositoryRoot = FindRepositoryRoot();
             LoadBassLibraries();
             string mode = args.Length >= 1 ? args[0].ToLowerInvariant() : "offline";

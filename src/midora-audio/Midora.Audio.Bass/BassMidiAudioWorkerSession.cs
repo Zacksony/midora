@@ -306,7 +306,7 @@ public sealed class BassMidiAudioWorkerSession : IDisposable, IBassMidiAudioWork
                 cancellationToken.ThrowIfCancellationRequested();
             }
             AudioWorkerStatus status = control.ReadStatus();
-            if (status.State == AudioWorkerState.Prepared)
+            if (status.State is AudioWorkerState.Prepared or AudioWorkerState.Faulted || process.HasExited)
             {
                 if (!process.WaitForExit(RemainingMilliseconds(deadline)))
                 {
@@ -317,23 +317,15 @@ public sealed class BassMidiAudioWorkerSession : IDisposable, IBassMidiAudioWork
                 }
                 string error = standardError.GetAwaiter().GetResult();
                 _ = standardOutput.GetAwaiter().GetResult();
-                if (process.ExitCode != 0)
+                // Exit can race the first poll. Only the final committed
+                // snapshot can prove that the probe actually completed.
+                status = control.ReadFinalStatus();
+                if (process.ExitCode != 0 || status.State != AudioWorkerState.Prepared)
                 {
                     throw new MidoraAudioException(
-                        $"The audio worker probe exited with code {process.ExitCode}: {error}");
+                        $"The audio worker probe failed; fault={status.FaultCode}; exitCode={process.ExitCode}; stderr={error}");
                 }
                 return new(status.ActualSampleRate, status.ActualDeviceBufferFrameCount);
-            }
-            if (status.State == AudioWorkerState.Faulted || process.HasExited)
-            {
-                if (!process.WaitForExit(RemainingMilliseconds(deadline)))
-                {
-                    TerminateProcess(process);
-                }
-                string error = standardError.GetAwaiter().GetResult();
-                _ = standardOutput.GetAwaiter().GetResult();
-                throw new MidoraAudioException(
-                    $"The audio worker probe failed; fault={status.FaultCode}; exitCode={process.ExitCode}; stderr={error}");
             }
             if (Environment.TickCount64 >= deadline)
             {
@@ -450,7 +442,7 @@ public sealed class BassMidiAudioWorkerSession : IDisposable, IBassMidiAudioWork
             }
         }
         _monitorThread.Join();
-        AudioWorkerStatus status = Status;
+        AudioWorkerStatus status = _control.ReadFinalStatus();
         if (!IsSuccessfulTerminalExit(status.State, ExitCode))
         {
             throw new MidoraAudioException(

@@ -244,7 +244,19 @@ public sealed class BassMidiAudioFileRenderWorker : IAudioFileRenderWorker
         await process.WaitForExitAsync().ConfigureAwait(false);
         _ = await standardOutput.ConfigureAwait(false);
         string stderr = await standardError.ConfigureAwait(false);
-        AudioWorkerStatus final = control.ReadStatus();
+        AudioWorkerStatus final;
+        try
+        {
+            final = control.ReadFinalStatus();
+        }
+        catch (InvalidDataException exception)
+        {
+            throw new AudioFileRenderWorkerException(
+                CurrentStage(last.State),
+                $"The Native AOT audio worker exited with an invalid status; exitCode={process.ExitCode}; stderr={stderr}",
+                CleanupWorkerIntermediates(temporaryOutputPath),
+                exception);
+        }
         progress?.Report(new(final.State, final.RenderPositionFrame, totalFrameCount));
         IReadOnlyList<string> residualPaths = process.ExitCode == 0
             ? Array.Empty<string>()

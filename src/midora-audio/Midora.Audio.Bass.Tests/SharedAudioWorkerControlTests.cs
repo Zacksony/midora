@@ -9,9 +9,10 @@ namespace Midora.Audio.Bass.Tests;
 public sealed class SharedAudioWorkerControlTests
 {
     [Fact]
-    public void CurrentRealtimeControlAbiIsVersionSeven()
+    public void CurrentRealtimeControlAbiIsVersionEight()
     {
-        Assert.Equal(7, SharedAudioWorkerControl.ProtocolVersion);
+        Assert.Equal(8, SharedAudioWorkerControl.ProtocolVersion);
+        Assert.Equal(88, System.Runtime.InteropServices.Marshal.SizeOf<AudioWorkerStatus>());
     }
 
     [Fact]
@@ -265,12 +266,20 @@ public sealed class SharedAudioWorkerControlTests
         Assert.Equal(5, consumer.ReadStatus().PersistentResponseGeneration);
         Assert.Throws<InvalidOperationException>(() => producer.PublishPersistentResponse(5));
         Assert.Throws<InvalidOperationException>(() => producer.PublishPersistentResponse(4));
+        Assert.Equal(5, consumer.ReadStatus().PersistentResponseGeneration);
+        producer.PublishPersistentResponse(6);
+        Assert.Equal(6, consumer.ReadStatus().PersistentResponseGeneration);
     }
 
     [Theory]
     [InlineData(0, 0)]
     [InlineData(4, SharedAudioWorkerControl.ProtocolVersion + 1)]
     [InlineData(8, SharedAudioWorkerControl.CommandCapacity - 1)]
+    [InlineData(4, 7)]
+    [InlineData(12, 1)]
+    [InlineData(24, 1)]
+    [InlineData(64, 1)]
+    [InlineData(88, 1)]
     [InlineData(112, 1)]
     public void OpenRejectsCorruptFixedHeaderAndReservedFields(int offset, int value)
     {
@@ -409,10 +418,18 @@ public sealed class SharedAudioWorkerControlTests
     }
 
     [Theory]
-    [InlineData(12, 255L)]
+    [InlineData(0, 255L)]
+    [InlineData(4, -1L)]
+    [InlineData(8, -1L)]
+    [InlineData(16, -1L)]
     [InlineData(24, -1L)]
-    [InlineData(88, -1L)]
-    [InlineData(104, -2L)]
+    [InlineData(32, -1L)]
+    [InlineData(40, -1L)]
+    [InlineData(48, -1L)]
+    [InlineData(56, -1L)]
+    [InlineData(64, -1L)]
+    [InlineData(72, -1L)]
+    [InlineData(80, -2L)]
     public void CorruptStatusStateAndCountersAreRejected(int offset, long value)
     {
         string name = $"Midora.Audio.Control.Test.{Guid.NewGuid():N}";
@@ -421,20 +438,23 @@ public sealed class SharedAudioWorkerControlTests
             name,
             MemoryMappedFileRights.ReadWrite);
         using MemoryMappedViewAccessor view = mapping.CreateViewAccessor();
-        if (offset == 12)
+        const int payload = 128 + (1_024 * 16) + 16;
+        if (offset is 0 or 4 or 8 or 56)
         {
-            view.Write(offset, checked((int)value));
+            view.Write(payload + offset, checked((int)value));
         }
         else
         {
-            view.Write(offset, value);
+            view.Write(payload + offset, value);
         }
 
         Assert.Throws<InvalidDataException>(() => _ = control.ReadStatus());
+        // Even a failing read must release its pin.
+        Assert.Equal(view.ReadInt64(16), view.ReadInt64(payload - 16));
     }
 
     [Fact]
-    public void OddStatusSequenceFailsAfterBoundedRetryInsteadOfReturningMixedData()
+    public void LiveWriterDoesNotHideLastCommitButInterruptedFinalPublicationFailsClosed()
     {
         string name = $"Midora.Audio.Control.Test.{Guid.NewGuid():N}";
         using SharedAudioWorkerControl producer = SharedAudioWorkerControl.Create(name);
@@ -445,7 +465,8 @@ public sealed class SharedAudioWorkerControlTests
         view.Write(68, 1);
         using SharedAudioWorkerControl consumer = SharedAudioWorkerControl.Open(name);
 
-        Assert.Throws<InvalidDataException>(() => consumer.ReadStatus());
+        Assert.Equal(AudioWorkerState.Created, consumer.ReadStatus().State);
+        Assert.Throws<InvalidDataException>(() => consumer.ReadFinalStatus());
         Assert.Throws<InvalidOperationException>(() => producer.PublishState(AudioWorkerState.Playing));
     }
 
@@ -482,7 +503,42 @@ public sealed class SharedAudioWorkerControlTests
         const int publicationCount = 100_000;
         producer.PublishRuntimeStatus(AudioWorkerState.Playing, 0, 0, 0, 0, 0);
 
-        Task writer = Task.Run(() =>
+        using SharedAudioWorkerControl other = SharedAudioWorkerControl.Open(name);
+        using Barrier start = new(5);
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(30));
+
+        Task Start(Action test) => Task.Factory.StartNew(
+            () =>
+            {
+                start.SignalAndWait(timeout.Token);
+                test();
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+        Task Read(SharedAudioWorkerControl reader) => Start(() =>
+        {
+            long previous = 0;
+            do
+            {
+                timeout.Token.ThrowIfCancellationRequested();
+                AudioWorkerStatus status = reader.ReadStatus();
+                long generation = status.PositionFrame;
+                if (generation < previous || generation > publicationCount
+                    || status.RenderPositionFrame != generation * 2
+                    || status.UnderrunCount != generation * 3
+                    || status.CallbackAllocatedBytes != generation * 4
+                    || status.RenderingAllocatedBytes != generation * 5
+                    || status.State != (generation % 2 == 0
+                        ? AudioWorkerState.Playing
+                        : AudioWorkerState.Buffering))
+                {
+                    throw new InvalidDataException($"Inconsistent publication after {previous}: {status}");
+                }
+                previous = generation;
+            }
+            while (previous != publicationCount);
+        });
+
+        Task writer = Start(() =>
         {
             for (int generation = 1; generation <= publicationCount; generation++)
             {
@@ -496,27 +552,8 @@ public sealed class SharedAudioWorkerControlTests
             }
         });
 
-        while (!writer.IsCompleted)
-        {
-            AudioWorkerStatus status;
-            try
-            {
-                status = consumer.ReadStatus();
-            }
-            catch (InvalidDataException)
-            {
-                continue;
-            }
-            long generation = status.PositionFrame;
-            Assert.Equal(generation * 2, status.RenderPositionFrame);
-            Assert.Equal(generation * 3, status.UnderrunCount);
-            Assert.Equal(generation * 4, status.CallbackAllocatedBytes);
-            Assert.Equal(generation * 5, status.RenderingAllocatedBytes);
-            Assert.Equal(
-                generation % 2 == 0 ? AudioWorkerState.Playing : AudioWorkerState.Buffering,
-                status.State);
-        }
-        await writer;
+        await Task.WhenAll(writer, Read(producer), Read(consumer), Read(consumer), Read(other));
+        Assert.Equal(publicationCount, other.ReadFinalStatus().PositionFrame);
     }
 
     [Fact]
@@ -583,6 +620,7 @@ public sealed class SharedAudioWorkerControlTests
         control.Dispose();
 
         Assert.Throws<ObjectDisposedException>(() => _ = control.ReadStatus());
+        Assert.Throws<ObjectDisposedException>(() => _ = control.ReadFinalStatus());
         Assert.Throws<ObjectDisposedException>(() => control.PublishState(AudioWorkerState.Playing));
         Assert.Throws<ObjectDisposedException>(() => control.PublishPrepared(48_000, 2_400));
         Assert.Throws<ObjectDisposedException>(() => control.PublishRuntimeStatus(
