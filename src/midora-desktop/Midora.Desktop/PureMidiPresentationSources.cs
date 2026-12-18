@@ -202,10 +202,12 @@ internal enum DirectMidiTimelineProjection
 
 internal sealed class PagedDirectMidiTimelineItemSource :
     IPreparedTimelineRenderItemSource,
+    ITimelineSelectionIntersectionSource,
     INonBlockingTimelineFingerprintSource,
     ITimelineRasterAggregateSource
 {
-    private readonly MidiSegment _segment;
+    private readonly long _contentOffsetTick;
+    private readonly long _contentEndTick;
     private readonly DirectMidiTimelineProjection _projection;
     private readonly DirectMidiEventLaneTarget? _eventTarget;
     private readonly IReadOnlySet<MidoraId> _selectedIds;
@@ -229,7 +231,9 @@ internal sealed class PagedDirectMidiTimelineItemSource :
         OpaqueMidiEventQuerySnapshot? opaqueEventSnapshot = null,
         TimelineEventTargetLaneIndex? eventIndex = null)
     {
-        _segment = segment ?? throw new ArgumentNullException(nameof(segment));
+        ArgumentNullException.ThrowIfNull(segment);
+        _contentOffsetTick = segment.ContentOffsetTick;
+        _contentEndTick = segment.ContentEndTick;
         _projection = projection;
         _eventTarget = eventTarget;
         _selectedIds = selectedIds ?? EmptySelection;
@@ -265,12 +269,12 @@ internal sealed class PagedDirectMidiTimelineItemSource :
             _ => 0
         };
         _contentFingerprint = PureMidiPresentationFingerprint.Create(
-            _segment.PagedContentFingerprint,
+            segment.PagedContentFingerprint,
             _noteSnapshot?.Generation ?? segment.Notes.Generation,
             _channelEventSnapshot?.Generation ?? segment.ChannelEvents.Generation,
             _opaqueEventSnapshot?.Generation ?? segment.OpaqueEvents.Generation,
-            _segment.ContentOffsetTick,
-            _segment.LengthTicks,
+            _contentOffsetTick,
+            segment.LengthTicks,
             (long)_projection,
             _eventTarget is null ? -1 : (long)_eventTarget.Value.Kind,
             _eventTarget?.Data1 ?? -1);
@@ -279,6 +283,7 @@ internal sealed class PagedDirectMidiTimelineItemSource :
     private static IReadOnlySet<MidoraId> EmptySelection { get; } = new HashSet<MidoraId>();
 
     public long Count => _count;
+    public bool SupportsPianoColumnSharing => _projection == DirectMidiTimelineProjection.Notes;
     public long MaximumEndTick => _maximumEndTick;
     public ulong ContentFingerprint => _contentFingerprint;
 
@@ -294,11 +299,11 @@ internal sealed class PagedDirectMidiTimelineItemSource :
             int maximumKey = Math.Clamp(127 - firstLane, 0, 127);
             return maximumKey < minimumKey
                 ? 0
-                : _noteSnapshot!.GetRangeFingerprint(
+                : TimelineContentFingerprint.Combine(_noteSnapshot!.GetRangeFingerprint(
                     startTick,
                     endTick,
                     minimumKey,
-                    maximumKey);
+                    maximumKey), ExposureFingerprint(endTick));
         }
         if (_projection == DirectMidiTimelineProjection.Velocities)
             return _noteSnapshot!.GetRangeFingerprint(startTick, endTick);
@@ -309,6 +314,13 @@ internal sealed class PagedDirectMidiTimelineItemSource :
             return _opaqueEventSnapshot!.GetRangeFingerprint(startTick, endTick);
         return 0;
     }
+
+    // A sustained note's exposure is a function of its onset, which can
+    // precede this tile. Only boundaries past the last possible onset are
+    // irrelevant. Never reuse a bright tile after its notes move outside.
+    private ulong ExposureFingerprint(long endTick) => TimelineContentFingerprint.Combine(
+        (ulong)Math.Min(endTick, _contentOffsetTick),
+        (ulong)Math.Min(endTick, _contentEndTick));
 
     public bool TryAccumulateRasterColumns(
         TimelineRasterAggregateKind kind,
@@ -375,7 +387,7 @@ internal sealed class PagedDirectMidiTimelineItemSource :
                     int minimumKey = Math.Clamp(128 - lastLaneExclusive, 0, 127);
                     int maximumKey = Math.Clamp(127 - firstLane, 0, 127);
                     if (maximumKey < minimumKey) return;
-                    foreach (DirectMidiNoteValue note in _noteSnapshot!.QueryValues(
+                    foreach (DirectMidiNoteValue note in _noteSnapshot!.QueryDisplayValues(
                         startTick,
                         endTick,
                         minimumKey,
@@ -387,7 +399,7 @@ internal sealed class PagedDirectMidiTimelineItemSource :
                 }
             case DirectMidiTimelineProjection.Velocities:
                 if (firstLane > 0 || lastLaneExclusive <= 0) return;
-                foreach (DirectMidiNoteValue note in _noteSnapshot!.QueryValues(startTick, endTick))
+                foreach (DirectMidiNoteValue note in _noteSnapshot!.QueryDisplayValues(startTick, endTick, 0, 127, startsOnly: true))
                     destination.Add(ToVelocityItem(note));
                 break;
             case DirectMidiTimelineProjection.ChannelEvents:
@@ -420,6 +432,14 @@ internal sealed class PagedDirectMidiTimelineItemSource :
         int firstLane,
         int lastLaneExclusive,
         Action<TimelineRenderItem> visitor)
+        => VisitCore(startTick, endTick, firstLane, lastLaneExclusive, visitor, includeSelection: true);
+
+    public void VisitRasterRange(long startTick, long endTick, int firstLane, int lastLaneExclusive,
+        Action<TimelineRenderItem> visitor)
+        => VisitCore(startTick, endTick, firstLane, lastLaneExclusive, visitor, includeSelection: false);
+
+    private void VisitCore(long startTick, long endTick, int firstLane, int lastLaneExclusive,
+        Action<TimelineRenderItem> visitor, bool includeSelection)
     {
         ArgumentNullException.ThrowIfNull(visitor);
         if (endTick <= startTick || lastLaneExclusive <= firstLane) return;
@@ -430,20 +450,20 @@ internal sealed class PagedDirectMidiTimelineItemSource :
                     int minimumKey = Math.Clamp(128 - lastLaneExclusive, 0, 127);
                     int maximumKey = Math.Clamp(127 - firstLane, 0, 127);
                     if (maximumKey < minimumKey) return;
-                    foreach (DirectMidiNoteValue note in _noteSnapshot!.QueryValues(
+                    foreach (DirectMidiNoteValue note in _noteSnapshot!.QueryDisplayValues(
                         startTick,
                         endTick,
                         minimumKey,
                         maximumKey))
                     {
-                        visitor(ToNoteItem(note));
+                        visitor(ToNoteItem(note, includeSelection));
                     }
                     break;
                 }
             case DirectMidiTimelineProjection.Velocities:
                 if (firstLane > 0 || lastLaneExclusive <= 0) return;
-                foreach (DirectMidiNoteValue note in _noteSnapshot!.QueryValues(startTick, endTick))
-                    visitor(ToVelocityItem(note));
+                foreach (DirectMidiNoteValue note in _noteSnapshot!.QueryDisplayValues(startTick, endTick, 0, 127, startsOnly: true))
+                    visitor(ToVelocityItem(note, includeSelection));
                 break;
             case DirectMidiTimelineProjection.ChannelEvents:
                 if (firstLane > 0 || lastLaneExclusive <= 0 || _eventTarget is null) return;
@@ -541,6 +561,40 @@ internal sealed class PagedDirectMidiTimelineItemSource :
         }
     }
 
+    public bool TryVisitSelection(ITimelineInMemoryIdSet ids, Action<TimelineRenderItem> visitor,
+        CancellationToken cancellationToken)
+    {
+        if (_projection != DirectMidiTimelineProjection.Notes || ids.Count < _count / 64)
+            return false;
+        return _noteSnapshot!.TryVisitSelectedValues(
+            ids, note => visitor(ToNoteItem(note)), cancellationToken);
+    }
+
+    public void VisitSelectionRange(long startTick, long endTick, int firstLane, int lastLaneExclusive,
+        Action<TimelineRenderItem> visitor)
+    {
+        // The first visited item is the selection anchor, not merely a pixel.
+        // Keep the original pitch/tick/identity order of the bounded edit root.
+        if (_projection is not (DirectMidiTimelineProjection.Notes or DirectMidiTimelineProjection.Velocities))
+        {
+            VisitInto(startTick, endTick, firstLane, lastLaneExclusive, visitor);
+            return;
+        }
+        bool velocity = _projection == DirectMidiTimelineProjection.Velocities;
+        if (endTick <= startTick || lastLaneExclusive <= firstLane ||
+            velocity && (firstLane > 0 || lastLaneExclusive <= 0)) return;
+        int low = velocity ? 0 : Math.Clamp(128 - lastLaneExclusive, 0, 127);
+        int high = velocity ? 127 : Math.Clamp(127 - firstLane, 0, 127);
+        foreach (var value in _noteSnapshot!.QueryValues(startTick, endTick, low, high))
+        {
+            if (velocity)
+            {
+                if (value.StartTick >= startTick) visitor(ToVelocityItem(value));
+            }
+            else visitor(ToNoteItem(value));
+        }
+    }
+
     public void VisitByIds(
         IReadOnlySet<MidoraId> ids,
         Action<TimelineRenderItem> visitor)
@@ -587,7 +641,7 @@ internal sealed class PagedDirectMidiTimelineItemSource :
                     int maximumKey = Math.Clamp(127 - firstLane, 0, 127);
                     if (maximumKey < minimumKey) return true;
                     List<DirectMidiNoteValue> values = [];
-                    if (!_noteSnapshot!.TryQueryValuesCached(
+                    if (!_noteSnapshot!.TryQueryDisplayValuesCached(
                             startTick,
                             endTick,
                             minimumKey,
@@ -604,12 +658,12 @@ internal sealed class PagedDirectMidiTimelineItemSource :
                 {
                     if (firstLane > 0 || lastLaneExclusive <= 0) return true;
                     List<DirectMidiNoteValue> values = [];
-                    if (!_noteSnapshot!.TryQueryValuesCached(
+                    if (!_noteSnapshot!.TryQueryDisplayValuesCached(
                             startTick,
                             endTick,
                             0,
                             127,
-                            values))
+                            values, startsOnly: true))
                     {
                         return false;
                     }
@@ -670,7 +724,7 @@ internal sealed class PagedDirectMidiTimelineItemSource :
                     int maximumKey = Math.Clamp(127 - firstLane, 0, 127);
                     if (maximumKey >= minimumKey)
                     {
-                        _noteSnapshot!.PrefetchRange(
+                        _noteSnapshot!.PrefetchDisplayRange(
                             startTick,
                             endTick,
                             minimumKey,
@@ -681,7 +735,7 @@ internal sealed class PagedDirectMidiTimelineItemSource :
                 }
             case DirectMidiTimelineProjection.Velocities:
                 if (firstLane <= 0 && lastLaneExclusive > 0)
-                    _noteSnapshot!.PrefetchRange(startTick, endTick, 0, 127, cancellationToken);
+                    _noteSnapshot!.PrefetchDisplayRange(startTick, endTick, 0, 127, cancellationToken);
                 break;
             case DirectMidiTimelineProjection.ChannelEvents:
                 if (_eventIndex is null
@@ -780,7 +834,10 @@ internal sealed class PagedDirectMidiTimelineItemSource :
         _ => []
     };
 
-    public void AccumulateOverviewDensity(long extent, Span<int> destination)
+    public void AccumulateOverviewDensity(long extent, Span<int> destination) =>
+        AccumulateOverviewDensity(extent, destination, default);
+
+    public void AccumulateOverviewDensity(long extent, Span<int> destination, CancellationToken cancellationToken)
     {
         if (_projection != DirectMidiTimelineProjection.Notes
             || extent <= 0
@@ -792,7 +849,8 @@ internal sealed class PagedDirectMidiTimelineItemSource :
         Span<byte> occupiedColumns = destination.Length <= 4096
             ? stackalloc byte[destination.Length]
             : new byte[destination.Length];
-        _segment.Notes.AccumulateOverviewColumns(extent, occupiedColumns);
+        occupiedColumns.Clear();
+        _noteSnapshot!.AccumulateOverviewColumns(extent, occupiedColumns, cancellationToken);
         for (int x = 0; x < occupiedColumns.Length; x++)
         {
             if (occupiedColumns[x] != 0 && destination[x] < int.MaxValue)
@@ -810,7 +868,9 @@ internal sealed class PagedDirectMidiTimelineItemSource :
         1,
         State(note.Id, note.StartTick, note.Key is < 0 or > 127));
 
-    private TimelineRenderItem ToNoteItem(DirectMidiNoteValue note) => new(
+    private TimelineRenderItem ToNoteItem(DirectMidiNoteValue note) => ToNoteItem(note, true);
+
+    private TimelineRenderItem ToNoteItem(DirectMidiNoteValue note, bool includeSelection) => new(
         note.Id,
         TimelineItemKind.DirectMidiNote,
         note.StartTick,
@@ -818,7 +878,7 @@ internal sealed class PagedDirectMidiTimelineItemSource :
         127 - Math.Clamp(note.Key, 0, 127),
         note.NoteOnVelocity,
         1,
-        State(note.Id, note.StartTick, note.Key is < 0 or > 127));
+        State(note.Id, note.StartTick, note.Key is < 0 or > 127, includeSelection));
 
     private TimelineRenderItem ToVelocityItem(DirectMidiNote note) => new(
         note.Id,
@@ -830,7 +890,9 @@ internal sealed class PagedDirectMidiTimelineItemSource :
         note.Key,
         State(note.Id, note.StartTick, invalid: false));
 
-    private TimelineRenderItem ToVelocityItem(DirectMidiNoteValue note) => new(
+    private TimelineRenderItem ToVelocityItem(DirectMidiNoteValue note) => ToVelocityItem(note, true);
+
+    private TimelineRenderItem ToVelocityItem(DirectMidiNoteValue note, bool includeSelection) => new(
         note.Id,
         TimelineItemKind.Velocity,
         note.StartTick,
@@ -838,7 +900,7 @@ internal sealed class PagedDirectMidiTimelineItemSource :
         0,
         note.NoteOnVelocity / 127d,
         note.Key,
-        State(note.Id, note.StartTick, invalid: false));
+        State(note.Id, note.StartTick, invalid: false, includeSelection));
 
     private TimelineRenderItem ToEventItem(DirectMidiChannelEvent value) => new(
         value.Id,
@@ -912,12 +974,13 @@ internal sealed class PagedDirectMidiTimelineItemSource :
         _ => value.Data2 / 127d
     };
 
-    private TimelineItemState State(MidoraId id, long tick, bool invalid)
+    private TimelineItemState State(MidoraId id, long tick, bool invalid, bool includeSelection = true)
     {
-        TimelineItemState state = tick < _segment.ContentOffsetTick || tick >= _segment.ContentEndTick
+        TimelineItemState state = tick < _contentOffsetTick || tick >= _contentEndTick
             ? TimelineItemState.OutsideActiveRange
             : TimelineItemState.None;
         if (invalid) state |= TimelineItemState.Invalid;
+        if (!includeSelection) return state;
         if (_selectedIds.Contains(id)) state |= TimelineItemState.Selected;
         if (_primaryId == id) state |= TimelineItemState.Primary;
         return state;
@@ -926,47 +989,50 @@ internal sealed class PagedDirectMidiTimelineItemSource :
 
 /// <summary>
 /// Exact, device-column-bounded overview projection for a complete Direct MIDI
-/// Segment. Paged sources use their ordered endpoint indexes and may only use a
-/// page range without decoding when the complete page maps to one output column.
-/// Collection generations keep the surface cache coherent with copy-on-write edits.
+/// Segment. Capture all three immutable projections before leaving the dispatcher.
+/// A queued build must never read the live collections of a newer revision.
 /// </summary>
 internal sealed class PureMidiSegmentOverviewSource : ITimelineOverviewSource
 {
-    private readonly MidiSegment _segment;
+    private readonly DirectMidiNoteQuerySnapshot _notes;
+    private readonly DirectMidiChannelEventQuerySnapshot _channel;
+    private readonly OpaqueMidiEventQuerySnapshot _opaque;
 
-    public PureMidiSegmentOverviewSource(MidiSegment segment)
+    public PureMidiSegmentOverviewSource(MidiSegment segment,
+        DirectMidiNoteQuerySnapshot? notes = null, DirectMidiChannelEventQuerySnapshot? channel = null,
+        OpaqueMidiEventQuerySnapshot? opaque = null)
     {
-        _segment = segment ?? throw new ArgumentNullException(nameof(segment));
+        ArgumentNullException.ThrowIfNull(segment);
+        _notes = notes ?? segment.Notes.CreateQuerySnapshot();
+        _channel = channel ?? segment.ChannelEvents.CreateQuerySnapshot();
+        _opaque = opaque ?? segment.OpaqueEvents.CreateQuerySnapshot();
         MaximumEndTick = ResolveMaximumEndTick(segment);
+        ContentFingerprint = PureMidiPresentationFingerprint.Create(
+            segment.PagedContentFingerprint, _notes.Generation, _channel.Generation, _opaque.Generation,
+            segment.ContentOffsetTick, segment.LengthTicks, 0x4f56455256494557);
     }
 
     public long MaximumEndTick { get; }
 
-    public ulong ContentFingerprint => PureMidiPresentationFingerprint.Create(
-        _segment.PagedContentFingerprint,
-        _segment.Notes.Generation,
-        _segment.ChannelEvents.Generation,
-        _segment.OpaqueEvents.Generation,
-        _segment.ContentOffsetTick,
-        _segment.LengthTicks,
-        0x4f56455256494557);
+    public ulong ContentFingerprint { get; }
 
     public void Accumulate(
         long extent,
         Span<byte> noteStartColumns,
-        Span<byte> eventColumns)
+        Span<byte> eventColumns) => Accumulate(extent, noteStartColumns, eventColumns, default);
+
+    public void Accumulate(long extent, Span<byte> noteStartColumns, Span<byte> eventColumns,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (extent <= 0) throw new ArgumentOutOfRangeException(nameof(extent));
         if (noteStartColumns.Length != eventColumns.Length)
             throw new ArgumentException("Timeline overview channels must have equal widths.");
         if (noteStartColumns.IsEmpty) return;
 
-        _segment.Notes.AccumulateOverviewColumns(extent, noteStartColumns);
-        _segment.ChannelEvents.AccumulateOverviewColumns(
-            extent,
-            noteStartColumns,
-            eventColumns);
-        _segment.OpaqueEvents.AccumulateOverviewColumns(extent, eventColumns);
+        _notes.AccumulateOverviewColumns(extent, noteStartColumns, cancellationToken);
+        _channel.AccumulateOverviewColumns(extent, noteStartColumns, eventColumns, cancellationToken);
+        _opaque.AccumulateOverviewColumns(extent, eventColumns, cancellationToken);
     }
 
     private static long ResolveMaximumEndTick(MidiSegment segment)

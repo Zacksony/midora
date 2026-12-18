@@ -288,9 +288,9 @@ internal static class Program
             CanonicalCompiledResult result = compilation.LastAttempt;
             if (!result.IsConsumable && !ReferenceEquals(previous, compilation.LastSuccessfulResult))
                 throw new InvalidDataException("Failed compilation replaced previous success.");
-            int count = result.Diagnostics.Count;
-            int[] ordinals = Enumerable.Range(0, Math.Min(count, 257))
-                .Select(i => count <= 257 ? i : (int)((long)i * (count - 1) / 256)).Distinct().ToArray();
+            long count = result.Diagnostics.Count;
+            long[] ordinals = Enumerable.Range(0, (int)Math.Min(count, 257))
+                .Select(i => count <= 257 ? i : (long)((Int128)i * (count - 1) / 256)).ToArray();
             identity = JsonSerializer.Serialize(new { result.IsConsumable, result.FailureStage, result.Fingerprint,
                 result.TotalEventCount, result.TotalNoteOnEventCount, diagnosticCount = count,
                 diagnostics = ordinals.Select(index => new { index, value = result.Diagnostics[index] }).ToArray() });

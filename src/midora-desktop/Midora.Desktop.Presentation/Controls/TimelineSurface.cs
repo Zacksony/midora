@@ -790,6 +790,7 @@ public sealed partial class TimelineSurface : Control
     private CancellationTokenSource _exactPrefetchCancellation = new();
     private long _exactPrefetchGeneration;
     private ExactPrefetchSignature? _exactPrefetchSignature;
+    private bool _speculativePrefetch;
     private CancellationTokenSource _rulerPrefetchCancellation = new();
     private long _rulerPrefetchGeneration;
     private ExactPrefetchSignature? _rulerPrefetchSignature;
@@ -845,7 +846,7 @@ public sealed partial class TimelineSurface : Control
         }
         else
         {
-            ScheduleVisibleExactPrefetch();
+            QueueVisibleExactPrefetch();
             if (SurfaceMode == TimelineSurfaceMode.Arrangement)
             {
                 ScheduleSegmentPreviewWarmup();
@@ -1406,7 +1407,7 @@ public sealed partial class TimelineSurface : Control
     {
         base.OnRenderSizeChanged(sizeInfo);
         UpdateVerticalViewportMetrics();
-        ScheduleVisibleExactPrefetch();
+        QueueVisibleExactPrefetch();
     }
 
     protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
@@ -1493,6 +1494,12 @@ public sealed partial class TimelineSurface : Control
 
     private void QueueVisibleExactPrefetch()
     {
+        if (_speculativePrefetch && _exactPrefetchSignature is not null)
+        {
+            _exactPrefetchCancellation.Cancel();
+            _exactPrefetchGeneration++;
+            _exactPrefetchSignature = null;
+        }
         if (_backgroundWorkSuspended || _viewportPrefetchQueued) return;
         _viewportPrefetchQueued = true;
         QueueWeakSurfaceSignal(
@@ -1621,6 +1628,28 @@ public sealed partial class TimelineSurface : Control
         long end = viewport.EndTick > long.MaxValue - guard
             ? long.MaxValue
             : viewport.EndTick + guard;
+        // Aggregate rasters read endpoint pages, not the full exact-hit data.
+        // Warming two viewport widths here can evict the very tiles' inputs.
+        // Limit optional reads to a neighbourhood of the pointer. Real hits
+        // still request their complete exact range independently.
+        if (snapshot.HasExternalItemSource && snapshot.TotalItemCount > 65_536
+            && SurfaceMode is TimelineSurfaceMode.PianoRoll or TimelineSurfaceMode.Velocity)
+        {
+            double scale = viewport.PixelsPerTick * VisualTreeHelper.GetDpi(this).DpiScaleX;
+            bool aggregate = SurfaceMode == TimelineSurfaceMode.PianoRoll
+                ? scale <= TimelinePianoTileRasterizer.AggregatePixelsPerTickThreshold
+                : TimelineRasterLod.GetScale(TimelineRasterLod.Quantize(scale))
+                    <= TimelineVelocityTileRasterizer.AggregatePixelsPerTickThreshold;
+            if (aggregate)
+            {
+                double header = GetLaneHeaderWidth();
+                if (_hoverPoint is not Point point || point.X < header || point.Y < GetRulerHeight()) return;
+                long tick = viewport.XToContainingTick(point.X - header);
+                long radius = TimelineTickMath.CeilingDistance(16 / viewport.PixelsPerTick);
+                start = Math.Max(0, tick - radius);
+                end = tick >= long.MaxValue - radius ? long.MaxValue : tick + radius + 1;
+            }
+        }
         end = Math.Min(end, snapshot.MaximumEndTick);
         if (end <= start) return;
         int laneGuard = Math.Max(1, viewport.LaneCount / 2);
@@ -1629,7 +1658,8 @@ public sealed partial class TimelineSurface : Control
             start,
             end,
             Math.Max(0, viewport.FirstLane - laneGuard),
-            checked(viewport.LastLaneExclusive + laneGuard));
+            checked(viewport.LastLaneExclusive + laneGuard),
+            speculative: true);
     }
 
     private void ScheduleExactPrefetch(
@@ -1637,7 +1667,8 @@ public sealed partial class TimelineSurface : Control
         long startTick,
         long endTick,
         int firstLane,
-        int lastLaneExclusive)
+        int lastLaneExclusive,
+        bool speculative = false)
     {
         if (_backgroundWorkSuspended
             || endTick <= startTick
@@ -1652,7 +1683,9 @@ public sealed partial class TimelineSurface : Control
             endTick,
             firstLane,
             lastLaneExclusive);
-        if (_exactPrefetchSignature == signature) return;
+        // A real hit may supersede an optional viewport read, never vice versa.
+        if (speculative && _exactPrefetchSignature is not null && !_speculativePrefetch) return;
+        if (_exactPrefetchSignature == signature && (speculative || !_speculativePrefetch)) return;
 
         _exactPrefetchCancellation.Cancel();
         _exactPrefetchCancellation.Dispose();
@@ -1660,14 +1693,16 @@ public sealed partial class TimelineSurface : Control
         CancellationToken cancellationToken = _exactPrefetchCancellation.Token;
         long generation = checked(++_exactPrefetchGeneration);
         _exactPrefetchSignature = signature;
-        _exactQueryPending = true;
+        _speculativePrefetch = speculative;
+        if (!speculative) _exactQueryPending = true;
         _ = Task.Run(
-            () => snapshot.PrefetchRange(
-                startTick,
-                endTick,
-                firstLane,
-                lastLaneExclusive,
-                cancellationToken),
+            async () =>
+            {
+                if (speculative)
+                    await TimelineRasterCache.Shared.WaitForVisibleWorkAsync(cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                snapshot.PrefetchRange(startTick, endTick, firstLane, lastLaneExclusive, cancellationToken);
+            },
             cancellationToken).ContinueWith(
                 task =>
                 {
@@ -1685,7 +1720,7 @@ public sealed partial class TimelineSurface : Control
                             // Only the current generation may clear its marker.
                             if (_exactPrefetchSignature == signature)
                                 _exactPrefetchSignature = null;
-                            _exactQueryPending = false;
+                            if (!speculative) _exactQueryPending = false;
                             if (_backgroundWorkSuspended
                                 || !ReferenceEquals(Snapshot, snapshot)
                                 || cancellationToken.IsCancellationRequested)
@@ -4703,9 +4738,16 @@ public sealed partial class TimelineSurface : Control
             if (lastX < firstX) continue;
             long firstY = Math.Max(0, firstVisibleTileY - ring);
             long lastY = Math.Max(firstY, lastVisibleTileY + ring);
-            foreach (long tileY in TimelineTickMath.InclusiveIndices(firstY, lastY))
+            // For low-zoom prefetch, finish adjacent pitch bands while the
+            // rightmost time pages just visited are hot. Only then expand in X.
+            bool warmBandsFirst = ring == 1 && snapshot.CanSharePianoColumns
+                && actualPixelsPerTickDevice <= TimelinePianoTileRasterizer.AggregatePixelsPerTickThreshold;
+            foreach (long index in TimelineTickMath.InclusiveIndices(firstX, lastX))
             {
-                foreach (long tileX in TimelineTickMath.InclusiveIndices(firstX, lastX))
+                long tileX = warmBandsFirst
+                    ? NeighborTime(index - firstX, firstX, lastX, firstVisibleTileX, lastVisibleTileX)
+                    : index;
+                foreach (long tileY in TimelineTickMath.InclusiveIndices(firstY, lastY))
                 {
                     bool visible = tileX >= firstVisibleTileX && tileX <= lastVisibleTileX
                         && tileY >= firstVisibleTileY && tileY <= lastVisibleTileY;
@@ -4775,12 +4817,21 @@ public sealed partial class TimelineSurface : Control
                     if (visible) _preparedPianoNoteFrameComplete = false;
                     RequestRaster(
                         key,
-                        cancellationToken => request.Rasterize(cancellationToken),
+                        cancellationToken => request.Rasterize(cancellationToken, prefetch: !visible),
                         visible
                             ? TimelineRasterRequestPriority.Visible
                             : TimelineRasterRequestPriority.Normal);
                 }
             }
+        }
+
+        static long NeighborTime(long offset, long lo, long hi, long onLeft, long onRight)
+        {
+            // The ring extends by at most one tile on either side.
+            long right = Math.Min(hi, onRight);
+            long lastVisibleOffset = right - Math.Max(lo, onLeft);
+            if (offset <= lastVisibleOffset) return right - offset;
+            return hi > onRight && offset - lastVisibleOffset == 1 ? hi : lo;
         }
     }
 
@@ -4876,9 +4927,9 @@ public sealed partial class TimelineSurface : Control
             if (lastX < firstX) continue;
             long firstY = Math.Max(0, firstTileY - ring);
             long lastY = Math.Max(firstY, lastTileY + ring);
-            foreach (long tileY in TimelineTickMath.InclusiveIndices(firstY, lastY))
+            foreach (long tileX in TimelineTickMath.InclusiveIndices(firstX, lastX))
             {
-                foreach (long tileX in TimelineTickMath.InclusiveIndices(firstX, lastX))
+                foreach (long tileY in TimelineTickMath.InclusiveIndices(firstY, lastY))
                 {
                     bool visible = tileX >= firstTileX && tileX <= lastTileX
                         && tileY >= firstTileY && tileY <= lastTileY;

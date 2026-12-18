@@ -19,6 +19,57 @@ public enum PureMidiContentRecordKind : byte
     ChannelEventEndpoint = 6
 }
 
+// Only retained for time-sorted NoteOff pages. Even a full endpoint
+// page is often touched just for a boundary count or lower bound. Keep
+// these pages compact without changing public values or the file layout.
+[StructLayout(LayoutKind.Sequential, Pack = 4)]
+internal readonly struct PackedNoteOff
+{
+    public readonly MidoraId Id;
+    public readonly long StartTick;
+    public readonly long LengthTicks;
+    public readonly long OnOrder;
+    public readonly long OffOrder;
+    public readonly byte Key;
+    public readonly byte OnVelocity;
+    public readonly byte OffVelocity;
+
+    public PackedNoteOff(in DirectMidiNoteValue value)
+    {
+        if (value.Key is < 0 or > 127 || value.NoteOnVelocity is < 1 or > 127
+            || value.NoteOffVelocity is < 0 or > 127)
+            throw new InvalidDataException("Pure MIDI Note page contains an invalid record.");
+        Id = value.Id;
+        StartTick = value.StartTick;
+        LengthTicks = value.LengthTicks;
+        OnOrder = value.NoteOnOrder;
+        OffOrder = value.NoteOffOrder;
+        Key = (byte)value.Key;
+        OnVelocity = (byte)value.NoteOnVelocity;
+        OffVelocity = (byte)value.NoteOffVelocity;
+    }
+
+    public DirectMidiNoteValue Value => new(Id, StartTick, LengthTicks,
+        Key, OnVelocity, OffVelocity, OnOrder, OffOrder);
+}
+
+internal readonly struct PureMidiNotePage
+{
+    private readonly DirectMidiNoteValue[]? _notes;
+    private readonly PackedNoteOff[]? _ends;
+
+    public PureMidiNotePage(object page)
+    {
+        _notes = page as DirectMidiNoteValue[];
+        _ends = _notes is null ? (PackedNoteOff[])page : null;
+    }
+
+    public int Length => _notes?.Length ?? _ends!.Length;
+    public MidoraId IdAt(int i) => _notes is { } notes ? notes[i].Id : _ends![i].Id;
+    public DirectMidiNoteValue this[int i] => _notes is { } notes ? notes[i] : _ends![i].Value;
+    public object Items => (object?)_notes ?? _ends!;
+}
+
 public sealed class PureMidiContentPackWriter : IDisposable
 {
     public const int MaximumPageRecordCount = 65_536;
@@ -1357,6 +1408,7 @@ public sealed class PureMidiContentPackDecodedCache : IDisposable
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            ObjectDisposedException.ThrowIf(owner.IsClosed, owner);
             if (_entries.TryGetValue(key, out CacheEntry? cached))
             {
                 cacheHit = true;
@@ -1394,10 +1446,14 @@ public sealed class PureMidiContentPackDecodedCache : IDisposable
             // deliberately not canceled by an individual waiter: another raster/audio
             // consumer may already share this single-flight decode.
             object value = factory();
-            long retainedByteCount = value is OpaqueMidiEventValue[] opaque
-                ? checked(24L + opaque.LongLength * Unsafe.SizeOf<OpaqueMidiEventValue>()
-                    + OpaqueMidiPayloadMemory.GetRetainedAllocatedBytes(opaque))
-                : decodedByteCount;
+            long retainedByteCount = value switch
+            {
+                OpaqueMidiEventValue[] opaque => checked(24L + opaque.LongLength * Unsafe.SizeOf<OpaqueMidiEventValue>()
+                    + OpaqueMidiPayloadMemory.GetRetainedAllocatedBytes(opaque)),
+                DirectMidiNoteValue[] notes => checked(24L + notes.LongLength * Unsafe.SizeOf<DirectMidiNoteValue>()),
+                PackedNoteOff[] notes => checked(24L + notes.LongLength * Unsafe.SizeOf<PackedNoteOff>()),
+                _ => decodedByteCount
+            };
             object published;
             lock (_gate)
             {
@@ -1408,7 +1464,9 @@ public sealed class PureMidiContentPackDecodedCache : IDisposable
                     _lru.Remove(concurrentlyAdded.Node);
                     _lru.AddFirst(concurrentlyAdded.Node);
                 }
-                else if (retainedByteCount <= ByteLimit)
+                // RemoveOwner can finish while this page is decoding outside
+                // the lock. Readers may finish, but never re-root a closed pack.
+                else if (retainedByteCount <= ByteLimit && !owner.IsClosed)
                 {
                     LinkedListNode<CacheKey> node = _lru.AddFirst(key);
                     _entries.Add(key, new(value, retainedByteCount, node));
@@ -1451,6 +1509,7 @@ public sealed class PureMidiContentPackDecodedCache : IDisposable
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            ObjectDisposedException.ThrowIf(owner.IsClosed, owner);
             values = new object[pageIndexes.Length];
             for (int index = 0; index < pageIndexes.Length; index++)
             {
@@ -1533,7 +1592,8 @@ public sealed class PureMidiContentPack : IDisposable
     private readonly bool _ownsDecodedCache;
     private long _pageCacheHitCount;
     private long _pageCacheMissCount;
-    private bool _disposed;
+    private volatile bool _disposed;
+    internal bool IsClosed => _disposed;
 
     private PureMidiContentPack(
         string path,
@@ -1708,7 +1768,65 @@ public sealed class PureMidiContentPack : IDisposable
     private object DecodeStoredPage(int pageIndex, PageDescriptor descriptor)
     {
         byte[] stored = ReadExactly(_handle, descriptor.Offset, descriptor.StoredByteCount);
-        byte[] decoded = new byte[descriptor.DecodedByteCount];
+        const int noteBytes = 52;
+        bool isNote = descriptor.Kind is PureMidiContentRecordKind.Note
+            or PureMidiContentRecordKind.NoteOnEndpoint or PureMidiContentRecordKind.NoteOffEndpoint;
+        if (isNote && descriptor.DecodedByteCount != checked(noteBytes * descriptor.RecordCount))
+            throw new InvalidDataException($"Pure MIDI content page {pageIndex} note length is invalid.");
+
+        if (!isNote)
+        {
+            byte[] decoded = new byte[descriptor.DecodedByteCount];
+            DecompressAndVerify(stored, decoded, descriptor, pageIndex);
+            return DecodePage(descriptor, decoded);
+        }
+
+        bool compact = descriptor.Kind == PureMidiContentRecordKind.NoteOffEndpoint;
+        DirectMidiNoteValue[]? notes = compact ? null : new DirectMidiNoteValue[descriptor.RecordCount];
+        // Expand wire records backwards in the final buffer where they fit.
+        // For compact NoteOff pages use a temporary wire buffer, never an
+        // extra decoded value array. Nothing is published before validation.
+        Span<byte> target = MemoryMarshal.AsBytes(notes.AsSpan());
+        byte[]? rented = target.Length < descriptor.DecodedByteCount
+            ? ArrayPool<byte>.Shared.Rent(descriptor.DecodedByteCount) : null;
+        try
+        {
+            Span<byte> wire = (rented is null ? target : rented.AsSpan())[..descriptor.DecodedByteCount];
+            DecompressAndVerify(stored, wire, descriptor, pageIndex);
+            object result = DecodeNotes(descriptor, wire, notes);
+            ValidateDecodedPage(descriptor, result);
+            return result;
+        }
+        finally
+        {
+            if (rented is not null) ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
+    private static object DecodeNotes(PageDescriptor descriptor, ReadOnlySpan<byte> decoded, DirectMidiNoteValue[]? notes)
+    {
+        const int noteBytes = 52;
+        PackedNoteOff[]? ends = notes is null ? new PackedNoteOff[descriptor.RecordCount] : null;
+        for (int i = descriptor.RecordCount - 1; i >= 0; i--)
+        {
+            var bytes = decoded.Slice(i * noteBytes, noteBytes);
+            var note = new DirectMidiNoteValue(
+                MidoraId.FromSequence(BinaryPrimitives.ReadInt64LittleEndian(bytes)),
+                BinaryPrimitives.ReadInt64LittleEndian(bytes[8..]),
+                BinaryPrimitives.ReadInt64LittleEndian(bytes[16..]),
+                BinaryPrimitives.ReadInt32LittleEndian(bytes[24..]),
+                BinaryPrimitives.ReadInt32LittleEndian(bytes[28..]),
+                BinaryPrimitives.ReadInt32LittleEndian(bytes[32..]),
+                BinaryPrimitives.ReadInt64LittleEndian(bytes[36..]),
+                BinaryPrimitives.ReadInt64LittleEndian(bytes[44..]));
+            if (notes is not null) notes[i] = note;
+            else ends![i] = new PackedNoteOff(note);
+        }
+        return (object?)notes ?? ends!;
+    }
+
+    private static void DecompressAndVerify(byte[] stored, Span<byte> decoded, PageDescriptor descriptor, int pageIndex)
+    {
         try
         {
             using MemoryStream compressed = new(stored, writable: false);
@@ -1716,7 +1834,7 @@ public sealed class PureMidiContentPack : IDisposable
             int position = 0;
             while (position < decoded.Length)
             {
-                int read = brotli.Read(decoded, position, decoded.Length - position);
+                int read = brotli.Read(decoded[position..]);
                 if (read == 0) break;
                 position += read;
             }
@@ -1731,7 +1849,6 @@ public sealed class PureMidiContentPack : IDisposable
         }
         if (!SHA256.HashData(decoded).AsSpan().SequenceEqual(descriptor.DecodedSha256))
             throw new InvalidDataException($"Pure MIDI content page {pageIndex} checksum is invalid.");
-        return DecodePage(descriptor, decoded);
     }
 
     private static object DecodePage(PageDescriptor descriptor, byte[] decoded)
@@ -1741,26 +1858,6 @@ public sealed class PureMidiContentPack : IDisposable
         object result;
         switch (descriptor.Kind)
         {
-            case PureMidiContentRecordKind.Note:
-            case PureMidiContentRecordKind.NoteOnEndpoint:
-            case PureMidiContentRecordKind.NoteOffEndpoint:
-                {
-                    DirectMidiNoteValue[] values = new DirectMidiNoteValue[descriptor.RecordCount];
-                    for (int index = 0; index < values.Length; index++)
-                    {
-                        values[index] = new(
-                            MidoraId.FromSequence(reader.ReadInt64()),
-                            reader.ReadInt64(),
-                            reader.ReadInt64(),
-                            reader.ReadInt32(),
-                            reader.ReadInt32(),
-                            reader.ReadInt32(),
-                            reader.ReadInt64(),
-                            reader.ReadInt64());
-                    }
-                    result = values;
-                    break;
-                }
             case PureMidiContentRecordKind.ChannelEvent:
             case PureMidiContentRecordKind.ChannelEventEndpoint:
                 {
@@ -1820,13 +1917,22 @@ public sealed class PureMidiContentPack : IDisposable
         ulong laneMaskHigh = 0;
         int minimumRasterValue = int.MaxValue;
         int maximumRasterValue = int.MinValue;
-        HashSet<MidoraId> ids = new(descriptor.RecordCount);
+        // The directory interval is untrusted. Validate every address as
+        // well as uniqueness; a dense page needs at most 8 KiB for this.
+        long idSpan = descriptor.MaximumId.Value - descriptor.MinimumId.Value;
+        ulong[]? seen = idSpan < PureMidiContentPackWriter.MaximumPageRecordCount
+            ? new ulong[(idSpan >> 6) + 1] : null;
+        HashSet<MidoraId>? sparse = seen is null ? new(descriptor.RecordCount) : null;
+        int uniqueCount = 0;
 
         switch (decoded)
         {
-            case DirectMidiNoteValue[] notes:
-                foreach (DirectMidiNoteValue value in notes)
+            case DirectMidiNoteValue[]:
+            case PackedNoteOff[]:
+                PureMidiNotePage notes = new(decoded);
+                for (int i = 0; i < notes.Length; i++)
                 {
+                    DirectMidiNoteValue value = notes[i];
                     if (value.StartTick < 0 || value.LengthTicks <= 0
                         || value.StartTick > long.MaxValue - value.LengthTicks
                         || value.Key is < 0 or > 127
@@ -1879,7 +1985,7 @@ public sealed class PureMidiContentPack : IDisposable
                 throw new InvalidDataException("Pure MIDI content page decoded to an unexpected record type.");
         }
 
-        if (ids.Count != descriptor.RecordCount
+        if (uniqueCount != descriptor.RecordCount
             || minimumTick != descriptor.MinimumTick
             || maximumTick != descriptor.MaximumTick
             || maximumActiveEndTick != descriptor.MaximumActiveEndTick
@@ -1899,8 +2005,20 @@ public sealed class PureMidiContentPack : IDisposable
 
         void Record(MidoraId id, long startTick, long endTick, int key, int rasterValue)
         {
-            if (!ids.Add(id))
+            long position = id.Value - descriptor.MinimumId.Value;
+            if ((ulong)position > (ulong)idSpan)
+                throw new InvalidDataException("Pure MIDI content ID is outside the page directory interval.");
+            if (seen is not null)
+            {
+                ref ulong word = ref seen[position >> 6];
+                ulong bit = 1UL << (int)position;
+                if ((word & bit) != 0)
+                    throw new InvalidDataException("Pure MIDI content page contains a duplicate stable ID.");
+                word |= bit;
+            }
+            else if (!sparse!.Add(id))
                 throw new InvalidDataException("Pure MIDI content page contains a duplicate stable ID.");
+            uniqueCount++;
             minimumTick = Math.Min(minimumTick, startTick);
             maximumTick = Math.Max(maximumTick, endTick);
             if (id.CompareTo(minimumId) < 0) minimumId = id;
@@ -2027,10 +2145,12 @@ public sealed class PureMidiContentPack : IDisposable
     private sealed class SegmentSource :
         IPureMidiSegmentContentSource,
         IPureMidiPlaybackEndpointSource,
+        IPureMidiNoteEndpointExclusionSource,
         IPureMidiContentOverviewSource,
         IPureMidiContentBoundsSource,
         IPureMidiContentRangeFingerprintSource,
         IPureMidiCachedContentSource,
+        IPureMidiNoteSelectionSource,
         IPureMidiNoteExclusionAwareSource,
         IPureMidiContentPackSegmentSource
     {
@@ -2336,11 +2456,14 @@ public sealed class PureMidiContentPack : IDisposable
             CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(excludedIds);
-            PrefetchPages(
-                NoteRangePages(startTick, endTick, minimumKey, maximumKey)
-                    .Where(page => !IsFullyExcluded(page, excludedIds))
-                    .ToArray(),
-                cancellationToken);
+            foreach (var page in _noteRangeIndex.Query(startTick, endTick, minimumKey, maximumKey, filterKeys: true))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (IsFullyExcluded(page, excludedIds)) continue;
+                (excludedIds as IPureMidiOrdinalRangeSet)?.PrefetchOrdinals(page.FirstOrdinal,
+                    page.RecordCount, cancellationToken);
+                _ = _owner.GetDecodedPage(page.Index, cancellationToken);
+            }
         }
 
         public void PrefetchChannelEvents(
@@ -2398,15 +2521,21 @@ public sealed class PureMidiContentPack : IDisposable
         public bool TryAccumulateNoteStartColumns(
             long extent,
             Span<byte> destination,
-            IReadOnlySet<MidoraId>? excludedIds)
+            IReadOnlySet<MidoraId>? excludedIds) =>
+            TryAccumulateNoteStartColumns(extent, destination, excludedIds, default);
+
+        public bool TryAccumulateNoteStartColumns(long extent, Span<byte> destination,
+            IReadOnlySet<MidoraId>? excludedIds, CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             PureMidiOverviewProjection.Validate(extent, destination);
             if (destination.IsEmpty) return true;
             AccumulateNoteStartPages(
                 _noteOnEndpointPages,
                 extent,
                 destination,
-                excludedIds);
+                excludedIds,
+                cancellationToken);
             return true;
         }
 
@@ -2423,6 +2552,7 @@ public sealed class PureMidiContentPack : IDisposable
             if (maximumKey < minimumKey) throw new ArgumentOutOfRangeException(nameof(maximumKey));
             sourceWorkCount = 0;
             if (destination.IsEmpty) return true;
+            Span<ulong> excluded = stackalloc ulong[PureMidiContentPackWriter.MaximumEndpointPageRecordCount / 64];
             foreach (PageDescriptor page in _noteOnEndpointPages)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -2434,49 +2564,28 @@ public sealed class PureMidiContentPack : IDisposable
                     continue;
                 }
                 if (IsFullyExcluded(page, excludedIds)) continue;
-                bool singleColumn = projection.TryGetColumns(
-                    page.MinimumTick,
-                    page.MaximumActiveEndTick,
-                    out int first,
-                    out int lastExclusive)
-                    && lastExclusive - first == 1;
-                bool decode = !singleColumn || MayContainExcludedRecord(page, excludedIds, cancellationToken);
-                if (!decode)
+                // Only trust a page summary from a range-aware set. Enumerating
+                // an arbitrary selection once per page defeats bounded scans.
+                bool affected = excludedIds is not null &&
+                    (excludedIds is not (IPureMidiOrdinalRangeSet or IPureMidiIdRangeSet)
+                        || MayContainExcludedRecord(page, excludedIds, cancellationToken));
+                if (!affected && projection.TryIncludeSingleColumn(destination,
+                    page.MinimumTick, page.MaximumTick, page.MaximumActiveEndTick,
+                    page.MinimumKey, page.MaximumKey, minimumKey, maximumKey,
+                    page.LaneMaskLow, page.LaneMaskHigh, page.MinimumRasterValue / 127d,
+                    page.MaximumRasterValue / 127d, page.RecordCount))
                 {
-                    (ulong low, ulong high) = FilterLaneMask(
-                        page.LaneMaskLow,
-                        page.LaneMaskHigh,
-                        minimumKey,
-                        maximumKey);
-                    if ((low | high) != 0)
-                    {
-                        destination[first].Include(
-                            low,
-                            high,
-                            page.MinimumRasterValue / 127d,
-                            page.MaximumRasterValue / 127d,
-                            page.RecordCount);
-                        if (projection.StartTick <= page.MinimumTick
-                            && projection.EndTick >= page.MaximumActiveEndTick)
-                        {
-                            destination[first].IncludeStartBoundary(
-                                low,
-                                high);
-                            destination[lastExclusive - 1].IncludeEndBoundary(
-                                low,
-                                high);
-                        }
-                    }
                     sourceWorkCount++;
                     continue;
                 }
 
-                int scanned = 0;
-                foreach (DirectMidiNoteValue value in
-                    (DirectMidiNoteValue[])_owner.GetDecodedPage(page.Index))
+                var notes = (DirectMidiNoteValue[])_owner.GetDecodedPage(page.Index, cancellationToken);
+                if (affected) MaskEndpoints(page, new(notes), excludedIds!, excluded, cancellationToken);
+                for (int i = 0; i < notes.Length; i++)
                 {
-                    if ((scanned++ & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
-                    if (excludedIds?.Contains(value.Id) == true
+                    if ((i & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
+                    ref readonly var value = ref notes[i];
+                    if (affected && (excluded[i >> 6] & (1UL << i)) != 0
                         || value.Key < minimumKey
                         || value.Key > maximumKey
                         || value.StartTick >= projection.EndTick
@@ -2507,31 +2616,17 @@ public sealed class PureMidiContentPack : IDisposable
                 ? long.MaxValue
                 : value.StartTick + value.LengthTicks;
 
-        private static (ulong Low, ulong High) FilterLaneMask(
-            ulong low,
-            ulong high,
-            int minimumKey,
-            int maximumKey)
-        {
-            ulong allowedLow = RangeMask(Math.Clamp(minimumKey, 0, 64), Math.Clamp(maximumKey + 1, 0, 64));
-            ulong allowedHigh = RangeMask(Math.Clamp(minimumKey - 64, 0, 64), Math.Clamp(maximumKey - 63, 0, 64));
-            return (low & allowedLow, high & allowedHigh);
-        }
-
-        private static ulong RangeMask(int first, int lastExclusive)
-        {
-            if (lastExclusive <= first) return 0;
-            ulong belowLast = lastExclusive == 64 ? ulong.MaxValue : (1UL << lastExclusive) - 1;
-            ulong belowFirst = first == 0 ? 0 : (1UL << first) - 1;
-            return belowLast & ~belowFirst;
-        }
-
         public bool TryAccumulateChannelEventColumns(
             long extent,
             Span<byte> noteStartColumns,
             Span<byte> eventColumns,
-            IReadOnlySet<MidoraId>? excludedIds)
+            IReadOnlySet<MidoraId>? excludedIds) =>
+            TryAccumulateChannelEventColumns(extent, noteStartColumns, eventColumns, excludedIds, default);
+
+        public bool TryAccumulateChannelEventColumns(long extent, Span<byte> noteStartColumns, Span<byte> eventColumns,
+            IReadOnlySet<MidoraId>? excludedIds, CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             PureMidiOverviewProjection.Validate(
                 extent,
                 noteStartColumns,
@@ -2539,9 +2634,12 @@ public sealed class PureMidiContentPack : IDisposable
             if (noteStartColumns.IsEmpty) return true;
             foreach (PageDescriptor page in _channelEndpointPages)
             {
+                cancellationToken.ThrowIfCancellationRequested();
+                int scanned = 0;
                 foreach (DirectMidiChannelEventValue value in
-                    (DirectMidiChannelEventValue[])_owner.GetDecodedPage(page.Index))
+                    (DirectMidiChannelEventValue[])_owner.GetDecodedPage(page.Index, cancellationToken))
                 {
+                    if ((scanned++ & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
                     if (excludedIds?.Contains(value.Id) == true) continue;
                     PureMidiOverviewProjection.Mark(
                         value.Kind,
@@ -2558,12 +2656,18 @@ public sealed class PureMidiContentPack : IDisposable
         public bool TryAccumulateOpaqueEventColumns(
             long extent,
             Span<byte> destination,
-            IReadOnlySet<MidoraId>? excludedIds)
+            IReadOnlySet<MidoraId>? excludedIds) =>
+            TryAccumulateOpaqueEventColumns(extent, destination, excludedIds, default);
+
+        public bool TryAccumulateOpaqueEventColumns(long extent, Span<byte> destination,
+            IReadOnlySet<MidoraId>? excludedIds, CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             PureMidiOverviewProjection.Validate(extent, destination);
             if (destination.IsEmpty) return true;
             foreach (PageDescriptor page in _opaquePages)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 int firstColumn = PureMidiOverviewProjection.Column(
                     page.MinimumTick,
                     extent,
@@ -2573,15 +2677,17 @@ public sealed class PureMidiContentPack : IDisposable
                     extent,
                     destination.Length);
                 if (firstColumn == lastColumn
-                    && !MayContainExcludedId(page, excludedIds))
+                    && !MayContainExcludedId(page, excludedIds, cancellationToken))
                 {
                     destination[firstColumn] = 1;
                     continue;
                 }
 
+                int scanned = 0;
                 foreach (OpaqueMidiEventValue value in
-                    (OpaqueMidiEventValue[])_owner.GetDecodedPage(page.Index))
+                    (OpaqueMidiEventValue[])_owner.GetDecodedPage(page.Index, cancellationToken))
                 {
+                    if ((scanned++ & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
                     if (excludedIds?.Contains(value.Id) == true) continue;
                     PureMidiOverviewProjection.Mark(
                         destination,
@@ -2618,6 +2724,32 @@ public sealed class PureMidiContentPack : IDisposable
 
         public int FindOpaqueEventIndex(MidoraId id) => FindById(_opaquePages, id, static (page, owner) =>
             ((OpaqueMidiEventValue[])owner.GetDecodedPage(page.Index)).Select(value => value.Id));
+
+        public bool VisitSelectedNotes(ITimelineInMemoryIdSet ids, IReadOnlySet<MidoraId>? excluded,
+            Func<DirectMidiNoteValue, bool> receive, CancellationToken token)
+        {
+            // Presentation does not consume source ordinals. Share the same
+            // small onset pages as aggregate drawing and overview, with the
+            // same exact ID masking even if a page was reordered by time.
+            Span<ulong> bits = stackalloc ulong[PureMidiContentPackWriter.MaximumEndpointPageRecordCount / 64];
+            foreach (PageDescriptor page in _noteOnEndpointPages)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!ids.MayContainIdInRange(page.MinimumId, page.MaximumId)
+                    || IsFullyExcluded(page, excluded)) continue;
+                var values = (DirectMidiNoteValue[])_owner.GetDecodedPage(page.Index, token);
+                bool affected = MayContainExcludedRecord(page, excluded, token);
+                if (affected) MaskEndpoints(page, new(values), excluded!, bits, token);
+                for (int i = 0; i < values.Length; i++)
+                {
+                    if ((i & 255) == 0) token.ThrowIfCancellationRequested();
+                    if (affected && (bits[i >> 6] & (1UL << i)) != 0) continue;
+                    ref readonly var value = ref values[i];
+                    if (ids.Contains(value.Id) && receive(value)) return true;
+                }
+            }
+            return false;
+        }
 
         public IEnumerable<DirectMidiNoteSourceMatch> QueryNotesByIds(
             IReadOnlySet<MidoraId> ids)
@@ -2662,7 +2794,7 @@ public sealed class PureMidiContentPack : IDisposable
                 {
                     long tick = sortedTicks[tickIndex++];
                     HashSet<int> requestedKeys = keysByTick[tick];
-                    int index = LowerBoundNote(values, tick, noteOn: true);
+                    int index = LowerBoundNote(new(values), tick, noteOn: true);
                     while (index < values.Length && values[index].StartTick == tick)
                     {
                         DirectMidiNoteValue value = values[index++];
@@ -2855,7 +2987,7 @@ public sealed class PureMidiContentPack : IDisposable
                     count += page.RecordCount;
                 else
                 {
-                    var values = (DirectMidiNoteValue[])_owner.GetDecodedPage(page.Index);
+                    PureMidiNotePage values = new(_owner.GetDecodedPage(page.Index));
                     count += LowerBoundNote(values, endTick, noteOn: true)
                         - LowerBoundNote(values, startTick, noteOn: true);
                 }
@@ -2879,7 +3011,7 @@ public sealed class PureMidiContentPack : IDisposable
             {
                 DirectMidiNoteValue[] values =
                     (DirectMidiNoteValue[])_owner.GetDecodedPage(page.Index);
-                int exclusiveEnd = LowerBoundNote(values, tick, noteOn: true);
+                int exclusiveEnd = LowerBoundNote(new(values), tick, noteOn: true);
                 for (int index = 0; index < exclusiveEnd; index++)
                 {
                     DirectMidiNoteValue value = values[index];
@@ -2941,14 +3073,23 @@ public sealed class PureMidiContentPack : IDisposable
             }
         }
 
+        public IEnumerable<DirectMidiNoteValue> QueryNoteEndpointsExcluding(
+            long startTick, long endTick, bool noteOn, IReadOnlySet<MidoraId> excludedIds) =>
+            QueryNoteEndpoints(noteOn ? _noteOnRangeIndex : _noteOffRangeIndex, startTick, endTick, noteOn, excludedIds);
+
         private IEnumerable<DirectMidiNoteValue> QueryNoteEndpoints(
             PageRangeIndex pageIndex,
             long startTick,
             long endTick,
-            bool noteOn)
+            bool noteOn,
+            IReadOnlySet<MidoraId>? excludedIds = null)
         {
             if (endTick <= startTick) yield break;
             PriorityQueue<NoteEndpointCursor, NoteEndpointPriority> queue = new();
+            // K-way merge cursors can outlive decoded pages. Bound all their
+            // bitmaps together to 1 MiB per enumeration; tiny slices and excess
+            // cursors use exact scalar membership, never an approximate result.
+            int maskWordsRemaining = 1024 * 1024 / sizeof(ulong);
             foreach (PageDescriptor page in pageIndex.Query(
                 startTick,
                 endTick,
@@ -2956,19 +3097,30 @@ public sealed class PureMidiContentPack : IDisposable
                 int.MaxValue,
                 filterKeys: false))
             {
-                DirectMidiNoteValue[] values =
-                    (DirectMidiNoteValue[])_owner.GetDecodedPage(page.Index);
+                if (IsFullyExcluded(page, excludedIds)) continue;
+                PureMidiNotePage values = new(_owner.GetDecodedPage(page.Index));
                 int index = LowerBoundNote(values, startTick, noteOn);
                 if (index < values.Length && EndpointTick(values[index], noteOn) < endTick)
                 {
                     NoteEndpointCursor cursor = new(_owner, page.Index, values, index);
+                    if (excludedIds is not null && MayContainExcludedRecord(page, excludedIds))
+                    {
+                        int words = (values.Length + 63) / 64;
+                        if (words <= maskWordsRemaining && LowerBoundNote(values, endTick, noteOn) - index >= 64)
+                        {
+                            cursor.Excluded = new ulong[words];
+                            maskWordsRemaining -= words;
+                            MaskEndpoints(page, values, excludedIds, cursor.Excluded, default);
+                        }
+                        else cursor.TestIds = excludedIds;
+                    }
                     queue.Enqueue(cursor, NotePriority(cursor.Current, noteOn));
                 }
             }
             while (queue.TryDequeue(out NoteEndpointCursor? cursor, out _))
             {
                 DirectMidiNoteValue value = cursor.Current;
-                yield return value;
+                if (!cursor.IsExcluded) yield return value;
                 if (cursor.MoveNext()
                     && EndpointTick(cursor.Current, noteOn) < endTick)
                 {
@@ -2977,15 +3129,25 @@ public sealed class PureMidiContentPack : IDisposable
             }
         }
 
+        private static void MaskEndpoints(PageDescriptor page, PureMidiNotePage notes,
+            IReadOnlySet<MidoraId> ids, Span<ulong> bits, CancellationToken token)
+        {
+            bits = bits[..((notes.Length + 63) / 64)];
+            bits.Clear();
+            IPureMidiNotePageExclusions.Mark(ids, notes, page.FirstOrdinal, page.MinimumId, page.MaximumId, bits, token);
+        }
+
         private void AccumulateNoteStartPages(
             IEnumerable<PageDescriptor> pages,
             long extent,
             Span<byte> destination,
-            IReadOnlySet<MidoraId>? excludedIds)
+            IReadOnlySet<MidoraId>? excludedIds,
+            CancellationToken token)
         {
+            Span<ulong> excluded = stackalloc ulong[PureMidiContentPackWriter.MaximumEndpointPageRecordCount / 64];
             foreach (PageDescriptor page in pages)
             {
-                if (IsFullyExcluded(page, excludedIds)) continue;
+                token.ThrowIfCancellationRequested();
                 int firstColumn = PureMidiOverviewProjection.Column(
                     page.MinimumTick,
                     extent,
@@ -2994,21 +3156,27 @@ public sealed class PureMidiContentPack : IDisposable
                     page.MaximumTick,
                     extent,
                     destination.Length);
-                if (firstColumn == lastColumn
-                    && !MayContainExcludedRecord(page, excludedIds))
+                var covered = destination[firstColumn..(lastColumn + 1)];
+                if (!covered.ContainsAnyExcept((byte)1) || IsFullyExcluded(page, excludedIds)) continue;
+                bool affected = MayContainExcludedRecord(page, excludedIds, token);
+                if (!affected)
                 {
-                    destination[firstColumn] = 1;
-                    continue;
+                    // Endpoint bounds are actual onsets, not Gate envelopes.
+                    // They prove only the two edges, never any internal gap.
+                    destination[firstColumn] = destination[lastColumn] = 1;
+                    if (!covered.ContainsAnyExcept((byte)1)) continue;
                 }
 
-                foreach (DirectMidiNoteValue value in
-                    (DirectMidiNoteValue[])_owner.GetDecodedPage(page.Index))
+                var notes = (DirectMidiNoteValue[])_owner.GetDecodedPage(page.Index, token);
+                if (affected) MaskEndpoints(page, new(notes), excludedIds!, excluded, token);
+                long lastTick = -1;
+                for (int i = 0; i < notes.Length; i++)
                 {
-                    if (excludedIds?.Contains(value.Id) == true) continue;
-                    PureMidiOverviewProjection.Mark(
-                        destination,
-                        value.StartTick,
-                        extent);
+                    if ((i & 255) == 0) token.ThrowIfCancellationRequested();
+                    if (affected && (excluded[i >> 6] & (1UL << i)) != 0) continue;
+                    if (notes[i].StartTick == lastTick) continue;
+                    lastTick = notes[i].StartTick;
+                    PureMidiOverviewProjection.Mark(destination, lastTick, extent);
                 }
             }
         }
@@ -3107,7 +3275,7 @@ public sealed class PureMidiContentPack : IDisposable
         }
 
         private static int LowerBoundNote(
-            DirectMidiNoteValue[] values,
+            PureMidiNotePage values,
             long tick,
             bool noteOn)
         {
@@ -3403,12 +3571,17 @@ public sealed class PureMidiContentPack : IDisposable
         private sealed class NoteEndpointCursor(
             PureMidiContentPack owner,
             int pageIndex,
-            DirectMidiNoteValue[] values,
+            PureMidiNotePage values,
             int index)
         {
             private int _index = index;
             private readonly int _count = values.Length;
-            private readonly WeakReference<DirectMidiNoteValue[]> _page = new(values);
+            private readonly WeakReference<object> _page = new(values.Items);
+            public ulong[]? Excluded { get; set; }
+            public IReadOnlySet<MidoraId>? TestIds { get; set; }
+            public bool IsExcluded => Excluded is { } bits
+                ? (bits[_index >> 6] & (1UL << _index)) != 0
+                : TestIds?.Contains(Current.Id) == true;
             public DirectMidiNoteValue Current { get; private set; } = values[index];
             public bool MoveNext()
             {
@@ -3416,10 +3589,10 @@ public sealed class PureMidiContentPack : IDisposable
                 if (_index >= _count) return false;
                 if (!_page.TryGetTarget(out var page))
                 {
-                    page = (DirectMidiNoteValue[])owner.GetDecodedPage(pageIndex);
+                    page = owner.GetDecodedPage(pageIndex);
                     _page.SetTarget(page);
                 }
-                Current = page[_index];
+                Current = new PureMidiNotePage(page)[_index];
                 return true;
             }
         }

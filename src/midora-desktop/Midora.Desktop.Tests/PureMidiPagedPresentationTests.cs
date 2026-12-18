@@ -382,6 +382,122 @@ public sealed class PureMidiPagedPresentationTests
     }
 
     [Fact]
+    public void DirectMidiFrozenNotesAndVelocitiesKeepTheirOwnExposureAfterSegmentResize()
+    {
+        using MidoraProject project = new(480);
+        MidiSegment segment = new(project) { LengthTicks = 1_000 };
+        segment.AttachPagedContent(new SparsePagedNoteSource());
+        var notes = new PagedDirectMidiTimelineItemSource(segment, DirectMidiTimelineProjection.Notes);
+        var velocities = new PagedDirectMidiTimelineItemSource(segment, DirectMidiTimelineProjection.Velocities);
+        segment.ContentOffsetTick = 200;
+        segment.LengthTicks = 500;
+
+        foreach (var original in new[] { notes, velocities })
+        {
+            List<TimelineRenderItem> result = [];
+            original.QueryInto(0, 1_000, 0, 128, result);
+            Assert.Equal(2, result.Count);
+            Assert.All(result, item => Assert.False(item.State.HasFlag(TimelineItemState.OutsideActiveRange)));
+        }
+        var after = new PagedDirectMidiTimelineItemSource(segment, DirectMidiTimelineProjection.Notes);
+        Assert.NotEqual(notes.GetRangeFingerprint(0, 1000, 0, 128), after.GetRangeFingerprint(0, 1000, 0, 128));
+        segment.LengthTicks = 600;
+        var fartherEnd = new PagedDirectMidiTimelineItemSource(segment, DirectMidiTimelineProjection.Notes);
+        Assert.Equal(after.GetRangeFingerprint(0, 600, 0, 128), fartherEnd.GetRangeFingerprint(0, 600, 0, 128));
+        List<TimelineRenderItem> moved = [];
+        after.QueryInto(0, 1_000, 0, 128, moved);
+        Assert.Equal(2, moved.Count);
+        Assert.All(moved, item => Assert.True(item.State.HasFlag(TimelineItemState.OutsideActiveRange)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DenseNoteIntersectionMatchesIndividualLookupIncludingVelocityAndStaleIds(bool sameSelection)
+    {
+        using var project = new MidoraProject(480);
+        var segment = new MidiSegment(project) { ContentOffsetTick = 5, LengthTicks = 1200 };
+        for (int i = 0; i < 8192; i++)
+            segment.Notes.Add(new DirectMidiNote(project)
+            {
+                StartTick = (8191 - i) / 4, Key = i % 128, LengthTicks = 1 + i % 31,
+                NoteOnVelocity = 1 + i % 127
+            });
+        var ids = segment.Notes.Select(n => n.Id).Where((_, i) => i % 4 != 0).ToHashSet();
+        ids.Add(new(long.MaxValue));
+        var compressed = CompressedMidoraIdSet.Create(ids);
+        var earliest = segment.Notes.Where(n => ids.Contains(n.Id)).MinBy(n => (n.StartTick, n.Id.Value))!;
+        var source = new PagedDirectMidiTimelineItemSource(segment, DirectMidiTimelineProjection.Notes,
+            selectedIds: sameSelection ? compressed : CompressedMidoraIdSet.Empty, primaryId: earliest.Id);
+        var snapshot = new TimelineRenderSnapshot(1, "direct", [], itemSource: source);
+        var expected = snapshot.MaterializeSelectionPresentation(ids);
+        var actual = snapshot.MaterializeSelectionPresentation(compressed);
+        Assert.Equal(ids.Count - 1, actual.RenderIndex.Count);
+        Assert.Equal(2, actual.Metrics.Count);
+        foreach (var kind in new[] { TimelineItemKind.DirectMidiNote, TimelineItemKind.Velocity })
+        {
+            var metrics = actual.Metrics[kind];
+            Assert.Equal(expected.Metrics[kind], metrics);
+            Assert.Equal(earliest.Id, metrics.EarliestItem.Id);
+            Assert.True(metrics.EarliestItem.State.HasFlag(TimelineItemState.Primary));
+            Assert.True(metrics.EarliestItem.State.HasFlag(TimelineItemState.OutsideActiveRange));
+            Assert.Equal(sameSelection, metrics.EarliestItem.State.HasFlag(TimelineItemState.Selected));
+        }
+        List<TimelineRenderItem> fromIds = [], fromIntersection = [];
+        expected.RenderIndex.VisitInto(0, 4096, 0, 128, fromIds.Add);
+        actual.RenderIndex.VisitInto(0, 4096, 0, 128, fromIntersection.Add);
+        Assert.Equal(ids.Count - 1, fromIds.Count);
+        Assert.Equal(fromIds, fromIntersection);
+    }
+
+    [Fact]
+    public void MarqueeAnchorRetainsEditSourceOrderAndRasterUsesCurrentSelection()
+    {
+        using var project = new MidoraProject(480);
+        var root = new MidiChannelRoot(project) { Name = "Root" };
+        var track = new PureMidiTrack(project) { Name = "MIDI", MidiChannelRootId = root.Id };
+        MidiSegment original = new(project) { LengthTicks = 65536 };
+        track.Segments.Add(original);
+        project.MidiChannelRoots.Add(root);
+        project.PureMidiTracks.Add(track);
+        project.ArrangementTracks.Add(new(ArrangementTrackKind.PureMidiTrack, track.Id));
+        for (int i = 0; i < 8192; i++)
+            original.Notes.Add(new DirectMidiNote(project)
+            {
+                StartTick = 2 * (i / 2), Key = 127 - i % 128,
+                LengthTicks = i == 0 ? 8192 : 2, NoteOnVelocity = 90
+            });
+        var ids = original.Notes.Select(n => n.Id).ToArray();
+        var move = ProjectDomainEditCommands.MoveDirectMidiNotes(original.Id, ids, 2, 0).Prepare(project);
+        move.Apply(project);
+        var segment = track.Segments.Single();
+        var sorted = segment.Notes.QueryValues(0, 8192).ToArray();
+        var first = sorted.First().Id;
+        var query = segment.Notes.CreateQuerySnapshot();
+        Assert.NotEqual(first, query.QueryDisplayValues(0, 8192, 0, 127).First().Id);
+        foreach (bool velocity in new[] { false, true })
+        {
+            var projection = velocity ? DirectMidiTimelineProjection.Velocities : DirectMidiTimelineProjection.Notes;
+            var source = new PagedDirectMidiTimelineItemSource(segment, projection, selectedIds: ids.ToHashSet());
+            var snapshot = new TimelineRenderSnapshot(1, "after-move", [], itemSource: source);
+            var selected = snapshot.MaterializeRangeSelection(0, 8192, 0, 128, 0, 1, velocity,
+                new TimelineSelectionSnapshot(0, [], null), WorkspaceSelectionRangeMode.Replace);
+            Assert.Equal(first, selected.Primary);
+            Assert.Equal(first, selected.Anchor);
+            Assert.True(selected.Ids.SetEquals(sorted.Select(n => n.Id)));
+            List<TimelineRenderItem> old = [], fresh = [];
+            source.VisitInto(2, 4, 0, 128, old.Add);
+            source.VisitRasterRange(2, 4, 0, 128, fresh.Add);
+            Assert.Equal(2, old.Count);
+            Assert.All(old, n => Assert.True(n.State.HasFlag(TimelineItemState.Selected)));
+            Assert.Equal(old.Select(n => n with { State = n.State & ~TimelineItemState.Selected }), fresh);
+            var number = snapshot.MaterializeRangeSelection(4, 5, 0, 128, 0, 1, velocity,
+                new TimelineSelectionSnapshot(0, [], null), WorkspaceSelectionRangeMode.Replace);
+            Assert.Equal(!velocity, number.Ids.Contains(ids[0]));
+        }
+    }
+
+    [Fact]
     public void DirectMidiDedicatedOverviewUsesRealTicksInsteadOfFillingPagedGaps()
     {
         using MidoraProject project = new(480);
@@ -421,6 +537,16 @@ public sealed class PureMidiPagedPresentationTests
         Assert.Equal(1, notes[6]);
         Assert.Equal(1, notes[8]);
         Assert.Equal(2, source.NoteStartQueryCount);
+
+        // A delayed worker still holds the original snapshot and must
+        // not silently consume the newer replacement from the collection.
+        notes.AsSpan().Clear();
+        snapshot.AccumulateOverviewChannels(1_000, notes, events);
+        Assert.Equal(1, notes[1]);
+        Assert.Equal(0, notes[6]);
+        Assert.Equal(1, notes[8]);
+        Assert.Throws<OperationCanceledException>(() =>
+            editedSnapshot.AccumulateOverviewChannels(1_000, notes, events, new CancellationToken(true)));
     }
 
     [Fact]

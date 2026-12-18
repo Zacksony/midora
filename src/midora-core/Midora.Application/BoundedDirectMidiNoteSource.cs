@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
@@ -19,7 +20,9 @@ internal readonly record struct BoundedDirectNoteSpatial(DirectMidiNoteValue Val
 internal sealed class BoundedDirectMidiNoteSource : IPureMidiSegmentContentSource,
     IPureMidiContentBoundsSource, IPureMidiContentRangeFingerprintSource,
     IPureMidiNoteExclusionAwareSource, IPureMidiCachedContentSource, IPureMidiIdRangeSet,
-    IPureMidiCachedOrdinalRangeSet, IPureMidiPlaybackEndpointSource, IPureMidiContentOverviewSource, IReadOnlySet<MidoraId>
+    IPureMidiCachedOrdinalRangeSet, IPureMidiNotePageExclusions, IPureMidiNoteDisplaySource,
+    IPureMidiNoteSelectionSource, IPureMidiPlaybackEndpointSource,
+    IPureMidiContentOverviewSource, IReadOnlySet<MidoraId>
 {
     internal static readonly IComparer<BoundedDirectNoteDelta> OrdinalComparer =
         Comparer<BoundedDirectNoteDelta>.Create(static (a, b) => a.Ordinal.CompareTo(b.Ordinal));
@@ -37,7 +40,10 @@ internal sealed class BoundedDirectMidiNoteSource : IPureMidiSegmentContentSourc
     private readonly BoundedDirectMidiIndex<BoundedDirectNoteDelta> _ordinals;
     private readonly BoundedDirectMidiIndex<BoundedDirectNoteId> _ids;
     private readonly BoundedDirectMidiIndex<BoundedDirectNoteSpatial> _spatial;
-    private readonly BoundedDirectMidiIndex<BoundedDirectNoteSpatial> _removedSpatial;
+    // Original values touched by the patch, including tombstones. Ordered by
+    // onset for exact count deltas; bounds still include the original Gate so
+    // range fingerprints invalidate the full original sounding interval.
+    private readonly BoundedDirectMidiIndex<BoundedDirectNoteSpatial> _removedStarts;
     private readonly BoundedDirectMidiIndex<BoundedDirectNoteSpatial> _starts;
     private readonly BoundedDirectMidiIndex<BoundedDirectNoteSpatial> _ends;
     private readonly int _formalExtent;
@@ -47,12 +53,12 @@ internal sealed class BoundedDirectMidiNoteSource : IPureMidiSegmentContentSourc
         BoundedDirectMidiIndex<BoundedDirectNoteDelta> ordinals,
         BoundedDirectMidiIndex<BoundedDirectNoteId> ids,
         BoundedDirectMidiIndex<BoundedDirectNoteSpatial> spatial,
-        BoundedDirectMidiIndex<BoundedDirectNoteSpatial> removedSpatial,
+        BoundedDirectMidiIndex<BoundedDirectNoteSpatial> removedStarts,
         BoundedDirectMidiIndex<BoundedDirectNoteSpatial> starts,
         BoundedDirectMidiIndex<BoundedDirectNoteSpatial> ends, int formalExtent)
     {
         _baseline = baseline; _ordinals = ordinals; _ids = ids;
-        _spatial = spatial; _removedSpatial = removedSpatial; _starts = starts; _ends = ends; _formalExtent = formalExtent;
+        _spatial = spatial; _removedStarts = removedStarts; _starts = starts; _ends = ends; _formalExtent = formalExtent;
         _overlayMaximumEndTick = spatial.Leaves.Count == 0 ? 0 : spatial.Leaves.Max(static leaf => leaf.MaximumTick);
         ContentFingerprint = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
             $"direct-note-edit-root-v1|{baseline.Identity}|{formalExtent}|{ordinals.StrongFingerprint}")));
@@ -90,25 +96,27 @@ internal sealed class BoundedDirectMidiNoteSource : IPureMidiSegmentContentSourc
             }
         }
         var baseline = new FrozenBaseline(notes.CreateObjectSource(), notes.CreateQuerySnapshot(),
-            notes.IsPristinePagedSource, BaselineIdentityOf(formal));
+            formal.RemovedSourceIds.Count == 0, BaselineIdentityOf(formal));
         return new(baseline,
             BoundedDirectMidiIndex<BoundedDirectNoteDelta>.Empty(OrdinalComparer,
                 static x => Bounds(x.Value), static x => Hash(x.Value), static x => x.Deleted, StrongHash,
                 static x => x.Ordinal),
             BoundedDirectMidiIndex<BoundedDirectNoteId>.Empty(IdComparer,
                 static _ => (0, 1, 0), static x => unchecked((ulong)x.Id.Value)),
-            EmptySpatial(), EmptySpatial(), EmptyEndpoints(true), EmptyEndpoints(false), notes.Count);
+            EmptySpatial(SpatialComparer), EmptySpatial(EndpointComparer(true), orderedByStart: true),
+            EmptySpatial(EndpointComparer(true), orderedByStart: true), EmptyEnds(), notes.Count);
     }
 
-    private static BoundedDirectMidiIndex<BoundedDirectNoteSpatial> EmptySpatial() =>
-        BoundedDirectMidiIndex<BoundedDirectNoteSpatial>.Empty(SpatialComparer,
-            static x => Bounds(x.Value), static x => Hash(x.Value));
+    private static BoundedDirectMidiIndex<BoundedDirectNoteSpatial> EmptySpatial(
+        IComparer<BoundedDirectNoteSpatial> comparer, bool orderedByStart = false) =>
+        BoundedDirectMidiIndex<BoundedDirectNoteSpatial>.Empty(comparer,
+            static x => Bounds(x.Value), static x => Hash(x.Value), orderedByStart: orderedByStart);
     private static IComparer<BoundedDirectNoteSpatial> EndpointComparer(bool starts) =>
         Comparer<BoundedDirectNoteSpatial>.Create((a, b) => CompareEndpoint(a.Value, b.Value, starts));
-    private static BoundedDirectMidiIndex<BoundedDirectNoteSpatial> EmptyEndpoints(bool starts) =>
-        BoundedDirectMidiIndex<BoundedDirectNoteSpatial>.Empty(EndpointComparer(starts), value =>
+    private static BoundedDirectMidiIndex<BoundedDirectNoteSpatial> EmptyEnds() =>
+        BoundedDirectMidiIndex<BoundedDirectNoteSpatial>.Empty(EndpointComparer(false), static value =>
         {
-            long tick = starts ? value.Value.StartTick : checked(value.Value.StartTick + value.Value.LengthTicks);
+            long tick = checked(value.Value.StartTick + value.Value.LengthTicks);
             return (tick, tick == long.MaxValue ? tick : tick + 1, value.Value.Key);
         }, static x => Hash(x.Value));
     private static int CompareEndpoint(DirectMidiNoteValue a, DirectMidiNoteValue b, bool starts)
@@ -184,32 +192,105 @@ internal sealed class BoundedDirectMidiNoteSource : IPureMidiSegmentContentSourc
         }
         return false;
     }
-    public bool HasUnknownOrdinals => !_baseline.SourceOrdinalsMatch;
+    public bool HasUnknownOrdinals => false;
+
+    private (int First, int Count) BaselineSlots(int firstOrdinal, int count)
+    {
+        if (_baseline.SourceOrdinalsMatch) return (firstOrdinal, count);
+        int first = _baseline.Objects.VisibleBeforeSourceIndex(firstOrdinal);
+        return (first, _baseline.Objects.VisibleBeforeSourceIndex(checked(firstOrdinal + count)) - first);
+    }
+
     public bool MayContainOrdinalRange(int firstOrdinal, int count)
     {
-        if (HasUnknownOrdinals) return true;
-        int index = _ordinals.LowerBound(new(firstOrdinal, false, default, default));
-        return index < _ordinals.Count && _ordinals[index].Ordinal < (long)firstOrdinal + count;
+        var slots = BaselineSlots(firstOrdinal, count);
+        return slots.Count > 0 && _ordinals.TryCountOrdinals(slots.First, slots.Count, false, out int matches)
+            && matches > 0;
     }
     public bool ContainsAllOrdinals(int firstOrdinal, int count)
     {
-        if (HasUnknownOrdinals) return false;
-        int first = _ordinals.LowerBound(new(firstOrdinal, false, default, default));
-        int end = _ordinals.LowerBound(new(checked(firstOrdinal + count), false, default, default));
-        return end - first == count;
+        var slots = BaselineSlots(firstOrdinal, count);
+        return count > 0 && slots.Count == count
+            && _ordinals.TryCountOrdinals(slots.First, slots.Count, false, out int matches) && matches == count;
     }
     public ArraySegment<int> GetOrdinalsInRange(int firstOrdinal, int count)
     {
-        if (HasUnknownOrdinals) return default;
         // ContentPack calls this for one of its bounded source pages, never a
         // complete owner. It is a compact page mask, not a result-sized ID set.
-        _ordinals.TryGetOrdinalsInRange(firstOrdinal, count, cachedOnly: false, out var values);
+        ReadPageOrdinals(firstOrdinal, count, cachedOnly: false, out var values);
         return values;
     }
     public bool TryGetOrdinalsInRange(int firstOrdinal, int count, out ArraySegment<int> result)
     {
-        result = default;
-        return HasUnknownOrdinals || _ordinals.TryGetOrdinalsInRange(firstOrdinal, count, cachedOnly: true, out result);
+        return ReadPageOrdinals(firstOrdinal, count, cachedOnly: true, out result);
+    }
+
+    private bool ReadPageOrdinals(int firstOrdinal, int count, bool cachedOnly, out ArraySegment<int> result)
+    {
+        var slots = BaselineSlots(firstOrdinal, count);
+        if (!_ordinals.TryGetOrdinalsInRange(slots.First, slots.Count, cachedOnly, out result)) return false;
+        if (!_baseline.SourceOrdinalsMatch)
+            for (int i = 0; i < result.Count; i++)
+                result[i] = _baseline.Objects.SourceIndexForVisibleOrdinal(result[i]);
+        return true;
+    }
+
+    // Endpoint pages contain the same input slots as the pack, in a different
+    // order. Never use local endpoint index as a source ordinal or infer an
+    // identity from a slot. The common case needs at most an 8 KiB ID mask.
+    public void MarkExcluded(PureMidiNotePage notes, int firstOrdinal,
+        MidoraId minimumId, MidoraId maximumId, Span<ulong> bits, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        long width = maximumId.Value - minimumId.Value;
+        if (width < 65_536)
+        {
+            int start = _ids.LowerBound(new(minimumId, 0, false));
+            int end = maximumId.Value == long.MaxValue ? _ids.Count :
+                _ids.LowerBound(new(new(maximumId.Value + 1), 0, false));
+            if (start == end) return;
+            Span<ulong> ids = stackalloc ulong[(int)(width >> 6) + 1];
+            ids.Clear();
+            foreach (var page in _ids.ReadRange(start, end, cancellationToken))
+            {
+                var values = page.Span;
+                for (int i = 0; i < values.Length; i++)
+                {
+                    if ((i & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
+                    int bit = (int)(values[i].Id.Value - minimumId.Value);
+                    ids[bit >> 6] |= 1UL << bit;
+                }
+            }
+            for (int i = 0; i < notes.Length; i++)
+            {
+                if ((i & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
+                int bit = (int)(notes.IdAt(i).Value - minimumId.Value);
+                if ((ids[bit >> 6] & (1UL << bit)) != 0) bits[i >> 6] |= 1UL << i;
+            }
+            return;
+        }
+
+        // Scattered identities: fetch just this page's changed physical slots.
+        // Sorting at most one endpoint page avoids scanning a huge ID interval.
+        var slots = BaselineSlots(firstOrdinal, notes.Length);
+        if (slots.Count == 0) return;
+        long[] changed = ArrayPool<long>.Shared.Rent(slots.Count);
+        try
+        {
+            int length = 0;
+            foreach (var delta in _ordinals.QueryKeys(new(slots.First, false, default, default),
+                new(checked(slots.First + slots.Count), false, default, default), cancellationToken))
+                changed[length++] = delta.Value.Id.Value;
+            if (length == 0) return;
+            var ids = changed.AsSpan(0, length);
+            ids.Sort();
+            for (int i = 0; i < notes.Length; i++)
+            {
+                if ((i & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
+                if (ids.BinarySearch(notes.IdAt(i).Value) >= 0) bits[i >> 6] |= 1UL << i;
+            }
+        }
+        finally { ArrayPool<long>.Shared.Return(changed); }
     }
 
     internal bool TryGetById(MidoraId id, out int ordinal, out DirectMidiNoteValue value)
@@ -389,8 +470,105 @@ internal sealed class BoundedDirectMidiNoteSource : IPureMidiSegmentContentSourc
     {
         foreach (var value in _baseline.Query.QueryValuesExcluding(startTick, endTick, minimumKey, maximumKey, this))
             yield return value;
-        foreach (var value in _spatial.Query(startTick, endTick, minimumKey, maximumKey)) yield return value.Value;
+        foreach (var value in QuerySpatial(startTick, endTick, minimumKey, maximumKey)) yield return value.Value;
     }
+
+    // A narrow marquee can touch almost every pitch leaf, even though its
+    // time interval fits in a handful of pages. Preserve the original selection
+    // anchor and order. Never stage an arbitrarily large result or change the
+    // residency contract of prefetch/try-read or the bulk working-set budget.
+    private const int MaximumNarrowQueryItems = 16_384;
+    private static class NarrowQuery
+    {
+        public static BoundedDirectNoteSpatial[]? Available = new BoundedDirectNoteSpatial[MaximumNarrowQueryItems];
+    }
+
+    private IEnumerable<BoundedDirectNoteSpatial> QuerySpatial(long start, long end, int minKey, int maxKey)
+    {
+        var scratch = PreferOnsetPages(start, end, minKey, maxKey)
+            ? Interlocked.Exchange(ref NarrowQuery.Available, null) : null;
+        if (scratch is null)
+        {
+            foreach (var item in _spatial.Query(start, end, minKey, maxKey)) yield return item;
+            yield break;
+        }
+        try
+        {
+            // One reusable slot per process (1 MiB); contention falls back
+            // to the streaming index without waiting or allocating.
+            int count = 0;
+            foreach (var item in _starts.Query(start, end, minKey, maxKey)) scratch[count++] = item;
+            Array.Sort(scratch, 0, count, SpatialComparer);
+            for (int i = 0; i < count; i++) yield return scratch[i];
+        }
+        finally { Volatile.Write(ref NarrowQuery.Available, scratch); }
+    }
+
+    private bool PreferOnsetPages(long start, long end, int minKey, int maxKey)
+    {
+        if (_spatial.Leaves.Count <= 8 || TimelineValueReadScope.IsCacheOnly ||
+            BulkEditPreparationContext.Current is not null) return false;
+        int count = 0;
+        foreach (var leaf in _starts.CandidateLeaves(start, end, minKey, maxKey))
+        {
+            if (leaf.Count > MaximumNarrowQueryItems - count) return false;
+            count += leaf.Count;
+        }
+        if (count == 0) return false;
+        int spatialCount = 0;
+        foreach (var leaf in _spatial.CandidateLeaves(start, end, minKey, maxKey))
+        {
+            spatialCount += leaf.Count;
+            if (spatialCount > count * 4) return true;
+        }
+        return false;
+    }
+
+    public bool VisitSelectedNotes(ITimelineInMemoryIdSet ids, IReadOnlySet<MidoraId>? excluded,
+        Func<DirectMidiNoteValue, bool> receive, CancellationToken token)
+    {
+        // A completed edit normally selects its survivors. Consume that smaller
+        // ordered result before touching an unrelated page of the original.
+        if (_starts.VisitSequential(item => ids.Contains(item.Value.Id)
+            && excluded?.Contains(item.Value.Id) != true && receive(item.Value), token)) return true;
+        IReadOnlySet<MidoraId> all = excluded is null ? this : new PureMidiUnionIdSet(this, excluded, true);
+        return _baseline.Query.VisitSelectedValues(ids, all, receive, token);
+    }
+
+    public IEnumerable<DirectMidiNoteValue> QueryDisplayNotes(long start, long end, int minKey, int maxKey,
+        bool startsOnly, IReadOnlySet<MidoraId>? excluded)
+    {
+        IReadOnlySet<MidoraId> all = excluded is null ? this : new PureMidiUnionIdSet(this, excluded, true);
+        foreach (var note in _baseline.Query.QueryValuesExcluding(start, end, minKey, maxKey, all))
+            if (!startsOnly || note.StartTick >= start) yield return note;
+        foreach (var item in _starts.Query(start, end, minKey, maxKey, startsOnly: startsOnly))
+            if (excluded?.Contains(item.Value.Id) != true) yield return item.Value;
+    }
+
+    public bool TryQueryCachedDisplayNotes(long start, long end, int minKey, int maxKey, bool startsOnly,
+        IReadOnlySet<MidoraId>? excluded, List<DirectMidiNoteValue> destination)
+    {
+        int initial = destination.Count;
+        var cached = new CacheOnlyExclusions(this);
+        IReadOnlySet<MidoraId> all = excluded is null ? cached : new PureMidiUnionIdSet(cached, excluded, true);
+        if (!_baseline.Query.TryQueryValuesCachedExcluding(start, end, minKey, maxKey, all, destination)
+            || cached.HadCacheMiss || !_starts.TryVisitCached(start, end, minKey, maxKey, destination,
+                static (items, entry) => items.Add(entry.Value), startsOnly))
+        {
+            destination.RemoveRange(initial, destination.Count - initial);
+            return false;
+        }
+        if (startsOnly || excluded is not null)
+        {
+            int write = initial;
+            for (int i = initial; i < destination.Count; i++)
+                if ((!startsOnly || destination[i].StartTick >= start) && excluded?.Contains(destination[i].Id) != true)
+                    destination[write++] = destination[i];
+            destination.RemoveRange(write, destination.Count - write);
+        }
+        return true;
+    }
+
     internal IEnumerable<DirectMidiNoteValue> QueryStartKeys(IReadOnlySet<DirectMidiNoteStartKey> keys)
     {
         foreach (var value in _baseline.Query.QueryStartKeys(keys))
@@ -411,16 +589,40 @@ internal sealed class BoundedDirectMidiNoteSource : IPureMidiSegmentContentSourc
         int minimumKey, int maximumKey, IReadOnlySet<MidoraId> excludedIds)
     {
         foreach (var value in _baseline.Query.QueryValuesExcluding(startTick, endTick, minimumKey, maximumKey,
-            new PureMidiUnionIdSet(this, excludedIds))) yield return value;
-        foreach (var value in _spatial.Query(startTick, endTick, minimumKey, maximumKey))
+            new PureMidiUnionIdSet(this, excludedIds, rightUsesVisibleOrdinals: true))) yield return value;
+        foreach (var value in QuerySpatial(startTick, endTick, minimumKey, maximumKey))
             if (!excludedIds.Contains(value.Value.Id)) yield return value.Value;
     }
     public ulong GetNoteRangeFingerprint(long startTick, long endTick, int minimumKey = 0, int maximumKey = 127) =>
         unchecked(_baseline.Query.GetRangeFingerprint(startTick, endTick, minimumKey, maximumKey)
-            + _spatial.GetRangeFingerprint(startTick, endTick, minimumKey, maximumKey)
-            + _removedSpatial.GetRangeFingerprint(startTick, endTick, minimumKey, maximumKey));
+            + _starts.GetRangeFingerprint(startTick, endTick, minimumKey, maximumKey)
+            + _removedStarts.GetRangeFingerprint(startTick, endTick, minimumKey, maximumKey));
     public ulong GetChannelEventRangeFingerprint(long startTick, long endTick) => 0;
     public ulong GetOpaqueEventRangeFingerprint(long startTick, long endTick) => 0;
+
+    public long CountNoteStarts(long startTick, long endTick, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (endTick <= startTick) return 0;
+        long baseline = _baseline.Query.CountStarts(startTick, endTick, cancellationToken);
+        int removed = Count(_removedStarts);
+        int added = Count(_starts);
+        return checked(baseline - removed + added);
+
+        int Count(BoundedDirectMidiIndex<BoundedDirectNoteSpatial> index)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (index.Count == 0 || index.Leaves[0].Minimum.Value.StartTick >= endTick ||
+                index.Leaves[^1].Maximum.Value.StartTick < startTick) return 0;
+            int left = index.LowerBound(StartBoundary(startTick));
+            cancellationToken.ThrowIfCancellationRequested();
+            return index.LowerBound(StartBoundary(endTick)) - left;
+        }
+    }
+
+    // Sort before every real event at tick, including the minimum signed order.
+    private static BoundedDirectNoteSpatial StartBoundary(long tick) =>
+        new(new(default, tick, 1, 0, 1, 0, long.MinValue, 0), false);
 
     public IEnumerable<DirectMidiNoteValue> QueryNoteStarts(long startTick, long endTick) => QueryEndpoints(startTick, endTick, true);
     public IEnumerable<DirectMidiNoteValue> QueryNoteEnds(long startTick, long endTick) => QueryEndpoints(startTick, endTick, false);
@@ -430,10 +632,8 @@ internal sealed class BoundedDirectMidiNoteSource : IPureMidiSegmentContentSourc
     public IEnumerable<DirectMidiChannelEventValue> QueryOrderedChannelEvents(long startTick, long endTick) => [];
     private IEnumerable<DirectMidiNoteValue> QueryEndpoints(long startTick, long endTick, bool starts)
     {
-        var original = starts ? _baseline.Query.QueryStartValues(startTick, endTick)
-            : _baseline.Query.QueryEndValues(startTick, endTick);
-        using var left = original.Where(value => !Contains(value.Id)).GetEnumerator();
-        using var right = (starts ? _starts : _ends).Query(startTick, endTick).GetEnumerator();
+        using var left = _baseline.Query.QueryEndpointValues(startTick, endTick, starts, this).GetEnumerator();
+        using var right = (starts ? _starts : _ends).Query(startTick, endTick, startsOnly: true).GetEnumerator();
         bool hasLeft = left.MoveNext(), hasRight = right.MoveNext();
         while (hasLeft || hasRight)
         {
@@ -456,7 +656,7 @@ internal sealed class BoundedDirectMidiNoteSource : IPureMidiSegmentContentSourc
     {
         var cachedExclusions = new CacheOnlyExclusions(this);
         IReadOnlySet<MidoraId> exclusions = excludedIds is null ? cachedExclusions
-            : new PureMidiUnionIdSet(cachedExclusions, excludedIds);
+            : new PureMidiUnionIdSet(cachedExclusions, excludedIds, rightUsesVisibleOrdinals: true);
         List<DirectMidiNoteValue> baseline = [];
         if (!_baseline.Query.TryQueryValuesCachedExcluding(startTick, endTick, minimumKey, maximumKey, exclusions, baseline)
             || cachedExclusions.HadCacheMiss) return false;
@@ -506,9 +706,20 @@ internal sealed class BoundedDirectMidiNoteSource : IPureMidiSegmentContentSourc
     public bool TryQueryCachedOpaqueEventsByIds(IReadOnlySet<MidoraId> ids, List<OpaqueMidiEventSourceMatch> destination) => true;
     public void PrefetchNotes(long startTick, long endTick, int minimumKey, int maximumKey, CancellationToken cancellationToken)
     {
-        int visited = 0;
-        foreach (var _ in QueryNotes(startTick, endTick, minimumKey, maximumKey))
-            if ((visited++ & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
+        _baseline.Query.PrefetchExcluding(startTick, endTick, minimumKey, maximumKey, this, cancellationToken);
+        _spatial.Prefetch(startTick, endTick, minimumKey, maximumKey, cancellationToken);
+    }
+    public void PrefetchOrdinals(int firstOrdinal, int count, CancellationToken token)
+    {
+        var slots = BaselineSlots(firstOrdinal, count);
+        _ordinals.PrefetchOrdinals(slots.First, slots.Count, token);
+    }
+    public void PrefetchDisplayNotes(long start, long end, int minKey, int maxKey,
+        IReadOnlySet<MidoraId>? excluded, CancellationToken cancellationToken)
+    {
+        IReadOnlySet<MidoraId> all = excluded is null ? this : new PureMidiUnionIdSet(this, excluded, true);
+        _baseline.Query.PrefetchExcluding(start, end, minKey, maxKey, all, cancellationToken);
+        _starts.Prefetch(start, end, minKey, maxKey, cancellationToken);
     }
     public void PrefetchNotesByIds(IReadOnlySet<MidoraId> ids, CancellationToken cancellationToken)
     {
@@ -525,34 +736,56 @@ internal sealed class BoundedDirectMidiNoteSource : IPureMidiSegmentContentSourc
     public void PrefetchNotesExcluding(long startTick, long endTick, int minimumKey, int maximumKey,
         IReadOnlySet<MidoraId> excludedIds, CancellationToken cancellationToken)
     {
-        int visited = 0;
-        foreach (var _ in QueryNotesExcluding(startTick, endTick, minimumKey, maximumKey, excludedIds))
-            if ((visited++ & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
+        _baseline.Query.PrefetchExcluding(startTick, endTick, minimumKey, maximumKey,
+            new PureMidiUnionIdSet(this, excludedIds, true), cancellationToken);
+        _spatial.Prefetch(startTick, endTick, minimumKey, maximumKey, cancellationToken);
     }
 
     public IEnumerable<PureMidiContentRangeSummary> GetNoteRangeSummaries()
     {
         foreach (var summary in _baseline.Query.GetOverviewRangeSummaries()) yield return summary;
-        foreach (var leaf in _spatial.Leaves)
+        foreach (var leaf in _starts.Leaves)
             yield return new(leaf.MinimumTick, leaf.MaximumTick, leaf.Count, leaf.MinimumKey, leaf.MaximumKey);
     }
 
     public bool TryAccumulateNoteStartColumns(long extent, Span<byte> destination, IReadOnlySet<MidoraId>? excludedIds)
+        => TryAccumulateNoteStartColumns(extent, destination, excludedIds, default);
+
+    public bool TryAccumulateNoteStartColumns(long extent, Span<byte> destination,
+        IReadOnlySet<MidoraId>? excludedIds, CancellationToken cancellationToken)
     {
-        IReadOnlySet<MidoraId> exclusions = excludedIds is null ? this : new PureMidiUnionIdSet(this, excludedIds);
-        if (!_baseline.Query.TryAccumulateNoteStartColumnsExcluding(extent, destination, exclusions)) return false;
+        cancellationToken.ThrowIfCancellationRequested();
+        PureMidiOverviewProjection.Validate(extent, destination);
+        if (destination.IsEmpty) return true;
+        // Cheap changed onsets often fill the same columns as thousands of
+        // interleaved untouched notes. Process them before decoding raw pages.
+        IReadOnlySet<MidoraId> exclusions = excludedIds is null ? this
+            : new PureMidiUnionIdSet(this, excludedIds, rightUsesVisibleOrdinals: true);
+        int offset = 0;
         foreach (var leaf in _starts.Leaves)
         {
-            int first = Math.Clamp((int)((decimal)leaf.MinimumTick * destination.Length / extent), 0, destination.Length - 1);
-            int last = Math.Clamp((int)((decimal)Math.Max(leaf.MinimumTick, leaf.MaximumTick - 1) * destination.Length / extent), 0, destination.Length - 1);
-            if (first == last && excludedIds is null) { destination[first] = 1; continue; }
-            for (int i = 0; i < leaf.Count; i++)
+            cancellationToken.ThrowIfCancellationRequested();
+            int begin = offset;
+            offset = checked(offset + leaf.Count);
+            int first = PureMidiOverviewProjection.Column(leaf.Minimum.Value.StartTick, extent, destination.Length);
+            int last = PureMidiOverviewProjection.Column(leaf.Maximum.Value.StartTick, extent, destination.Length);
+            if (excludedIds is null) destination[first] = destination[last] = 1;
+            if (!destination[first..(last + 1)].ContainsAnyExcept((byte)1)) continue;
+            long previous = -1;
+            foreach (var page in _starts.ReadRange(begin, offset, cancellationToken))
             {
-                var value = leaf[i].Value;
-                if (excludedIds?.Contains(value.Id) != true) PureMidiOverviewProjection.Mark(destination, value.StartTick, extent);
+                int scanned = 0;
+                foreach (ref readonly var item in page.Span)
+                {
+                    if ((scanned++ & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
+                    var value = item.Value;
+                    if (value.StartTick == previous || excludedIds?.Contains(value.Id) == true) continue;
+                    previous = value.StartTick;
+                    PureMidiOverviewProjection.Mark(destination, previous, extent);
+                }
             }
         }
-        return true;
+        return _baseline.Query.TryAccumulateNoteStartColumnsExcluding(extent, destination, exclusions, cancellationToken);
     }
 
     public bool TryAccumulateNoteRasterColumns(TimelineRasterColumnProjection projection, int minimumKey,
@@ -560,11 +793,12 @@ internal sealed class BoundedDirectMidiNoteSource : IPureMidiSegmentContentSourc
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        IReadOnlySet<MidoraId> exclusions = excludedIds is null ? this : new PureMidiUnionIdSet(this, excludedIds);
+        IReadOnlySet<MidoraId> exclusions = excludedIds is null ? this
+            : new PureMidiUnionIdSet(this, excludedIds, rightUsesVisibleOrdinals: true);
         if (!_baseline.Query.TryAccumulateRasterColumnsExcluding(projection, minimumKey, maximumKey,
             destination, exclusions, out sourceWorkCount, cancellationToken)) return false;
         int scanned = 0;
-        foreach (var item in _spatial.Query(projection.StartTick, projection.EndTick, minimumKey, maximumKey, cancellationToken))
+        foreach (var item in _starts.Query(projection.StartTick, projection.EndTick, minimumKey, maximumKey, cancellationToken))
         {
             if ((scanned++ & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
             var value = item.Value;
@@ -622,17 +856,17 @@ internal sealed class BoundedDirectMidiNoteSource : IPureMidiSegmentContentSourc
             }
             yield return previous;
         }
+        var startComparer = EndpointComparer(true);
         using var removed = BoundedEditSort.Sort(Normalize().Where(change => change.Ordinal < _baseline.Objects.Count)
-            .Select(static change => new BoundedDirectNoteSpatial(change.Original, false)), SpatialComparer, resources, token);
+            .Select(static change => new BoundedDirectNoteSpatial(change.Original, false)), startComparer, resources, token);
         var ordinals = _ordinals.ApplyPatch(Normalize(), resources, token);
         ReportIndex(1);
         var ids = _ids.ApplyPatch(byId, resources, token);
         ReportIndex(2);
         var newSpatial = _spatial.ApplyPatch(CoalesceSpatial(spatial, SpatialComparer), resources, token, static value => value.Deleted);
         ReportIndex(3);
-        var removedSpatial = _removedSpatial.ApplyPatch(removed, resources, token);
+        var removedStarts = _removedStarts.ApplyPatch(removed, resources, token);
         ReportIndex(4);
-        var startComparer = EndpointComparer(true);
         var endComparer = EndpointComparer(false);
         using var startChanges = BoundedEditSort.Sort(SpatialChanges(), startComparer, resources, token);
         var starts = _starts.ApplyPatch(CoalesceSpatial(startChanges, startComparer), resources, token, static value => value.Deleted);
@@ -640,7 +874,7 @@ internal sealed class BoundedDirectMidiNoteSource : IPureMidiSegmentContentSourc
         using var endChanges = BoundedEditSort.Sort(SpatialChanges(), endComparer, resources, token);
         var ends = _ends.ApplyPatch(CoalesceSpatial(endChanges, endComparer), resources, token, static value => value.Deleted);
         ReportIndex(6);
-        return new(_baseline, ordinals, ids, newSpatial, removedSpatial, starts, ends, formalExtent ?? _formalExtent);
+        return new(_baseline, ordinals, ids, newSpatial, removedStarts, starts, ends, formalExtent ?? _formalExtent);
     }
 
     public IEnumerator<MidoraId> GetEnumerator() => _ids.Enumerate().Select(static x => x.Id).GetEnumerator();
@@ -674,16 +908,15 @@ internal sealed class BoundedDirectMidiNoteSource : IPureMidiSegmentContentSourc
         public bool MayContainOrdinalRange(int firstOrdinal, int count) => true;
         public bool ContainsAllOrdinals(int firstOrdinal, int count)
         {
-            if (owner.HasUnknownOrdinals) return false;
-            if (owner._ordinals.TryContainsAllOrdinalsCached(firstOrdinal, count, out bool all)) return all;
+            var slots = owner.BaselineSlots(firstOrdinal, count);
+            if (count == 0 || slots.Count != count) return false;
+            if (owner._ordinals.TryCountOrdinals(slots.First, slots.Count, true, out int matches)) return matches == count;
             HadCacheMiss = true;
             return false;
         }
         public bool TryGetOrdinalsInRange(int firstOrdinal, int count, out ArraySegment<int> ordinals)
         {
-            ordinals = default;
-            if (owner.HasUnknownOrdinals) return true;
-            bool ready = owner._ordinals.TryGetOrdinalsInRange(firstOrdinal, count, cachedOnly: true, out ordinals);
+            bool ready = owner.TryGetOrdinalsInRange(firstOrdinal, count, out ordinals);
             HadCacheMiss |= !ready;
             return ready;
         }

@@ -3,6 +3,7 @@ using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Collections.ObjectModel;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace Midora.Domain;
 
@@ -147,6 +148,33 @@ public readonly record struct TimelineRasterColumnProjection
     public double DevicePixelsPerTick { get; }
     public int ColumnCount { get; }
 
+    /// <summary>Piano occupancy and start/end masks only. Never use for velocity or value extrema.</summary>
+    public bool NoteMasksOnly { get; init; }
+
+    internal bool MasksAlreadyCovered(
+        ReadOnlySpan<TimelineRasterColumnSummary> columns,
+        long firstStart, long lastStart, long maximumEnd, ulong low, ulong high)
+    {
+        if (!NoteMasksOnly) return false;
+        int first = Math.Max(0, Boundary(Math.Max(StartTick, firstStart)));
+        // Notes beginning before the view still get one pixel at the clipped
+        // start, even if their end rounds to that same boundary.
+        int latest = Boundary(Math.Clamp(lastStart, StartTick, EndTick));
+        int end = Boundary(Math.Min(EndTick, maximumEnd));
+        int last = Math.Min(ColumnCount - 1, end > latest ? end - 1 : latest);
+        // Do not replace an index traversal by a scan of a long sustain.
+        if (last < first) return true;
+        if (last - first > 2) return false;
+        for (int column = first; column <= last; column++)
+        {
+            ref readonly var summary = ref columns[column];
+            if ((low & summary.LaneMaskLow & summary.StartLaneMaskLow & summary.EndLaneMaskLow) != low
+                || (high & summary.LaneMaskHigh & summary.StartLaneMaskHigh & summary.EndLaneMaskHigh) != high)
+                return false;
+        }
+        return true;
+    }
+
     public bool TryGetColumns(
         long contentStartTick,
         long contentEndTick,
@@ -163,6 +191,45 @@ public readonly record struct TimelineRasterColumnProjection
         first = Math.Clamp(rawFirst, 0, ColumnCount);
         lastExclusive = Math.Clamp(rawLastExclusive, 0, ColumnCount);
         return lastExclusive > first;
+    }
+
+    // A one-pixel *clipped bounding box* is not enough: a later onset may
+    // round to the next column, where it is still at least one pixel wide.
+    // Only a fully visible group with identical rounded onsets and a short
+    // enough maximum end can inherit all masks and extrema without decoding.
+    private bool TryGetSingleColumn(long firstStart, long lastStart, long maximumEnd, out int column)
+    {
+        column = Boundary(firstStart);
+        return firstStart >= StartTick && lastStart < EndTick && maximumEnd <= EndTick
+            && column >= 0 && column < ColumnCount
+            && Boundary(lastStart) == column && Boundary(maximumEnd) <= column + 1;
+    }
+
+    internal bool TryIncludeSingleColumn(
+        Span<TimelineRasterColumnSummary> destination,
+        long firstStart, long lastStart, long maximumEnd,
+        int firstKey, int lastKey, int minimumKey, int maximumKey,
+        ulong low, ulong high, double minimumValue, double maximumValue, int count)
+    {
+        if (!TryGetSingleColumn(firstStart, lastStart, maximumEnd, out int column)) return false;
+        if (firstKey < minimumKey || lastKey > maximumKey)
+        {
+            // The six masks can be projected onto any subset of the 128 keys.
+            // The value extrema cannot: a velocity consumer needs exact values.
+            if (!NoteMasksOnly) return false;
+            low &= KeyMask(0, minimumKey, maximumKey);
+            high &= KeyMask(64, minimumKey, maximumKey);
+        }
+        PagedTimelineRasterProjection.IncludeSingleColumn(
+            ref destination[column], low, high, minimumValue, maximumValue, count);
+        return true;
+
+        static ulong KeyMask(int offset, int minimum, int maximum)
+        {
+            if (minimum >= offset + 64 || maximum < offset) return 0;
+            return (ulong.MaxValue << (Math.Max(offset, minimum) - offset))
+                & (ulong.MaxValue >> (offset + 63 - Math.Min(maximum, offset + 63)));
+        }
     }
 
     public int ColumnSpan(long contentStartTick, long contentEndTick) =>
@@ -264,8 +331,8 @@ public sealed class LogicalNoteQuerySnapshot : ITimelineObjectSource<LogicalNote
         int maximumNote = 127) =>
         _values.GetRangeFingerprint(startTick, endTick, minimumNote, maximumNote);
 
-    public void AccumulateStartColumns(long extent, Span<byte> destination) =>
-        _values.AccumulateStartColumns(extent, destination);
+    public void AccumulateStartColumns(long extent, Span<byte> destination, CancellationToken token = default) =>
+        _values.AccumulateStartColumns(extent, destination, token);
 
     public int AccumulateRasterColumns(
         TimelineRasterColumnProjection projection,
@@ -405,13 +472,16 @@ public sealed class TemplateEventQuerySnapshot : ITimelineObjectSource<TemplateE
     public void AccumulateOverviewColumns(
         long extent,
         Span<byte> noteStartColumns,
-        Span<byte> eventColumns)
+        Span<byte> eventColumns, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         if (extent <= 0) throw new ArgumentOutOfRangeException(nameof(extent));
         if (noteStartColumns.Length != eventColumns.Length)
             throw new ArgumentException("SubVoice overview channels must have equal widths.");
+        int scanned = 0;
         foreach (TemplateEventSnapshotValue value in _values.EnumerateAll())
         {
+            if ((scanned++ & 255) == 0) token.ThrowIfCancellationRequested();
             Span<byte> target = value.Kind == TemplateEventKind.Note
                 ? noteStartColumns
                 : eventColumns;
@@ -522,8 +592,8 @@ public sealed class CurvePointQuerySnapshot : ITimelineObjectSource<CurvePointSn
     public ulong GetRangeFingerprint(long startTick, long endTick) =>
         _values.GetRangeFingerprint(startTick, endTick, 0, 0);
 
-    public void AccumulateStartColumns(long extent, Span<byte> destination) =>
-        _values.AccumulateStartColumns(extent, destination);
+    public void AccumulateStartColumns(long extent, Span<byte> destination, CancellationToken token = default) =>
+        _values.AccumulateStartColumns(extent, destination, token);
 
     public int AccumulateRasterColumns(
         TimelineRasterColumnProjection projection,
@@ -2789,38 +2859,19 @@ internal readonly record struct PagedTimelineSpatialBlockMetadata(
 
 internal static class PagedTimelineRasterProjection
 {
-    public static void Include(
-        Span<TimelineRasterColumnSummary> destination,
-        TimelineRasterColumnProjection projection,
-        long contentStartTick,
-        long contentEndTick,
-        ulong laneMaskLow,
-        ulong laneMaskHigh,
-        double minimumValue,
-        double maximumValue,
-        int approximateSourceCount)
+    public static void IncludeSingleColumn(
+        ref TimelineRasterColumnSummary column, ulong low, ulong high, double minimum, double maximum, int count)
     {
-        if (destination.IsEmpty
-            || (laneMaskLow | laneMaskHigh) == 0)
-        {
-            return;
-        }
-        if (!projection.TryGetColumns(
-                contentStartTick,
-                contentEndTick,
-                out int first,
-                out int lastExclusive)) return;
-        for (int column = first; column < lastExclusive; column++)
-        {
-            destination[column].Include(
-                laneMaskLow,
-                laneMaskHigh,
-                minimumValue,
-                maximumValue,
-                approximateSourceCount);
-        }
+        if ((low | high) == 0) return;
+        column.Include(low, high, minimum, maximum, count);
+        column.IncludeStartBoundary(low, high);
+        column.IncludeEndBoundary(low, high);
     }
 
+    // A first dense viewport can project millions of notes before the
+    // tiered JIT upgrades this loop. Optimize it on first use; do not warm
+    // pages or hold extra rasters just to avoid that cold-frame cost.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void IncludeExact(
         Span<TimelineRasterColumnSummary> destination,
         TimelineRasterColumnProjection projection,
@@ -2865,64 +2916,6 @@ internal static class PagedTimelineRasterProjection
                 laneMaskLow,
                 laneMaskHigh);
         }
-    }
-
-    public static void IncludeBoundaries(
-        Span<TimelineRasterColumnSummary> destination,
-        TimelineRasterColumnProjection projection,
-        long contentStartTick,
-        long contentEndTick,
-        ulong laneMaskLow,
-        ulong laneMaskHigh)
-    {
-        if (!projection.TryGetColumns(
-                contentStartTick,
-                contentEndTick,
-                out int first,
-                out int lastExclusive))
-        {
-            return;
-        }
-        if (contentStartTick >= projection.StartTick
-            && contentStartTick < projection.EndTick)
-        {
-            destination[first].IncludeStartBoundary(
-                laneMaskLow,
-                laneMaskHigh);
-        }
-        if (contentEndTick > projection.StartTick
-            && contentEndTick <= projection.EndTick)
-        {
-            destination[lastExclusive - 1].IncludeEndBoundary(
-                laneMaskLow,
-                laneMaskHigh);
-        }
-    }
-
-    public static (ulong Low, ulong High) LaneRangeMask(int minimumLane, int maximumLane)
-    {
-        minimumLane = Math.Clamp(minimumLane, 0, 127);
-        maximumLane = Math.Clamp(maximumLane, 0, 127);
-        if (maximumLane < minimumLane) return default;
-        ulong low = minimumLane >= 64
-            ? 0
-            : RangeBits(minimumLane, Math.Min(63, maximumLane));
-        ulong high = maximumLane < 64
-            ? 0
-            : RangeBits(Math.Max(64, minimumLane) - 64, maximumLane - 64);
-        return (low, high);
-    }
-
-    public static int ColumnSpan(
-        TimelineRasterColumnProjection projection,
-        long contentStartTick,
-        long contentEndTick) => projection.ColumnSpan(contentStartTick, contentEndTick);
-
-    private static ulong RangeBits(int first, int last)
-    {
-        ulong upper = last == 63 ? ulong.MaxValue : (1UL << (last + 1)) - 1;
-        ulong lower = first == 0 ? 0 : (1UL << first) - 1;
-        return upper & ~lower;
     }
 }
 
@@ -3674,10 +3667,16 @@ internal sealed partial class PagedTimelineValueSnapshot<TValue>
             cancellationToken);
     }
 
-    public void AccumulateStartColumns(long extent, Span<byte> destination)
+    public void AccumulateStartColumns(long extent, Span<byte> destination, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         if (extent <= 0) throw new ArgumentOutOfRangeException(nameof(extent));
-        foreach (TValue value in EnumerateAll()) MarkColumn(destination, _getStart(value), extent);
+        int scanned = 0;
+        foreach (TValue value in EnumerateAll())
+        {
+            if ((scanned++ & 255) == 0) token.ThrowIfCancellationRequested();
+            MarkColumn(destination, _getStart(value), extent);
+        }
     }
 
     internal int CountCandidateSpatialBlocks(
@@ -3952,20 +3951,31 @@ internal sealed partial class PagedTimelineSpatialBlockIndex<TValue>
         {
             return 0;
         }
-        (ulong laneMaskLow, ulong laneMaskHigh) =
-            PagedTimelineRasterProjection.LaneRangeMask(minimumLane, maximumLane);
         int work = 0;
+        // Crossing a pixel boundary must not turn an entire dense block
+        // into individual notes when both columns are already complete.
+        // Keep only block references, never a list proportional to the song.
+        List<Node>? edges = null;
         AccumulateRasterColumns(
             _root,
             projection,
             minimumLane,
             maximumLane,
             requiredCategoryMask,
-            laneMaskLow,
-            laneMaskHigh,
             ref work,
+            ref edges,
             destination,
             cancellationToken);
+        if (edges is null) return work;
+        foreach (Node edge in edges)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var block = edge.Entry.Block;
+            if (projection.MasksAlreadyCovered(destination, block.MinimumStartTick, block.MaximumStartTick,
+                block.MaximumEndTick, block.LaneMaskLow, block.LaneMaskHigh)) continue;
+            work += edge.Entry.Page.AccumulateSpatialBlockRasterColumns(
+                block, projection, minimumLane, maximumLane, requiredCategoryMask, destination, cancellationToken);
+        }
         return work;
     }
 
@@ -3975,9 +3985,8 @@ internal sealed partial class PagedTimelineSpatialBlockIndex<TValue>
         int minimumLane,
         int maximumLane,
         ulong requiredCategoryMask,
-        ulong queryLaneMaskLow,
-        ulong queryLaneMaskHigh,
         ref int work,
+        ref List<Node>? edges,
         Span<TimelineRasterColumnSummary> destination,
         CancellationToken cancellationToken)
     {
@@ -3992,39 +4001,12 @@ internal sealed partial class PagedTimelineSpatialBlockIndex<TValue>
             return;
         }
         work++;
-        int columnSpan = PagedTimelineRasterProjection.ColumnSpan(
-            projection,
-            node.MinimumStartTick,
-            node.MaximumEndTick);
-        bool categoryExact = requiredCategoryMask == ulong.MaxValue
-            || (node.CategoryMask & ~requiredCategoryMask) == 0;
-        if (columnSpan <= 1 && categoryExact)
-        {
-            ulong low = node.LaneMaskLow & queryLaneMaskLow;
-            ulong high = node.LaneMaskHigh & queryLaneMaskHigh;
-            PagedTimelineRasterProjection.Include(
-                destination,
-                projection,
-                node.MinimumStartTick,
-                node.MaximumEndTick,
-                low,
-                high,
-                node.MinimumRasterValue,
-                node.MaximumRasterValue,
-                node.ApproximateSourceCount);
-            if (projection.StartTick <= node.MinimumStartTick
-                && projection.EndTick >= node.MaximumEndTick)
-            {
-                PagedTimelineRasterProjection.IncludeBoundaries(
-                    destination,
-                    projection,
-                    node.MinimumStartTick,
-                    node.MaximumEndTick,
-                    low,
-                    high);
-            }
-            return;
-        }
+        if ((node.CategoryMask & ~requiredCategoryMask) == 0
+            && projection.TryIncludeSingleColumn(destination,
+                node.MinimumStartTick, node.MaximumStartTick, node.MaximumEndTick,
+                node.MinimumLane, node.MaximumLane, minimumLane, maximumLane,
+                node.LaneMaskLow, node.LaneMaskHigh, node.MinimumRasterValue, node.MaximumRasterValue,
+                node.ApproximateSourceCount)) return;
 
         AccumulateRasterColumns(
             node.Left,
@@ -4032,9 +4014,8 @@ internal sealed partial class PagedTimelineSpatialBlockIndex<TValue>
             minimumLane,
             maximumLane,
             requiredCategoryMask,
-            queryLaneMaskLow,
-            queryLaneMaskHigh,
             ref work,
+            ref edges,
             destination,
             cancellationToken);
 
@@ -4045,39 +4026,17 @@ internal sealed partial class PagedTimelineSpatialBlockIndex<TValue>
             && block.MinimumLane <= maximumLane
             && (block.CategoryMask & requiredCategoryMask) != 0)
         {
-            int blockColumnSpan = PagedTimelineRasterProjection.ColumnSpan(
-                projection,
-                block.MinimumStartTick,
-                block.MaximumEndTick);
-            bool blockCategoryExact = requiredCategoryMask == ulong.MaxValue
-                || (block.CategoryMask & ~requiredCategoryMask) == 0;
-            if (blockColumnSpan <= 1 && blockCategoryExact)
+            bool complete = (block.CategoryMask & ~requiredCategoryMask) == 0
+                && projection.TryIncludeSingleColumn(destination,
+                    block.MinimumStartTick, block.MaximumStartTick, block.MaximumEndTick,
+                    block.MinimumLane, block.MaximumLane, minimumLane, maximumLane,
+                    block.LaneMaskLow, block.LaneMaskHigh, block.MinimumRasterValue,
+                    block.MaximumRasterValue, block.Count);
+            if (!complete && projection.NoteMasksOnly && (edges?.Count ?? 0) < 256)
             {
-                ulong low = block.LaneMaskLow & queryLaneMaskLow;
-                ulong high = block.LaneMaskHigh & queryLaneMaskHigh;
-                PagedTimelineRasterProjection.Include(
-                    destination,
-                    projection,
-                    block.MinimumStartTick,
-                    block.MaximumEndTick,
-                    low,
-                    high,
-                    block.MinimumRasterValue,
-                    block.MaximumRasterValue,
-                    block.Count);
-                if (projection.StartTick <= block.MinimumStartTick
-                    && projection.EndTick >= block.MaximumEndTick)
-                {
-                    PagedTimelineRasterProjection.IncludeBoundaries(
-                        destination,
-                        projection,
-                        block.MinimumStartTick,
-                        block.MaximumEndTick,
-                        low,
-                        high);
-                }
+                (edges ??= []).Add(node);
             }
-            else
+            else if (!complete)
             {
                 work += node.Entry.Page.AccumulateSpatialBlockRasterColumns(
                     block,
@@ -4096,9 +4055,8 @@ internal sealed partial class PagedTimelineSpatialBlockIndex<TValue>
             minimumLane,
             maximumLane,
             requiredCategoryMask,
-            queryLaneMaskLow,
-            queryLaneMaskHigh,
             ref work,
+            ref edges,
             destination,
             cancellationToken);
     }
@@ -4403,7 +4361,7 @@ internal struct PagedTimelineRangeFingerprintAggregate
         return fingerprint;
     }
 
-    private static ulong Mix(ulong value)
+    internal static ulong Mix(ulong value)
     {
         value ^= value >> 30;
         value *= 0xbf58476d1ce4e5b9UL;

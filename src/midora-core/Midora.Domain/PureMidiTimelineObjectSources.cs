@@ -188,7 +188,12 @@ internal sealed class PureMidiFormalTimelineObjectSource<TValue> : ITimelineObje
             : sourceValue;
     }
 
-    private int SourceIndexForVisibleOrdinal(int visibleOrdinal)
+    // Baseline one-off deletes compact visible ordinals. The backing pack's page
+    // indices still count the original slots. Appended values have no such slot.
+    internal int VisibleBeforeSourceIndex(int sourceIndex) =>
+        checked(sourceIndex - LowerBound(_removedSourceOrdinals, sourceIndex));
+
+    internal int SourceIndexForVisibleOrdinal(int visibleOrdinal)
     {
         if (_removedSourceOrdinals.Length == 0) return visibleOrdinal;
         int low = 0;
@@ -278,6 +283,8 @@ public sealed class DirectMidiNoteObjectSource : ITimelineObjectSource<DirectMid
     public long SourceRevision => _source.SourceRevision;
     public int PageCapacity => _source.PageCapacity;
     public DirectMidiNoteValue GetByOrdinal(int ordinal) => _source.GetByOrdinal(ordinal);
+    internal int VisibleBeforeSourceIndex(int sourceIndex) => _source.VisibleBeforeSourceIndex(sourceIndex);
+    internal int SourceIndexForVisibleOrdinal(int visibleOrdinal) => _source.SourceIndexForVisibleOrdinal(visibleOrdinal);
     internal IEnumerable<DirectMidiNoteSourceMatch> QueryByIds(IReadOnlySet<MidoraId> ids)
     {
         foreach (var match in _query.ResolveSourceMatches(ids))

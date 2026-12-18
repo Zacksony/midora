@@ -1,10 +1,587 @@
 using System.Reflection;
+using Midora.Compiler;
+using Midora.Midi;
 using Midora.Domain;
 
 namespace Midora.Application.Tests;
 
 public sealed class BoundedDirectMidiQueryRegressionTests
 {
+    private sealed class MemoryIds(IEnumerable<MidoraId> ids)
+        : HashSet<MidoraId>(ids), ITimelineInMemoryIdSet;
+
+    [Fact]
+    public void TemporalDisplayIncludesSustainedNotesAndKeepsVelocityOnsetsAndOriginalOrderSeparate()
+    {
+        using var fixture = new Fixture(32_768);
+        using var context = BulkEditPreparationContext.Enter(project: fixture.Project);
+        var baseline = BoundedDirectMidiNoteSource.Capture(fixture.Segment.Notes);
+        using var patchStore = new BoundedEditRecordStore<BoundedDirectNoteDelta>(context.Resources);
+        var expected = new List<DirectMidiNoteValue>();
+        for (int i = 0; i < baseline.NoteCount; i++)
+        {
+            var old = baseline.GetNote(i);
+            if (i % 7 == 0) { expected.Add(old); continue; }
+            bool delete = i % 13 == 0;
+            var value = old with { LengthTicks = i == 1 ? 118_000 : 3, StartTick = old.StartTick + 11L };
+            patchStore.Add(new(i, delete, old, delete ? old : value), default);
+            if (!delete) expected.Add(value);
+        }
+        patchStore.Seal();
+        using var patch = new BoundedImmutableValueSource<BoundedDirectNoteDelta>(patchStore);
+        var source = baseline.Apply(patch, context.Resources, default);
+        var collection = new DirectMidiNoteCollection(fixture.Project);
+        collection.AttachSource(source);
+        collection.RemoveAt(16_391);
+        expected.RemoveAt(16_391);
+        var query = collection.CreateQuerySnapshot();
+        var head = expected[1];
+        var editorOrder = source.QueryNotes(80_000, 80_256).ToArray();
+        long misses = fixture.Pack.PageCacheMissCount;
+        Evict(source, "_starts");
+        List<DirectMidiNoteValue> existing = [head];
+        using (TimelineValueReadScope.EnterCacheOnly())
+            Assert.False(query.TryQueryDisplayValuesCached(80_000, 80_256, 0, 127, existing));
+        Assert.Equal([head], existing);
+        Assert.Equal(misses, fixture.Pack.PageCacheMissCount);
+        Assert.Throws<OperationCanceledException>(() => query.PrefetchDisplayRange(0, 100_000, 0, 127, new(true)));
+
+        foreach (var (start, end) in new[] { (0L, 123L), (80_000, 80_256), (118_015, 119_000), (127_000, long.MaxValue) })
+        {
+            query.PrefetchDisplayRange(start, end, 0, 127, default);
+            foreach (bool velocity in new[] { false, true })
+            {
+                var desired = expected.Where(n => n.StartTick < end &&
+                    (velocity ? n.StartTick >= start : n.StartTick + n.LengthTicks > start)).OrderBy(n => n.Id);
+                List<DirectMidiNoteValue> actual = [];
+                using (TimelineValueReadScope.EnterCacheOnly())
+                    Assert.True(query.TryQueryDisplayValuesCached(start, end, 0, 127, actual, velocity));
+                Assert.Equal(desired, actual.OrderBy(n => n.Id));
+                Assert.Equal(actual, query.QueryDisplayValues(start, end, 0, 127, velocity));
+            }
+        }
+        Assert.Contains(head, query.QueryDisplayValues(80_000, 80_256, 0, 127));
+        Assert.DoesNotContain(head, query.QueryDisplayValues(80_000, 80_256, 0, 127, true));
+        Assert.Equal(editorOrder, source.QueryNotes(80_000, 80_256));
+        ulong far = source.GetNoteRangeFingerprint(127_000, 127_001);
+        using var nextStore = new BoundedEditRecordStore<BoundedDirectNoteDelta>(context.Resources);
+        nextStore.Add(new(1, false, head, head with { LengthTicks = 50_000 }), default);
+        nextStore.Seal();
+        using var nextPatch = new BoundedImmutableValueSource<BoundedDirectNoteDelta>(nextStore);
+        var next = source.Apply(nextPatch, context.Resources, default);
+        Assert.Equal(far, next.GetNoteRangeFingerprint(127_000, 127_001));
+        Assert.NotEqual(source.GetNoteRangeFingerprint(80_000, 80_256), next.GetNoteRangeFingerprint(80_000, 80_256));
+        Assert.DoesNotContain(head, next.QueryDisplayNotes(80_000, 80_256, 0, 127, false, null));
+    }
+
+    [Fact]
+    public async Task SharedReadsPublishOnceAndCannotResurrectReleasedPages()
+    {
+        long id = BoundedEditPageCache.AllocateIdentity();
+        int reads = 0;
+        using var entered = new ManualResetEventSlim();
+        using var resume = new ManualResetEventSlim();
+        int[] Read()
+        {
+            Interlocked.Increment(ref reads);
+            entered.Set();
+            if (!resume.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+            return [7];
+        }
+        try
+        {
+            var first = Task.Run(() => BoundedEditPageCache.Get(id, 3, Read));
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+            Assert.False(BoundedEditPageCache.TryGet<int>(id, 3, out _));
+            var second = Task.Run(() => BoundedEditPageCache.Get(id, 3, Read));
+            resume.Set();
+            Assert.Same(await first, await second);
+            Assert.Equal(1, reads);
+            Assert.Throws<IOException>(() => BoundedEditPageCache.Get<int>(id, 4, () => throw new IOException()));
+            Assert.Equal([7], BoundedEditPageCache.Get(id, 4, Read));
+            entered.Reset(); resume.Reset();
+            var last = Task.Run(() => BoundedEditPageCache.Get(id, 5, Read));
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+            BoundedEditPageCache.Remove(id);
+            resume.Set();
+            int[] result = await last;
+            Assert.Equal([7], result);
+            Assert.False(BoundedEditPageCache.TryGet<int>(id, 5, out _));
+        }
+        finally { resume.Set(); BoundedEditPageCache.Remove(id); }
+    }
+
+    [Fact]
+    public void ClosingAnEditSourceRefusesLateMissesAndLetsTheLastReadReleaseTheFile()
+    {
+        var resources = new BoundedEditResources();
+        using var storage = new BoundedEditRecordStore<int>(resources);
+        storage.Add(17, default);
+        storage.Seal();
+        storage.SpillResidentPages(default);
+        using var source = new BoundedImmutableValueSource<int>(storage);
+        Assert.Equal(sizeof(int), resources.SpillBytes);
+        var first = source.ReadPage(0);
+        using var paused = source.GetEnumerator();
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        long identity = (long)source.GetType().GetField("_cacheIdentity", flags)!.GetValue(source)!;
+        var miss = source.GetType().GetMethod("ReadUncachedPage", flags)!
+            .CreateDelegate<Func<int, ReadOnlyMemory<int>>>(source);
+        source.EnterRead();
+        source.EnterRead();
+        try
+        {
+            source.Dispose();
+            source.Dispose();
+            Assert.True(source.IsClosed);
+            Assert.False(storage.IsDisposed);
+            Assert.False(BoundedEditPageCache.TryGet<int>(identity, 0, out _));
+            Assert.Throws<ObjectDisposedException>(() => miss(0));
+            Assert.Throws<ObjectDisposedException>(() => source.ReadPage(0));
+            Assert.Throws<ObjectDisposedException>(() => paused.MoveNext());
+            Assert.False(BoundedEditPageCache.TryGet<int>(identity, 0, out _));
+            Assert.Equal(17, storage[0]);
+        }
+        finally
+        {
+            source.ExitRead();
+            Assert.False(storage.IsDisposed);
+            source.ExitRead();
+        }
+        Assert.True(storage.IsDisposed);
+        Assert.Equal(17, first.Span[0]);
+        Assert.Equal(0, resources.SpillBytes);
+        Assert.Equal(0, resources.WorkingBytes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SuspendedEnumerationDoesNotKeepClosedStorageAlive(bool spill)
+    {
+        var resources = new BoundedEditResources();
+        using var storage = new BoundedEditRecordStore<int>(resources);
+        int size = storage.PageCapacity;
+        for (int i = 0; i <= size; i++) storage.Add(i, default);
+        storage.Seal();
+        if (spill) storage.SpillResidentPages(default);
+        using var source = new BoundedImmutableValueSource<int>(storage);
+        using var iterator = source.GetEnumerator();
+        Assert.True(iterator.MoveNext());
+        source.Dispose();
+        Assert.True(storage.IsDisposed);
+        Assert.Equal(0, resources.SpillBytes);
+        Assert.Equal(0, resources.ResidentBytes);
+        for (int i = 1; i < size; i++)
+        {
+            Assert.True(iterator.MoveNext());
+            Assert.Equal(i, iterator.Current);
+        }
+        Assert.Throws<ObjectDisposedException>(() => iterator.MoveNext());
+        Assert.Equal(0, resources.WorkingBytes);
+    }
+
+    [Fact]
+    public void MixedPointAndBulkRootsKeepHistoricalSelectionsEndpointsAndOverviewsExact()
+    {
+        const int count = 17_149;
+        const int extent = 131_072;
+        using var fixture = new Fixture(count, transform: (i, n) => n with
+        {
+            StartTick = (i * 7919L % count) * 3, LengthTicks = i % 193 + 1,
+            NoteOnOrder = i % 9, NoteOffOrder = i % 7
+        });
+        using var context = BulkEditPreparationContext.Enter(project: fixture.Project);
+        DirectMidiNoteCollection notes = fixture.Segment.Notes;
+        var oracle = notes.EnumerateValues().ToList();
+        List<(DirectMidiNoteQuerySnapshot Query, DirectMidiNoteValue[] Values)> history = [];
+        var random = new Random(316);
+        for (int round = 0; round < 3; round++)
+        {
+            // Ordinary edits before and between bulk edits. A replacement can
+            // hide a source record without changing its physical source slot.
+            foreach (int index in new[] { notes.Count - 1, 8191, 4095, 27, 0 })
+            {
+                notes.RemoveAt(index);
+                oracle.RemoveAt(index);
+            }
+            for (int j = 0; j < 15; j++)
+            {
+                int i = random.Next(notes.Count);
+                var next = oracle[i] with { StartTick = 32 + j, LengthTicks = 90_000, Key = 0 };
+                notes[i].StartTick = next.StartTick;
+                notes[i].LengthTicks = next.LengthTicks;
+                notes[i].Key = next.Key;
+                oracle[i] = next;
+            }
+            var added = new DirectMidiNote(fixture.Project) { StartTick = 99_500 + round, LengthTicks = 7, Key = 127 };
+            notes.Add(added);
+            oracle.Add(new(added.Id, added.StartTick, 7, 127, 100, 0, 0, 0));
+            history.Add((notes.CreateQuerySnapshot(), oracle.ToArray()));
+
+            var root = BoundedDirectMidiNoteSource.Capture(notes);
+            using var store = new BoundedEditRecordStore<BoundedDirectNoteDelta>(context.Resources);
+            var nextOracle = new List<DirectMidiNoteValue>();
+            var positions = root.ResolveValues(oracle, default).ToDictionary(n => n.Value.Id, n => n.Ordinal);
+            for (int i = 0; i < oracle.Count; i++)
+            {
+                var old = oracle[i];
+                if (i % 4 == round) { nextOracle.Add(old); continue; }
+                bool remove = i % 19 == 0;
+                var value = remove ? old : old with
+                {
+                    StartTick = random.Next(0, 92_000), LengthTicks = random.Next(1, 500),
+                    Key = random.Next(0, 128), NoteOnVelocity = random.Next(1, 128)
+                };
+                store.Add(new(positions[old.Id],
+                    remove, old, value), default);
+                if (!remove) nextOracle.Add(value);
+            }
+            store.Seal();
+            using var patch = new BoundedImmutableValueSource<BoundedDirectNoteDelta>(store);
+            var changed = root.Apply(patch, context.Resources, default);
+            notes = new DirectMidiNoteCollection(fixture.Project);
+            notes.AttachSource(changed);
+            oracle = nextOracle;
+            history.Add((notes.CreateQuerySnapshot(), oracle.ToArray()));
+        }
+
+        // Read earlier frozen snapshots after every newer edit, in Undo and
+        // Redo order. The oracle has no page or exclusion machinery.
+        foreach (var (query, values) in history.AsEnumerable().Reverse().Concat(history))
+        {
+            var selected = new MemoryIds(values.Where((_, i) => i % 5 != 0).Select(n => n.Id));
+            var actual = new List<DirectMidiNoteValue>();
+            Assert.True(query.TryVisitSelectedValues(selected, actual.Add));
+            Assert.Equal(values.Where(n => selected.Contains(n.Id)).OrderBy(n => n.Id), actual.OrderBy(n => n.Id));
+            byte[] marks = new byte[100_003], expected = new byte[marks.Length];
+            query.AccumulateOverviewColumns(extent, marks);
+            foreach (var n in values) expected[n.StartTick * marks.Length / extent] = 1;
+            Assert.Equal(expected, marks);
+            foreach (var (left, right) in new[] { (0, 32), (32, 500), (44_353, 63_250), (92_000, extent) })
+            {
+                var on = values.Where(n => n.StartTick >= left && n.StartTick < right)
+                    .OrderBy(n => n.StartTick).ThenBy(n => n.NoteOnOrder).ThenBy(n => n.Id).ToArray();
+                Assert.Equal(on.LongLength, query.CountStarts(left, right));
+                Assert.Equal(on, query.QueryStartValues(left, right));
+                Assert.Equal(values.Where(n => n.StartTick + n.LengthTicks >= left && n.StartTick + n.LengthTicks < right)
+                    .OrderBy(n => n.StartTick + n.LengthTicks).ThenBy(n => n.NoteOffOrder).ThenBy(n => n.Id),
+                    query.QueryEndValues(left, right));
+                Assert.Equal(on.OrderBy(n => n.Id), query.QueryDisplayValues(left, right, 0, 127, true).OrderBy(n => n.Id));
+                Assert.Equal(values.Where(n => n.StartTick + n.LengthTicks > left && n.StartTick < right)
+                    .OrderBy(n => n.Id), query.QueryDisplayValues(left, right, 0, 127).OrderBy(n => n.Id));
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("velocity", 0, 2)]
+    [InlineData("key", 1, 9)]
+    [InlineData("length", 7, 39)]
+    [InlineData("start", 11, 43)]
+    public void OpposingEditsInOneLeafCannotReuseTheOldPianoOrVelocityTile(string field, int a, int b)
+    {
+        // FNV alone can differ by the same amount for two different records.
+        // Moving one value up and the other down must not cancel at page level.
+        using var fixture = new Fixture(64, transform: (i, _) =>
+            new(new(11 + i), 192L * i, 97, 60 + i, 90, 0, 2L * i, 2L * i + 1));
+        using var context = BulkEditPreparationContext.Enter(project: fixture.Project);
+        var baseline = BoundedDirectMidiNoteSource.Capture(fixture.Segment.Notes);
+        var one = Build(a);
+        var two = Build(b);
+        Assert.NotEqual(one.ContentFingerprint, two.ContentFingerprint);
+        Assert.NotEqual(one.GetNoteRangeFingerprint(0, 16384), two.GetNoteRangeFingerprint(0, 16384));
+        Assert.Equal(one.GetNoteRangeFingerprint(20000, 30000), two.GetNoteRangeFingerprint(20000, 30000));
+
+        BoundedDirectMidiNoteSource Build(int up)
+        {
+            using var changes = new BoundedEditRecordStore<BoundedDirectNoteDelta>(context.Resources);
+            foreach (int i in new[] { a, b })
+            {
+                var v = baseline.GetNote(i);
+                var next = up == i ? field switch
+                {
+                    "key" => v with { Key = v.Key + 1 },
+                    "length" => v with { LengthTicks = v.LengthTicks + 1 },
+                    "start" => v with { StartTick = v.StartTick + 1 },
+                    _ => v with { NoteOnVelocity = v.NoteOnVelocity + 1 }
+                } : v;
+                changes.Add(new(i, false, v, next), default);
+            }
+            changes.Seal();
+            using var patch = new BoundedImmutableValueSource<BoundedDirectNoteDelta>(changes);
+            return baseline.Apply(patch, context.Resources, default);
+        }
+    }
+
+    [Theory]
+    [InlineData(0, 16, .125, 0, 127, false)]  // 7 rounds to column 1; Gate still has a 1px minimum.
+    [InlineData(3, 16, .0125, 0, 127, false)] // Clip away the first note; its key must disappear.
+    [InlineData(0, 16, .0125, 0, 60, false)]  // A key slice must not borrow velocity from another key.
+    [InlineData(0, 16, .0125, 0, 127, true)]  // True single-pixel page needs no decoded data.
+    public void OnlyExactSingleColumnCoverageMaySkipDecodingThePage(
+        long start, long end, double scale, int low, int high, bool directoryOnly)
+    {
+        using var fixture = new Fixture(2, transform: (i, n) => n with
+        {
+            StartTick = 7L * i, LengthTicks = 1, Key = 60 + i, NoteOnVelocity = i == 0 ? 10 : 125
+        });
+        var projection = new TimelineRasterColumnProjection(start, end, 0, 0, scale, 3);
+        TimelineRasterColumnSummary[] expected = new TimelineRasterColumnSummary[3], actual = new TimelineRasterColumnSummary[3];
+        for (int i = 0; i < 2; i++)
+        {
+            if (60 + i > high) continue;
+            double value = (i == 0 ? 10 : 125) / 127d;
+            PagedTimelineRasterProjection.IncludeExact(expected, projection, 7L * i, 7L * i + 1,
+                1UL << (60 + i), 0, value, value, 1);
+        }
+        long misses = fixture.Pack.PageCacheMissCount;
+        Assert.True(fixture.Original.TryAccumulateRasterColumns(projection, low, high, actual, out _));
+        Assert.Equal(expected, actual);
+        if (directoryOnly) Assert.Equal(misses, fixture.Pack.PageCacheMissCount);
+    }
+
+    [Fact]
+    public void PianoOnlySingleColumnPageClipsBothHalvesOfTheKeyboardWithoutLoadingValues()
+    {
+        using var fixture = new Fixture(128, transform: (i, n) => n with
+        {
+            StartTick = i / 64, LengthTicks = 1, Key = i, NoteOnVelocity = 1 + i / 2
+        });
+        var projection = new TimelineRasterColumnProjection(0, 10, 0, 0, .125, 2) { NoteMasksOnly = true };
+        long misses = fixture.Pack.PageCacheMissCount;
+        foreach (var (low, high) in new[] { (0, 0), (0, 63), (63, 64), (37, 85), (64, 127), (127, 127) })
+        {
+            TimelineRasterColumnSummary[] actual = new TimelineRasterColumnSummary[2];
+            Assert.True(fixture.Original.TryAccumulateRasterColumns(projection, low, high, actual, out _));
+            ulong left = 0, right = 0;
+            for (int key = low; key <= high; key++)
+                if (key < 64) left |= 1UL << key;
+                else right |= 1UL << (key - 64);
+            Assert.Equal((left, right), (actual[0].LaneMaskLow, actual[0].LaneMaskHigh));
+            Assert.Equal((left, right), (actual[0].StartLaneMaskLow, actual[0].StartLaneMaskHigh));
+            Assert.Equal((left, right), (actual[0].EndLaneMaskLow, actual[0].EndLaneMaskHigh));
+            Assert.False(actual[1].HasContent);
+        }
+        Assert.Equal(misses, fixture.Pack.PageCacheMissCount);
+    }
+
+    [Fact]
+    public void RepeatedChangesAppendAndDeleteCountOnlyLiveOnsetsInRange()
+    {
+        using var fixture = new Fixture(9_008, transform: (i, note) =>
+            note with { StartTick = i / 3L * 7, LengthTicks = i % 197 + 1 });
+        fixture.Segment.Notes.RemoveAt(8);
+        using var context = BulkEditPreparationContext.Enter(project: fixture.Project);
+        var source = BoundedDirectMidiNoteSource.Capture(fixture.Segment.Notes);
+        var values = Enumerable.Range(0, source.NoteCount).Select(source.GetNote).ToList();
+        var deleted = new HashSet<int>();
+        for (int round = 0; round < 3; round++)
+        {
+            using var store = new BoundedEditRecordStore<BoundedDirectNoteDelta>(context.Resources);
+            for (int i = 0; i < values.Count; i++)
+            {
+                if (deleted.Contains(i) || (i + round) % 7 == 0) continue;
+                var old = values[i];
+                bool remove = (i + round) % 11 == 0;
+                var next = remove ? old : old with { StartTick = old.StartTick + round * 31L + 10 };
+                if (remove) deleted.Add(i);
+                values[i] = next;
+                store.Add(new(i, remove, old, next), default);
+            }
+            var extra = new DirectMidiNoteValue(fixture.Project.AllocateStableId(), round * 30L, 100_000, 7,
+                71, 6, long.MinValue, 1);
+            store.Add(new(values.Count, false, default, extra), default);
+            values.Add(extra);
+            store.Seal();
+            using var patch = new BoundedImmutableValueSource<BoundedDirectNoteDelta>(store);
+            source = source.Apply(patch, context.Resources, default, values.Count);
+            long[] starts = values.Where((_, index) => !deleted.Contains(index)).Select(n => n.StartTick).ToArray();
+            Assert.Equal(starts.Length, source.NoteCount);
+            long[] boundaries = [0, 1, 10, 11, 30, 31, 60, 61, 315, 14_336, 21_020, 21_200, long.MaxValue];
+            foreach (long first in boundaries)
+                foreach (long last in boundaries)
+                    Assert.Equal(starts.LongCount(t => t >= first && t < last), source.CountNoteStarts(first, last));
+            Assert.Throws<OperationCanceledException>(() => source.CountNoteStarts(0, 12, new(true)));
+        }
+    }
+
+    [Theory]
+    [InlineData(0, 0, 24_000)]
+    [InlineData(0, 503, 17_777)]
+    [InlineData(21, 5_121, 20_987)]
+    public void CroppedStartsAndOverhangingGatesMatchCanonicalStream(int contentOffset, long start, long end)
+    {
+        using var fixture = new Fixture(6_000);
+        fixture.Segment.ContentOffsetTick = contentOffset;
+        fixture.Segment.LengthTicks = 24_000;
+        using var compiler = new MidoraCompiler();
+        var request = new CompilationRequest { StartTick = start, EndTick = end };
+        Assert.True(compiler.CompileFull(fixture.Project, request).IsConsumable);
+        using var context = BulkEditPreparationContext.Enter(project: fixture.Project);
+        var ids = fixture.Original.QueryValues(0, long.MaxValue).Select(static note => note.Id).ToHashSet();
+        var edit = ProjectDomainEditCommands.AdjustDirectMidiNoteEdges(fixture.Segment.Id, ids, 0, 17)
+            .Prepare(fixture.Project);
+        edit.Apply(fixture.Project);
+        Assert.IsType<BoundedDirectMidiNoteSource>(fixture.Current.Notes.PagedSource);
+        var incremental = compiler.CompileIncremental(fixture.Project, edit.Changes, request);
+        using var fresh = new MidoraCompiler();
+        var full = fresh.CompileFull(fixture.Project, request);
+        Assert.True(full.IsConsumable, string.Join("\n", full.Diagnostics));
+        Assert.Equal(full.Fingerprint, incremental.Fingerprint);
+        var actual = full.QueryEventPages(full.StartTick, full.EndTick).SelectMany(p => p.Items).ToArray();
+        Assert.Equal(actual, incremental.QueryEventPages(full.StartTick, full.EndTick).SelectMany(p => p.Items));
+        Assert.Equal(actual.LongLength, full.TotalEventCount);
+        Assert.Equal(actual.LongCount(e => e.Message.MessageType == MidiMessageType.NoteOn && e.Message.Byte2 != 0),
+            full.TotalNoteOnEventCount);
+        Assert.Equal(full.TotalNoteOnEventCount, incremental.TotalNoteOnEventCount);
+        Assert.Equal(full.TotalEventCount, incremental.TotalEventCount);
+        edit.Undo(fixture.Project);
+    }
+
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(1, true)]
+    [InlineData(100_003, true)]
+    public void ReorderedEndpointMasksPreserveEveryBoundaryAfterDeletesInBothLayers(int stride, bool preDelete)
+    {
+        const int count = 66_013;
+        using var fixture = new Fixture(count, transform: (i, note) => note with
+        {
+            Id = new(long.MaxValue - (long)i * stride),
+            StartTick = (i * 379L % count) * 4, LengthTicks = i % 173 + 1,
+            NoteOnVelocity = (i % 127) + 1
+        });
+        if (preDelete)
+        {
+            fixture.Segment.Notes.RemoveAt(16_383);
+            fixture.Segment.Notes.RemoveAt(1);
+        }
+        var baseline = BoundedDirectMidiNoteSource.Capture(fixture.Segment.Notes);
+        using var context = BulkEditPreparationContext.Enter(project: fixture.Project);
+        using var store = new BoundedEditRecordStore<BoundedDirectNoteDelta>(context.Resources);
+        var expected = new List<DirectMidiNoteValue>();
+        for (int i = 0; i < baseline.NoteCount; i++)
+        {
+            var old = baseline.GetNote(i);
+            if (i % 3 == 1) { expected.Add(old); continue; }
+            var changed = old with { StartTick = old.StartTick + 1_500, NoteOnVelocity = 90 };
+            bool delete = i % 3 == 0;
+            store.Add(new(i, delete, old, delete ? old : changed), default);
+            if (!delete) expected.Add(changed);
+        }
+        store.Seal();
+        using var patch = new BoundedImmutableValueSource<BoundedDirectNoteDelta>(store);
+        var result = baseline.Apply(patch, context.Resources, default);
+        var collection = new DirectMidiNoteCollection(fixture.Project);
+        collection.AttachSource(result);
+        collection.RemoveAt(10);
+        expected.RemoveAt(10);
+        var query = collection.CreateQuerySnapshot();
+        var ordered = expected.OrderBy(static n => n.Id).ToArray();
+        Assert.Equal(ordered, query.QueryValues(0, long.MaxValue).OrderBy(static n => n.Id));
+        // Includes changes, untouched notes, pre/post-root removals and an
+        // unrelated ID. The fast path must be exact without an emitted set.
+        var ids = new MemoryIds(Enumerable.Range(0, count)
+            .Where(i => i % 4 != 0)
+            .Select(i => new MidoraId(long.MaxValue - (long)i * stride))) { new(7) };
+        List<DirectMidiNoteValue> selected = [];
+        Assert.True(query.TryVisitSelectedValues(ids, selected.Add));
+        Assert.Equal(ordered.Where(note => ids.Contains(note.Id)), selected.OrderBy(note => note.Id));
+        using var cancel = new CancellationTokenSource();
+        int visits = 0;
+        Assert.Throws<OperationCanceledException>(() => query.TryVisitSelectedValues(
+            ids, _ => { if (++visits == 25) cancel.Cancel(); }, cancel.Token));
+        Assert.InRange(visits, 25, 281);
+        foreach ((long from, long until) in new[] { (0L, long.MaxValue), (16_381L, 16_397L), (3_127L, 74_001L) })
+        {
+            Assert.Equal(expected.Where(n => n.StartTick >= from && n.StartTick < until)
+                .OrderBy(n => n.StartTick).ThenBy(n => n.NoteOnOrder).ThenBy(n => n.Id),
+                query.QueryStartValues(from, until));
+            Assert.Equal(expected.Where(n => n.StartTick + n.LengthTicks >= from && n.StartTick + n.LengthTicks < until)
+                .OrderBy(n => n.StartTick + n.LengthTicks).ThenBy(n => n.NoteOffOrder).ThenBy(n => n.Id),
+                query.QueryEndValues(from, until));
+        }
+
+        const int extent = count * 4 + 2000;
+        var actualMarks = new byte[extent];
+        var expectedMarks = new byte[extent];
+        var projection = new TimelineRasterColumnProjection(1234, 65_536 + 1234, 1234, 0, .0625, 4096);
+        var actualRaster = new TimelineRasterColumnSummary[4096];
+        var reference = new TimelineRasterColumnSummary[4096];
+        foreach (var note in expected)
+        {
+            PureMidiOverviewProjection.Mark(expectedMarks, note.StartTick, extent);
+            if (note.Key is < 15 or > 112) continue;
+            PagedTimelineRasterProjection.IncludeExact(reference, projection, note.StartTick,
+                note.StartTick + note.LengthTicks, note.Key < 64 ? 1UL << note.Key : 0,
+                note.Key >= 64 ? 1UL << (note.Key - 64) : 0, note.NoteOnVelocity / 127d, note.NoteOnVelocity / 127d, 1);
+        }
+        collection.AccumulateOverviewColumns(extent, actualMarks);
+        Assert.Equal(expectedMarks, actualMarks);
+        Assert.True(query.TryAccumulateRasterColumns(projection, 15, 112, actualRaster, out _));
+        Assert.Equal(reference, actualRaster);
+        Evict(result, "_ids");
+        using (TimelineValueReadScope.EnterCacheOnly())
+        {
+            List<DirectMidiNoteValue> cached = [];
+            Assert.True(query.TryQueryValuesCached(0, long.MaxValue, 0, 127, cached));
+            Assert.Equal(ordered, cached.OrderBy(static n => n.Id));
+        }
+    }
+
+    [Fact]
+    public void NarrowSpatialRequestsPreserveEditorOrderWithHeldReadersTiesLongGatesAndHoles()
+    {
+        const long start = 160_000, end = start + 256;
+        using var fixture = new Fixture(98_304);
+        var input = BoundedDirectMidiNoteSource.Capture(fixture.Segment.Notes);
+        var oracle = new List<DirectMidiNoteValue>();
+        BoundedDirectMidiNoteSource source;
+        using (var context = BulkEditPreparationContext.Enter(project: fixture.Project))
+        {
+            using var changes = new BoundedEditRecordStore<BoundedDirectNoteDelta>(context.Resources);
+            for (int i = 0; i < input.NoteCount; i++)
+            {
+                var note = input.GetNote(i);
+                var changed = note with
+                {
+                    StartTick = i is 40_000 or 40_001 ? start : note.StartTick,
+                    Key = i is 40_000 or 40_001 ? 61 : note.Key,
+                    LengthTicks = i == 3 ? start : 7,
+                    NoteOnOrder = input.NoteCount - i
+                };
+                changes.Add(new(i, false, note, changed), default);
+                oracle.Add(changed);
+            }
+            changes.Seal();
+            using var patch = new BoundedImmutableValueSource<BoundedDirectNoteDelta>(changes);
+            source = input.Apply(patch, context.Resources, default);
+        }
+
+        var ordered = oracle.OrderBy(n => n.Key).ThenBy(n => n.StartTick).ThenBy(n => n.Id).ToArray();
+        var expected = ordered.Where(n => n.StartTick < end && n.StartTick + n.LengthTicks > start).ToArray();
+        var excluded = expected.Where((_, i) => i % 3 == 0).Select(n => n.Id).ToHashSet();
+        Assert.Contains(oracle[3], expected);
+        using (var first = source.QueryNotes(start, end).GetEnumerator())
+        {
+            Assert.True(first.MoveNext());
+            Assert.Equal(expected[0], first.Current);
+            Assert.Equal(expected, source.QueryNotes(start, end));
+            Assert.Equal(expected.Where(n => !excluded.Contains(n.Id)),
+                source.QueryNotesExcluding(start, end, 0, 127, excluded));
+        }
+        Assert.Equal(expected, source.QueryNotes(start, end));
+        Assert.Equal(expected.Where(n => !excluded.Contains(n.Id)),
+            source.QueryNotesExcluding(start, end, 0, 127, excluded));
+        Assert.Equal(expected.Where(n => n.Key == 61), source.QueryNotes(start, end, 61, 61));
+        Assert.Equal(ordered, source.QueryNotes(0, long.MaxValue));
+        source.PrefetchNotes(start, end, 0, 127, default);
+        Evict(source, "_starts");
+        using (TimelineValueReadScope.EnterCacheOnly())
+            Assert.Equal(expected, source.QueryNotes(start, end));
+    }
+
     [Fact]
     public void VelocityHolesUseCachedOrdinalMasksEvenWhenTheIdIndexIsCold()
     {
@@ -248,7 +825,7 @@ public sealed class BoundedDirectMidiQueryRegressionTests
         public MidiSegment Current => Track.Segments[0];
         public PureMidiContentPack Pack { get; }
         public DirectMidiNoteQuerySnapshot Original { get; }
-        public Fixture(int count, bool sameKey = false)
+        public Fixture(int count, bool sameKey = false, Func<int, DirectMidiNoteValue, DirectMidiNoteValue>? transform = null)
         {
             Directory.CreateDirectory(_directory);
             var root = new MidiChannelRoot(Project) { Name = "Root" };
@@ -257,8 +834,12 @@ public sealed class BoundedDirectMidiQueryRegressionTests
             Track.Segments.Add(Segment); Project.MidiChannelRoots.Add(root); Project.PureMidiTracks.Add(Track);
             Project.ArrangementTracks.Add(new(ArrangementTrackKind.PureMidiTrack, Track.Id));
             using var writer = new PureMidiContentPackWriter(Path.Combine(_directory, "source.mpk"));
-            for (int i = 0; i < count; i++) writer.AddNote(Segment.Id,
-                new(Project.AllocateStableId(), i * 4L, 2, sameKey ? 60 : i % 128, 100, 23, i * 2L, i * 2L + 1));
+            for (int i = 0; i < count; i++)
+            {
+                DirectMidiNoteValue value = new(Project.AllocateStableId(), i * 4L, 2,
+                    sameKey ? 60 : i % 128, 100, 23, i * 2L, i * 2L + 1);
+                writer.AddNote(Segment.Id, transform?.Invoke(i, value) ?? value);
+            }
             Pack = writer.Complete();
             Segment.AttachPagedContent(Pack.GetSegmentSource(Segment.Id));
             Original = Segment.Notes.CreateQuerySnapshot();

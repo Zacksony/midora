@@ -20,3 +20,15 @@ dotnet <guard目录>/MemoryStage6Probe.dll guard <guard输出> 8192 2048 'C:\Pro
 Full/Incremental 的大型门比较 metadata/fingerprint；完整事件/source 的独立小数据 oracle 位于 Compiler/Application/MIDI Export 测试。不要只凭此探针的摘要值宣称全曲逐字节等价或音频听感已通过。
 
 已执行的 2026-09-09 三轮串行前后对照、实际计数、额外时间成本和进程峰值见 [验证报告 §3](../../misc/Midora-Pure-MIDI-Range-Correctness-Repair-Validation-2026-09-09.md)。结果不是“全部场景更快”：完整终点读取、raw 交互判定和编辑后首次范围预备确有额外成本。
+
+## 已知正确版本之间的护栏
+
+用 `Run-Comparison.ps1` 的同一次、同一夹具（9KX2）、同一运行时的完整输出目录。这个额外比较器用于已经修好 Pure MIDI 范围计数的版本之间的回归；**不要**把修复前的错误结果当作正确基线。无需重新运行导入，也不覆盖历史证据：
+
+```powershell
+pwsh -NoProfile -File eng/PureMidiRangeProbe/Compare-Results.ps1 -ResultsDirectory <该次含before-1及after-1的目录> -Repetitions 3 -FailOnRegression
+```
+
+检查每组构建身份、进程保护、完整有序的 21 个阶段、18 项结果、短范围元数据和实际读取计数。跨进程逐行比对原始结果 JSON（不把 ulong 哈希先转为双精度）。没有摘要的全曲、自然终点等只比较声明的边界和计数。各阶段逐项取中位数；时间同时增加超过 30% 和 100 ms，或累计分配同时增加超过 30% 和 96 MiB，标记复查，加 `-FailOnRegression` 时返回失败。不能把单个阶段的累计分配看作峰值。不要选取部分试次；初次信号应复跑并保留两次输出。
+
+`early-end-warm` 必须在完整 `early-end-query-cold` 之后。中间读取会改变共享 64 MiB 解码缓存的内容，单独连续运行两次编译不能验证这一点。先核对 `early-end-query-warm`、`seek-opening-window`，并与 [PostEdit](../Testing/PostEditPerformance.md) 的编辑后视窗、编译并发和预算门交叉检查。

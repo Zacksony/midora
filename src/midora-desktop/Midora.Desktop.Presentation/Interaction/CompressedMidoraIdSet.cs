@@ -78,6 +78,16 @@ public sealed class CompressedMidoraIdSet : ITimelineInMemoryIdSet
         return index >= 0 && _pages[index].Container.Contains(offset);
     }
 
+    public bool MayContainIdInRange(MidoraId minimum, MidoraId maximum)
+    {
+        if (_pages.IsEmpty || maximum.Value < 1 || maximum.Value < minimum.Value) return false;
+        long first = (Math.Max(1, minimum.Value) - 1) >> PageShift;
+        long last = (maximum.Value - 1) >> PageShift;
+        int index = FindPage(first);
+        if (index < 0) index = ~index;
+        return index < _pages.Length && _pages[index].PageIndex <= last;
+    }
+
     public CompressedMidoraIdSet Add(MidoraId item)
     {
         Validate(item);
@@ -297,6 +307,14 @@ public sealed class CompressedMidoraIdSet : ITimelineInMemoryIdSet
     {
         int low = 0;
         int high = _pages.Length - 1;
+        // Dense ID runs often cover every page even when individual notes
+        // have been dropped by collision rules. The pages are strictly sorted;
+        // only the page address can be inferred, not membership within it.
+        if (high >= 0 && _pages[high].PageIndex - _pages[0].PageIndex == high)
+        {
+            long index = pageIndex - _pages[0].PageIndex;
+            return index < 0 ? ~0 : index > high ? ~_pages.Length : (int)index;
+        }
         while (low <= high)
         {
             int middle = low + ((high - low) >> 1);

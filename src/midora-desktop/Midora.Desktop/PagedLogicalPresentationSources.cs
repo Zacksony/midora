@@ -33,6 +33,7 @@ internal sealed class PagedLogicalNoteTimelineItemSource :
     private readonly LogicalNoteCollection _notes;
     private readonly LogicalNoteQuerySnapshot _snapshot;
     private readonly LogicalNoteTimelineProjection _projection;
+    public bool SupportsPianoColumnSharing => _projection == LogicalNoteTimelineProjection.Notes;
     private readonly IReadOnlySet<MidoraId> _selectedIds;
     private readonly MidoraId? _primaryId;
 
@@ -166,8 +167,12 @@ internal sealed class PagedLogicalNoteTimelineItemSource :
                 ? ToNoteItem(value)
                 : ToVelocityItem(value));
 
-    public void AccumulateOverviewDensity(long extent, Span<int> destination)
+    public void AccumulateOverviewDensity(long extent, Span<int> destination) =>
+        AccumulateOverviewDensity(extent, destination, default);
+
+    public void AccumulateOverviewDensity(long extent, Span<int> destination, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         if (_projection != LogicalNoteTimelineProjection.Notes
             || extent <= 0
             || destination.IsEmpty)
@@ -177,7 +182,8 @@ internal sealed class PagedLogicalNoteTimelineItemSource :
         Span<byte> occupied = destination.Length <= 4096
             ? stackalloc byte[destination.Length]
             : new byte[destination.Length];
-        _snapshot.AccumulateStartColumns(extent, occupied);
+        occupied.Clear();
+        _snapshot.AccumulateStartColumns(extent, occupied, token);
         for (int index = 0; index < occupied.Length; index++)
         {
             if (occupied[index] != 0 && destination[index] < int.MaxValue)
@@ -686,15 +692,17 @@ internal sealed class LogicalSegmentOverviewSource : ITimelineOverviewSource
     public void Accumulate(
         long extent,
         Span<byte> noteStartColumns,
-        Span<byte> eventColumns)
+        Span<byte> eventColumns) => Accumulate(extent, noteStartColumns, eventColumns, default);
+
+    public void Accumulate(long extent, Span<byte> noteStartColumns, Span<byte> eventColumns, CancellationToken token)
     {
         MaterializedTimelineOverviewSource.ValidateOverviewColumns(
             extent,
             noteStartColumns,
             eventColumns);
-        _notes.AccumulateStartColumns(extent, noteStartColumns);
+        _notes.AccumulateStartColumns(extent, noteStartColumns, token);
         foreach (CurvePointQuerySnapshot source in _eventSources)
-            source.AccumulateStartColumns(extent, eventColumns);
+            source.AccumulateStartColumns(extent, eventColumns, token);
     }
 }
 
@@ -712,6 +720,7 @@ internal sealed class PagedTemplateNoteTimelineItemSource :
     private readonly SubVoice _voice;
     private readonly TemplateEventQuerySnapshot _snapshot;
     private readonly TemplateNoteTimelineProjection _projection;
+    public bool SupportsPianoColumnSharing => _projection == TemplateNoteTimelineProjection.Notes;
     private readonly IReadOnlySet<MidoraId> _selectedIds;
     private readonly MidoraId? _primaryId;
 
@@ -846,8 +855,12 @@ internal sealed class PagedTemplateNoteTimelineItemSource :
                 ? ToNoteItem(value)
                 : ToVelocityItem(value));
 
-    public void AccumulateOverviewDensity(long extent, Span<int> destination)
+    public void AccumulateOverviewDensity(long extent, Span<int> destination) =>
+        AccumulateOverviewDensity(extent, destination, default);
+
+    public void AccumulateOverviewDensity(long extent, Span<int> destination, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         if (_projection != TemplateNoteTimelineProjection.Notes
             || extent <= 0
             || destination.IsEmpty)
@@ -860,7 +873,9 @@ internal sealed class PagedTemplateNoteTimelineItemSource :
         Span<byte> eventColumns = destination.Length <= 4096
             ? stackalloc byte[destination.Length]
             : new byte[destination.Length];
-        _snapshot.AccumulateOverviewColumns(extent, noteColumns, eventColumns);
+        noteColumns.Clear();
+        eventColumns.Clear();
+        _snapshot.AccumulateOverviewColumns(extent, noteColumns, eventColumns, token);
         for (int index = 0; index < noteColumns.Length; index++)
         {
             if (noteColumns[index] != 0 && destination[index] < int.MaxValue)
@@ -1258,12 +1273,14 @@ internal sealed class TemplateEventOverviewSource : ITimelineOverviewSource
     public void Accumulate(
         long extent,
         Span<byte> noteStartColumns,
-        Span<byte> eventColumns)
+        Span<byte> eventColumns) => Accumulate(extent, noteStartColumns, eventColumns, default);
+
+    public void Accumulate(long extent, Span<byte> noteStartColumns, Span<byte> eventColumns, CancellationToken token)
     {
         MaterializedTimelineOverviewSource.ValidateOverviewColumns(
             extent,
             noteStartColumns,
             eventColumns);
-        _snapshot.AccumulateOverviewColumns(extent, noteStartColumns, eventColumns);
+        _snapshot.AccumulateOverviewColumns(extent, noteStartColumns, eventColumns, token);
     }
 }

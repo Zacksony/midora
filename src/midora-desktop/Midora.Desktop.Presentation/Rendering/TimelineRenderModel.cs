@@ -519,6 +519,18 @@ public interface ITimelineRenderItemSource
 
     bool TryGetById(MidoraId id, out TimelineRenderItem item);
 
+    /// <summary>Preserve the source order used for the primary marquee item.
+    /// Display-only indexes are free to return a different order.</summary>
+    void VisitSelectionRange(long startTick, long endTick, int firstLane, int lastLaneExclusive,
+        Action<TimelineRenderItem> visitor) =>
+        VisitInto(startTick, endTick, firstLane, lastLaneExclusive, visitor);
+
+    // The current selection is supplied separately to the rasterizer. An
+    // immutable source may skip resolving its older Selected and Primary flags.
+    void VisitRasterRange(long startTick, long endTick, int firstLane, int lastLaneExclusive,
+        Action<TimelineRenderItem> visitor) =>
+        VisitInto(startTick, endTick, firstLane, lastLaneExclusive, visitor);
+
     void QueryByIds(
         IReadOnlySet<MidoraId> ids,
         List<TimelineRenderItem> destination)
@@ -547,6 +559,12 @@ public interface ITimelineRenderItemSource
 
     void AccumulateOverviewDensity(long extent, Span<int> destination)
     {
+    }
+
+    void AccumulateOverviewDensity(long extent, Span<int> destination, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        AccumulateOverviewDensity(extent, destination);
     }
 }
 
@@ -603,6 +621,9 @@ public enum TimelineRasterAggregateKind
 /// </summary>
 public interface ITimelineRasterAggregateSource
 {
+    // True only for immutable note projections that can supply exact per-key masks.
+    bool SupportsPianoColumnSharing => false;
+
     bool TryAccumulateRasterColumns(
         TimelineRasterAggregateKind kind,
         TimelineRasterColumnProjection projection,
@@ -611,6 +632,15 @@ public interface ITimelineRasterAggregateSource
         Span<TimelineRasterColumnSummary> destination,
         out int sourceWorkCount,
         CancellationToken cancellationToken = default);
+}
+
+/// <summary>Optional bulk intersection on an immutable source with unique IDs.
+/// False must be returned before emitting any items. Results must be selected
+/// and live; no per-item lookup or duplicate suppression is needed downstream.</summary>
+public interface ITimelineSelectionIntersectionSource
+{
+    bool TryVisitSelection(ITimelineInMemoryIdSet ids, Action<TimelineRenderItem> visitor,
+        CancellationToken cancellationToken);
 }
 
 public readonly record struct TimelineSelectionMetrics(
@@ -631,14 +661,25 @@ public readonly record struct TimelineSelectionMetrics(
 /// </summary>
 public sealed class TimelineSelectionRenderIndex
 {
+    // Geometry + end prefix <= 48 MiB. Larger sets retain every formal ID
+    // and use the visible-range selection pass, never a partial index.
+    internal const int MaximumGeometryCount = 1 << 20;
     private const ulong FingerprintOffset = 14695981039346656037UL;
     private const ulong FingerprintPrime = 1099511628211UL;
     private readonly List<SelectionRenderItem> _items;
     private readonly long[] _maximumEndPrefix;
 
-    private TimelineSelectionRenderIndex(List<SelectionRenderItem> items)
+    private TimelineSelectionRenderIndex(int visibleCount)
     {
-        items.Sort(static (left, right) =>
+        _items = [];
+        _maximumEndPrefix = [];
+        Count = visibleCount;
+    }
+
+    private TimelineSelectionRenderIndex(List<SelectionRenderItem> items, CancellationToken token = default)
+    {
+        Count = items.Count;
+        static int Compare(SelectionRenderItem left, SelectionRenderItem right)
         {
             int value = left.StartTick.CompareTo(right.StartTick);
             if (value != 0) return value;
@@ -646,20 +687,62 @@ public sealed class TimelineSelectionRenderIndex
             if (value != 0) return value;
             value = left.Lane.CompareTo(right.Lane);
             if (value != 0) return value;
-            value = left.Kind.CompareTo(right.Kind);
+            value = ((int)left.Kind).CompareTo((int)right.Kind);
             return value != 0 ? value : left.Id.CompareTo(right.Id);
-        });
-        _items = items;
+        }
+
+        // A bulk edit commonly returns its survivors in onset order. Preserve
+        // the exact tie order without sorting a million items a second time.
+        var span = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(items);
         _maximumEndPrefix = new long[items.Count];
+        int run = 0;
+        for (int i = 1; i <= items.Count; i++)
+        {
+            if ((i & 4095) == 0) token.ThrowIfCancellationRequested();
+            if (i < items.Count && span[i].StartTick == span[run].StartTick) continue;
+            if (i - run > 1) span[run..i].Sort(Compare);
+            if (i < items.Count && span[i].StartTick < span[run].StartTick)
+            {
+                // Some selected IDs survived unchanged. Typically this is a
+                // short, disordered tail after a long ordered edit. Borrow
+                // the as-yet-unused prefix storage instead of doubling the
+                // geometry or sorting the ordered part again. Both structs
+                // are reference-free and every prefix slot is written below.
+                var scratch = System.Runtime.InteropServices.MemoryMarshal.Cast<long, SelectionRenderItem>(
+                    _maximumEndPrefix.AsSpan());
+                int tail = span.Length - i;
+                if (tail > scratch.Length)
+                {
+                    span.Sort(Compare);
+                    break;
+                }
+                scratch = scratch[..tail];
+                span[i..].CopyTo(scratch);
+                scratch.Sort(Compare);
+                int left = i;
+                for (int target = span.Length - 1; tail > 0; target--)
+                {
+                    if ((target & 4095) == 0) token.ThrowIfCancellationRequested();
+                    span[target] = left > 0 && Compare(span[left - 1], scratch[tail - 1]) > 0
+                        ? span[--left] : scratch[--tail];
+                }
+                break;
+            }
+            run = i;
+        }
+        token.ThrowIfCancellationRequested();
+        _items = items;
         long maximumEnd = 0;
         for (int index = 0; index < items.Count; index++)
         {
+            if ((index & 4095) == 0) token.ThrowIfCancellationRequested();
             maximumEnd = Math.Max(maximumEnd, items[index].EndTick);
             _maximumEndPrefix[index] = maximumEnd;
         }
     }
 
-    public int Count => _items.Count;
+    public int Count { get; }
+    internal bool HasGeometry => Count == _items.Count;
 
     public static TimelineSelectionRenderIndex Create(
         IEnumerable<TimelineRenderItem> items)
@@ -670,27 +753,33 @@ public sealed class TimelineSelectionRenderIndex
         return builder.Build();
     }
 
-    internal static Builder CreateBuilder() => new();
+    internal static Builder CreateBuilder(int expectedCount = 0) => new(expectedCount);
 
     public static TimelineSelectionRenderIndex Merge(
         IEnumerable<TimelineSelectionRenderIndex> indexes)
     {
         ArgumentNullException.ThrowIfNull(indexes);
         TimelineSelectionRenderIndex[] materialized = indexes.ToArray();
+        if (materialized.Length == 1) return materialized[0];
         int capacity = materialized.Sum(static index => index.Count);
+        if (capacity > MaximumGeometryCount || materialized.Any(static index => !index.HasGeometry))
+            return new(capacity);
         List<SelectionRenderItem> items = new(capacity);
         foreach (TimelineSelectionRenderIndex index in materialized)
             items.AddRange(index._items);
         return new(items);
     }
 
-    internal static TimelineSelectionRenderIndex MergeForSelection(
+    internal static TimelineSelectionRenderIndex? MergeForSelection(
         IReadOnlySet<MidoraId> selectedIds,
         params TimelineSelectionRenderIndex[] indexes)
     {
         ArgumentNullException.ThrowIfNull(selectedIds);
         ArgumentNullException.ThrowIfNull(indexes);
+        if (selectedIds.Count > MaximumGeometryCount
+            || indexes.Any(static index => !index.HasGeometry)) return null;
         int capacity = indexes.Sum(static index => index.Count);
+        if (capacity > MaximumGeometryCount) return null;
         List<SelectionRenderItem> items = new(capacity);
         HashSet<(MidoraId Id, TimelineItemKind Kind)> emitted = [];
         foreach (TimelineSelectionRenderIndex index in indexes)
@@ -793,9 +882,12 @@ public sealed class TimelineSelectionRenderIndex
         hash *= FingerprintPrime;
     }
 
-    internal sealed class Builder
+    internal sealed class Builder(int expectedCount)
     {
-        private List<SelectionRenderItem>? _items = [];
+        private readonly bool _metricsOnly = expectedCount > MaximumGeometryCount;
+        private List<SelectionRenderItem>? _items = new(
+            expectedCount > MaximumGeometryCount ? 0 : expectedCount);
+        private int _count;
 
         public void Add(TimelineRenderItem item)
         {
@@ -808,6 +900,17 @@ public sealed class TimelineSelectionRenderIndex
             {
                 return;
             }
+            _count++;
+            // A bulk selection already known to exceed the geometry budget
+            // uses the exact visible-ID pass. Don't build a doomed prefix.
+            if (_metricsOnly) return;
+            if (_count > MaximumGeometryCount)
+            {
+                if (_count == MaximumGeometryCount + 1) _items = [];
+                return;
+            }
+            if (items.Count == items.Capacity && items.Capacity > MaximumGeometryCount / 2)
+                items.Capacity = MaximumGeometryCount;
             items.Add(new(
                 item.Id,
                 item.Kind,
@@ -817,13 +920,14 @@ public sealed class TimelineSelectionRenderIndex
                 item.State));
         }
 
-        public TimelineSelectionRenderIndex Build()
+        public TimelineSelectionRenderIndex Build(CancellationToken token = default)
         {
             List<SelectionRenderItem> items = _items
                 ?? throw new InvalidOperationException(
                     "The selection render index builder has already been consumed.");
             _items = null;
-            return new(items);
+            token.ThrowIfCancellationRequested();
+            return _metricsOnly || _count > MaximumGeometryCount ? new(_count) : new(items, token);
         }
     }
 
@@ -910,6 +1014,13 @@ public interface ITimelineOverviewSource
         long extent,
         Span<byte> noteStartColumns,
         Span<byte> eventColumns);
+
+    void Accumulate(long extent, Span<byte> noteStartColumns, Span<byte> eventColumns,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Accumulate(extent, noteStartColumns, eventColumns);
+    }
 }
 
 public sealed class MaterializedTimelineOverviewSource : ITimelineOverviewSource
@@ -949,13 +1060,24 @@ public sealed class MaterializedTimelineOverviewSource : ITimelineOverviewSource
     public void Accumulate(
         long extent,
         Span<byte> noteStartColumns,
-        Span<byte> eventColumns)
+        Span<byte> eventColumns) => Accumulate(extent, noteStartColumns, eventColumns, default);
+
+    public void Accumulate(long extent, Span<byte> noteStartColumns, Span<byte> eventColumns,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         ValidateOverviewColumns(extent, noteStartColumns, eventColumns);
+        int checkedCount = 0;
         foreach (long tick in _noteStartTicks)
+        {
+            if ((checkedCount++ & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
             MarkOverviewColumn(noteStartColumns, tick, extent);
+        }
         foreach (long tick in _eventTicks)
+        {
+            if ((checkedCount++ & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
             MarkOverviewColumn(eventColumns, tick, extent);
+        }
     }
 
     public static void MarkOverviewColumn(Span<byte> destination, long tick, long extent)
@@ -1128,7 +1250,8 @@ public sealed class TimelineSelectionSnapshot
     public MidoraId? Primary { get; }
     public MidoraId? Anchor { get; }
     public bool MetricsAreComplete { get; }
-    public bool HasRenderIndex => _renderIndex is not null;
+    public bool HasRenderIndex => _renderIndex?.HasGeometry == true;
+    public bool NeedsRenderIndex => _renderIndex is null && Count <= TimelineSelectionRenderIndex.MaximumGeometryCount;
     public int Count => _ids.Count;
     public IEnumerable<MidoraId> Ids => _ids;
     public IReadOnlySet<MidoraId> IdSet => _ids;
@@ -1525,23 +1648,28 @@ public sealed class TimelineRenderSnapshot
         }
     }
 
-    public void AccumulateOverviewDensity(long extent, Span<int> destination)
+    public void AccumulateOverviewDensity(long extent, Span<int> destination, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (extent <= 0) throw new ArgumentOutOfRangeException(nameof(extent));
         if (destination.IsEmpty) return;
+        int visited = 0;
         foreach (TimelineRenderItem item in Items)
         {
+            if ((visited++ & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
             int x = Math.Clamp((int)(item.StartTick / (double)extent * destination.Length), 0, destination.Length - 1);
             if (destination[x] < int.MaxValue) destination[x]++;
         }
-        _itemSource?.AccumulateOverviewDensity(extent, destination);
+        _itemSource?.AccumulateOverviewDensity(extent, destination, cancellationToken);
     }
 
     public void AccumulateOverviewChannels(
         long extent,
         Span<byte> noteStartColumns,
-        Span<byte> eventColumns)
+        Span<byte> eventColumns,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         MaterializedTimelineOverviewSource.ValidateOverviewColumns(
             extent,
             noteStartColumns,
@@ -1549,12 +1677,14 @@ public sealed class TimelineRenderSnapshot
         if (noteStartColumns.IsEmpty) return;
         if (_overviewSource is not null)
         {
-            _overviewSource.Accumulate(extent, noteStartColumns, eventColumns);
+            _overviewSource.Accumulate(extent, noteStartColumns, eventColumns, cancellationToken);
             return;
         }
 
+        int visited = 0;
         foreach (TimelineRenderItem item in Items)
         {
+            if ((visited++ & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
             Span<byte> destination = item.Kind is TimelineItemKind.DirectMidiEvent
                 or TimelineItemKind.OpaqueMidiEvent
                 or TimelineItemKind.LogicalParameterPoint
@@ -1646,6 +1776,13 @@ public sealed class TimelineRenderSnapshot
             visitor);
     }
 
+    internal void VisitRasterRange(long startTick, long endTick, int firstLane, int lastLaneExclusive,
+        Action<TimelineRenderItem> visitor)
+    {
+        Index.VisitInto(startTick, endTick, firstLane, lastLaneExclusive, visitor);
+        _itemSource?.VisitRasterRange(startTick, endTick, firstLane, lastLaneExclusive, visitor);
+    }
+
     /// <summary>
     /// Builds an exact marquee selection by streaming source pages on the
     /// caller's background thread.  It intentionally does not use the decoded
@@ -1686,7 +1823,9 @@ public sealed class TimelineRenderSnapshot
         MidoraId? first = null;
         int visited = 0;
         int baseIntersectionCount = 0;
-        VisitInto(startTick, endTick, firstLane, lastLaneExclusive, item =>
+        Index.VisitInto(startTick, endTick, firstLane, lastLaneExclusive, Include);
+        _itemSource?.VisitSelectionRange(startTick, endTick, firstLane, lastLaneExclusive, Include);
+        void Include(TimelineRenderItem item)
         {
             if ((visited++ & 0xfff) == 0)
                 cancellationToken.ThrowIfCancellationRequested();
@@ -1711,7 +1850,7 @@ public sealed class TimelineRenderSnapshot
                 newlyAddedMetrics.IncludeWithAliases(item);
             else
                 baseIntersectionCount++;
-        });
+        }
         cancellationToken.ThrowIfCancellationRequested();
 
         CompressedMidoraIdSet range = rangeBuilder.Build();
@@ -1875,12 +2014,12 @@ public sealed class TimelineRenderSnapshot
 
     private sealed class SelectionMetricsAccumulator
     {
-        private readonly Dictionary<TimelineItemKind, TimelineSelectionMetrics> _values = [];
+        private readonly Dictionary<TimelineItemKind, Summary> _values = [];
 
         public IReadOnlyCollection<TimelineItemKind> Kinds => _values.Keys;
         public bool ContainsOriginalVelocity { get; private set; }
 
-        public void IncludeWithAliases(TimelineRenderItem item)
+        public void IncludeWithAliases(in TimelineRenderItem item)
         {
             ContainsOriginalVelocity |= item.Kind == TimelineItemKind.Velocity;
             Include(item);
@@ -1899,33 +2038,46 @@ public sealed class TimelineRenderSnapshot
                 item.State));
         }
 
-        public void Include(TimelineRenderItem item)
+        // Two small mutable summaries (note and velocity) replace millions of
+        // copies of the immutable metrics. Freeze only at the snapshot boundary.
+        private sealed class Summary
         {
-            _values[item.Kind] = _values.TryGetValue(
-                    item.Kind,
-                    out TimelineSelectionMetrics current)
-                ? Merge(current, new(
-                    1,
-                    item.StartTick,
-                    item.EndTick,
-                    item.Lane,
-                    item.Lane,
-                    item.Value,
-                    item.Value,
-                    item))
-                : new(
-                    1,
-                    item.StartTick,
-                    item.EndTick,
-                    item.Lane,
-                    item.Lane,
-                    item.Value,
-                    item.Value,
-                    item);
+            private int _count;
+            private long _start = long.MaxValue;
+            private long _end = long.MinValue;
+            private int _firstLane = int.MaxValue;
+            private int _lastLane = int.MinValue;
+            private double _minimum = double.PositiveInfinity;
+            private double _maximum = double.NegativeInfinity;
+            private TimelineRenderItem _earliest;
+
+            public void Include(in TimelineRenderItem item)
+            {
+                if (_count == 0 || item.StartTick < _start
+                    || item.StartTick == _start && item.Id.CompareTo(_earliest.Id) < 0)
+                    _earliest = item;
+                _count = checked(_count + 1);
+                _start = Math.Min(_start, item.StartTick);
+                _end = Math.Max(_end, item.EndTick);
+                _firstLane = Math.Min(_firstLane, item.Lane);
+                _lastLane = Math.Max(_lastLane, item.Lane);
+                _minimum = Math.Min(_minimum, item.Value);
+                _maximum = Math.Max(_maximum, item.Value);
+            }
+
+            public TimelineSelectionMetrics Freeze() => new(
+                _count, _start, _end, _firstLane, _lastLane, _minimum, _maximum, _earliest);
+        }
+
+        public void Include(in TimelineRenderItem item)
+        {
+            if (!_values.TryGetValue(item.Kind, out var summary))
+                _values.Add(item.Kind, summary = new());
+            summary.Include(item);
         }
 
         public IReadOnlyDictionary<TimelineItemKind, TimelineSelectionMetrics> ToDictionary() =>
-            new Dictionary<TimelineItemKind, TimelineSelectionMetrics>(_values);
+            _values.ToDictionary(static pair => pair.Key, static pair => pair.Value.Freeze());
 
         public static TimelineSelectionMetrics Merge(
             TimelineSelectionMetrics left,
@@ -1949,6 +2101,8 @@ public sealed class TimelineRenderSnapshot
     }
 
     internal bool HasExternalItemSource => _itemSource is not null;
+    internal bool CanSharePianoColumns => Items.Count == 0 && TotalItemCount > 65_536
+        && _itemSource is ITimelineRasterAggregateSource { SupportsPianoColumnSharing: true };
     internal bool CanComputeTileFingerprintSynchronously =>
         _itemSource is null
         || _itemSource is INonBlockingTimelineFingerprintSource { CanComputeRangeFingerprintWithoutBlocking: true };
@@ -2214,12 +2368,17 @@ public sealed class TimelineRenderSnapshot
     {
         ArgumentNullException.ThrowIfNull(ids);
         ArgumentNullException.ThrowIfNull(visitor);
+        if (ItemsById.Count == 0)
+        {
+            if (ids.Count != 0) _itemSource?.VisitByIds(ids, visitor);
+            return;
+        }
         HashSet<MidoraId>? remaining = null;
         foreach (MidoraId id in ids)
         {
             if (ItemsById.TryGetValue(id, out TimelineRenderItem item))
                 visitor(item);
-            else
+            else if (_itemSource is not null)
                 (remaining ??= []).Add(id);
         }
         if (remaining is { Count: > 0 })
@@ -2231,7 +2390,29 @@ public sealed class TimelineRenderSnapshot
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(selectedIds);
+        cancellationToken.ThrowIfCancellationRequested();
         SelectionMetricsAccumulator metrics = new();
+        if (ItemsById.Count == 0 && _itemSource is null)
+            return new(metrics.ToDictionary(), TimelineSelectionRenderIndex.CreateBuilder().Build());
+        if (ItemsById.Count == 0 && selectedIds.Count >= 4096
+            && selectedIds is ITimelineInMemoryIdSet memoryIds
+            && _itemSource is ITimelineSelectionIntersectionSource intersection)
+        {
+            TimelineSelectionRenderIndex.Builder? geometry = null;
+            if (intersection.TryVisitSelection(memoryIds, item =>
+                {
+                    if ((item.State & TimelineItemState.HitTestDisabled) != 0) return;
+                    geometry ??= TimelineSelectionRenderIndex.CreateBuilder(
+                        (int)Math.Min(memoryIds.Count, _itemSource.Count));
+                    geometry.Add(item);
+                    metrics.IncludeWithAliases(item);
+                }, cancellationToken))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return new(metrics.ToDictionary(), (geometry ?? TimelineSelectionRenderIndex.CreateBuilder())
+                    .Build(cancellationToken));
+            }
+        }
         TimelineSelectionRenderIndex.Builder renderIndex =
             TimelineSelectionRenderIndex.CreateBuilder();
         HashSet<(MidoraId Id, TimelineItemKind Kind)> emitted = [];
@@ -2250,7 +2431,7 @@ public sealed class TimelineRenderSnapshot
             metrics.IncludeWithAliases(item);
         });
         cancellationToken.ThrowIfCancellationRequested();
-        return new(metrics.ToDictionary(), renderIndex.Build());
+        return new(metrics.ToDictionary(), renderIndex.Build(cancellationToken));
     }
 
     public bool TryQueryByIdsCached(

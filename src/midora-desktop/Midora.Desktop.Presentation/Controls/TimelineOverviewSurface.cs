@@ -15,7 +15,7 @@ public sealed class TimelineOverviewSurface : Control
 {
     public static readonly DependencyProperty SnapshotProperty = DependencyProperty.Register(
         nameof(Snapshot), typeof(TimelineRenderSnapshot), typeof(TimelineOverviewSurface),
-        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
+        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender, OnOverviewChanged));
     public static readonly DependencyProperty StartTickProperty = DependencyProperty.Register(
         nameof(StartTick), typeof(long), typeof(TimelineOverviewSurface),
         new FrameworkPropertyMetadata(0L, FrameworkPropertyMetadataOptions.AffectsRender));
@@ -24,7 +24,7 @@ public sealed class TimelineOverviewSurface : Control
         new FrameworkPropertyMetadata(3072L, FrameworkPropertyMetadataOptions.AffectsRender));
     public static readonly DependencyProperty ExtentEndTickProperty = DependencyProperty.Register(
         nameof(ExtentEndTick), typeof(long), typeof(TimelineOverviewSurface),
-        new FrameworkPropertyMetadata(3072L, FrameworkPropertyMetadataOptions.AffectsRender));
+        new FrameworkPropertyMetadata(3072L, FrameworkPropertyMetadataOptions.AffectsRender, OnOverviewChanged));
     public static readonly DependencyProperty PlaybackCursorTickProperty = DependencyProperty.Register(
         nameof(PlaybackCursorTick), typeof(long?), typeof(TimelineOverviewSurface),
         new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
@@ -44,6 +44,9 @@ public sealed class TimelineOverviewSurface : Control
     private readonly object _overviewBuildSync = new();
     private OverviewBuildRequest? _requestedOverviewBuild;
     private Task? _overviewBuildTask;
+    private CancellationTokenSource? _activeBuild;
+    private bool _startQueued;
+    private bool _suspended;
     private long _overviewBuildRevision;
     private bool _draggingViewport;
     private double _dragOffset;
@@ -64,6 +67,34 @@ public sealed class TimelineOverviewSurface : Control
         ClipToBounds = true;
         SnapsToDevicePixels = true;
         UseLayoutRounding = true;
+        Unloaded += (_, _) =>
+        {
+            _suspended = true;
+            CancelPendingBuild();
+        };
+        Loaded += (_, _) =>
+        {
+            _suspended = false;
+            InvalidateVisual();
+        };
+    }
+
+    private static void OnOverviewChanged(DependencyObject owner, DependencyPropertyChangedEventArgs args)
+    {
+        if (args.OldValue is TimelineRenderSnapshot oldSnapshot
+            && args.NewValue is TimelineRenderSnapshot newSnapshot
+            && oldSnapshot.ContentFingerprint == newSnapshot.ContentFingerprint) return;
+        ((TimelineOverviewSurface)owner).CancelPendingBuild();
+    }
+
+    private void CancelPendingBuild()
+    {
+        lock (_overviewBuildSync)
+        {
+            if (_requestedOverviewBuild is null) return;
+            _requestedOverviewBuild = null;
+            _ = _activeBuild?.CancelAsync();
+        }
     }
 
     protected override AutomationPeer OnCreateAutomationPeer() =>
@@ -121,7 +152,11 @@ public sealed class TimelineOverviewSurface : Control
         Brush eventRed = ResourceBrush("Brush.Overview.Event", Color.FromRgb(74, 47, 52));
         EnsurePens(border, info, red);
         drawingContext.DrawRectangle(surface, _borderPen, new Rect(0, 0, ActualWidth, ActualHeight));
-        if (ActualWidth <= 2 || ActualHeight <= 2) return;
+        if (ActualWidth <= 2 || ActualHeight <= 2 || _suspended)
+        {
+            CancelPendingBuild();
+            return;
+        }
 
         long extent = EffectiveExtent();
         RequestOverviewBuild(ContentExtent());
@@ -259,12 +294,18 @@ public sealed class TimelineOverviewSurface : Control
     {
         int width = Math.Max(0, (int)Math.Ceiling(ActualWidth));
         TimelineRenderSnapshot? snapshot = Snapshot;
-        ulong fingerprint = Snapshot?.ContentFingerprint ?? 0;
+        ulong fingerprint = snapshot?.ContentFingerprint ?? 0;
         if (_hasCachedOverview
             && fingerprint == _cachedContentFingerprint
             && extent == _cachedExtent
             && width == _cachedWidth)
         {
+            CancelPendingBuild();
+            return;
+        }
+        if (snapshot is null)
+        {
+            CancelPendingBuild();
             return;
         }
         lock (_overviewBuildSync)
@@ -277,10 +318,22 @@ public sealed class TimelineOverviewSurface : Control
                 return;
             }
             long revision = checked(++_overviewBuildRevision);
+            _ = _activeBuild?.CancelAsync();
             _requestedOverviewBuild = new(snapshot, fingerprint, extent, width, revision);
-            if (_overviewBuildTask is null || _overviewBuildTask.IsCompleted)
-                _overviewBuildTask = Task.Run(ProcessOverviewBuildQueue);
+            if (_overviewBuildTask is not null || _startQueued) return;
+            _startQueued = true;
         }
+        // Render gets the first chance to enqueue visible tiles, even when
+        // the overview is arranged before the piano or velocity surface.
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            lock (_overviewBuildSync)
+            {
+                _startQueued = false;
+                if (_requestedOverviewBuild is not null && _overviewBuildTask is null)
+                    _overviewBuildTask = Task.Run(ProcessOverviewBuildQueue);
+            }
+        }, System.Windows.Threading.DispatcherPriority.Background);
     }
 
     private async Task ProcessOverviewBuildQueue()
@@ -288,6 +341,7 @@ public sealed class TimelineOverviewSurface : Control
         while (true)
         {
             OverviewBuildRequest request;
+            using var active = new CancellationTokenSource();
             lock (_overviewBuildSync)
             {
                 if (_requestedOverviewBuild is not { } pending)
@@ -296,16 +350,26 @@ public sealed class TimelineOverviewSurface : Control
                     return;
                 }
                 request = pending;
+                _activeBuild = active;
             }
-            OverviewBuildResult? result = BuildOverview(request);
-            if (result is not null && !Dispatcher.HasShutdownStarted)
+            try
             {
-                await Dispatcher.InvokeAsync(() => PublishOverview(result),
-                    System.Windows.Threading.DispatcherPriority.Background);
+                await TimelineRasterCache.Shared.WaitForVisibleWorkAsync(active.Token).ConfigureAwait(false);
+                OverviewBuildResult? result = BuildOverview(request, active.Token);
+                if (result is not null && !Dispatcher.HasShutdownStarted)
+                {
+                    await Dispatcher.InvokeAsync(() => PublishOverview(result),
+                        System.Windows.Threading.DispatcherPriority.Background, active.Token).Task.ConfigureAwait(false);
+                }
             }
+            catch (OperationCanceledException) { }
+            catch (InvalidOperationException) when (Dispatcher.HasShutdownStarted) { }
             lock (_overviewBuildSync)
             {
+                _activeBuild = null;
                 if (_requestedOverviewBuild?.Revision == request.Revision)
+                    _requestedOverviewBuild = null;
+                if (_requestedOverviewBuild is null)
                 {
                     _overviewBuildTask = null;
                     return;
@@ -314,7 +378,7 @@ public sealed class TimelineOverviewSurface : Control
         }
     }
 
-    private static OverviewBuildResult? BuildOverview(OverviewBuildRequest request)
+    private static OverviewBuildResult? BuildOverview(OverviewBuildRequest request, CancellationToken token)
     {
         try
         {
@@ -329,15 +393,17 @@ public sealed class TimelineOverviewSurface : Control
                     request.Snapshot.AccumulateOverviewChannels(
                         request.Extent,
                         notes,
-                        events);
+                        events,
+                        token);
                 }
                 else
                 {
-                    request.Snapshot.AccumulateOverviewDensity(request.Extent, density);
+                    request.Snapshot.AccumulateOverviewDensity(request.Extent, density, token);
                     for (int x = 0; x < density.Length; x++)
                         maximumDensity = Math.Max(maximumDensity, density[x]);
                 }
             }
+            token.ThrowIfCancellationRequested();
             return new(
                 request,
                 notes,
@@ -356,6 +422,9 @@ public sealed class TimelineOverviewSurface : Control
 
     private void PublishOverview(OverviewBuildResult result)
     {
+        if (_suspended || Snapshot?.ContentFingerprint != result.Request.Fingerprint
+            || result.Request.Extent != ContentExtent()
+            || result.Request.Width != (int)Math.Ceiling(ActualWidth)) return;
         lock (_overviewBuildSync)
         {
             if (_requestedOverviewBuild?.Revision != result.Request.Revision) return;

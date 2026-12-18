@@ -110,6 +110,26 @@ internal sealed class DirectMidiNoteOverlayIndex
         return result;
     }
 
+    public IEnumerable<DirectMidiNoteValue> EnumerateByStart(CancellationToken token)
+    {
+        if (_tickRoot is null) yield break;
+        Stack<SpatialNode> pending = new(_tickRoot.Height);
+        SpatialNode? node = _tickRoot;
+        int visited = 0;
+        while (node is not null || pending.Count != 0)
+        {
+            while (node is not null)
+            {
+                pending.Push(node);
+                node = node.Left;
+            }
+            if ((visited++ & 255) == 0) token.ThrowIfCancellationRequested();
+            node = pending.Pop();
+            yield return node.Value;
+            node = node.Right;
+        }
+    }
+
     public IEnumerable<DirectMidiNoteValue> ResolveByIds(IReadOnlySet<MidoraId> ids)
     {
         foreach (MidoraId id in ids)
@@ -367,24 +387,13 @@ internal sealed class DirectMidiNoteOverlayIndex
             return;
         }
 
-        bool fullyContained = projection.StartTick <= node.MinimumStartTick
-            && projection.EndTick >= node.MaximumEndTick
-            && minimumKey <= node.MinimumKey
-            && maximumKey >= node.MaximumKey;
-        if (fullyContained
-            && projection.TryGetColumns(
-                node.MinimumStartTick,
-                node.MaximumEndTick,
-                out int firstColumn,
-                out int lastExclusive)
-            && lastExclusive - firstColumn == 1)
+        if (projection.MasksAlreadyCovered(destination, node.MinimumStartTick, node.MaximumStartTick,
+            node.MaximumEndTick, node.LaneMaskLow, node.LaneMaskHigh)) return;
+        if (projection.TryIncludeSingleColumn(destination,
+            node.MinimumStartTick, node.MaximumStartTick, node.MaximumEndTick,
+            node.MinimumKey, node.MaximumKey, minimumKey, maximumKey,
+            node.LaneMaskLow, node.LaneMaskHigh, node.MinimumVelocity / 127d, node.MaximumVelocity / 127d, node.Count))
         {
-            IncludeNode(
-                node,
-                projection,
-                firstColumn,
-                lastExclusive,
-                destination);
             work++;
             return;
         }
@@ -405,17 +414,14 @@ internal sealed class DirectMidiNoteOverlayIndex
         {
             ulong low = value.Key < 64 ? 1UL << value.Key : 0;
             ulong high = value.Key >= 64 ? 1UL << (value.Key - 64) : 0;
-            PagedTimelineRasterProjection.IncludeExact(
-                destination,
-                projection,
-                value.StartTick,
-                EndTick(value),
-                low,
-                high,
-                value.NoteOnVelocity / 127d,
-                value.NoteOnVelocity / 127d,
-                1);
-            work++;
+            if (!projection.MasksAlreadyCovered(destination,
+                value.StartTick, value.StartTick, EndTick(value), low, high))
+            {
+                PagedTimelineRasterProjection.IncludeExact(
+                    destination, projection, value.StartTick, EndTick(value),
+                    low, high, value.NoteOnVelocity / 127d, value.NoteOnVelocity / 127d, 1);
+                work++;
+            }
         }
         AccumulateRasterColumns(
             node.Right,
@@ -425,38 +431,6 @@ internal sealed class DirectMidiNoteOverlayIndex
             destination,
             ref work,
             cancellationToken);
-    }
-
-    private static void IncludeNode(
-        SpatialNode node,
-        TimelineRasterColumnProjection projection,
-        int firstColumn,
-        int lastExclusive,
-        Span<TimelineRasterColumnSummary> destination)
-    {
-        for (int column = firstColumn; column < lastExclusive; column++)
-        {
-            destination[column].Include(
-                node.LaneMaskLow,
-                node.LaneMaskHigh,
-                node.MinimumVelocity / 127d,
-                node.MaximumVelocity / 127d,
-                node.Count);
-        }
-        if (node.MinimumStartTick >= projection.StartTick
-            && node.MinimumStartTick < projection.EndTick)
-        {
-            destination[firstColumn].IncludeStartBoundary(
-                node.LaneMaskLow,
-                node.LaneMaskHigh);
-        }
-        if (node.MaximumEndTick > projection.StartTick
-            && node.MaximumEndTick <= projection.EndTick)
-        {
-            destination[lastExclusive - 1].IncludeEndBoundary(
-                node.LaneMaskLow,
-                node.LaneMaskHigh);
-        }
     }
 
     private static int Column(long tick, long startTick, long endTick, int width)

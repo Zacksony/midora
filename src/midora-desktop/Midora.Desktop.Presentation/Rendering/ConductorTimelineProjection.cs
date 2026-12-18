@@ -194,11 +194,17 @@ public sealed class ConductorRenderItemSource :
         }
     }
 
-    public void AccumulateOverviewDensity(long extent, Span<int> destination)
+    public void AccumulateOverviewDensity(long extent, Span<int> destination) =>
+        AccumulateOverviewDensity(extent, destination, default);
+
+    public void AccumulateOverviewDensity(long extent, Span<int> destination, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         if (extent <= 0 || destination.IsEmpty) return;
+        int scanned = 0;
         foreach (TimelineRenderItem item in EnumerateAll())
         {
+            if ((scanned++ & 255) == 0) token.ThrowIfCancellationRequested();
             int column = (int)Math.Clamp(Math.Floor(item.StartTick / (double)extent * destination.Length), 0, destination.Length - 1);
             if (destination[column] != int.MaxValue) destination[column]++;
         }

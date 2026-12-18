@@ -2,36 +2,76 @@ using System.Collections;
 
 namespace Midora.Domain;
 
-/// <summary>A non-copying union used only for immutable source exclusions.</summary>
-internal sealed class PureMidiUnionIdSet(IReadOnlySet<MidoraId> left, IReadOnlySet<MidoraId> right)
-    : IReadOnlySet<MidoraId>, IPureMidiIdRangeSet, IPureMidiCachedOrdinalRangeSet
+/// <summary>OR missing source records into a page-local bit mask, in the
+/// actual (possibly endpoint-sorted) order of the supplied records.</summary>
+internal interface IPureMidiNotePageExclusions
 {
+    void MarkExcluded(PureMidiNotePage notes, int firstOrdinal,
+        MidoraId minimumId, MidoraId maximumId, Span<ulong> bits, CancellationToken cancellationToken);
+
+    static void Mark(IReadOnlySet<MidoraId> ids, PureMidiNotePage notes,
+        int firstOrdinal, MidoraId minimumId, MidoraId maximumId, Span<ulong> bits, CancellationToken token)
+    {
+        if (ids is IPureMidiNotePageExclusions pages)
+        {
+            pages.MarkExcluded(notes, firstOrdinal, minimumId, maximumId, bits, token);
+            return;
+        }
+        if (ids is IPureMidiIdRangeSet range && !range.MayContain(minimumId, maximumId)) return;
+        for (int i = 0; i < notes.Length; i++)
+        {
+            if ((i & 255) == 0) token.ThrowIfCancellationRequested();
+            if (ids.Contains(notes.IdAt(i))) bits[i >> 6] |= 1UL << i;
+        }
+    }
+}
+
+/// <summary>A non-copying union used only for immutable source exclusions.
+/// Overlay indices refer to the edited root, not to its original backing pack.</summary>
+internal sealed class PureMidiUnionIdSet(IReadOnlySet<MidoraId> left, IReadOnlySet<MidoraId> right,
+    bool rightUsesVisibleOrdinals = false)
+    : IReadOnlySet<MidoraId>, IPureMidiIdRangeSet, IPureMidiCachedOrdinalRangeSet, IPureMidiNotePageExclusions
+{
+    private IPureMidiOrdinalRangeSet? RightOrdinals =>
+        rightUsesVisibleOrdinals ? null : right as IPureMidiOrdinalRangeSet;
+    public void MarkExcluded(PureMidiNotePage notes, int firstOrdinal,
+        MidoraId minimumId, MidoraId maximumId, Span<ulong> bits, CancellationToken cancellationToken)
+    {
+        IPureMidiNotePageExclusions.Mark(left, notes, firstOrdinal, minimumId, maximumId, bits, cancellationToken);
+        IPureMidiNotePageExclusions.Mark(right, notes, firstOrdinal, minimumId, maximumId, bits, cancellationToken);
+    }
     public int Count => checked(left.Count + right.Count -
         (left.Count <= right.Count ? left.Count(right.Contains) : right.Count(left.Contains)));
     public bool Contains(MidoraId id) => left.Contains(id) || right.Contains(id);
+    public void PrefetchOrdinals(int firstOrdinal, int count, CancellationToken token)
+    {
+        (left as IPureMidiOrdinalRangeSet)?.PrefetchOrdinals(firstOrdinal, count, token);
+        RightOrdinals?.PrefetchOrdinals(firstOrdinal, count, token);
+    }
     public bool MayContain(MidoraId minimumId, MidoraId maximumId) =>
         left is not IPureMidiIdRangeSet l || l.MayContain(minimumId, maximumId)
         || right is not IPureMidiIdRangeSet r || r.MayContain(minimumId, maximumId);
     public bool HasUnknownOrdinals =>
         left is not IPureMidiOrdinalRangeSet l || l.HasUnknownOrdinals
-        || right is not IPureMidiOrdinalRangeSet r || r.HasUnknownOrdinals;
+        || RightOrdinals is not { HasUnknownOrdinals: false };
     public bool ContainsUnknownOrdinalId(MidoraId id) =>
         (left is IPureMidiOrdinalRangeSet l ? l.ContainsUnknownOrdinalId(id) : left.Contains(id))
-        || (right is IPureMidiOrdinalRangeSet r ? r.ContainsUnknownOrdinalId(id) : right.Contains(id));
+        || (RightOrdinals?.ContainsUnknownOrdinalId(id) ?? right.Contains(id));
     public bool MayContainOrdinalRange(int firstOrdinal, int count) =>
         left is not IPureMidiOrdinalRangeSet l || l.MayContainOrdinalRange(firstOrdinal, count)
-        || right is not IPureMidiOrdinalRangeSet r || r.MayContainOrdinalRange(firstOrdinal, count);
+        || RightOrdinals?.MayContainOrdinalRange(firstOrdinal, count) != false;
     public bool ContainsAllOrdinals(int firstOrdinal, int count) =>
         left is IPureMidiOrdinalRangeSet l && l.ContainsAllOrdinals(firstOrdinal, count)
-        || right is IPureMidiOrdinalRangeSet r && r.ContainsAllOrdinals(firstOrdinal, count);
+        || RightOrdinals?.ContainsAllOrdinals(firstOrdinal, count) == true;
     public ArraySegment<int> GetOrdinalsInRange(int firstOrdinal, int count) => Merge(
         left is IPureMidiOrdinalRangeSet l ? l.GetOrdinalsInRange(firstOrdinal, count) : default,
-        right is IPureMidiOrdinalRangeSet r ? r.GetOrdinalsInRange(firstOrdinal, count) : default);
+        RightOrdinals?.GetOrdinalsInRange(firstOrdinal, count) ?? default);
     public bool TryGetOrdinalsInRange(int firstOrdinal, int count, out ArraySegment<int> ordinals)
     {
         ordinals = default;
-        if (!TryRead(left, firstOrdinal, count, out var l) || !TryRead(right, firstOrdinal, count, out var r))
-            return false;
+        if (!TryRead(left, firstOrdinal, count, out var l)) return false;
+        if (rightUsesVisibleOrdinals) { ordinals = l; return true; }
+        if (!TryRead(right, firstOrdinal, count, out var r)) return false;
         ordinals = Merge(l, r);
         return true;
     }

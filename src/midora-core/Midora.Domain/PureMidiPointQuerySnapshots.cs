@@ -94,6 +94,23 @@ public sealed class DirectMidiChannelEventQuerySnapshot
         return result;
     }
 
+    public void AccumulateOverviewColumns(long extent, Span<byte> noteStartColumns, Span<byte> eventColumns,
+        CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        PureMidiOverviewProjection.Validate(extent, noteStartColumns, eventColumns);
+        if (noteStartColumns.IsEmpty || Count == 0) return;
+        bool ready = _source is null || _source is IPureMidiContentOverviewSource overview
+            && overview.TryAccumulateChannelEventColumns(extent, noteStartColumns, eventColumns, _sourceExclusions, token);
+        var values = ready ? _overlayIndex.EnumerateRange(0, long.MaxValue) : QueryValues(0, long.MaxValue);
+        int scanned = 0;
+        foreach (var value in values)
+        {
+            if ((scanned++ & 255) == 0) token.ThrowIfCancellationRequested();
+            PureMidiOverviewProjection.Mark(value.Kind, value.Data2, value.Tick, extent, noteStartColumns, eventColumns);
+        }
+    }
+
     public IEnumerable<DirectMidiChannelEventValue> QueryValues(long startTick, long endTick)
     {
         if (endTick <= startTick) yield break;
@@ -404,6 +421,22 @@ public sealed class OpaqueMidiEventQuerySnapshot
         AddRange(ref result, _excluded, startTick, endTick, exclusion: true);
         AddRange(ref result, _overlayIndex.EnumerateRange(startTick, endTick), exclusion: false);
         return result;
+    }
+
+    public void AccumulateOverviewColumns(long extent, Span<byte> destination, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        PureMidiOverviewProjection.Validate(extent, destination);
+        if (destination.IsEmpty || Count == 0) return;
+        bool ready = _source is null || _source is IPureMidiContentOverviewSource overview
+            && overview.TryAccumulateOpaqueEventColumns(extent, destination, _sourceExclusions, token);
+        var values = ready ? _overlayIndex.EnumerateRange(0, long.MaxValue) : QueryValues(0, long.MaxValue);
+        int scanned = 0;
+        foreach (var value in values)
+        {
+            if ((scanned++ & 255) == 0) token.ThrowIfCancellationRequested();
+            PureMidiOverviewProjection.Mark(destination, value.Tick, extent);
+        }
     }
 
     public IEnumerable<OpaqueMidiEventValue> QueryValues(long startTick, long endTick)

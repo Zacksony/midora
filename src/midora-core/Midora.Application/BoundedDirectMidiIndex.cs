@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Numerics;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
+using Midora.Domain;
 
 namespace Midora.Application;
 
@@ -46,12 +47,13 @@ internal sealed class BoundedDirectMidiIndex<T> where T : unmanaged
     private readonly Func<T, int>? _ordinal;
     private readonly int[] _deletedLeafIndices;
     private readonly int[] _deletedLastLivePositions;
+    private readonly long[]? _maximumEndThroughLeaf;
     private readonly DirectoryAdmission? _directoryAdmission;
 
     private BoundedDirectMidiIndex(ImmutableList<Leaf> leaves, IComparer<T> comparer,
         Func<T, (long Start, long End, int Key)> bounds, Func<T, ulong> fingerprint, Func<T, bool> isDeleted,
         Func<T, BoundedEditValueHash> strongFingerprint, Func<T, int>? ordinal,
-        BoundedEditResources? resources = null)
+        BoundedEditResources? resources = null, bool orderedByStart = false)
     {
         _leaves = leaves;
         _comparer = comparer;
@@ -65,8 +67,10 @@ internal sealed class BoundedDirectMidiIndex<T> where T : unmanaged
         // prepared by this transaction. Published immutable root metadata is
         // not a temporary record buffer, so admission ends at publication.
         long directoryBytes = checked(128L + ((long)leaves.Count + 1) * 2 * sizeof(int)
-            + (long)deletedLeaves * 2 * sizeof(int));
+            + (long)deletedLeaves * 2 * sizeof(int)
+            + (orderedByStart ? 32L + leaves.Count * sizeof(long) : 0));
         if (resources is not null) _directoryAdmission = new(resources, directoryBytes);
+        if (orderedByStart) _maximumEndThroughLeaf = new long[leaves.Count];
         _starts = new int[leaves.Count + 1];
         _deletions = new int[leaves.Count + 1];
         for (int index = 0; index < leaves.Count; index++)
@@ -74,6 +78,11 @@ internal sealed class BoundedDirectMidiIndex<T> where T : unmanaged
             _starts[index + 1] = checked(_starts[index] + leaves[index].Count);
             _deletions[index + 1] = checked(_deletions[index] + leaves[index].DeletedCount);
             StrongFingerprint += leaves[index].StrongFingerprint;
+            if (orderedByStart)
+            {
+                _maximumEndThroughLeaf![index] = index == 0 ? leaves[index].MaximumTick
+                    : Math.Max(_maximumEndThroughLeaf[index - 1], leaves[index].MaximumTick);
+            }
         }
         _deletedLeafIndices = new int[deletedLeaves];
         _deletedLastLivePositions = new int[deletedLeaves];
@@ -113,9 +122,9 @@ internal sealed class BoundedDirectMidiIndex<T> where T : unmanaged
     public static BoundedDirectMidiIndex<T> Empty(IComparer<T> comparer,
         Func<T, (long Start, long End, int Key)> bounds, Func<T, ulong> fingerprint,
         Func<T, bool>? isDeleted = null, Func<T, BoundedEditValueHash>? strongFingerprint = null,
-        Func<T, int>? ordinal = null) =>
+        Func<T, int>? ordinal = null, bool orderedByStart = false) =>
         new(ImmutableList<Leaf>.Empty, comparer, bounds, fingerprint, isDeleted ?? (static _ => false),
-            strongFingerprint ?? (static _ => default), ordinal);
+            strongFingerprint ?? (static _ => default), ordinal, orderedByStart: orderedByStart);
 
     public T this[int index]
     {
@@ -130,17 +139,16 @@ internal sealed class BoundedDirectMidiIndex<T> where T : unmanaged
 
     public bool TryGet(T key, out T value)
     {
-        int index = LowerBound(key);
-        if (index < Count && _comparer.Compare(this[index], key) == 0)
-        {
-            value = this[index];
-            return true;
-        }
-        value = default;
-        return false;
+        TryFind(key, cachedOnly: false, out bool found, out value);
+        return found;
     }
 
-    public bool TryGetCached(T key, out bool found, out T value)
+    public bool TryGetCached(T key, out bool found, out T value) =>
+        TryFind(key, cachedOnly: true, out found, out value);
+
+    // A logical leaf may straddle two physical pages after a patch. Keep the
+    // current page for the binary search, not a global cache lock per comparison.
+    private bool TryFind(T key, bool cachedOnly, out bool found, out T value)
     {
         int low = 0, high = _leaves.Count;
         while (low < high)
@@ -162,7 +170,11 @@ internal sealed class BoundedDirectMidiIndex<T> where T : unmanaged
             int pageIndex = absolute / leaf.Source.PageCapacity;
             if (loadedPage != pageIndex)
             {
-                if (!leaf.Source.TryReadCachedPage(pageIndex, out page)) return false;
+                if (cachedOnly)
+                {
+                    if (!leaf.Source.TryReadCachedPage(pageIndex, out page)) return false;
+                }
+                else page = leaf.Source.ReadPage(pageIndex);
                 loadedPage = pageIndex;
             }
             T candidate = page.Span[absolute % leaf.Source.PageCapacity];
@@ -173,13 +185,44 @@ internal sealed class BoundedDirectMidiIndex<T> where T : unmanaged
         return true;
     }
 
-    public bool TryQueryCached(long start, long end, int minKey, int maxKey, List<T> destination)
+    // For start-ordered leaves a lower bound on the *prefix maximum end*
+    // includes every sustained note crossing the left boundary. A lower bound
+    // on the first onset alone is incorrect. Other indexes keep their order.
+    internal IEnumerable<Leaf> CandidateLeaves(long start, long end, int minKey, int maxKey, bool startsOnly = false)
+    {
+        if (end <= start || maxKey < minKey) yield break;
+        if (_maximumEndThroughLeaf is null)
+        {
+            foreach (Leaf leaf in _leaves)
+                if (leaf.MaximumTick > start && leaf.MinimumTick < end
+                    && leaf.MaximumKey >= minKey && leaf.MinimumKey <= maxKey) yield return leaf;
+            yield break;
+        }
+        int low = 0, high = _leaves.Count;
+        while (low < high)
+        {
+            int mid = low + ((high - low) >> 1);
+            bool before = startsOnly ? _bounds(_leaves[mid].Maximum).Start < start
+                : _maximumEndThroughLeaf[mid] <= start;
+            if (before) low = mid + 1; else high = mid;
+        }
+        for (int i = low; i < _leaves.Count; i++)
+        {
+            Leaf leaf = _leaves[i];
+            if (leaf.MinimumTick >= end) yield break;
+            if (leaf.MaximumTick > start && leaf.MaximumKey >= minKey && leaf.MinimumKey <= maxKey) yield return leaf;
+        }
+    }
+
+    public bool TryQueryCached(long start, long end, int minKey, int maxKey, List<T> destination, bool startsOnly = false)
+        => TryVisitCached(start, end, minKey, maxKey, destination, static (items, value) => items.Add(value), startsOnly);
+
+    public bool TryVisitCached<TOutput>(long start, long end, int minKey, int maxKey, List<TOutput> destination,
+        Action<List<TOutput>, T> append, bool startsOnly)
     {
         int initial = destination.Count;
-        foreach (Leaf leaf in _leaves)
+        foreach (Leaf leaf in CandidateLeaves(start, end, minKey, maxKey, startsOnly))
         {
-            if (leaf.MaximumTick <= start || leaf.MinimumTick >= end
-                || leaf.MaximumKey < minKey || leaf.MinimumKey > maxKey) continue;
             for (int index = 0; index < leaf.Count;)
             {
                 int absolute = leaf.First + index;
@@ -193,13 +236,25 @@ internal sealed class BoundedDirectMidiIndex<T> where T : unmanaged
                 foreach (T value in page.Span.Slice(offset, take))
                 {
                     var bounds = _bounds(value);
-                    if (bounds.Start < end && bounds.End > start && bounds.Key >= minKey && bounds.Key <= maxKey)
-                        destination.Add(value);
+                    if (bounds.Start < end && (startsOnly ? bounds.Start >= start : bounds.End > start)
+                        && bounds.Key >= minKey && bounds.Key <= maxKey)
+                        append(destination, value);
                 }
                 index += take;
             }
         }
         return true;
+    }
+
+    public void Prefetch(long start, long end, int minKey, int maxKey, CancellationToken token)
+    {
+        foreach (var leaf in CandidateLeaves(start, end, minKey, maxKey))
+        {
+            token.ThrowIfCancellationRequested();
+            int last = (leaf.First + leaf.Count - 1) / leaf.Source.PageCapacity;
+            for (int page = leaf.First / leaf.Source.PageCapacity; page <= last; page++)
+                leaf.Source.Prefetch(page, token);
+        }
     }
 
     public int LowerBound(T key)
@@ -214,11 +269,21 @@ internal sealed class BoundedDirectMidiIndex<T> where T : unmanaged
         if (low == _leaves.Count) return Count;
         int leafIndex = low;
         Leaf leaf = _leaves[leafIndex];
+        if (_comparer.Compare(leaf.Minimum, key) >= 0) return _starts[leafIndex];
         low = 0; high = leaf.Count;
+        int loadedPage = -1;
+        ReadOnlyMemory<T> page = default;
         while (low < high)
         {
             int middle = low + ((high - low) >> 1);
-            if (_comparer.Compare(leaf[middle], key) < 0) low = middle + 1;
+            int absolute = leaf.First + middle;
+            int pageIndex = absolute / leaf.Source.PageCapacity;
+            if (pageIndex != loadedPage)
+            {
+                page = leaf.Source.ReadPage(pageIndex);
+                loadedPage = pageIndex;
+            }
+            if (_comparer.Compare(page.Span[absolute % leaf.Source.PageCapacity], key) < 0) low = middle + 1;
             else high = middle;
         }
         return _starts[leafIndex] + low;
@@ -353,12 +418,12 @@ internal sealed class BoundedDirectMidiIndex<T> where T : unmanaged
         return true;
     }
 
-    public bool TryContainsAllOrdinalsCached(int firstOrdinal, int count, out bool all)
+    public bool TryCountOrdinals(int firstOrdinal, int count, bool cachedOnly, out int matches)
     {
-        all = false;
-        if (!TryOrdinalLowerBound(firstOrdinal, cachedOnly: true, out int first)
-            || !TryOrdinalLowerBound(checked(firstOrdinal + count), cachedOnly: true, out int end)) return false;
-        all = count != 0 && end - first == count;
+        matches = 0;
+        if (!TryOrdinalLowerBound(firstOrdinal, cachedOnly, out int first)
+            || !TryOrdinalLowerBound(checked(firstOrdinal + count), cachedOnly, out int end)) return false;
+        matches = end - first;
         return true;
     }
 
@@ -392,6 +457,14 @@ internal sealed class BoundedDirectMidiIndex<T> where T : unmanaged
         }
         result = new(ordinals);
         return true;
+    }
+
+    public void PrefetchOrdinals(int firstOrdinal, int count, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        TryOrdinalLowerBound(firstOrdinal, false, out int first);
+        TryOrdinalLowerBound(checked(firstOrdinal + count), false, out int end);
+        foreach (var _ in ReadRange(first, end, token)) { }
     }
 
     private bool TryOrdinalLowerBound(int ordinal, bool cachedOnly, out int result)
@@ -432,6 +505,28 @@ internal sealed class BoundedDirectMidiIndex<T> where T : unmanaged
         return true;
     }
 
+    public bool VisitSequential(Func<T, bool> receive, CancellationToken token)
+    {
+        T[]? buffer = null;
+        foreach (Leaf leaf in _leaves)
+        {
+            for (int index = 0; index < leaf.Count;)
+            {
+                token.ThrowIfCancellationRequested();
+                int absolute = leaf.First + index;
+                var page = leaf.Source.ReadForScan(absolute / leaf.Source.PageCapacity, ref buffer);
+                int offset = absolute % leaf.Source.PageCapacity;
+                int take = Math.Min(leaf.Count - index, page.Length - offset);
+                foreach (ref readonly var value in page.Slice(offset, take))
+                {
+                    if ((index++ & 255) == 0) token.ThrowIfCancellationRequested();
+                    if (receive(value)) return true;
+                }
+            }
+        }
+        return false;
+    }
+
     public IEnumerable<T> Enumerate(CancellationToken token = default)
     {
         foreach (Leaf leaf in _leaves)
@@ -456,6 +551,17 @@ internal sealed class BoundedDirectMidiIndex<T> where T : unmanaged
     public IEnumerable<T> QueryKeys(T inclusive, T exclusive, CancellationToken token = default)
     {
         int first = LowerBound(inclusive), end = LowerBound(exclusive);
+        foreach (var page in ReadRange(first, end, token))
+            for (int i = 0; i < page.Length; i++)
+            {
+                if ((i & 255) == 0) token.ThrowIfCancellationRequested();
+                yield return page.Span[i];
+            }
+    }
+
+    public IEnumerable<ReadOnlyMemory<T>> ReadRange(int first, int end, CancellationToken token)
+    {
+        if (first < 0 || end > Count) throw new ArgumentOutOfRangeException(nameof(first));
         if (first >= end) yield break;
         int leafIndex = Array.BinarySearch(_starts, first);
         if (leafIndex < 0) leafIndex = ~leafIndex - 1;
@@ -467,20 +573,18 @@ internal sealed class BoundedDirectMidiIndex<T> where T : unmanaged
             var page = leaf.Source.ReadPage(absolute / leaf.Source.PageCapacity);
             int offset = absolute % leaf.Source.PageCapacity;
             int take = Math.Min(end - first, Math.Min(_starts[leafIndex + 1] - first, page.Length - offset));
-            for (int i = 0; i < take; i++) { if ((i & 255) == 0) token.ThrowIfCancellationRequested(); yield return page.Span[offset + i]; }
+            yield return page.Slice(offset, take);
             first += take;
             if (first == _starts[leafIndex + 1]) leafIndex++;
         }
     }
 
     public IEnumerable<T> Query(long start, long end, int minKey = 0, int maxKey = 127,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, bool startsOnly = false)
     {
-        foreach (Leaf leaf in _leaves)
+        foreach (Leaf leaf in CandidateLeaves(start, end, minKey, maxKey, startsOnly))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (leaf.MaximumTick <= start || leaf.MinimumTick >= end
-                || leaf.MaximumKey < minKey || leaf.MinimumKey > maxKey) continue;
             for (int index = 0; index < leaf.Count;)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -493,7 +597,8 @@ internal sealed class BoundedDirectMidiIndex<T> where T : unmanaged
                     if ((local & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
                     T value = page.Span[offset + local];
                     var bounds = _bounds(value);
-                    if (bounds.Start < end && bounds.End > start && bounds.Key >= minKey && bounds.Key <= maxKey)
+                    if (bounds.Start < end && (startsOnly ? bounds.Start >= start : bounds.End > start)
+                        && bounds.Key >= minKey && bounds.Key <= maxKey)
                         yield return value;
                 }
                 index += take;
@@ -504,10 +609,8 @@ internal sealed class BoundedDirectMidiIndex<T> where T : unmanaged
     public ulong GetRangeFingerprint(long start, long end, int minKey = 0, int maxKey = 127)
     {
         ulong result = 0;
-        foreach (Leaf leaf in _leaves)
-            if (leaf.MaximumTick > start && leaf.MinimumTick < end
-                && leaf.MaximumKey >= minKey && leaf.MinimumKey <= maxKey)
-                result = unchecked(result + leaf.Fingerprint);
+        foreach (Leaf leaf in CandidateLeaves(start, end, minKey, maxKey))
+            result = unchecked(result + leaf.Fingerprint);
         return result;
     }
 
@@ -566,7 +669,8 @@ internal sealed class BoundedDirectMidiIndex<T> where T : unmanaged
             Advance();
         }
         output.Complete();
-        return new(leaves.ToImmutable(), _comparer, _bounds, _fingerprint, _isDeleted, _strongFingerprint, _ordinal, resources);
+        return new(leaves.ToImmutable(), _comparer, _bounds, _fingerprint, _isDeleted, _strongFingerprint, _ordinal,
+            resources, orderedByStart: _maximumEndThroughLeaf is not null);
     }
 
     private sealed class PendingPages : IDisposable
@@ -602,7 +706,10 @@ internal sealed class BoundedDirectMidiIndex<T> where T : unmanaged
             var bounds = _owner._bounds(value);
             _start = Math.Min(_start, bounds.Start); _end = Math.Max(_end, bounds.End);
             _minKey = Math.Min(_minKey, bounds.Key); _maxKey = Math.Max(_maxKey, bounds.Key);
-            _hash = unchecked(_hash + _owner._fingerprint(value));
+            // Range fingerprints are additive across leaves. Mix each item
+            // first: otherwise equal and opposite edits on different notes
+            // can cancel an identical field delta in the raw FNV hash.
+            _hash = unchecked(_hash + PagedTimelineRangeFingerprintAggregate.Mix(_owner._fingerprint(value)));
             _strong += _owner._strongFingerprint(value);
             if (_owner._isDeleted(value))
             {

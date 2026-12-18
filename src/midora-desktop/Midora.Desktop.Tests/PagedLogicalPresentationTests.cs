@@ -49,6 +49,62 @@ public sealed class PagedLogicalPresentationTests
     [InlineData("logical")]
     [InlineData("direct")]
     [InlineData("subvoice")]
+    public void SharedPianoColumnsPreserveEveryKeyAndNoteBoundaryAcrossBands(string kind)
+    {
+        using var project = new MidoraProject(480);
+        var direct = new MidiSegment(project) { LengthTicks = 200_000 };
+        var logical = new Segment(project) { LengthTicks = 200_000 };
+        var voice = new SubVoice(project);
+        var indices = Enumerable.Range(0, 65_537);
+        static int Key(int i) => (i * 73) & 127;
+        static long Tick(int i) => i + (i / 17) * 3;
+        static long Gate(int i) => i % 131 == 0 ? 4_101 : 1 + i % 31;
+        switch (kind)
+        {
+            case "logical":
+                logical.Notes.AddRange(indices.Select(i => new LogicalNote(project)
+                    { StartTick = Tick(i), LengthTicks = Gate(i), Note = Key(i), Velocity = 100 }));
+                break;
+            case "direct":
+                direct.Notes.AddRange(indices.Select(i => new DirectMidiNote(project)
+                    { StartTick = Tick(i), LengthTicks = Gate(i), Key = Key(i), NoteOnVelocity = 100 }));
+                break;
+            default:
+                voice.Events.AddRange(indices.Select(i => new TemplateEvent(project)
+                    { Kind = TemplateEventKind.Note, Tick = Tick(i), LengthTicks = Gate(i), Number = Key(i), Value = 100 }));
+                break;
+        }
+        ITimelineRenderItemSource source = kind switch
+        {
+            "logical" => new PagedLogicalNoteTimelineItemSource(logical, LogicalNoteTimelineProjection.Notes),
+            "direct" => new PagedDirectMidiTimelineItemSource(direct, DirectMidiTimelineProjection.Notes),
+            _ => new PagedTemplateNoteTimelineItemSource(voice, TemplateNoteTimelineProjection.Notes)
+        };
+        var shared = new TimelineRenderSnapshot(1, kind, [], itemSource: source);
+        // A materialized offscreen item forces the original per-band path
+        // without changing any pixel or query in the tested tiles.
+        var band = new TimelineRenderSnapshot(1, kind,
+            [new(new(long.MaxValue), TimelineItemKind.LogicalNote, 190_000, 190_001, 0, 1, 0, TimelineItemState.None)],
+            itemSource: source);
+        Assert.True(shared.CanSharePianoColumns);
+        Assert.False(band.CanSharePianoColumns);
+        foreach (double scale in new[] { .125, .067, .03125 })
+        foreach (double height in new[] { 3d, 8.25 })
+        for (int y = 0; y * 256 < height * 128; y++)
+        {
+            byte[] Render(TimelineRenderSnapshot view) =>
+                TimelinePianoTileRasterizer.Rasterize(view, scale, height, 2, y, Colors.Blue, Colors.Red).Pixels;
+            var request = new TimelinePianoTileRasterRequest(shared, scale, height, 2, y, Colors.Blue, Colors.Red);
+            byte[] expected = Render(band);
+            Assert.Equal(expected, request.Rasterize(default, prefetch: true).Pixels);
+            Assert.Equal(expected, Render(shared));
+        }
+    }
+
+    [Theory]
+    [InlineData("logical")]
+    [InlineData("direct")]
+    [InlineData("subvoice")]
     public void DensePianoLowLodRasterWorkIsBoundedByPixels(string sourceKind)
     {
         const int noteCount = 60_000;

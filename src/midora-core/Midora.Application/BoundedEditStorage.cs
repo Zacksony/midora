@@ -254,17 +254,31 @@ internal sealed class BoundedEditRecordStore<T> : IReadOnlyList<T>, IDisposable 
         }
     }
 
-    public IEnumerable<T> ReadValues(CancellationToken cancellationToken = default)
+    public IEnumerable<T> ReadValues(CancellationToken cancellationToken = default) =>
+        ReadValues(cancellationToken, null);
+
+    internal IEnumerable<T> ReadValues(CancellationToken cancellationToken, BoundedImmutableValueSource<T>? owner)
     {
+        int pageCount = _pages.Count;
+        if (owner is not null) ObjectDisposedException.ThrowIf(owner.IsClosed, owner);
         EnsureReadable();
         using IDisposable working = _resources.ReserveWorking(checked((long)_pageCapacity * _recordBytes));
         T[] buffer = new T[_pageCapacity];
-        foreach (Page page in _pages)
+        for (int p = 0; p < pageCount; p++)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            Page page;
+            // Do not pin a file across a yield. The returned array is immutable
+            // or private to this enumeration; teardown never mutates it.
+            owner?.EnterRead();
+            try
+            {
+                page = _pages[p];
+                if (page.Values is null)
+                    ReadExactly(page.FileOffset, MemoryMarshal.AsBytes(buffer.AsSpan(0, page.Count)));
+            }
+            finally { owner?.ExitRead(); }
             T[] values = page.Values ?? buffer;
-            if (page.Values is null)
-                ReadExactly(page.FileOffset, MemoryMarshal.AsBytes(buffer.AsSpan(0, page.Count)));
             for (int index = 0; index < page.Count; index++)
             {
                 if (index % _resources.Budget.CancellationCheckInterval == 0)

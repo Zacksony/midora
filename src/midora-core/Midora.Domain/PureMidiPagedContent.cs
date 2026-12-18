@@ -476,6 +476,13 @@ public interface IPureMidiContentOverviewSource
         Span<byte> destination,
         IReadOnlySet<MidoraId>? excludedIds) => false;
 
+    bool TryAccumulateNoteStartColumns(long extent, Span<byte> destination,
+        IReadOnlySet<MidoraId>? excludedIds, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return TryAccumulateNoteStartColumns(extent, destination, excludedIds);
+    }
+
     bool TryAccumulateNoteRasterColumns(
         TimelineRasterColumnProjection projection,
         int minimumKey,
@@ -500,6 +507,20 @@ public interface IPureMidiContentOverviewSource
         long extent,
         Span<byte> destination,
         IReadOnlySet<MidoraId>? excludedIds) => false;
+
+    bool TryAccumulateChannelEventColumns(long extent, Span<byte> noteStartColumns, Span<byte> eventColumns,
+        IReadOnlySet<MidoraId>? excludedIds, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return TryAccumulateChannelEventColumns(extent, noteStartColumns, eventColumns, excludedIds);
+    }
+
+    bool TryAccumulateOpaqueEventColumns(long extent, Span<byte> destination,
+        IReadOnlySet<MidoraId>? excludedIds, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return TryAccumulateOpaqueEventColumns(extent, destination, excludedIds);
+    }
 }
 
 /// <summary>
@@ -819,6 +840,8 @@ internal interface IPureMidiIdRangeSet
 
 internal interface IPureMidiOrdinalRangeSet
 {
+    void PrefetchOrdinals(int firstOrdinal, int count, CancellationToken token) { }
+
     bool HasUnknownOrdinals { get; }
 
     bool MayContainOrdinalRange(int firstOrdinal, int count);
@@ -838,6 +861,32 @@ internal interface IPureMidiOrdinalRangeSet
 internal interface IPureMidiCachedOrdinalRangeSet : IPureMidiOrdinalRangeSet
 {
     bool TryGetOrdinalsInRange(int firstOrdinal, int count, out ArraySegment<int> ordinals);
+}
+
+/// <summary>Display reads may use temporal order instead of the editor's key order.
+/// Neither the formal sequence nor canonical endpoint order is inferred from these.</summary>
+internal interface IPureMidiNoteDisplaySource
+{
+    IEnumerable<DirectMidiNoteValue> QueryDisplayNotes(long start, long end, int minKey, int maxKey,
+        bool startsOnly, IReadOnlySet<MidoraId>? excluded);
+    bool TryQueryCachedDisplayNotes(long start, long end, int minKey, int maxKey, bool startsOnly,
+        IReadOnlySet<MidoraId>? excluded, List<DirectMidiNoteValue> destination);
+    void PrefetchDisplayNotes(long start, long end, int minKey, int maxKey,
+        IReadOnlySet<MidoraId>? excluded, CancellationToken cancellationToken);
+}
+
+/// <summary>Visit each selected live identity once. True from the receiver means
+/// all requested identities were resolved, including any from higher layers.</summary>
+internal interface IPureMidiNoteSelectionSource
+{
+    bool VisitSelectedNotes(ITimelineInMemoryIdSet ids, IReadOnlySet<MidoraId>? excluded,
+        Func<DirectMidiNoteValue, bool> receive, CancellationToken token);
+}
+
+internal interface IPureMidiNoteEndpointExclusionSource
+{
+    IEnumerable<DirectMidiNoteValue> QueryNoteEndpointsExcluding(
+        long startTick, long endTick, bool noteOn, IReadOnlySet<MidoraId> excludedIds);
 }
 
 internal interface IPureMidiNoteExclusionAwareSource
@@ -1261,19 +1310,36 @@ public sealed class DirectMidiNoteQuerySnapshot
         return true;
     }
 
-    internal bool TryAccumulateNoteStartColumnsExcluding(long extent, Span<byte> destination,
-        IReadOnlySet<MidoraId> excludedIds)
+    public void AccumulateOverviewColumns(long extent, Span<byte> destination,
+        CancellationToken cancellationToken = default)
     {
-        if (_source is not null)
+        PureMidiOverviewProjection.Validate(extent, destination);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (destination.IsEmpty) return;
+        if (TryAccumulateNoteStartColumnsExcluding(extent, destination, null, cancellationToken)) return;
+        var values = _source is IPureMidiPlaybackEndpointSource endpoints
+            ? endpoints.QueryNoteStarts(0, long.MaxValue)
+            : _source!.QueryNotes(0, long.MaxValue);
+        int visits = 0;
+        foreach (var note in values)
         {
-            var exclusions = _sourceExclusions is null ? excludedIds
-                : new PureMidiUnionIdSet(_sourceExclusions, excludedIds);
-            if (_source is not IPureMidiContentOverviewSource overview
-                || !overview.TryAccumulateNoteStartColumns(extent, destination, exclusions)) return false;
+            if ((visits++ & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
+            if (_sourceExclusions?.Contains(note.Id) != true)
+                PureMidiOverviewProjection.Mark(destination, note.StartTick, extent);
         }
-        foreach (var value in _overlayIndex.Query(0, long.MaxValue, 0, 127))
-            if (!excludedIds.Contains(value.Id)) PureMidiOverviewProjection.Mark(destination, value.StartTick, extent);
-        return true;
+    }
+
+    internal bool TryAccumulateNoteStartColumnsExcluding(long extent, Span<byte> destination,
+        IReadOnlySet<MidoraId>? excludedIds, CancellationToken token = default)
+    {
+        foreach (var value in _overlayIndex.EnumerateByStart(token))
+            if (excludedIds?.Contains(value.Id) != true)
+                PureMidiOverviewProjection.Mark(destination, value.StartTick, extent);
+        if (_source is null) return true;
+        var exclusions = _sourceExclusions is null ? excludedIds : excludedIds is null ? _sourceExclusions
+            : new PureMidiUnionIdSet(_sourceExclusions, excludedIds);
+        return _source is IPureMidiContentOverviewSource overview
+            && overview.TryAccumulateNoteStartColumns(extent, destination, exclusions, token);
     }
 
     public IEnumerable<DirectMidiNoteValue> QueryValues(
@@ -1321,6 +1387,23 @@ public sealed class DirectMidiNoteQuerySnapshot
             yield return value;
     }
 
+    public IEnumerable<DirectMidiNoteValue> QueryDisplayValues(long start, long end, int minKey, int maxKey,
+        bool startsOnly = false)
+    {
+        if (end <= start || maxKey < minKey || start >= MaximumEndTick) yield break;
+        if (_source is not IPureMidiNoteDisplaySource display)
+        {
+            foreach (var value in QueryValues(start, end, minKey, maxKey))
+                if (!startsOnly || value.StartTick >= start) yield return value;
+            yield break;
+        }
+        if (start < _sourceMaximumEndTick)
+            foreach (var value in display.QueryDisplayNotes(start, Math.Min(end, _sourceMaximumEndTick),
+                minKey, maxKey, startsOnly, _sourceExclusions)) yield return value;
+        foreach (var value in _overlayIndex.Query(start, end, minKey, maxKey))
+            if (!startsOnly || value.StartTick >= start) yield return value;
+    }
+
     /// <summary>Allows a detached edit root to retain the original source's
     /// exclusion-aware page skipping without materializing an additional hash set.</summary>
     internal IEnumerable<DirectMidiNoteValue> QueryValuesExcluding(
@@ -1333,11 +1416,12 @@ public sealed class DirectMidiNoteQuerySnapshot
             : new PureMidiUnionIdSet(_sourceExclusions, excludedIds);
         if (_source is not null && startTick < _sourceMaximumEndTick)
         {
+            bool filteredBySource = _source is IPureMidiNoteExclusionAwareSource;
             IEnumerable<DirectMidiNoteValue> values = _source is IPureMidiNoteExclusionAwareSource aware
                 ? aware.QueryNotesExcluding(startTick, Math.Min(endTick, _sourceMaximumEndTick), minimumKey, maximumKey, all)
                 : _source.QueryNotes(startTick, Math.Min(endTick, _sourceMaximumEndTick), minimumKey, maximumKey);
             foreach (DirectMidiNoteValue value in values)
-                if (!all.Contains(value.Id)) yield return value;
+                if (filteredBySource || !all.Contains(value.Id)) yield return value;
         }
         foreach (DirectMidiNoteValue value in _overlayIndex.Query(startTick, endTick, minimumKey, maximumKey))
             if (!excludedIds.Contains(value.Id)) yield return value;
@@ -1412,16 +1496,24 @@ public sealed class DirectMidiNoteQuerySnapshot
             if (IsActive(value, tick)) yield return value;
     }
 
-    private IEnumerable<DirectMidiNoteValue> QueryEndpointValues(
+    internal IEnumerable<DirectMidiNoteValue> QueryEndpointValues(
         long startTick,
         long endTick,
-        bool noteOn)
+        bool noteOn,
+        IReadOnlySet<MidoraId>? excluding = null)
     {
         if (endTick <= startTick) yield break;
         IEnumerable<DirectMidiNoteValue> source = [];
+        bool filtered = false;
         if (_source is not null)
         {
-            if (_source is IPureMidiPlaybackEndpointSource endpoints)
+            if (excluding is not null && _source is IPureMidiNoteEndpointExclusionSource aware)
+            {
+                source = aware.QueryNoteEndpointsExcluding(startTick, endTick, noteOn,
+                    _sourceExclusions is null ? excluding : new PureMidiUnionIdSet(_sourceExclusions, excluding));
+                filtered = true;
+            }
+            else if (_source is IPureMidiPlaybackEndpointSource endpoints)
             {
                 source = noteOn
                     ? endpoints.QueryNoteStarts(startTick, endTick)
@@ -1435,13 +1527,14 @@ public sealed class DirectMidiNoteQuerySnapshot
             }
         }
         IEnumerable<DirectMidiNoteValue> filteredSource = source.Where(value =>
-            _sourceExclusions?.Contains(value.Id) != true
+            (filtered || (_sourceExclusions?.Contains(value.Id) != true && excluding?.Contains(value.Id) != true))
             && EndpointTick(value, noteOn) >= startTick
             && EndpointTick(value, noteOn) < endTick);
         IEnumerable<DirectMidiNoteValue> edited = _overlayIndex
             .Query(noteOn ? startTick : 0, endTick, 0, 127)
             .Where(value => EndpointTick(value, noteOn) >= startTick
-                && EndpointTick(value, noteOn) < endTick)
+                && EndpointTick(value, noteOn) < endTick
+                && excluding?.Contains(value.Id) != true)
             .OrderBy(value => EndpointTick(value, noteOn))
             .ThenBy(value => noteOn ? value.NoteOnOrder : value.NoteOffOrder)
             .ThenBy(value => value.Id);
@@ -1492,6 +1585,31 @@ public sealed class DirectMidiNoteQuerySnapshot
 
     private static bool IsActive(DirectMidiNoteValue value, long tick) =>
         value.StartTick < tick && EndTick(value) > tick;
+
+    public bool TryQueryDisplayValuesCached(long start, long end, int minKey, int maxKey,
+        List<DirectMidiNoteValue> destination, bool startsOnly = false)
+    {
+        if (end <= start || maxKey < minKey || start >= MaximumEndTick) return true;
+        if (_source is not IPureMidiNoteDisplaySource display)
+        {
+            int initial = destination.Count;
+            if (!TryQueryValuesCached(start, end, minKey, maxKey, destination)) return false;
+            if (startsOnly)
+            {
+                int write = initial;
+                for (int i = initial; i < destination.Count; i++)
+                    if (destination[i].StartTick >= start) destination[write++] = destination[i];
+                destination.RemoveRange(write, destination.Count - write);
+            }
+            return true;
+        }
+        if (start < _sourceMaximumEndTick && !display.TryQueryCachedDisplayNotes(start,
+                Math.Min(end, _sourceMaximumEndTick), minKey, maxKey, startsOnly, _sourceExclusions, destination))
+            return false;
+        foreach (var value in _overlayIndex.Query(start, end, minKey, maxKey))
+            if (!startsOnly || value.StartTick >= start) destination.Add(value);
+        return true;
+    }
 
     public bool TryQueryValuesCached(
         long startTick,
@@ -1562,6 +1680,38 @@ public sealed class DirectMidiNoteQuerySnapshot
 
         destination.AddRange(_overlayIndex.Query(startTick, endTick, minimumKey, maximumKey));
         return true;
+    }
+
+    internal void PrefetchExcluding(long start, long end, int minKey, int maxKey,
+        IReadOnlySet<MidoraId> excluded, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (_source is IPureMidiNoteExclusionAwareSource aware && start < _sourceMaximumEndTick)
+        {
+            aware.PrefetchNotesExcluding(start, Math.Min(end, _sourceMaximumEndTick), minKey, maxKey,
+                _sourceExclusions is null ? excluded : new PureMidiUnionIdSet(_sourceExclusions, excluded), token);
+        }
+        else PrefetchRange(start, end, minKey, maxKey, token);
+
+        // In-memory baseline replacements/appendices have no physical page
+        // ordinal. Warm their exact ID lookups for the cache-only path too.
+        foreach (var item in _overlayIndex.Query(start, end, minKey, maxKey, token))
+        {
+            token.ThrowIfCancellationRequested();
+            _ = excluded.Contains(item.Id);
+        }
+    }
+
+    public void PrefetchDisplayRange(long start, long end, int minKey, int maxKey, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (_source is not IPureMidiNoteDisplaySource display)
+        {
+            PrefetchRange(start, end, minKey, maxKey, token);
+            return;
+        }
+        if (end > start && maxKey >= minKey && start < _sourceMaximumEndTick)
+            display.PrefetchDisplayNotes(start, Math.Min(end, _sourceMaximumEndTick), minKey, maxKey, _sourceExclusions, token);
     }
 
     public void PrefetchRange(
@@ -1640,6 +1790,46 @@ public sealed class DirectMidiNoteQuerySnapshot
             if (emitted.Add(value.Id)) destination.Add(value);
         }
         return true;
+    }
+
+    /// <summary>Presentation-only intersection. Never constructs a second
+    /// million-entry ID set or resolves positions in the editor's ordinal order.</summary>
+    public bool TryVisitSelectedValues(ITimelineInMemoryIdSet ids,
+        Action<DirectMidiNoteValue> visitor, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(ids);
+        ArgumentNullException.ThrowIfNull(visitor);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (ids.Count == 0 || Count == 0) return true;
+        if (_source is not null and not IPureMidiNoteSelectionSource) return false;
+        int found = 0;
+        VisitSelectedValues(ids, null, note =>
+        {
+            visitor(note);
+            return ++found == ids.Count;
+        }, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        return true;
+    }
+
+    internal bool VisitSelectedValues(ITimelineInMemoryIdSet ids, IReadOnlySet<MidoraId>? excluded,
+        Func<DirectMidiNoteValue, bool> receive, CancellationToken token)
+    {
+        foreach (var note in _overlayIndex.EnumerateByStart(token))
+            if (ids.Contains(note.Id) && excluded?.Contains(note.Id) != true && receive(note)) return true;
+        if (_source is null) return false;
+        var all = excluded is null ? _sourceExclusions : _sourceExclusions is null ? excluded
+            : new PureMidiUnionIdSet(_sourceExclusions, excluded);
+        if (_source is IPureMidiNoteSelectionSource source)
+            return source.VisitSelectedNotes(ids, all, receive, token);
+        // Custom sources may underlie a bounded root. Use their actual ordinals.
+        for (int index = 0; index < _source.NoteCount; index++)
+        {
+            if ((index & 255) == 0) token.ThrowIfCancellationRequested();
+            var value = _source.GetNote(index);
+            if (ids.Contains(value.Id) && all?.Contains(value.Id) != true && receive(value)) return true;
+        }
+        return false;
     }
 
     public IEnumerable<DirectMidiNoteValue> ResolveByIds(IReadOnlySet<MidoraId> ids)

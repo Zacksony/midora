@@ -422,10 +422,10 @@ public sealed partial class MidoraCompiler
                 foreach (var (_, segment) in EnumerateAnalysisSegments(root))
                 {
                     long starts = CountStarts(segment, _compiledStartTick, _compiledEndTick, ct);
-                    long beforeEnd = CountStarts(segment, 0, _compiledEndTick, ct);
-                    long beforeStart = CountStarts(segment, 0, _compiledStartTick, ct);
-                    long ends = beforeEnd - ActivePairedNotes(segment, _compiledEndTick, false, ct).LongCount()
-                        - beforeStart + ActivePairedNotes(segment, _compiledStartTick, true, ct).LongCount();
+                    // All three counts use the same clamped ContentBoundary.
+                    // The difference of the two prefixes is exactly starts.
+                    long ends = starts - ActivePairedNotes(segment, _compiledEndTick, false, ct).LongCount()
+                        + ActivePairedNotes(segment, _compiledStartTick, true, ct).LongCount();
                     events = checked(events + starts + ends);
                     noteOns = checked(noteOns + starts);
                     long left = ContentBoundary(segment, _compiledStartTick);

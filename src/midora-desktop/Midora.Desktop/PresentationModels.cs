@@ -508,7 +508,7 @@ public abstract class WorkspaceViewModel(
     {
         ArgumentNullException.ThrowIfNull(snapshots);
         if (IsDisposed || IsPresentationSuspended || Selection.IdSet.Count == 0
-            || metricsAreComplete && SelectionSnapshot.HasRenderIndex)
+            || metricsAreComplete && !SelectionSnapshot.NeedsRenderIndex)
         {
             return;
         }
@@ -695,6 +695,13 @@ public abstract class WorkspaceViewModel(
                             materialization.Metrics);
                         if (materialization.RenderIndex.Count != 0)
                             renderIndexes.Add(materialization.RenderIndex);
+                        // Direct note IDs are globally unique. The note snapshot
+                        // already contributed its velocity aliases. Only visit
+                        // other projections when some IDs are still unresolved.
+                        if (materialization.RenderIndex.Count == ids.Count
+                            && materialization.Metrics.TryGetValue(TimelineItemKind.DirectMidiNote, out var notes)
+                            && notes.Count == ids.Count)
+                            break;
                     }
                     cancellationToken.ThrowIfCancellationRequested();
                     return new TimelineSelectionPresentationMaterialization(
@@ -2480,7 +2487,8 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
             noteItems,
             Enumerable.Range(0, 128).Select(lane => MidiNoteName(127 - lane)).ToArray(),
             itemSource: retainedNoteSource,
-            overviewSource: new PureMidiSegmentOverviewSource(segment));
+            overviewSource: new PureMidiSegmentOverviewSource(
+                segment, noteSnapshot, channelEventSnapshot, opaqueEventSnapshot));
         VelocitySnapshot = new(
             revision,
             $"midi-segment-velocities:{segment.Id.Value}",

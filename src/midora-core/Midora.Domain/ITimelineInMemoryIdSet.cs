@@ -8,4 +8,6 @@ namespace Midora.Domain;
 /// </summary>
 public interface ITimelineInMemoryIdSet : IReadOnlySet<MidoraId>
 {
+    /// <summary>False only when no member can lie in this inclusive ID interval.</summary>
+    bool MayContainIdInRange(MidoraId minimum, MidoraId maximum) => true;
 }

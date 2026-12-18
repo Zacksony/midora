@@ -440,6 +440,93 @@ public sealed class PagedTimelineCollectionTests
     }
 
     [Fact]
+    public void NoteMaskOnlyFastPathMatchesPerNoteOccupancyAndBothEdges()
+    {
+        const int width = 258;
+        using MidoraProject project = new(192);
+        Segment logical = new(project) { LengthTicks = 130_000 };
+        SubVoice subVoice = new(project);
+        MidiSegment direct = new(project) { LengthTicks = 130_000 };
+        var random = new Random(508);
+        var notes = Enumerable.Range(0, 60_000).Select(i =>
+            (Start: i * 2L, Gate: i % 991 == 0 ? 500L : 2, Key: i % 2048 == 0 ? random.Next(128) : i % 128)).ToArray();
+        logical.Notes.AddRange(notes.Select(x => new LogicalNote(project)
+            { StartTick = x.Start, LengthTicks = x.Gate, Note = x.Key, Velocity = 55 }));
+        subVoice.Events.AddRange(notes.Select(x => new TemplateEvent(project)
+            { Kind = TemplateEventKind.Note, Tick = x.Start, LengthTicks = x.Gate, Number = x.Key, Value = 55 }));
+        direct.Notes.AddRange(notes.Select(x => new DirectMidiNote(project)
+            { StartTick = x.Start, LengthTicks = x.Gate, Key = x.Key, NoteOnVelocity = 55 }));
+        foreach (var (left, right, scale, offset, min, max) in new[]
+        {
+            (0, 130_000, .001, 1d, 0, 127),
+            (31_722, 118_013, .001, -1.25, 38, 96),
+            (26_000, 26_350, .125, .5, 0, 127),
+            (1_985, 2_085, .0001, 0d, 95, 127),
+            (1, 119_990, .005, 0d, 0, 127)
+        })
+        {
+            var projection = new TimelineRasterColumnProjection(left, right, left, offset, scale, width)
+                { NoteMasksOnly = true };
+            var expected = new TimelineRasterColumnSummary[width];
+            foreach (var n in notes.Where(n => n.Key >= min && n.Key <= max))
+                PagedTimelineRasterProjection.IncludeExact(expected, projection, n.Start, n.Start + n.Gate,
+                    n.Key < 64 ? 1UL << n.Key : 0, n.Key < 64 ? 0 : 1UL << (n.Key - 64), 0, 0, 1);
+            var actual = new TimelineRasterColumnSummary[width];
+            logical.Notes.CreateQuerySnapshot().AccumulateRasterColumns(projection, min, max, actual);
+            Assert.Equal(expected.Select(Masks), actual.Select(Masks));
+            subVoice.Events.CreateQuerySnapshot().AccumulateNoteRasterColumns(projection, min, max, actual);
+            Assert.Equal(expected.Select(Masks), actual.Select(Masks));
+            Assert.True(direct.Notes.CreateQuerySnapshot().TryAccumulateRasterColumns(
+                projection, min, max, actual, out _));
+            Assert.Equal(expected.Select(Masks), actual.Select(Masks));
+        }
+
+        static (ulong, ulong, ulong, ulong, ulong, ulong) Masks(TimelineRasterColumnSummary x) =>
+            (x.LaneMaskLow, x.LaneMaskHigh, x.StartLaneMaskLow, x.StartLaneMaskHigh, x.EndLaneMaskLow, x.EndLaneMaskHigh);
+    }
+
+    [Theory]
+    [InlineData(0, 0, .125, 127, 3)]    // The last onset rounds into the next pixel.
+    [InlineData(0, 0, .125, 127, 1)]    // A clipped bounding box also appears one pixel wide.
+    [InlineData(0, -1, .125, 127, 3)]   // The first note is completely outside the tile on the left.
+    [InlineData(3, 0, .0125, 127, 3)]   // Time slice hides the first note.
+    [InlineData(0, 0, .0125, 60, 3)]    // Key slice hides the highest velocity.
+    [InlineData(0, 0, .0125, 127, 3)]   // Safe one-pixel aggregation.
+    public void SingleColumnSummariesAgreeWithPerNotePixelProjection(
+        long start, int offset, double scale, int high, int width)
+    {
+        using MidoraProject project = new(192);
+        Segment logical = new(project) { LengthTicks = 16 };
+        SubVoice subVoice = new(project);
+        MidiSegment direct = new(project) { LengthTicks = 16 };
+        var projection = new TimelineRasterColumnProjection(start, 16, 0, offset, scale, width);
+        var expected = new TimelineRasterColumnSummary[width];
+        for (int i = 0; i < 2; i++)
+        {
+            int key = 60 + i, velocity = i == 0 ? 10 : 125;
+            long tick = 7 * i;
+            logical.Notes.Add(new(project) { StartTick = tick, LengthTicks = 1, Note = key, Velocity = velocity });
+            subVoice.Events.Add(new(project)
+            {
+                Kind = TemplateEventKind.Note, Tick = tick, LengthTicks = 1, Number = key, Value = velocity
+            });
+            direct.Notes.Add(new(project) { StartTick = tick, LengthTicks = 1, Key = key, NoteOnVelocity = velocity });
+            if (key <= high)
+                PagedTimelineRasterProjection.IncludeExact(expected, projection, tick, tick + 1,
+                    1UL << key, 0, velocity / 127d, velocity / 127d, 1);
+        }
+        var a = new TimelineRasterColumnSummary[width];
+        var b = new TimelineRasterColumnSummary[width];
+        var c = new TimelineRasterColumnSummary[width];
+        logical.Notes.CreateQuerySnapshot().AccumulateRasterColumns(projection, 0, high, a);
+        subVoice.Events.CreateQuerySnapshot().AccumulateNoteRasterColumns(projection, 0, high, b);
+        Assert.True(direct.Notes.CreateQuerySnapshot().TryAccumulateRasterColumns(projection, 0, high, c, out _));
+        Assert.Equal(expected, a);
+        Assert.Equal(expected, b);
+        Assert.Equal(expected, c);
+    }
+
+    [Fact]
     public void LowZoomRasterSummariesNeverInventTimeLaneCartesianProducts()
     {
         const int groupCount = 1_000;

@@ -1,0 +1,43 @@
+# PostEdit：编辑完成后用户还要等多久
+
+与 [批量编辑命令回归](BulkEditPerformance.md) 互补。Windows x64，PowerShell 7.2+、锁定 SDK。以同一 9KX2 夹具做最终画面、编译、任务和资源检查，不属于 Quick 或 Full。全程只读样本，无窗口、系统剪贴板、音频或发布。只在稳定空闲机器上**串行**运行，不与其他套件、构建或游戏并行。运行前确保磁盘有数 GiB 可用空间。
+
+```powershell
+# 仓库根目录，按实际路径替换；一轮仅为初筛，一旦有信号请复测
+$midi = 'D:\MIDI\Huge MIDIs\9KX2 18 Million Notes.mid'
+pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformance.ps1 -Suite PostEdit -Midi $midi -Repeat 3 -Baseline eng/Testing/Baselines/PostEdit-R1-R5.json
+
+# 复核已有结果，无需重复导入
+pwsh -NoProfile -File eng/Testing/Compare-PostEditPerformance.ps1 -Candidate <新results.json> -Baseline <旧results.json或摘要> -FailOnRegression
+pwsh -NoProfile -File eng/Testing/Test-PostEditPerformanceComparison.ps1 -Report <完整results.json>
+```
+
+- `-Suite PostEdit` 对应 [运行器](Test-PostEditPerformance.ps1) 和 [专用探针](../PostEditProbe/Program.cs)。要求与 9KX2 一致的 SHA-256 和长度，不接收自定义 Count。默认先构建 Desktop、再编译探针并核对复制的产品 DLL 哈希；`-NoBuild` 仅用于显式复用已知探针。静默离屏使用产品的控件与 Dispatcher，不启动主程序。探针只借测试程序集的内部访问权限，产品无需依赖测试代码。
+- 每个模式重开独立子进程，Windows Job 6 GiB 私有提交上限；约 100 ms 检查进程树私有字节、工作集和系统可用内存（至少 3 GiB）。这不是逐瞬间峰值。输出在 `.tmp/BulkEditPerformance/PostEdit-<随机值>`：每次保留 guard 和子进程 stdout/stderr；总表 `results.json` 每个模式后更新，有缺失时不可比较。原始日志含本地路径，不要提交；进程被强杀后可保留现场，不清理其他会话。
+
+## 场景口径
+
+与产品一致，只在每次 `PrepareEdit` 期间附加批量资源上下文，命令返回后释放该上下文。已发布页仍按实际寿命计量。不要将导入、编译、首屏或局部查询一起包进准备作用域，否则会屏蔽普通查询的窄时间快速路径。
+
+MIDI Out #23，1,824,636 条 Direct Note。Tick ≥ 168960 取至 193536（1,382,908 条）；**按正式枚举取样，不按屏幕像素选样**。批量命令按现有碰撞规则筛除，不能假定编辑后仍有相同数量。内容宽度 1024，固定 8 DIP 键高，96 DPI，Grid 192 Tick。两类控件共同运行，比较的不是同一时刻内串行绘制两次的总和。
+
+| 场景 | 覆盖 |
+|---|---|
+| human、quant | 取前百万，固定种子 123 的力度 ±5 或 3 Tick 量化。隔离编译（会话延迟 15 分钟，离开时取消）；编辑前后分别看 1024/4096/8192/16384/32768 Tick，撤销、重做再看 8192。含 0.125 px/Tick 的两侧；各修订组之间清成品瓦片，不清操作系统与值页缓存。|
+| edge | 末段全部 Gate +1，越过边界。先测编译，再看 8192/16384 以及 >104 万正式选区下 8192。|
+| move、sparse | +256 Tick，全部或隔个移动，包含跨 Segment 尾和交错覆盖，独立测编辑、Undo、Redo 的后台编译。|
+| boundary | 百万类人化后额外插一条长音，恰好止于边界，再做越界 1 Tick；每次都核对撤销。|
+| concurrent、unselected | 先预热编辑器再交错移动；带或不带正式选区，与真实后台编译及概览并发，校验时间交集。选区 ID 准备与命令分开计，按应用方式延后 100 ms 建选区索引。|
+| burst | 同一组三个控件，连续 10 次 Undo/Redo 并换缩放；最后的音符、力度、概览与独立冷建对比，再核对最后修订编译和后续撤销重做。|
+
+涉及 Direct MIDI 编译范围、Content Pack、解码页预算或缓存淘汰变更时，另串行运行 [Pure MIDI 范围对照](../PureMidiRangeProbe/README.md) 并用其 `Compare-Results.ps1` 核对。特别注意先读完整短范围再重复编译；这里的九组渲染工作负载不能替代该顺序。
+
+## 读结果
+
+- 可用原始报告每行的 `memory` 对照 `guard.jsonl`：`managed` 是采样时尚未回收的托管字节，`lastGcCommitted`、`lastGcHeap`、`lastGcFragmented` 是上一次 GC 的快照，不是此刻工作集或存活集。对照各代 GC 次数、自然关闭与核验回收后的差异，不得只看总分配量判断泄漏。同一报告中所有子进程必须运行相同的程序集与运行时；比较器另查每个编译修订的场景顺序。
+- `commit.ms` 是命令准备加发布，`concurrent` 提交前为视图构造压缩 ID 选区所花的 `packingMs` 单列、不计入该值，**不等于**画面显示。`notes/velocity.ms` 从提交视窗范围到首个完整可见合成帧，约 10 ms 轮询；不含导入、冷建控件、测试哈希计算。以产品合成帧的投影、瓦片、选择代次判定，不能用任意已绘制像素代替。`settled.ms` 还包含邻近瓦片、待算指纹和并发的选区指标。禁用浮动工具以排除 UI 遮挡；最后光栅取 SHA-256，不测 GPU 出屏和真实鼠标到屏延迟。
+- `selection.ms` 是完整指标及可选几何的构建，非高亮首见。`overview.ms` 是两个通道的计算，核对 NoteOn 列摘要。`range0/1` 表示通用局部查询；`displayFirst/Repeat` 表示时间优先查询，另测起点查询 `onsets`。查询在同一修订依次执行，不能当作独立冷启动。
+- `compile.ms` 从命令返回至该修订成功发布，含后台去抖。对比冻结的 canonical fingerprint、NoteOn、事件数，非全量 MIDI 写出；不依赖未来手动开始播放。并发校验只保证工作时间段重叠，不代表线程每个 CPU 周期都在同时执行。
+- MiB 区分进程树峰值、编辑工作/暂存/临时峰值和托管累计分配（含同期其他线程）。各场景检查缓存、编辑预算和关闭后计数，泵送 Dispatcher 和强制 GC 后用弱引用查持有者，不用强制 GC 后的低值代替实际峰值。内存计数不涵盖全部系统原生/驱动内存。
+- 比较器默认按同机中位数给出信号：比参考同时增加 >30% 且超过 100 ms 或 96 MiB；human、quant 编辑后 8192/16384 分别设 350/600 ms，boundary +1 编译 300 ms，concurrent 编译 1000 ms。性能信号加 `-FailOnRegression` 才触发非零退出；正确性或预算问题始终失败。机器/DPI/框架/字体/调度变化须独立复核，不静默换参考或改阈值。
+- 只对完整、复核过的报告手动提取 `Compare-PostEditPerformance.ps1 -Candidate <results.json> -AsBaseline`，保留二进制身份、环境、摘要和中位数，不携带用户路径。旧工程 HEAD 不是已修改二进制身份，须核对 Product 和 ProbeSha256。变更场景或测量口径须版本化，不能冒充历史对照。实现及实测见 [R1～R5](../../misc/Midora-Post-Edit-R1-R5-2026-12-18.md)。

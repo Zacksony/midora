@@ -717,6 +717,141 @@ public sealed class PureMidiContentPackTests
         }
     }
 
+    [Theory]
+    [InlineData(0L)]
+    [InlineData(64L)]
+    [InlineData(65535L)]
+    [InlineData(65536L)]
+    [InlineData(long.MaxValue - 1)]
+    public void CheckedPageReadStillRejectsDuplicateIdsAcrossDenseAndSparseIntervals(long distance)
+    {
+        string dir = Path.Combine(AppContext.BaseDirectory, ".tmp", "duplicate-page", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        string path = Path.Combine(dir, "bad.mpk");
+        try
+        {
+            using var writer = new PureMidiContentPackWriter(path);
+            MidoraId segment = new(100);
+            foreach (long id in new[] { 1L, 1 + distance, 1 + distance })
+                writer.AddNote(segment, new(new(id), 10, 20, 60, 100, 0, 1, 2));
+            using var pack = writer.Complete();
+            var source = pack.GetSegmentSource(segment);
+            Assert.Throws<InvalidDataException>(() => source.GetNote(0));
+            var endpoints = Assert.IsAssignableFrom<IPureMidiPlaybackEndpointSource>(source);
+            Assert.Throws<InvalidDataException>(() => endpoints.QueryNoteStarts(0, 20).ToArray());
+        }
+        finally
+        {
+            File.Delete(path);
+            Directory.Delete(dir);
+        }
+    }
+
+    [Fact]
+    public void DecodeFullNotePagesAndTailPreservesEveryFieldInAllThreeOrders()
+    {
+        const int full = PureMidiContentPackWriter.MaximumPageRecordCount;
+        const int count = full + 3;
+        const long origin = (1L << 53) + 55;
+        var id = new MidoraId(5);
+        string dir = Path.Combine(AppContext.BaseDirectory, ".tmp", "note-pages", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        string path = Path.Combine(dir, "notes.mpk");
+        static DirectMidiNoteValue Note(int i) => new(
+            new(long.MaxValue - i), origin + count - i, 1 + i * 3L,
+            i % 128, 1 + i % 127, (i * 13) % 128, (1L << 55) + i, long.MaxValue - i);
+        try
+        {
+            using var writer = new PureMidiContentPackWriter(path);
+            for (int i = 0; i < count; i++) writer.AddNote(id, Note(i));
+            using var pack = writer.Complete();
+            var notes = pack.GetSegmentSource(id);
+            Assert.Equal(Note(0), notes.GetNote(0));
+            Assert.Equal(24L + full * (long)System.Runtime.CompilerServices.Unsafe.SizeOf<DirectMidiNoteValue>(),
+                pack.DecodedCacheByteCount);
+            for (int i = 1; i < count; i++) Assert.Equal(Note(i), notes.GetNote(i));
+            var endpoints = Assert.IsAssignableFrom<IPureMidiPlaybackEndpointSource>(notes);
+            Assert.Equal(Enumerable.Range(0, count).Reverse().Select(Note), endpoints.QueryNoteStarts(origin, long.MaxValue));
+            Assert.Equal(Enumerable.Range(0, count).Select(Note), endpoints.QueryNoteEnds(origin, long.MaxValue));
+        }
+        finally
+        {
+            File.Delete(path);
+            Directory.Delete(dir);
+        }
+    }
+
+    [Fact]
+    public void NoteOffPagesChargeTheirRealSizeAndFitRepeatedAlternatingBoundaryReads()
+    {
+        // A 4 MiB pool fits 2 On + 3 compact Off pages, but not 5 aligned
+        // DirectMidiNoteValue[] pages. The third On page is outside our read.
+        const int page = PureMidiContentPackWriter.MaximumEndpointPageRecordCount;
+        const int count = 3 * page;
+        var segment = new MidoraId(3);
+        string dir = Path.Combine(AppContext.BaseDirectory, ".tmp", "note-ends", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        string path = Path.Combine(dir, "notes.mpk");
+        static DirectMidiNoteValue Note(int i) => new(new(long.MaxValue - i), i,
+            count + 42 - i, i % 128, 1 + i % 127, (i * 13) % 128, i, long.MaxValue - i);
+        try
+        {
+            using var writer = new PureMidiContentPackWriter(path);
+            for (int i = 0; i < count; i++) writer.AddNote(segment, Note(i));
+            using var cache = new PureMidiContentPackDecodedCache(4 * 1024 * 1024);
+            using var pack = writer.Complete(cache);
+            var source = Assert.IsAssignableFrom<IPureMidiPlaybackEndpointSource>(pack.GetSegmentSource(segment));
+            for (int iteration = 0; iteration < 3; iteration++)
+            {
+                Assert.Equal(Enumerable.Range(0, page * 2).Select(Note), source.QueryNoteStarts(0, page * 2));
+                Assert.Equal(Enumerable.Range(0, count).Reverse().Select(Note),
+                    source.QueryNoteEnds(count + 42, count + 43));
+                Assert.Equal(5, pack.PageCacheMissCount);
+                Assert.Equal(5 * 24L + page * (2L * 56 + 3L * 44), cache.ByteCount);
+            }
+
+            // A merge cursor must not pin every decoded page. After eviction
+            // it reloads the same page type and continues at the exact local
+            // ordinal, including the mask made before collection.
+            var filtered = Assert.IsAssignableFrom<IPureMidiNoteEndpointExclusionSource>(source);
+            HashSet<MidoraId> skip = Enumerable.Range(0, count).Where(i => i % 5 == 2)
+                .Select(i => Note(i).Id).ToHashSet();
+            using var cursor = filtered.QueryNoteEndpointsExcluding(count + 42, count + 43,
+                noteOn: false, skip).GetEnumerator();
+            int read = 0;
+            for (int i = count - 1; i >= 0; i--)
+            {
+                if (i % 5 == 2) continue;
+                Assert.True(cursor.MoveNext());
+                Assert.Equal(Note(i), cursor.Current);
+                if (++read != 50) continue;
+                cache.RemoveOwner(pack);
+                Assert.Equal(0, cache.ByteCount);
+                GC.Collect(2, GCCollectionMode.Forced, blocking: true);
+            }
+            Assert.False(cursor.MoveNext());
+            Assert.True(pack.PageCacheMissCount > 5);
+            Assert.InRange(cache.ByteCount, 1, cache.ByteLimit);
+        }
+        finally
+        {
+            File.Delete(path);
+            Directory.Delete(dir);
+        }
+    }
+
+    [Theory]
+    [InlineData(-256, 100, 0)]
+    [InlineData(256, 100, 0)]
+    [InlineData(0, 257, 0)]
+    [InlineData(0, 0, 0)]
+    [InlineData(0, 127, 256)]
+    public void CompactNoteOffNeverTruncatesInvalidValues(int key, int on, int off)
+    {
+        DirectMidiNoteValue note = new(new(1), 0, 1, key, on, off, 0, 1);
+        Assert.Throws<InvalidDataException>(() => new PackedNoteOff(note));
+    }
+
     [Fact]
     public void CorruptedDecodedPageIsRejectedWhenRead()
     {
@@ -747,6 +882,54 @@ public sealed class PureMidiContentPackTests
         {
             Directory.Delete(directory, recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task ClosingPackDuringDecodeCannotRestoreItsPagesInSharedCache()
+    {
+        string directory = Directory.CreateTempSubdirectory("midora-decode-").FullName;
+        try
+        {
+            using PureMidiContentPackDecodedCache cache = new();
+            using MidoraProject project = new(192);
+            MidiSegment segment = new(project);
+            using PureMidiContentPackWriter writer = new(Path.Combine(directory, "source.mpk"));
+            writer.AddOpaqueEvent(segment.Id, new(project.AllocateStableId(), 0,
+                OpaqueMidiEventKind.Meta, 1, new byte[] { 42 }, 0));
+            using PureMidiContentPack closing = writer.Complete(cache);
+            using PureMidiContentPack survivor = PureMidiContentPack.Open(closing.Path, cache);
+            var remainingSource = survivor.GetSegmentSource(segment.Id);
+            _ = remainingSource.GetOpaqueEvent(0);
+            long resident = cache.ByteCount;
+            Assert.True(resident > 0);
+
+            // Pause between decompress and cache publication, without racing a timer.
+            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using ManualResetEventSlim release = new(false);
+            byte[] value = [23];
+            var reader = Task.Run(() => cache.GetOrAdd(closing, 0, value.Length, () =>
+            {
+                started.SetResult();
+                Assert.True(release.Wait(TimeSpan.FromSeconds(10)));
+                return value;
+            }, out _));
+            try
+            {
+                await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                closing.Dispose();
+            }
+            finally { release.Set(); }
+            Assert.Same(value, await reader.WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.Equal(resident, cache.ByteCount);
+            Assert.Throws<ObjectDisposedException>(() => cache.GetOrAdd(closing, 0, 1, () => value, out _));
+            Assert.Throws<ObjectDisposedException>(() => cache.TryGetMany(closing, [0], out _));
+            _ = remainingSource.GetOpaqueEvent(0);
+            Assert.Equal(1, survivor.PageCacheMissCount);
+            Assert.Equal(1, survivor.PageCacheHitCount);
+            survivor.Dispose();
+            Assert.Equal(0, cache.ByteCount);
+        }
+        finally { Directory.Delete(directory, recursive: true); }
     }
 
     [Fact]

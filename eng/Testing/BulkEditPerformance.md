@@ -26,6 +26,9 @@ pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformance.ps1 -Suite Full -Repe
 # 可选：只读本地已知样本，在新夹具副本中测试，不属于 Full
 pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformance.ps1 -Suite 9KX2 -Midi 'D:\MIDI\Huge MIDIs\9KX2 18 Million Notes.mid' -Repeat 3 -Baseline eng/Testing/Baselines/BulkEdit-9KX2-P3-P5.json
 
+# 编辑后显示和后台编译（见 PostEditPerformance.md，真实 WPF 离屏，不属于 Full）
+pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformance.ps1 -Suite PostEdit -Midi 'D:\MIDI\Huge MIDIs\9KX2 18 Million Notes.mid' -Repeat 3
+
 # 已有两份结果时不需要重跑
 pwsh -NoProfile -File eng/Testing/Compare-BulkEditPerformance.ps1 -Baseline <旧结果> -Candidate <新结果> -FailOnRegression
 pwsh -NoProfile -File eng/Testing/Compare-BulkEditPerformance.ps1 -Group Partial -Baseline <旧Full> -Candidate <新Partial>

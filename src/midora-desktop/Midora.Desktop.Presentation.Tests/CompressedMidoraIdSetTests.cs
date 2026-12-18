@@ -6,6 +6,36 @@ namespace Midora.Desktop.Presentation.Tests;
 public sealed class CompressedMidoraIdSetTests
 {
     [Fact]
+    public void ContiguousPagesKeepTheCorrectInsertionOrderWhenAGapAppears()
+    {
+        const int page = 4096;
+        MidoraId[] ids = [new(page + 71), new(2 * page + 50), new(3 * page + 29)];
+        var set = CompressedMidoraIdSet.Create(ids);
+        Assert.All(ids, id => Assert.Contains(id, set));
+        Assert.False(set.Contains(new(2 * page + 51)));
+        Assert.True(set.MayContainIdInRange(new(5), new(page + 71)));
+        Assert.False(set.MayContainIdInRange(new(1), new(page)));
+        Assert.False(set.MayContainIdInRange(new(4 * page + 1), new(long.MaxValue)));
+        var sparse = set.Add(new(6)).Add(new(long.MaxValue)).Remove(ids[1]);
+        Assert.Equal(new MidoraId[] { new(6), ids[0], ids[2], new(long.MaxValue) }, sparse);
+        Assert.Equal(ids, sparse.Add(ids[1]).Remove(new(6)).Remove(new(long.MaxValue)));
+    }
+
+    [Fact]
+    public void PageRangeRejectionHasNoFalseNegativesAtIdBoundaries()
+    {
+        MidoraId[] ids = [new(1), new(4096), new(4097), new(16_385), new(long.MaxValue)];
+        var set = CompressedMidoraIdSet.Create(ids);
+        foreach (MidoraId first in ids)
+            foreach (MidoraId last in ids)
+                Assert.Equal(first.Value <= last.Value, set.MayContainIdInRange(first, last));
+        Assert.True(set.MayContainIdInRange(new(8193), new(16_385)));
+        Assert.False(set.MayContainIdInRange(new(8193), new(16_384)));
+        Assert.False(set.MayContainIdInRange(new(20_481), new(long.MaxValue - 4096)));
+        Assert.False(CompressedMidoraIdSet.Empty.MayContainIdInRange(new(1), new(long.MaxValue)));
+    }
+
+    [Fact]
     public void SetOperationsMatchHashSetOracle()
     {
         Random random = new(0x4d49444f);

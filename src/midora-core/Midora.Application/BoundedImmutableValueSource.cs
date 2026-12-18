@@ -13,7 +13,10 @@ internal class BoundedImmutableValueSource<T> : IImmutableTimelineValueSource<T>
 {
     private readonly BoundedEditRecordStore<T> _store;
     private readonly long _cacheIdentity = BoundedEditPageCache.AllocateIdentity();
-    private bool _disposed;
+    // Sign bit closes admission. The low bits count only active storage
+    // operations, never readers of an already detached, immutable page.
+    private int _readState;
+    internal bool IsClosed => Volatile.Read(ref _readState) < 0;
 
     public BoundedImmutableValueSource(BoundedEditRecordStore<T> store)
     {
@@ -36,8 +39,12 @@ internal class BoundedImmutableValueSource<T> : IImmutableTimelineValueSource<T>
 
     public ReadOnlyMemory<T> ReadPage(int pageIndex)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        if ((uint)pageIndex >= (uint)_store.PageCount) throw new ArgumentOutOfRangeException(nameof(pageIndex));
+        ObjectDisposedException.ThrowIf(IsClosed, this);
+        if ((uint)pageIndex >= (uint)_store.PageCount)
+        {
+            ObjectDisposedException.ThrowIf(IsClosed, this);
+            throw new ArgumentOutOfRangeException(nameof(pageIndex));
+        }
         if (BoundedEditPageCache.TryGet<T>(_cacheIdentity, pageIndex, out var cached)) return cached;
         TimelineValueReadScope.ThrowIfReadWouldBlock();
         return ReadUncachedPage(pageIndex);
@@ -49,16 +56,40 @@ internal class BoundedImmutableValueSource<T> : IImmutableTimelineValueSource<T>
     {
         return BoundedEditPageCache.Get<T>(_cacheIdentity, pageIndex, () =>
         {
-            T[] values = new T[_store.GetPageRecordCount(pageIndex)];
-            _store.CopyPage(pageIndex, values);
-            return values;
+            // Re-check *inside* the loader. A miss can be paused between
+            // TryGet and registration, resuming after Remove has returned.
+            EnterRead();
+            try
+            {
+                T[] values = new T[_store.GetPageRecordCount(pageIndex)];
+                _store.CopyPage(pageIndex, values);
+                return values;
+            }
+            finally { ExitRead(); }
         });
     }
 
     public bool TryReadCachedPage(int pageIndex, out ReadOnlyMemory<T> values)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(IsClosed, this);
         return BoundedEditPageCache.TryGet(_cacheIdentity, pageIndex, out values);
+    }
+
+    // A one-pass presentation scan must not flood the shared random-access
+    // cache. The caller owns one scratch page and consumes it synchronously.
+    internal ReadOnlySpan<T> ReadForScan(int index, ref T[]? buffer)
+    {
+        if (TryReadCachedPage(index, out var cached)) return cached.Span;
+        TimelineValueReadScope.ThrowIfReadWouldBlock();
+        EnterRead();
+        try
+        {
+            int count = _store.GetPageRecordCount(index);
+            if (buffer is null || buffer.Length < count) buffer = new T[PageCapacity];
+            _store.CopyPage(index, buffer);
+            return buffer.AsSpan(0, count);
+        }
+        finally { ExitRead(); }
     }
 
     public void Prefetch(int pageIndex, CancellationToken cancellationToken = default)
@@ -72,11 +103,12 @@ internal class BoundedImmutableValueSource<T> : IImmutableTimelineValueSource<T>
         // Temporary planners are often disposed before the publication gate.
         // Live roots/history retain only spill pages plus the shared read cache,
         // never a separate resident budget for every completed command.
-        if (!_disposed && !_store.IsDisposed) _store.SpillResidentPages(cancellationToken);
+        if (!IsClosed && !_store.IsDisposed) _store.SpillResidentPages(cancellationToken);
     }
 
     public IEnumerator<T> GetEnumerator() => TimelineValueReadScope.IsCacheOnly
-        ? EnumerateCached().GetEnumerator() : _store.GetEnumerator();
+        ? EnumerateCached().GetEnumerator() : _store.ReadValues(
+            BulkEditPreparationContext.Current?.Token ?? default, this).GetEnumerator();
 
     private IEnumerable<T> EnumerateCached()
     {
@@ -87,12 +119,29 @@ internal class BoundedImmutableValueSource<T> : IImmutableTimelineValueSource<T>
         }
     }
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    internal void EnterRead()
+    {
+        int state = Volatile.Read(ref _readState);
+        while (true)
+        {
+            ObjectDisposedException.ThrowIf(state < 0, this);
+            int seen = Interlocked.CompareExchange(ref _readState, checked(state + 1), state);
+            if (seen == state) return;
+            state = seen;
+        }
+    }
+
+    internal void ExitRead()
+    {
+        if (Interlocked.Decrement(ref _readState) == int.MinValue) _store.Dispose();
+    }
+
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
+        int previous = Interlocked.Or(ref _readState, int.MinValue);
+        if (previous < 0) return;
         BoundedEditPageCache.Remove(_cacheIdentity);
-        _store.Dispose();
+        if (previous == 0) _store.Dispose();
         GC.SuppressFinalize(this);
     }
 
@@ -120,6 +169,8 @@ internal static class BoundedEditPageCache
     private static readonly object Sync = new();
     private static readonly Dictionary<(long Source, int Page), LinkedListNode<Entry>> Entries = [];
     private static readonly LinkedList<Entry> Recent = [];
+    private const int MaximumPendingReads = 64;
+    private static readonly Dictionary<(long Source, int Page), Lazy<object>> Reading = [];
     private static long _identity;
     private static long _bytes;
     public static long AllocateIdentity() => Interlocked.Increment(ref _identity);
@@ -143,27 +194,47 @@ internal static class BoundedEditPageCache
 
     public static T[] Get<T>(long source, int page, Func<T[]> read) where T : unmanaged
     {
+        var key = (source, page);
+        Lazy<object>? loading;
         lock (Sync)
         {
-            if (Entries.TryGetValue((source, page), out var found))
+            if (Entries.TryGetValue(key, out var found))
             {
                 Recent.Remove(found);
                 Recent.AddFirst(found);
                 return (T[])found.Value.Values;
             }
+            if (!Reading.TryGetValue(key, out loading) && Reading.Count < MaximumPendingReads)
+            {
+                loading = new(() => read(), LazyThreadSafetyMode.ExecutionAndPublication);
+                Reading.Add(key, loading);
+            }
         }
-        // Never do file I/O while holding the cache lock.
-        T[] values = read();
-        long bytes = checked((long)values.Length * Unsafe.SizeOf<T>());
-        lock (Sync)
+        // A cache-only caller never comes here. Parallel display/velocity
+        // workers wait for *one page* only; never hold Sync while doing I/O.
+        // At capacity do an uncached read rather than queue more waiters.
+        if (loading is null) return read();
+        try
         {
-            if (Entries.TryGetValue((source, page), out var raced)) return (T[])raced.Value.Values;
-            if (bytes > MaximumBytes) return values;
-            while (_bytes + bytes > MaximumBytes && Recent.Last is { } last) Remove(last);
-            var added = Recent.AddFirst(new Entry(source, page, values, bytes));
-            Entries.Add((source, page), added);
-            _bytes += bytes;
+            var values = (T[])loading.Value;
+            long bytes = checked((long)values.Length * Unsafe.SizeOf<T>());
+            lock (Sync)
+            {
+                if (!Reading.TryGetValue(key, out var flight) || flight != loading) return values;
+                Reading.Remove(key);
+                if (bytes > MaximumBytes) return values;
+                while (_bytes + bytes > MaximumBytes && Recent.Last is { } last) Remove(last);
+                var added = Recent.AddFirst(new Entry(source, page, values, bytes));
+                Entries.Add(key, added);
+                _bytes += bytes;
+            }
             return values;
+        }
+        catch
+        {
+            lock (Sync)
+                if (Reading.TryGetValue(key, out var flight) && flight == loading) Reading.Remove(key);
+            throw;
         }
     }
 
@@ -171,6 +242,10 @@ internal static class BoundedEditPageCache
     {
         lock (Sync)
         {
+            // An already running reader may finish after a Project closes.
+            // Invalidate its right to publish, without waiting for it.
+            foreach (var key in Reading.Keys)
+                if (key.Source == source) Reading.Remove(key);
             for (var node = Recent.First; node is not null;)
             {
                 var next = node.Next;

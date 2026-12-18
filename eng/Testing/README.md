@@ -29,7 +29,7 @@ dotnet test src/midora-desktop/midora-desktop.slnx -c Release -e MIDORA_INTERACT
 
 ## 批量编辑性能回归
 
-[有界批量编辑验证包](BulkEditPerformance.md)：日常 Quick、大改 Full、P1～P5 专项、分割曲线、历史结果比较、其他性能验证入口索引。默认静默，重型验证仅串行运行。
+[有界批量编辑验证包](BulkEditPerformance.md)：日常 Quick、大改 Full、P1～P5 专项、分割曲线、历史结果比较、其他性能验证入口索引。编辑后首屏、选区、概览、编译及任务回收另跑 [PostEdit](PostEditPerformance.md)。默认静默，重型验证仅串行运行。
 
 ## 仅在用户明确同意后运行
 

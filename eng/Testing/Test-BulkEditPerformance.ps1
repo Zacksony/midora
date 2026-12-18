@@ -7,7 +7,7 @@ pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformance.ps1 -Suite Full -Repe
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('Quick','Full','P3','P4','P5','CC','Extras','P1P2','Controls','Partial','SplitCurve','9KX2')]
+    [ValidateSet('Quick','Full','P3','P4','P5','CC','Extras','P1P2','Controls','Partial','SplitCurve','9KX2','PostEdit')]
     [string] $Suite = 'Quick',
     [ValidateRange(4097, 1000000)] [int] $Count = 1000000,
     [ValidateRange(1, 20)] [int] $Repeat = 1,
@@ -21,6 +21,12 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw 'Use Windows x64.' }
 if ($FailOnRegression -and !$Baseline) { throw 'Specify -Baseline for -FailOnRegression.' }
+if ($Suite -eq 'PostEdit') {
+    if (!$Midi -or $PSBoundParameters.ContainsKey('Count')) { throw 'PostEdit uses -Midi and fixed selection sizes.' }
+    & (Join-Path $PSScriptRoot 'Test-PostEditPerformance.ps1') -Midi $Midi -Repeat $Repeat -Baseline $Baseline `
+        -NoBuild:$NoBuild -FailOnRegression:$FailOnRegression
+    return
+}
 if ($Suite -eq 'Quick' -and !$PSBoundParameters.ContainsKey('Count')) { $Count = 8192 }
 if ($Suite -eq 'SplitCurve' -and $PSBoundParameters.ContainsKey('Count')) { throw 'SplitCurve has fixed sizes.' }
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path

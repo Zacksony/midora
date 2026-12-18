@@ -2551,6 +2551,142 @@ public sealed class TimelineRenderingTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void UnselectedPageDoesNotDelayCancellationOfAnObsoleteSelection()
+    {
+        using CancellationTokenSource cancel = new();
+        var source = new UnselectedPageSource(cancel);
+        TimelineRenderSnapshot snapshot = new(1, "stale", [], itemSource: source);
+        TimelineSelectionSnapshot selection = new(1, [new MidoraId(9001)], null);
+        Assert.Throws<OperationCanceledException>(() => TimelinePianoTileRasterizer.Rasterize(
+            snapshot, 1d, 8d, 0, 0, Colors.White, Colors.Red, selection,
+            selectionOnly: true, cancellationToken: cancel.Token));
+        Assert.InRange(source.Visits, 2, 257);
+    }
+
+    private sealed class UnselectedPageSource(CancellationTokenSource cancel) : ITimelineRenderItemSource
+    {
+        public int Visits { get; private set; }
+        public long Count => 8192;
+        public long MaximumEndTick => 2;
+        public ulong ContentFingerprint => 1;
+        public void QueryInto(long startTick, long endTick, int firstLane, int lastLaneExclusive,
+            List<TimelineRenderItem> destination) => throw new NotSupportedException();
+        public bool TryGetById(MidoraId id, out TimelineRenderItem item) => throw new NotSupportedException();
+        public IEnumerable<TimelineRenderItem> EnumerateAll() => throw new NotSupportedException();
+        public void VisitInto(long startTick, long endTick, int firstLane, int lastLaneExclusive, Action<TimelineRenderItem> visitor)
+        {
+            for (int i = 1; i <= Count; i++)
+            {
+                Visits++;
+                if (i == 2) cancel.Cancel();
+                visitor(Item(i, 1, 2, 1));
+            }
+        }
+    }
+
+    [Fact]
+    public void PianoStripsAreBoundedAndNeverSharedAcrossDifferentSnapshots()
+    {
+        TimelineRasterCache cache = TimelineRasterCache.Shared;
+        cache.Clear();
+        try
+        {
+            var a = new StripSource();
+            var b = new StripSource();
+            TimelineRenderSnapshot first = new(1, "same", [], itemSource: a);
+            TimelineRenderSnapshot second = new(1, "same", [], itemSource: b);
+            var left = Render(first, 0);
+            var right = Render(first, 1);
+            Assert.Equal(1, a.Reads);
+            Assert.NotEqual(left, right);
+            Assert.Equal(left, Render(second, 0));
+            Assert.Equal(1, b.Reads);
+            for (int x = 1; x < 40; x++) Render(second, 0, x);
+            Assert.InRange(cache.CurrentBytes, 1, 1024 * 1024);
+            Assert.Equal(left, Render(first, 0));
+            Assert.Equal(2, a.Reads);
+            cache.Clear();
+            Assert.Equal(0, cache.CurrentBytes);
+            Assert.Equal(right, Render(first, 1));
+            Assert.Equal(3, a.Reads);
+        }
+        finally { cache.Clear(); }
+
+        static byte[] Render(TimelineRenderSnapshot snapshot, long y, int x = 0) =>
+            new TimelinePianoTileRasterRequest(snapshot, .0625, 8d, x, y, Colors.Blue, Colors.Red)
+                .Rasterize(default, prefetch: true).Pixels;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PendingPianoStripDoesNotLeakCancelledOrClearedResults(bool clear)
+    {
+        TimelineRasterCache cache = TimelineRasterCache.Shared;
+        cache.Clear();
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var cancel = new CancellationTokenSource();
+        var source = new StripSource { OnRead = () =>
+        {
+            entered.Set();
+            Assert.True(release.Wait(TimeSpan.FromSeconds(5)));
+        }};
+        var snapshot = new TimelineRenderSnapshot(1, "test", [], itemSource: source);
+        var projection = new TimelineRasterColumnProjection(0, 4096, 0, 0, .0625, 258) { NoteMasksOnly = true };
+        try
+        {
+            Assert.False(cache.TryGetPianoColumns(snapshot, projection, default, out _, prefetch: false));
+            Assert.Equal(0, source.Reads);
+            var producer = Task.Run(() => cache.TryGetPianoColumns(snapshot, projection, cancel.Token, out _, prefetch: true));
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.False(cache.TryGetPianoColumns(snapshot, projection, default, out _, prefetch: false));
+            if (clear) cache.Clear(); else cancel.Cancel();
+            release.Set();
+            if (clear) Assert.True(await producer);
+            else await Assert.ThrowsAnyAsync<OperationCanceledException>(() => producer);
+            Assert.Equal(0, cache.CurrentBytes);
+            Assert.True(cache.TryGetPianoColumns(snapshot, projection, default, out var columns, prefetch: true));
+            Assert.True(cache.TryGetPianoColumns(snapshot, projection, default, out var hit, prefetch: false));
+            Assert.Same(columns, hit);
+            Assert.Equal(2, source.Reads);
+        }
+        finally
+        {
+            release.Set();
+            cache.Clear();
+        }
+    }
+
+    private sealed class StripSource : ITimelineRenderItemSource, ITimelineRasterAggregateSource
+    {
+        public bool SupportsPianoColumnSharing => true;
+        public int Reads { get; private set; }
+        public Action? OnRead { get; init; }
+        public long Count => 100_000;
+        public long MaximumEndTick => 500_000;
+        public ulong ContentFingerprint => 1;
+        public void QueryInto(long startTick, long endTick, int firstLane, int lastLaneExclusive,
+            List<TimelineRenderItem> destination) => throw new NotSupportedException();
+        public bool TryGetById(MidoraId id, out TimelineRenderItem item) => throw new NotSupportedException();
+        public IEnumerable<TimelineRenderItem> EnumerateAll() => throw new NotSupportedException();
+
+        public bool TryAccumulateRasterColumns(TimelineRasterAggregateKind kind, TimelineRasterColumnProjection projection,
+            int firstLane, int lastLaneExclusive, Span<TimelineRasterColumnSummary> destination, out int sourceWorkCount,
+            CancellationToken cancellationToken = default)
+        {
+            Assert.True(projection.NoteMasksOnly);
+            Assert.Equal((0, 128), (firstLane, lastLaneExclusive));
+            Reads++;
+            OnRead?.Invoke();
+            destination[24].Include(1UL << 5, 0, 0d, 1d, 1);
+            destination[32].Include(1UL << 40, 0, 0d, 1d, 1);
+            sourceWorkCount = 2;
+            return true;
+        }
+    }
+
+    [Fact]
     public void PianoTileRasterizesOnlyItsTimeAndPitchBlock()
     {
         TimelineRenderItem[] notes = Enumerable.Range(1, 112)
@@ -3968,6 +4104,62 @@ public sealed class TimelineRenderingTests(ITestOutputHelper output)
         Assert.Equal(1, raster.CandidateCount);
         Assert.True(Alpha(raster, 20 + TimelinePianoTileRasterizer.Gutter, 35 + TimelinePianoTileRasterizer.Gutter) > 0);
         Assert.Equal(0, Alpha(raster, 25 + TimelinePianoTileRasterizer.Gutter, 40 + TimelinePianoTileRasterizer.Gutter));
+    }
+
+    [Fact]
+    public void OrderedSelectionPrefixAndShuffledTailMatchAnIndependentSortAndRangeFilter()
+    {
+        var rng = new Random(917);
+        foreach (int suffix in new[] { 0, 1, 60, 200, 201, 777, 999 })
+        {
+            var values = Enumerable.Range(0, 1000).Select(i =>
+            {
+                int start = i >= 1000 - suffix ? rng.Next(0, 60) : i / 5;
+                return Item(1000 - i, start, start + rng.Next(1, 100), rng.Next(0, 100),
+                    kind: i % 2 == 0 ? TimelineItemKind.DirectMidiNote : TimelineItemKind.TemplateNote);
+            }).ToArray();
+            var ordered = values.OrderBy(v => v.StartTick).ThenBy(v => v.EndTick)
+                .ThenBy(v => v.Lane).ThenBy(v => v.Kind).ThenBy(v => v.Id).ToArray();
+            var index = TimelineSelectionRenderIndex.Create(values);
+            var reference = TimelineSelectionRenderIndex.Create(ordered);
+            foreach (var (from, until) in new[] { (0, 400), (12, 51), (70, 89), (120, 198), (210, 300) })
+            {
+                List<MidoraId> actual = [];
+                index.VisitInto(from, until, 0, 128, item => actual.Add(item.Id));
+                Assert.Equal(ordered.Where(v => v.StartTick < until && v.EndTick > from).Select(v => v.Id), actual);
+                Assert.Equal(reference.GetRangeFingerprint(from, until, 0, 128),
+                    index.GetRangeFingerprint(from, until, 0, 128));
+            }
+        }
+    }
+
+    [Fact]
+    public void OverBudgetSelectionKeepsExactCountAndDrawsFromTheVisibleSource()
+    {
+        var item = Item(1, 20, 30, 60, kind: TimelineItemKind.DirectMidiNote);
+        int count = TimelineSelectionRenderIndex.MaximumGeometryCount + 1;
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        var builder = TimelineSelectionRenderIndex.CreateBuilder(count);
+        for (int i = 0; i < count; i++) builder.Add(item with { Id = new(i + 1) });
+        var index = builder.Build();
+        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - start, 0, 1_048_576);
+        Assert.Equal(count, index.Count);
+        Assert.False(index.HasGeometry);
+        var selection = TimelineSelectionSnapshot.FromTrustedIds(3,
+            CompressedMidoraIdSet.Create([item.Id]), item.Id, renderIndex: index);
+        Assert.False(selection.HasRenderIndex);
+        Assert.False(selection.NeedsRenderIndex);
+        var withoutIndex = TimelineSelectionSnapshot.FromTrustedIds(4,
+            CompressedMidoraIdSet.Create(Enumerable.Range(1, count).Select(i => new MidoraId(i))),
+            item.Id, metricsAreComplete: true);
+        Assert.False(withoutIndex.NeedsRenderIndex);
+        Assert.True(new TimelineSelectionSnapshot(5, [item.Id], item.Id).NeedsRenderIndex);
+        var snapshot = new TimelineRenderSnapshot(3, "over-budget", [item]);
+        var raster = TimelinePianoTileRasterizer.Rasterize(snapshot, 1, 4, 0, 0,
+            Color.FromRgb(143, 36, 41), Color.FromRgb(232, 179, 75),
+            selection, selectionOnly: true);
+        Assert.Equal(1, raster.CandidateCount);
+        Assert.Contains(raster.Pixels, value => value != 0);
     }
 
     [Fact]
@@ -5392,6 +5584,90 @@ public sealed class TimelineRenderingTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void OptionalReadsWaitForVisibleRasterOnlyAndReleaseOnClearOrCancellation()
+    {
+        RunOnSta(() =>
+        {
+            var cache = new TimelineRasterCache();
+            using var gate = new ManualResetEventSlim(false);
+            using var cancelled = new CancellationTokenSource();
+            try
+            {
+                var key = new TimelineRasterCacheKey(TimelineRasterLayer.PianoNotes,
+                    "visible-barrier", 1, 1, 1, 2, 0, 0, 0, 0, 96, 96);
+                TimelineRasterBuffer Block()
+                {
+                    gate.Wait(TimeSpan.FromSeconds(8));
+                    return new(1, 1, new byte[4]);
+                }
+                var dispatcher = Dispatcher.CurrentDispatcher;
+                Assert.True(cache.Request(key, Block, dispatcher, static () => { },
+                    priority: TimelineRasterRequestPriority.Background));
+                Assert.True(cache.WaitForVisibleWorkAsync(default).IsCompletedSuccessfully);
+                Assert.True(cache.Request(key with { TileX = 4 }, Block, dispatcher, static () => { },
+                    priority: TimelineRasterRequestPriority.Visible));
+                var waiting = cache.WaitForVisibleWorkAsync(default);
+                var abandoned = cache.WaitForVisibleWorkAsync(cancelled.Token);
+                cancelled.Cancel();
+                Assert.True(abandoned.IsCanceled);
+                Assert.False(waiting.IsCompleted);
+                cache.Clear();
+                Assert.True(waiting.IsCompletedSuccessfully);
+            }
+            finally
+            {
+                gate.Set();
+                cache.Clear();
+            }
+        });
+    }
+
+    [Fact]
+    public void CachedUndoAndUnloadCancelInFlightOverviewWithoutPublishingAnOldRevision()
+    {
+        RunOnSta(() =>
+        {
+            var cached = new CountingOverviewSource();
+            var a = new TimelineRenderSnapshot(1, "cached", [], overviewSource: cached);
+            var surface = new TimelineOverviewSurface { Snapshot = a, ExtentEndTick = 1000 };
+            surface.Measure(new Size(800, 28));
+            surface.Arrange(new Rect(0, 0, 800, 28));
+            _ = RenderVisual(surface);
+            WaitFor(() => GetPrivateField(surface, "_cachedContentFingerprint") is ulong key
+                && key == a.ContentFingerprint);
+            foreach (bool unload in new[] { false, true })
+            {
+                var slow = new CancelableOverviewSource();
+                surface.Snapshot = new TimelineRenderSnapshot(2, "slow", [], overviewSource: slow);
+                _ = RenderVisual(surface);
+                WaitFor(() => slow.Started.IsCompleted);
+                if (unload)
+                    surface.RaiseEvent(new RoutedEventArgs(FrameworkElement.UnloadedEvent, surface));
+                else
+                {
+                    surface.Snapshot = a;
+                    _ = RenderVisual(surface);
+                }
+                WaitFor(() => slow.Cancelled.IsCompleted && GetPrivateField(surface, "_overviewBuildTask") is null);
+                Assert.Null(GetPrivateField(surface, "_requestedOverviewBuild"));
+                Assert.Equal(a.ContentFingerprint, GetPrivateField(surface, "_cachedContentFingerprint"));
+                Assert.Equal(1, cached.AccumulateCalls);
+            }
+
+            static void WaitFor(Func<bool> condition)
+            {
+                var watch = Stopwatch.StartNew();
+                while (!condition() && watch.Elapsed < TimeSpan.FromSeconds(5))
+                {
+                    PumpDispatcher();
+                    Thread.Sleep(2);
+                }
+                Assert.True(condition());
+            }
+        });
+    }
+
+    [Fact]
     public void OverviewNavigationBeyondContentDoesNotRebuildTheContentSummary()
     {
         RunOnSta(() =>
@@ -6261,6 +6537,24 @@ public sealed class TimelineRenderingTests(ITestOutputHelper output)
 
         public IEnumerable<TimelineRenderItem> EnumerateAll() =>
             result is TimelineRenderItem item ? [item] : [];
+    }
+
+    private sealed class CancelableOverviewSource : ITimelineOverviewSource
+    {
+        private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _cancelled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task Started => _started.Task;
+        public Task Cancelled => _cancelled.Task;
+        public ulong ContentFingerprint => 392;
+        public long MaximumEndTick => 1000;
+        public void Accumulate(long extent, Span<byte> notes, Span<byte> events) =>
+            throw new InvalidOperationException("Use the cancellation-aware overload.");
+        public void Accumulate(long extent, Span<byte> notes, Span<byte> events, CancellationToken token)
+        {
+            _started.TrySetResult();
+            if (token.WaitHandle.WaitOne(TimeSpan.FromSeconds(8))) _cancelled.TrySetResult();
+            token.ThrowIfCancellationRequested();
+        }
     }
 
     private sealed class CountingOverviewSource : ITimelineOverviewSource
