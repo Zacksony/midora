@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPublishable>false</IsPublishable>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(VMReferences)' != ''">
+    <Reference Include="$(VMReferences)\Midora.Persistence.dll;$(VMReferences)\Midora.Common.dll;$(VMReferences)\Midora.Domain.dll;$(VMReferences)\Midora.Mapping.Contract.V2.dll;$(VMReferences)\Google.Protobuf.dll" />
+  </ItemGroup>
+</Project>
