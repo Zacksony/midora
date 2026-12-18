@@ -383,6 +383,30 @@ public sealed class CompressedMidoraIdSet : ITimelineInMemoryIdSet
             return (word & (1UL << (offset & 63))) != 0;
         }
 
+        internal int SparseIndex(ushort offset) => Array.BinarySearch(_sparse!, offset);
+
+        internal PageContainer? Exclude(ulong sparse, ulong[]? dense)
+        {
+            if (_sparse is not null)
+            {
+                int count = Count - BitOperations.PopCount(sparse);
+                if (count == 0) return null;
+                ushort[] offsets = new ushort[count];
+                int dst = 0;
+                for (int i = 0; i < _sparse.Length; i++)
+                    if ((sparse & (1UL << i)) == 0) offsets[dst++] = _sparse[i];
+                return new(offsets);
+            }
+            // Consume the private mask as the new bitmap. Never mutate the snapshot.
+            int remaining = 0;
+            for (int i = 0; i < WordCount; i++)
+            {
+                dense![i] = _bitmap![i] & ~dense[i];
+                remaining += BitOperations.PopCount(dense[i]);
+            }
+            return remaining == 0 ? null : FromBitmap(dense!, remaining);
+        }
+
         public PageContainer Add(ushort offset)
         {
             if (Contains(offset)) return this;
@@ -515,6 +539,64 @@ public sealed class CompressedMidoraIdSet : ITimelineInMemoryIdSet
             foreach (ushort offset in sparse!)
                 words[offset >> WordShift] |= 1UL << (offset & 63);
             return candidate.SequenceEqual(words);
+        }
+    }
+
+    // Copy only touched pages. For a sparse page, bits index the original
+    // sorted offsets (at most SparseLimit), not the whole 4096-ID address space.
+    internal sealed class RemovalBuilder(CompressedMidoraIdSet original)
+    {
+        private struct Mask
+        {
+            public ulong Sparse;
+            public ulong[]? Dense;
+        }
+
+        private readonly Dictionary<int, Mask> _masks = [];
+        private bool _built;
+
+        internal void Remove(MidoraId id)
+        {
+            if (_built) throw new InvalidOperationException("The builder has already been consumed.");
+            Validate(id);
+            GetAddress(id, out long pageIndex, out ushort offset);
+            int index = original.FindPage(pageIndex);
+            if (index < 0) return;
+            PageContainer container = original._pages[index].Container;
+            if (!container.Contains(offset)) return;
+            ref Mask mask = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(
+                _masks, index, out _);
+            if (container.Count <= SparseLimit)
+                mask.Sparse |= 1UL << container.SparseIndex(offset);
+            else
+            {
+                mask.Dense ??= new ulong[WordCount];
+                mask.Dense[offset >> WordShift] |= 1UL << (offset & 63);
+            }
+        }
+
+        internal CompressedMidoraIdSet Build(CancellationToken token)
+        {
+            if (_built) throw new InvalidOperationException("The builder has already been consumed.");
+            _built = true;
+            token.ThrowIfCancellationRequested();
+            if (_masks.Count == 0) return original;
+            var pages = ImmutableArray.CreateBuilder<PageEntry>(original.PageCount);
+            int count = 0;
+            for (int i = 0; i < original.PageCount; i++)
+            {
+                if ((i & 255) == 0) token.ThrowIfCancellationRequested();
+                PageEntry page = original._pages[i];
+                if (_masks.TryGetValue(i, out var mask))
+                {
+                    var retained = page.Container.Exclude(mask.Sparse, mask.Dense);
+                    if (retained is null) continue;
+                    page = new(page.PageIndex, retained);
+                }
+                pages.Add(page);
+                count += page.Container.Count;
+            }
+            return count == 0 ? Empty : new(pages.DrainToImmutable(), count);
         }
     }
 

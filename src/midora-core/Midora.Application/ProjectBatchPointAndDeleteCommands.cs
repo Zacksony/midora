@@ -354,6 +354,7 @@ public static partial class ProjectDomainEditCommands
                     nameof(templateEventIds));
             }
             TemplateEvent[] values = selected.Select(static value => value.Event).ToArray();
+            TimelineRemovalCapture.Removed(values, static value => value.Id);
             Action? restore = null;
             return Prepared(
                 hasChanges: true,
@@ -489,6 +490,7 @@ public static partial class ProjectDomainEditCommands
         SelectedCurvePoint[] selected,
         string objectName)
     {
+        TimelineRemovalCapture.Removed(selected, static value => value.Point.Id);
         Action? restore = null;
         return Prepared(
             hasChanges: true,

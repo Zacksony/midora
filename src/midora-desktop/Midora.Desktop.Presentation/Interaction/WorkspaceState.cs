@@ -163,11 +163,12 @@ public sealed class PreparedWorkspaceSelectionProjection
         MidoraId? primary,
         Dictionary<WorkspaceTimelineSelectionSource, int>? timelineSources,
         WorkspaceTimelineSelectionSource? homogeneousTimelineSource,
-        WorkspaceTimelineSelectionSource? homogeneousTimelineQuantizeScope) =>
+        WorkspaceTimelineSelectionSource? homogeneousTimelineQuantizeScope,
+        MidoraId? anchor = null) =>
         new(
             ids,
             primary,
-            primary,
+            anchor ?? primary,
             timelineSources,
             homogeneousTimelineSource,
             homogeneousTimelineQuantizeScope);
@@ -362,29 +363,22 @@ public sealed class WorkspaceSelection
         ArgumentNullException.ThrowIfNull(validIds);
         CompressedMidoraIdSet replacement = _ids.Intersect(validIds);
         if (replacement.Count == _ids.Count) return false;
-
-        _ids = replacement;
-        if (Primary is MidoraId primary && !_ids.Contains(primary))
-            Primary = GetMinimumOrNull();
-        if (Anchor is MidoraId anchor && !_ids.Contains(anchor)) Anchor = Primary;
-        Revision = checked(Revision + 1);
-        if (_ids.Count == 0)
-        {
-            SetTimelineSources([]);
-        }
-        else if (_timelineSources is { Count: 1 })
-        {
-            WorkspaceTimelineSelectionSource source = _timelineSources.Keys.Single();
-            SetTimelineSources(new Dictionary<WorkspaceTimelineSelectionSource, int>
-            {
-                [source] = _ids.Count
-            });
-        }
-        else
-        {
-            InvalidateTimelineSources();
-        }
+        AdoptPrepared(PrepareRetained(replacement));
         return true;
+    }
+
+    internal PreparedWorkspaceSelectionProjection PrepareRetained(CompressedMidoraIdSet retained)
+    {
+        MidoraId? primary = Primary;
+        if (primary is { } p && !retained.Contains(p))
+            primary = retained.TryGetMinimum(out var first) ? first : null;
+        MidoraId? anchor = Anchor is { } a && retained.Contains(a) ? a : primary;
+        var source = retained.Count == 0 ? null : _homogeneousTimelineSource;
+        var quantize = retained.Count == 0 ? null : _homogeneousTimelineQuantizeScope;
+        Dictionary<WorkspaceTimelineSelectionSource, int>? counts = retained.Count == 0 ? []
+            : source is { } exact ? new() { [exact] = retained.Count } : null;
+        RememberTimelineSources(retained, new TimelineSourceSnapshot(counts, source, quantize));
+        return PreparedWorkspaceSelectionProjection.CreateTrusted(retained, primary, counts, source, quantize, anchor);
     }
 
     public void Clear()
@@ -819,8 +813,8 @@ public sealed class WorkspaceSelection
         CompressedMidoraIdSet root,
         TimelineSourceSnapshot? snapshot)
     {
-        _timelineSourceBySelectionRoot.Remove(root);
-        if (snapshot is not null) _timelineSourceBySelectionRoot.Add(root, snapshot);
+        if (snapshot is null) _timelineSourceBySelectionRoot.Remove(root);
+        else _timelineSourceBySelectionRoot.AddOrUpdate(root, snapshot);
     }
 
     private void AdoptTimelineSourceSnapshot(TimelineSourceSnapshot? snapshot)

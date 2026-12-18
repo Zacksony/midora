@@ -480,6 +480,7 @@ public static partial class ProjectDomainEditCommands
             .Where((_, index) => results[index].Discard)
             .Select(static value => value.Note)
             .ToArray();
+        TimelineRemovalCapture.Removed(discarded, static value => value.Id);
         Action? restoreDiscarded = null;
         return Prepared(
             changed,
@@ -602,6 +603,7 @@ public static partial class ProjectDomainEditCommands
             .Where((_, index) => results[index].Discard)
             .Select(static value => value.Event)
             .ToArray();
+        TimelineRemovalCapture.Removed(discarded, static value => value.Id);
         Action? restoreDiscarded = null;
         return Prepared(
             changed,
@@ -656,6 +658,7 @@ public static partial class ProjectDomainEditCommands
             .Where(static value => value.Replacement is null)
             .Select(static value => value.Selected.Point)
             .ToArray();
+        TimelineRemovalCapture.Removed(discarded, static value => value.Id);
         Action? restoreDiscarded = null;
         return Prepared(
             results.Any(value => value.Replacement is null
@@ -766,6 +769,7 @@ public static partial class ProjectDomainEditCommands
             .Where((_, index) => results[index].Replacement is null)
             .Select(static value => value.Event)
             .ToArray();
+        TimelineRemovalCapture.Removed(discarded, static value => value.Id);
         Action? restoreDiscarded = null;
         return Prepared(
             selected.Where((value, index) =>

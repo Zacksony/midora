@@ -868,12 +868,17 @@ public sealed partial class WpfInteractionRegressionTests
                         semitones: 64),
                     workspace);
 
-                // The WPF projection intentionally rebuilds at Render priority. The
-                // history bookmark for the new state must be captured after that
-                // rebuild has pruned the note deleted by the transform.
-                Assert.Contains(discarded.Id, workspace.Selection.Ids);
+                // Rendering and history capture still wait for the Dispatcher.
+                // The command selection must already be safe to use before then.
+                Assert.Equal([retained.Id], workspace.Selection.Ids);
+                Assert.Equal(retained.Id, workspace.Selection.Primary);
+                Assert.Equal(retained.Id, workspace.Selection.Anchor);
+                Assert.Contains(discarded.Id, workspace.SelectionSnapshot.Ids);
+                var selectionRevision = workspace.Selection.Revision;
                 DrainDispatcher();
                 Assert.Equal([retained.Id], workspace.Selection.Ids);
+                Assert.Equal([retained.Id], workspace.SelectionSnapshot.Ids);
+                Assert.Equal(selectionRevision, workspace.Selection.Revision);
 
                 session.Undo();
                 DrainDispatcher();

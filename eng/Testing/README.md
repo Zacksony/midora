@@ -27,6 +27,10 @@ dotnet test src/midora-desktop/midora-desktop.slnx -c Release -e MIDORA_INTERACT
 
 - C4d [Direct 音符追加补测](../../misc/Midora-C4d-Direct-Note-Paste-2026-12-17.md)：先验证同一保护线程，之后串行运行 `--music-sizes load` 和 `--music-paste local`、`--music-paste same`、`--music-paste reopen`、`--music-paste cross`。后四项分别测原剪贴板同项目、候选同项目、同进程换文档和两个进程；每种使用两批新进程，先预热再交换密集／稀疏顺序。只对比命令内 Paste 到提交的 `done`，不要把 Copy、控制端墙钟或故意等待读者的轮次并入。
 
+## 编辑正确性回归
+
+[编辑正确性验证包](EditCorrectness.md)：用 `pwsh -NoProfile -File eng/Testing/Test-EditCorrectness.ps1` 执行静默 Quick。大改加 `-Suite Full`，可用 `-Midi` 追加固定 9KX2 样本的桌面命令链。核对数据、选区、属性、剪贴板和历史，不以性能探针能跑完代替正确性断言。
+
 ## 批量编辑性能回归
 
 [有界批量编辑验证包](BulkEditPerformance.md)：日常 Quick、大改 Full、P1～P5 专项、分割曲线、历史结果比较、其他性能验证入口索引。编辑后首屏、选区、概览、编译及任务回收另跑 [PostEdit](PostEditPerformance.md)。默认静默，重型验证仅串行运行。

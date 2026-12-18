@@ -81,7 +81,10 @@ public sealed class SelectionUiFailureReproductionTests
                     workspace.SelectionSnapshot,
                     WorkspaceSelectionRangeMode.Replace);
                 Assert.Equal(1_382_908, selection.Ids.Count);
-                Assert.NotNull(selection.RenderIndex);
+                // This marquee exceeds both geometry budgets. The visible selection
+                // must render from the complete ID set, not a partial geometry prefix.
+                Assert.Null(selection.RenderIndex);
+                Assert.Equal(selection.Ids.Count, selection.Metrics[TimelineItemKind.DirectMidiNote].Count);
                 workspace.Selection.AdoptMaterialized(
                     selection.Ids,
                     selection.Primary,
@@ -91,6 +94,9 @@ public sealed class SelectionUiFailureReproductionTests
                     selection.MetricsAreComplete,
                     selection.RenderIndex);
                 surface.SelectionSnapshot = workspace.SelectionSnapshot;
+                Assert.Equal(selection.Ids.Count, workspace.SelectionSnapshot.Count);
+                Assert.False(workspace.SelectionSnapshot.HasRenderIndex);
+                Assert.False(workspace.SelectionSnapshot.NeedsRenderIndex);
 
                 byte[] actual = RenderVisual(surface, 800, 500);
                 Stopwatch timeout = Stopwatch.StartNew();
@@ -109,6 +115,19 @@ public sealed class SelectionUiFailureReproductionTests
                 Assert.False(
                     actual.SequenceEqual(baseline),
                     "The existing 9KX2 viewport remained unhighlighted until StartTick changed.");
+                Assert.Equal(168_816L, surface.StartTick);
+                int highlighted = 0;
+                for (int offset = 0; offset < actual.Length; offset += 4)
+                {
+                    // RenderTargetBitmap is Pbgra32. Ignore pre-existing red UI pixels.
+                    if (actual[offset + 2] > Math.Max(actual[offset], actual[offset + 1]) + 18
+                        && baseline[offset + 2] <= Math.Max(baseline[offset], baseline[offset + 1]) + 18)
+                    {
+                        highlighted++;
+                    }
+                }
+
+                Assert.True(highlighted > 0, "The committed selection added no red pixels to the original viewport.");
             }
             finally
             {

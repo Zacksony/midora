@@ -1323,37 +1323,15 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
     {
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(workspace);
-        CompletePendingSelectionHistoryCaptureBeforeEdit();
-        ProjectDocumentSession document = Document
-            ?? throw new InvalidOperationException("No Project is open.");
-        if (!Workspaces.Contains(workspace))
-        {
+        if (!CanEditProject)
             throw new InvalidOperationException(
-                "The selection-preserving edit target is not an open Workspace.");
-        }
-
-        long beforeStateId = document.CurrentStateId;
-        Dictionary<WorkspaceKey, WorkspaceSelectionBookmark> before =
-            CaptureOpenWorkspaceSelections();
-        ProjectEditExecution result = Execute(command);
-        if (!result.Changed)
-        {
-            return result;
-        }
-
-        foreach ((WorkspaceKey key, WorkspaceSelectionBookmark bookmark) in before)
-        {
-            StoreSelection(beforeStateId, key, bookmark);
-        }
-        if (_uiDispatcher is null)
-        {
-            StoreCurrentWorkspaceSelections(document.CurrentStateId, before);
-        }
-        else
-        {
-            QueueSelectionHistoryCapture(document.CurrentStateId);
-        }
-        return result;
+                "Project editing is locked while playback or a foreground task is active.");
+        // Synchronous callers preserve this workspace even if an unrelated
+        // command (e.g. a Conductor marker) publishes its own result IDs.
+        CompletePendingSelectionHistoryCaptureBeforeEdit();
+        using var staged = PrepareProjectEditCore(command, workspace, default, null, null,
+            selectCommandResult: false);
+        return ExecutePreparedPreservingWorkspaceSelection(staged, workspace);
     }
 
     internal void StartInstrumentPresetPreview(Guid owner, InstrumentPresetPreviewRequest request, bool held) =>
@@ -1397,7 +1375,8 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         WorkspaceViewModel? selectionWorkspace,
         CancellationToken cancellationToken,
         IProgress<TimelineEditPreparationProgress>? progress,
-        CompressedMidoraIdSet? retainedSelectionIds)
+        CompressedMidoraIdSet? retainedSelectionIds,
+        bool selectCommandResult = true)
     {
         ArgumentNullException.ThrowIfNull(command);
         ProjectDocumentSession document = Document
@@ -1416,15 +1395,19 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         if (retainedSelectionIds is not null && selectionWorkspace is not null
             && !retainedSelectionIds.IsSubsetOf(selectionWorkspace.Selection.SharedIds))
             throw new InvalidOperationException("Retained objects must belong to the frozen Workspace selection.");
+        var removals = retainedSelectionIds is null && selectionWorkspace?.Selection.SharedIds.Count > 0
+            && (!selectCommandResult || command is not ITimelineSelectionResultEditCommand)
+            && selectionWorkspace is TimelineWorkspaceViewModel { IsSegment: true } or InstrumentWorkspaceViewModel
+            ? new WorkspaceSelectionRemovals(selectionWorkspace.Selection) : null;
         StagedProjectEdit staged = document.PrepareEdit(
             command,
             cancellationToken,
-            progress is null ? null : new BeforeSelectionProjectionProgress(progress));
+            progress is null ? null : new BeforeSelectionProjectionProgress(progress), removals);
         try
         {
             if (retainedSelectionIds is not null && staged.PreparedSelection is null)
                 throw new InvalidOperationException("A typed selection edit must publish its exact resulting selection.");
-            if (staged.PreparedSelection is PreparedTimelineSelection selection)
+            if (selectCommandResult && staged.PreparedSelection is PreparedTimelineSelection selection)
             {
                 // Project preparation is not the end of the foreground task:
                 // compressing/result-projecting the selection can still spill
@@ -1454,8 +1437,15 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
                     staged,
                     new(selectionWorkspace?.Selection, projection, frozenSelectionRevision));
             }
+            else if (removals is not null)
+            {
+                removals.Prepare(cancellationToken);
+                _stagedWorkspaceSelectionProjections.Add(staged,
+                    new(selectionWorkspace!.Selection, null, removals.Revision, Removals: removals));
+            }
             cancellationToken.ThrowIfCancellationRequested();
             progress?.Report(new(TimelineEditPreparationPhase.Ready, 1, 1));
+            cancellationToken.ThrowIfCancellationRequested();
             return staged;
         }
         catch
@@ -1509,11 +1499,11 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         out PreparedWorkspaceSelectionProjection? projection)
     {
         ArgumentNullException.ThrowIfNull(staged);
-        bool found = _stagedWorkspaceSelectionProjections.TryGetValue(
+        _stagedWorkspaceSelectionProjections.TryGetValue(
             staged,
             out PreparedWorkspaceSelectionPublication? publication);
         projection = publication?.Projection;
-        return found;
+        return projection is not null;
     }
 
     /// <summary>
@@ -1542,11 +1532,11 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
                 "Project editing is locked while playback or another operation is active.");
         }
 
-        bool hasPreparedSelection = _stagedWorkspaceSelectionProjections.TryGetValue(
+        _stagedWorkspaceSelectionProjections.TryGetValue(
             staged,
             out PreparedWorkspaceSelectionPublication? preparedSelectionPublication);
         _stagedWorkspaceSelectionProjections.Remove(staged);
-        if (resultSelectionCommand is not null && !hasPreparedSelection)
+        if (resultSelectionCommand is not null && preparedSelectionPublication?.Projection is null)
         {
             staged.Dispose();
             throw new InvalidOperationException(
@@ -1573,7 +1563,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         ProjectEditExecution result;
         try
         {
-            result = document.ExecutePrepared(staged);
+            result = document.ExecutePrepared(staged, preparedSelectionPublication?.Removals);
         }
         catch
         {
@@ -1620,7 +1610,8 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         WorkspaceSelection? ExpectedSelection,
         PreparedWorkspaceSelectionProjection? Projection,
         long? ExpectedRevision = null,
-        Action? SelectRoot = null);
+        Action? SelectRoot = null,
+        WorkspaceSelectionRemovals? Removals = null);
 
     public void ApplyObjectProperties(
         WorkspaceViewModel workspace,

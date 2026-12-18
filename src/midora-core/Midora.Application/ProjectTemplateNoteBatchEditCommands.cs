@@ -127,6 +127,7 @@ public static partial class ProjectDomainEditCommands
                 .Where((_, index) => discarded[index])
                 .Select(static value => value.Note)
                 .ToArray();
+            TimelineRemovalCapture.Removed(discardedNotes, static value => value.Id);
             Action? restoreDiscarded = null;
             for (int index = 0; index < selected.Length; index++)
             {

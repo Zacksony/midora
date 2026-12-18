@@ -220,6 +220,7 @@ public static partial class ProjectDomainEditCommands
             TemplateEvent[] removedValues = removedEvents
                 .Select(static value => value.Event)
                 .ToArray();
+            TimelineRemovalCapture.Removed(removedValues, static value => value.Id);
             Action? restoreRemovedEvents = null;
 
             return Prepared(

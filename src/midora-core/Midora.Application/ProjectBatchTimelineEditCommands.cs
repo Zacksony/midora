@@ -47,6 +47,7 @@ public static partial class ProjectDomainEditCommands
                 .Where((_, index) => discarded[index])
                 .Select(static value => value.Note)
                 .ToArray();
+            TimelineRemovalCapture.Removed(discardedNotes, static value => value.Id);
             Action? restoreDiscarded = null;
             for (int index = 0; index < replacement.Length; index++)
             {
@@ -451,6 +452,7 @@ public static partial class ProjectDomainEditCommands
                 segment.Segment,
                 logicalNoteIds);
             LogicalNote[] values = selected.Select(static value => value.Note).ToArray();
+            TimelineRemovalCapture.Removed(values, static value => value.Id);
             Action? restore = null;
             return Prepared(
                 hasChanges: true,

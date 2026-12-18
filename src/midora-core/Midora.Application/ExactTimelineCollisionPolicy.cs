@@ -314,6 +314,7 @@ internal static class ExactTimelineCollisionPolicy
             }
         }
 
+        TimelineRemovalCapture.Removed(discarded, static value => value.Id);
         return current
             .Where(candidate => discarded.Contains(candidate.Value))
             .GroupBy(static candidate => candidate.Baseline.SubVoice.Events)
@@ -359,6 +360,7 @@ internal static class ExactTimelineCollisionPolicy
                 }
             }
         }
+        TimelineRemovalCapture.Removed(discarded, static candidate => candidate.Value.Id);
         return discarded
             .GroupBy(static candidate => candidate.Collection)
             .OrderBy(static group => group.Min(static candidate => candidate.Order))
@@ -403,14 +405,18 @@ internal static class ExactTimelineCollisionPolicy
     }
 
     private static IReadOnlyList<CollisionRemoval> RemoveTargetedCurvePoints(
-        IReadOnlyCollection<TargetedCurvePointCandidate> discarded) => discarded
-        .GroupBy(static candidate => candidate.Collection)
-        .OrderBy(static group => group.Min(static candidate => candidate.Order))
-        .Select(static group => new CollisionRemoval(group.Key.RemoveRangeWithUndo(
-            group.OrderBy(static candidate => candidate.Order)
-                .Select(static candidate => candidate.Value)
-                .ToArray())))
-        .ToArray();
+        IReadOnlyCollection<TargetedCurvePointCandidate> discarded)
+    {
+        TimelineRemovalCapture.Removed(discarded, static candidate => candidate.Value.Id);
+        return discarded
+            .GroupBy(static candidate => candidate.Collection)
+            .OrderBy(static group => group.Min(static candidate => candidate.Order))
+            .Select(static group => new CollisionRemoval(group.Key.RemoveRangeWithUndo(
+                group.OrderBy(static candidate => candidate.Order)
+                    .Select(static candidate => candidate.Value)
+                    .ToArray())))
+            .ToArray();
+    }
 
     private static IReadOnlyList<CollisionRemoval> ResolveTargetedDirectMidiNotes(
         IReadOnlyList<TargetedDirectMidiNoteBaseline> baselines)
@@ -459,6 +465,7 @@ internal static class ExactTimelineCollisionPolicy
             }
         }
 
+        TimelineRemovalCapture.Removed(discarded, static candidate => candidate.Note.Id);
         return discarded
             .GroupBy(static value => value.Collection)
             .OrderBy(static group => group.Min(static value => value.Order))
@@ -510,6 +517,7 @@ internal static class ExactTimelineCollisionPolicy
                 }
             }
         }
+        TimelineRemovalCapture.Removed(discarded, static candidate => candidate.Note.Id);
         return discarded
             .GroupBy(static value => value.Collection)
             .OrderBy(static group => group.Min(static value => value.Order))
@@ -561,6 +569,7 @@ internal static class ExactTimelineCollisionPolicy
                 }
             }
         }
+        TimelineRemovalCapture.Removed(discarded, static candidate => candidate.Note.Id);
         return discarded
             .GroupBy(static value => value.Collection)
             .OrderBy(static group => group.Min(static value => value.Order))
@@ -735,6 +744,7 @@ internal static class ExactTimelineCollisionPolicy
             }
         }
 
+        TimelineRemovalCapture.Removed(discarded, static candidate => candidate.Id);
         CollisionRemoval[] removals = discarded
             .OrderByDescending(candidate => candidate.Order)
             .Select(candidate => candidate.Remove())

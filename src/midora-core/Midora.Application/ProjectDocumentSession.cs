@@ -388,6 +388,7 @@ public sealed class ProjectDocumentSession : IDisposable
     public ProjectEditExecution Execute(IProjectEditCommand command)
     {
         ArgumentNullException.ThrowIfNull(command);
+        using var noOuterCapture = TimelineRemovalCapture.Enter(null);
         lock (_sync)
         {
             ThrowIfNotifying();
@@ -432,7 +433,14 @@ public sealed class ProjectDocumentSession : IDisposable
     public StagedProjectEdit PrepareEdit(
         IProjectEditCommand command,
         CancellationToken cancellationToken = default,
-        IProgress<TimelineEditPreparationProgress>? progress = null)
+        IProgress<TimelineEditPreparationProgress>? progress = null) =>
+        PrepareEdit(command, cancellationToken, progress, null);
+
+    internal StagedProjectEdit PrepareEdit(
+        IProjectEditCommand command,
+        CancellationToken cancellationToken,
+        IProgress<TimelineEditPreparationProgress>? progress,
+        TimelineRemovalCapture? removals)
     {
         ArgumentNullException.ThrowIfNull(command);
         string commandName = ValidateCommandName(command.Name, nameof(command));
@@ -457,7 +465,8 @@ public sealed class ProjectDocumentSession : IDisposable
         FrozenPreparedProjectEdit? frozen = null;
         try
         {
-            sourcePrepared = PrepareSourceEdit(command, project, cancellationToken, preparationProgress);
+            using (TimelineRemovalCapture.Enter(removals))
+                sourcePrepared = PrepareSourceEdit(command, project, cancellationToken, preparationProgress);
             PreparedTimelineSelection? preparedSelection =
                 sourcePrepared is IPreparedTimelineSelectionEdit { HasPreparedSelection: true } selectionEdit
                     ? selectionEdit.PreparedSelection : null;
@@ -522,9 +531,12 @@ public sealed class ProjectDocumentSession : IDisposable
         throw new InvalidOperationException("Unreachable cancellation state.");
     }
 
-    public ProjectEditExecution ExecutePrepared(StagedProjectEdit staged)
+    public ProjectEditExecution ExecutePrepared(StagedProjectEdit staged) => ExecutePrepared(staged, null);
+
+    internal ProjectEditExecution ExecutePrepared(StagedProjectEdit staged, TimelineRemovalCapture? removals)
     {
         ArgumentNullException.ThrowIfNull(staged);
+        using var noOuterCapture = TimelineRemovalCapture.Enter(null);
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_musicClosed, this);
@@ -541,12 +553,13 @@ public sealed class ProjectDocumentSession : IDisposable
             IPreparedProjectEdit prepared = staged.Prepared;
             try
             {
-                ProjectEditExecution result = CommitPrepared(staged.Name, prepared);
+                ProjectEditExecution result = CommitPrepared(staged.Name, prepared, removals);
                 if (result.Changed)
                 {
                     // An observer can throw after the history entry is live.
                     // It must never cause the caller to dispose that entry.
                     staged.TransferToHistory();
+                    removals?.Publish();
                     NotifyEditChanged(prepared);
                 }
                 else staged.Dispose();
@@ -562,15 +575,22 @@ public sealed class ProjectDocumentSession : IDisposable
         }
     }
 
-    private ProjectEditExecution CommitPrepared(string commandName, IPreparedProjectEdit prepared)
+    private ProjectEditExecution CommitPrepared(string commandName, IPreparedProjectEdit prepared,
+        TimelineRemovalCapture? removals = null)
     {
         if (!prepared.HasChanges) return new(false, _compilation.LastAttempt);
         if (_nextStateId == long.MaxValue)
             throw new InvalidOperationException("The Project history state counter is exhausted.");
         long nextPublicationRevision = GetNextPublicationRevision();
 
+        void ApplyAndCapture(MidoraProject project)
+        {
+            using var capture = TimelineRemovalCapture.Enter(removals);
+            prepared.Apply(project);
+            removals!.Prepare(CancellationToken.None);
+        }
         CanonicalCompiledResult result = _compilation.ApplyReversibleEdit(
-            prepared.Apply,
+            removals is null ? prepared.Apply : ApplyAndCapture,
             prepared.Undo,
             prepared.Changes);
         if (_cursor != _entries.Count)
@@ -655,6 +675,7 @@ public sealed class ProjectDocumentSession : IDisposable
 
     public CanonicalCompiledResult Undo()
     {
+        using var noOuterCapture = TimelineRemovalCapture.Enter(null);
         lock (_sync)
         {
             ThrowIfNotifying();
@@ -678,6 +699,7 @@ public sealed class ProjectDocumentSession : IDisposable
 
     public CanonicalCompiledResult Redo()
     {
+        using var noOuterCapture = TimelineRemovalCapture.Enter(null);
         lock (_sync)
         {
             ThrowIfNotifying();

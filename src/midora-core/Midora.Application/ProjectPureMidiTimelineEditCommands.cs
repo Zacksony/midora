@@ -715,6 +715,7 @@ public static partial class ProjectDomainEditCommands
             DirectMidiNote[] discardedNotes = selectedNotes
                 .Where((_, index) => replacement[index].Key is < 0 or > 127)
                 .ToArray();
+            TimelineRemovalCapture.Removed(discardedNotes, static value => value.Id);
             Action? restoreDiscarded = null;
             IPreparedProjectEdit prepared = Prepared(
                 old.Where((value, index) => value != replacement[index]
@@ -1013,6 +1014,7 @@ public static partial class ProjectDomainEditCommands
             MidiSegmentLocation location = FindMidiSegment(project, segmentId);
             DirectEventSelection[] selected = SelectDirectEvents(location.Segment, eventIds);
             DirectMidiChannelEvent[] values = selected.Select(static value => value.Event).ToArray();
+            TimelineRemovalCapture.Removed(values, static value => value.Id);
             Action? restore = null;
             return Prepared(
                 true,

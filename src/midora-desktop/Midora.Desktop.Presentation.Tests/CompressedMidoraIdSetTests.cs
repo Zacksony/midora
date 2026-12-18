@@ -6,6 +6,89 @@ namespace Midora.Desktop.Presentation.Tests;
 public sealed class CompressedMidoraIdSetTests
 {
     [Fact]
+    public void RemovingSelectedIdsDoesNotReanchorOrInventAPrimary()
+    {
+        var selected = new WorkspaceSelection();
+        var source = new WorkspaceTimelineSelectionSource(WorkspaceTimelineSelectionKind.DirectMidiNote, new(100));
+        MidoraId first = new(1), second = new(2), third = new(3);
+        selected.ApplyRange([first, second, third], WorkspaceSelectionRangeMode.Replace, source);
+        selected.AdoptMaterialized(selected.SharedIds, second, third);
+        var retained = selected.PrepareRetained(selected.SharedIds.Remove(first));
+        Assert.Equal(3, selected.Ids.Count);
+        selected.AdoptPrepared(retained);
+        Assert.Equal(second, selected.Primary);
+        Assert.Equal(third, selected.Anchor);
+        Assert.Equal(source, selected.HomogeneousTimelineSource);
+        selected.AdoptMaterialized(selected.SharedIds, null, third);
+        selected.AdoptPrepared(selected.PrepareRetained(selected.SharedIds.Remove(second)));
+        Assert.Null(selected.Primary);
+        Assert.Equal(third, selected.Anchor);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(48)]
+    [InlineData(49)]
+    [InlineData(64)]
+    [InlineData(4096)]
+    public void RemovalMaskIsExactAcrossSparseDenseAndMissingPages(int pageFill)
+    {
+        var ids = Enumerable.Range(0, 13)
+            .SelectMany(p => Enumerable.Range(0, pageFill).Select(i =>
+                new MidoraId(1L + p * 8192 + (i * 37 % 4096))))
+            .Append(new(long.MaxValue)).Order().ToArray();
+        var original = CompressedMidoraIdSet.Create(ids);
+        var expected = ids.ToHashSet();
+        var remove = new CompressedMidoraIdSet.RemovalBuilder(original);
+        var random = new Random(5311);
+        foreach (var id in ids.Reverse())
+        {
+            if ((id.Value - 1) / 8192 == 0) continue; // no changes on the first page
+            if ((id.Value - 1) / 8192 != 1 && id.Value != long.MaxValue && random.Next(3) == 0) continue;
+            expected.Remove(id);
+            remove.Remove(id);
+            remove.Remove(id);
+        }
+        remove.Remove(new(4097)); // missing page
+        remove.Remove(new(long.MaxValue - 1)); // missing ID on a sparse page
+        var result = remove.Build(default);
+        Assert.Equal(expected.Count, result.Count);
+        Assert.Equal(expected.Order(), result.Order());
+        Assert.Equal(ids, original);
+        Assert.Throws<InvalidOperationException>(() => remove.Remove(ids[0]));
+        Assert.Throws<InvalidOperationException>(() => remove.Build(default));
+        var unchanged = new CompressedMidoraIdSet.RemovalBuilder(result);
+        unchanged.Remove(new(long.MaxValue));
+        Assert.Same(result, unchanged.Build(default));
+    }
+
+    [Fact]
+    public void DenseRemovalCanCompactAndCancelWithoutMutatingTheOriginal()
+    {
+        var original = CompressedMidoraIdSet.Create(Enumerable.Range(1, 1_000_000)
+            .Select(i => new MidoraId(i)));
+        var sparse = new CompressedMidoraIdSet.RemovalBuilder(original);
+        var canceled = new CompressedMidoraIdSet.RemovalBuilder(original);
+        long allocationStart = GC.GetAllocatedBytesForCurrentThread();
+        foreach (var id in original)
+        {
+            if (id.Value % 4096 != 0) sparse.Remove(id);
+            if (id.Value % 2 == 0) canceled.Remove(id);
+        }
+        var retained = sparse.Build(default);
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - allocationStart;
+        // Dense masks are bounded by the compressed pages, not a per-ID hash table.
+        Assert.InRange(bytes, 1, 2 * 1024 * 1024);
+        Assert.Throws<OperationCanceledException>(() => canceled.Build(new CancellationToken(true)));
+        Assert.Equal(1_000_000, original.Count);
+        Assert.Equal(Enumerable.Range(1, 1_000_000 / 4096).Select(i => new MidoraId(i * 4096L)), retained.Order());
+        Assert.Contains(new MidoraId(999_999), original);
+        var empty = new CompressedMidoraIdSet.RemovalBuilder(retained);
+        foreach (var id in retained) empty.Remove(id);
+        Assert.Same(CompressedMidoraIdSet.Empty, empty.Build(default));
+    }
+
+    [Fact]
     public void ContiguousPagesKeepTheCorrectInsertionOrderWhenAGapAppears()
     {
         const int page = 4096;

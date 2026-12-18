@@ -66,7 +66,11 @@ internal static partial class ProjectTimelineOwnerChangeSetBuilder
                 if ((uint)old >= (uint)_previousCount)
                     throw new InvalidOperationException("Direct MIDI update is outside the old sequence.");
                 _previous.Add(old, before);
-                if (deleted) _count--;
+                if (deleted)
+                {
+                    TimelineRemovalCapture.Removed(originalId);
+                    _count--;
+                }
                 else _current.Add(checked(old - (_previousCount - _count)), after);
                 _sameRanges &= !deleted && before == after;
             }

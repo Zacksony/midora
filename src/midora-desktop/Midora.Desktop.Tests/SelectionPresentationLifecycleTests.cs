@@ -487,6 +487,79 @@ public sealed class SelectionPresentationLifecycleTests
             TimelineItemState.None);
     }
 
+    [Theory]
+    [InlineData(6)]
+    [InlineData(4200)]
+    public void CollisionSelectionSurvivesDeferredViewsAndRejectsOldMarquee(int count)
+    {
+        RunOnSta(() =>
+        {
+            var dispatcher = Dispatcher.CurrentDispatcher;
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(dispatcher));
+            var session = new DesktopSessionController(ApplicationPreferences.Default);
+            try
+            {
+                PumpUntil(session.CreateProjectAsync(new NewProjectCreationRequest
+                {
+                    ProjectName = "Offscreen selection publication",
+                    PersistenceMode = NewProjectPersistenceMode.CreateUnsaved
+                }));
+                session.Execute(ProjectDomainEditCommands.CreatePureMidiTrackWithNewRoot("MIDI"));
+                var project = session.Project!;
+                session.Execute(ProjectDomainEditCommands.CreateMidiSegment(project.PureMidiTracks.Single().Id, 0, 12000));
+                var segment = project.PureMidiTracks.Single().Segments.Single();
+                var notes = Enumerable.Range(0, count).Select(i => new DirectMidiNote(project)
+                {
+                    StartTick = i * 2L, LengthTicks = 2, Key = i is 0 or 3 ? 61 : 60 + i % 2,
+                    NoteOnVelocity = 90, NoteOnOrder = 2L * i, NoteOffOrder = 2L * i + 1
+                }).ToArray();
+                segment.Notes.AddRange(notes);
+                var workspace = session.OpenSegment(segment.Id);
+                session.RefreshWorkspace(workspace);
+                var initial = notes.Take(3).Select(n => n.Id).ToHashSet();
+                var source = new WorkspaceTimelineSelectionSource(WorkspaceTimelineSelectionKind.DirectMidiNote, segment.Id);
+                workspace.Selection.ApplyRange(initial, WorkspaceSelectionRangeMode.Replace, source);
+                session.RefreshWorkspaceSelection(workspace);
+                DrainDispatcher();
+                var stale = new TimelineMaterializedSelection(workspace.Selection.Revision,
+                    workspace.Selection.SharedIds, notes[0].Id, notes[0].Id,
+                    new Dictionary<TimelineItemKind, TimelineSelectionMetrics>(),
+                    MetricsAreComplete: false, IsUnchanged: false);
+
+                // New starts 6, 8 and 10; only the first has a same-key incumbent.
+                var move = ProjectDomainEditCommands.MoveDirectMidiNotes(segment.Id, workspace.Selection.SharedIds, 6, 0);
+                var preparation = Task.Run(() => session.PrepareProjectEdit(move, workspace));
+                PumpUntil(preparation);
+                using var plan = preparation.GetAwaiter().GetResult();
+                session.ExecutePreparedPreservingWorkspaceSelection(plan, workspace);
+                session.RefreshWorkspaceSelection(workspace);
+                Assert.False(session.TryApplyMaterializedWorkspaceSelection(workspace, stale));
+                var survivors = initial.Except([notes[0].Id]).ToHashSet();
+                Check(survivors);
+                session.Undo();
+                Check(initial);
+                session.Redo();
+                Check(survivors);
+                Assert.False(session.TryApplyMaterializedWorkspaceSelection(workspace, stale));
+
+                void Check(HashSet<MidoraId> ids)
+                {
+                    DrainDispatcher();
+                    Assert.True(ids.SetEquals(workspace.Selection.Ids));
+                    Assert.True(ids.SetEquals(workspace.SelectionSnapshot.Ids));
+                    Assert.Equal(workspace.Selection.Primary, workspace.SelectionSnapshot.Primary);
+                    foreach (var snapshot in new[] { workspace.Snapshot!, workspace.VelocitySnapshot! })
+                    {
+                        var items = new List<TimelineRenderItem>();
+                        snapshot.QueryByIds(initial, items);
+                        Assert.Equal(ids.Order(), items.Select(item => item.Id).Order());
+                    }
+                }
+            }
+            finally { PumpUntil(session.DisposeAsync().AsTask()); }
+        });
+    }
+
     private static void DrainDispatcher()
     {
         DispatcherFrame frame = new();

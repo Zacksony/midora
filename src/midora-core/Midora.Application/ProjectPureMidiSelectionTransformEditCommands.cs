@@ -180,6 +180,7 @@ public static partial class ProjectDomainEditCommands
                 .Where((_, index) => discarded[index])
                 .Select(static value => value.Note)
                 .ToArray();
+            TimelineRemovalCapture.Removed(discardedNotes, static value => value.Id);
             Action? restoreDiscarded = null;
             return ResolveTargetedExactDirectMidiCollisions(Prepared(
                 old.Where((value, index) => value != replacement[index].Value || discarded[index]).Any(),
@@ -281,6 +282,7 @@ public static partial class ProjectDomainEditCommands
                 .Where((_, index) => replacement[index].Discard)
                 .Select(static value => value.Event)
                 .ToArray();
+            TimelineRemovalCapture.Removed(discardedEvents, static value => value.Id);
             Action? restoreDiscarded = null;
             return ResolveTargetedExactDirectMidiCollisions(Prepared(
                 old.Where((value, index) => value != replacement[index].Value || replacement[index].Discard).Any(),
