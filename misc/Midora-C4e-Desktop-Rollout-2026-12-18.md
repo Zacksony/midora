@@ -62,6 +62,14 @@ Release、win-x64。按测试程序集去重，**4,513 通过，23 跳过，1 �
 - `eng/Testing/Test-FrozenJsonSchemas.ps1`：源、两份 Release 输出、两种 autocrlf 检出均一致，39 条、15 个不同原始 SHA-256。CoordinationProbe、C2Candidate、WindowProbe、MemoryStage6WpfProbe 和 EditCorrectnessProbe 均构建；不运行实窗探针。
 - 未通过：`TimelineTemplateMarkerRenderingTests.CapCacheIsBoundedAndReplacesDpiSizeAndBrushWithoutRetainingListeners`，10,000 次命中上限 1,024 B，最终全套 22,112 B。当前和独立检出 `c5539e0` 单测各 22,136 B。只在诊断时禁用分层编译可通过，不据此判断根因、不替代默认结果。未改表现层缓存、阈值或运行条件。这是另行跟踪的分配问题，不能记成全绿。
 
+<a id="marker-cap-allocation"></a>
+
+**2026-12-19 复核：手柄缓存分配断言已修复。** 保留上面的原始统计。本项只量度 SubVoice 模板手柄位图的热读（SRS §18.4.4、INV-113），不改产品缓存、手柄命中或绘制、音乐数据、运行时设置及延后处理的逻辑参数模型。
+
+- 在 `0e6993d`、.NET 10.0.16、Release win-x64 上，逐次记录计数器，10,000 次 `cache.Get` 内合计 0 B，22,136 B 全在第 9,969 次调用前出现。移除循环内缓存读取仍得到同一结果。JIT 跟踪显示计数区间内测试循环的补丁点（IL 0x113）触发了栈上替换（Tier1-OSR）；仅对照进程关闭 OSR 后为 0 B。此前量到了测试循环自身的运行时开销。
+- [修正测试](../src/midora-desktop/Midora.Desktop.Presentation.Tests/TimelineTemplateMarkerRenderingTests.cs) 将两个计数器和完整循环放在单独、禁止内联且首次调用即优化的方法中。仍比较每一次返回的位图引用，连续计量 10,000 次、上限 1,024 B；不扣除基线、不丢弃样本。隔离副本在该轮故意额外分配一次 `byte[1025]`，实测 1,056 B、原断言正确失败；撤销注入后 0 B。
+- 默认运行时下手柄测试独立进程复测通过。两轮 `dotnet test src/midora-desktop/Midora.Desktop.Presentation.Tests -c Release -e MIDORA_INTERACTIVE_TESTS=0 -e MIDORA_REALTIME_AUDIO_TESTS=0` 均为 593 通过、6 跳过、0 失败，第二轮 TRX 记录 10,000 次热读 0 B。未重跑其他解决方案或实窗测试。
+
 ### 2.3 多进程与故障复测
 
 运行 `dotnet run --project eng/CoordinationProbe -c Release --no-build --no-restore -- --<场景>`。以下为修复长路径后结果；各负载单独起树，仅使用探针自己的程序根、模拟项目和进程。资源数字来自进程树同步采样，不是单窗口使用预算。

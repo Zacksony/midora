@@ -223,5 +223,5 @@ Event 工具 profile/numeric contract 升至 v2，Mapping ABI、Project Format�
 3. [C4c 实测](../../Midora-C4c-Coordination-Verification-2026-12-17.md)：跨根项目争用、交接、迁移与外改；同根缓存、实窗定位、双 Worker 与共享设置。保留平台实测缺口，不以设备测试代替长会话。
 4. [C4d 实测](../../Midora-C4d-Clipboard-Verification-2026-12-17.md)：同文档、换项目和同根多进程复验、长会话与停止线验证已实施。原报告保留 12 月 17 日的证据范围。
 5. [VM 补测与复核](06h-Multi-Instance-Stability-and-Rollout-C4.md#c4-vm)：11 项通过，含修复后的 VM-12 及 9KX2 配大型音色库双窗口并播复测。仅 VM-07（同一 Windows 账户的两个并行登录会话）缺环境。用户确认改为非阻塞、保留补测，不计为通过。
-6. [C4e 实施与复验](../../Midora-C4e-Desktop-Rollout-2026-12-18.md)：已一次切换普通程序的启动、项目定位和全部音乐剪贴板入口。[工程验证](../../Midora-C4e-Desktop-Rollout-2026-12-18.md#engineering) 保留切换前基线亦可复现的渲染缓存分配断言失败，未放宽阈值。
+6. [C4e 实施与复验](../../Midora-C4e-Desktop-Rollout-2026-12-18.md)：已一次切换普通程序的启动、项目定位和全部音乐剪贴板入口。[工程验证](../../Midora-C4e-Desktop-Rollout-2026-12-18.md#engineering) 保留当时的手柄缓存分配断言失败。2026-12-19 已[修正计量并复验](../../Midora-C4e-Desktop-Rollout-2026-12-18.md#marker-cap-allocation)，未放宽阈值。
 7. 2026-12-19 用户确认 [UAT-C4-01.a～d](06h-Multi-Instance-Stability-and-Rollout-C4.md#uat-c4) 全部通过。C 专题人工验收完成，VM-07 仍保留补测。R04／OPEN 是独立批次，未实施；本次未发布。

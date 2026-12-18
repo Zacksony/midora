@@ -1,15 +1,19 @@
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Midora.Desktop.Presentation.Controls;
+using Xunit.Abstractions;
 
 namespace Midora.Desktop.Presentation.Tests;
 
-public sealed class TimelineTemplateMarkerRenderingTests
+public sealed class TimelineTemplateMarkerRenderingTests(ITestOutputHelper output)
 {
+    private const int WarmReadCount = 10_000;
+
     [Theory]
     [InlineData(1)] [InlineData(1.25)] [InlineData(1.5)] [InlineData(2)]
     public void RoundedCapsKeepAntialiasedPixelsAcrossFractionalPositions(double scale) => Sta(() =>
@@ -63,10 +67,8 @@ public sealed class TimelineTemplateMarkerRenderingTests
             const TemplateTimelineMarker key = TemplateTimelineMarker.TemplateEnd;
             var dpi = new DpiScale(1, 1);
             var image = cache.Get(key, size, brush, dpi);
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            bool same = true;
-            for (int i = 0; i < 10000; i++) same &= ReferenceEquals(image, cache.Get(key, size, brush, dpi));
-            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            var (same, allocated) = MeasureWarmReads(cache, key, size, brush, dpi, image);
+            output.WriteLine($"{WarmReadCount} warm marker cap reads: {allocated} bytes");
             Assert.True(same);
             Assert.InRange(allocated, 0, 1024);
             brush.Color = Colors.Red;
@@ -87,6 +89,20 @@ public sealed class TimelineTemplateMarkerRenderingTests
         }
         finally { cache.Clear(); }
     });
+
+    // On-stack replacement in the test loop can charge JIT work to this STA
+    // thread between the counters. Compile just the measurement loop up front
+    // and keep it separate from setup and invalidation checks.
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+    private static (bool Same, long Allocated) MeasureWarmReads(TimelineTemplateMarkerCapCache cache,
+        TemplateTimelineMarker marker, Size size, Brush brush, DpiScale dpi, BitmapSource expected)
+    {
+        bool same = true;
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < WarmReadCount; i++)
+            same &= ReferenceEquals(expected, cache.Get(marker, size, brush, dpi));
+        return (same, GC.GetAllocatedBytesForCurrentThread() - before);
+    }
 
     [Fact]
     public void RealSurfaceUsesTheCapCacheAndUnloadingReleasesItWithoutChangingHitBounds() => Sta(() =>
