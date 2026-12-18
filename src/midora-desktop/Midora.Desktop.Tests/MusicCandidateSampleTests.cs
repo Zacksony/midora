@@ -4,6 +4,7 @@ using Midora.Application.MusicClipboard;
 using Midora.CoordinationProbe;
 using Midora.Desktop.Presentation.Interaction;
 using Midora.Domain;
+using Midora.Persistence;
 using Xunit;
 using Kind = Midora.Application.ProjectObjectClipboardKind;
 
@@ -11,6 +12,89 @@ namespace Midora.Desktop.Tests;
 
 public sealed partial class ClipboardSelectionRoutingTests
 {
+    [Fact]
+    public async Task StartupDoesNotReserveAProjectOrBypassTheFinalClaim()
+    {
+        using var storage = new PrivateSlot();
+        string root = storage.Paths.TemporaryRoot;
+        await MusicSamples.CreatePairAsync(root);
+        var a = new ApplicationStartupRequest(root, [@".\A.midora"]);
+        var b = new ApplicationStartupRequest(root, ["B.midora"]);
+        var empty = new ApplicationStartupRequest(root, []);
+        Task<string?> Launch(ApplicationStartupRequest request) =>
+            DesktopWindowLaunch.PrepareStartupAsync(request, CancellationToken.None);
+
+        Assert.Null(await Launch(empty));
+        Assert.Null(await Launch(empty));
+        await Assert.ThrowsAsync<FileNotFoundException>(() => Launch(new(root, ["Missing.midora"])));
+        await Assert.ThrowsAsync<ArgumentException>(() => Launch(new(root, ["A.midora", "B.midora"])));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            DesktopWindowLaunch.PrepareStartupAsync(empty, new CancellationToken(true)));
+        string file = Path.Combine(root, "A.midora");
+        Assert.Equal(file, await Launch(a));
+        Assert.Equal(file, await Launch(a));
+
+        // Hold a real candidate, before its window/foreground listener exists.
+        // Both checks must refuse a second writer even if nobody can activate.
+        var opener = new ProjectOpenCoordinator(new MidoraProjectPackageV1(MidoraSoftwareVersion.InformationalVersion));
+        await using (var first = await opener.OpenAsync(file))
+        {
+            Assert.Equal(file, first.CurrentProjectPath);
+            Assert.False((await Assert.ThrowsAsync<ProjectInUseException>(() => Launch(a))).Located);
+            await Assert.ThrowsAsync<ProjectInUseException>(() => opener.OpenAsync(file));
+            Assert.Null(await Launch(empty));
+            Assert.Equal(Path.Combine(root, "B.midora"), await Launch(b));
+        }
+        Assert.Equal(file, await Launch(a));
+        await using var reopened = await opener.OpenAsync(file);
+        Assert.Equal(file, reopened.CurrentProjectPath);
+    }
+
+    [Fact]
+    public async Task ClipboardSurvivesAllSessionsButNotAnInstallationBoundary()
+    {
+        using var home = new PrivateSlot();
+        using var other = new PrivateSlot();
+        home.Slot.EnsureStorageReady();
+        other.Slot.EnsureStorageReady();
+        var folder = home.Paths.TemporaryRoot;
+        await MusicSamples.CreatePairAsync(folder);
+        MusicCurrent copied;
+        await using (var source = new DesktopSessionController())
+        {
+            await source.OpenProjectAsync(Path.Combine(folder, "A.midora"));
+            var piano = Assert.IsType<TimelineWorkspaceViewModel>(source.ActiveWorkspace);
+            var segment = source.Project!.PureMidiTracks.Single().Segments.Single();
+            piano.Selection.AdoptMaterialized(segment.Notes.Select(n => n.Id).ToArray());
+            var result = await InTask(source, () => source.CopyMusicAsync(home.Slot, piano,
+                new(Kind.DirectMidiNotes, segment.Id), false));
+            Assert.Equal(MusicOutcome.Copied, result.Outcome);
+            copied = home.Slot.Query();
+            Assert.True(copied.IsLocal(source.Document!));
+        }
+
+        var reopened = new MusicSlot(home.Paths);
+        reopened.EnsureStorageReady();
+        Assert.Equal(copied, reopened.Query());
+        Assert.True(other.Slot.Query().Empty);
+        await using var destination = new DesktopSessionController();
+        await destination.OpenProjectAsync(Path.Combine(folder, "B.midora"));
+        Assert.False(copied.IsLocal(destination.Document!));
+        var target = Assert.IsType<TimelineWorkspaceViewModel>(destination.ActiveWorkspace);
+        MidiSegment Current() => destination.Project!.PureMidiTracks.Single().Segments.Single();
+        target.EditCursorTick = 960;
+        await InTask(destination, () => destination.PasteMusicAsync(reopened, target,
+            new(Kind.DirectMidiNotes, Current().Id), reopened.Query()));
+        Assert.Equal([480L, 960L, 1008L], Current().Notes.Select(n => n.StartTick).Order());
+        Assert.True(home.Slot.Clear(copied));
+        Assert.True(reopened.Query().Empty);
+        destination.Undo();
+        Assert.Equal(480, Assert.Single(Current().Notes).StartTick);
+        destination.Redo();
+        Assert.Equal([480L, 960L, 1008L], Current().Notes.Select(n => n.StartTick).Order());
+        Assert.True(reopened.Query().Empty);
+    }
+
     [Fact]
     public async Task ProvidedC2ProjectsRestoreBothEditorsAndKeepIndependentCommands()
     {

@@ -40,15 +40,6 @@ public partial class MainWindow
                 primaryTick, copy, token, progress));
     }
 
-    private Task PasteArrangementSegmentsAsync(TimelineWorkspaceViewModel workspace,
-        ProjectDocumentSession document, MidoraProject project, ProjectObjectClipboardPayload payload)
-    {
-        MidoraId targetTrackId = ResolveArrangementSegmentPasteTrack(project, workspace);
-        long tick = workspace.EditCursorTick ?? 0;
-        return ExecuteSegmentConversionAsync(workspace, (token, progress) =>
-            SegmentConversionService.AnalyzePaste(document, payload, targetTrackId, tick, token, progress));
-    }
-
     internal static MidoraId ResolveArrangementSegmentPasteTrack(MidoraProject project,
         TimelineWorkspaceViewModel workspace)
     {

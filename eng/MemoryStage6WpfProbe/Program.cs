@@ -116,9 +116,8 @@ internal static class Program
         Phase("copy", () => payload = Wait(Task.Run(() => ProjectObjectClipboard.CopyDirectMidiNotes(session.Document!, source.Id, selected))));
         selected = CompressedMidoraIdSet.Empty;
         Remember("Clipboard", payload);
-        // Match MainWindow's session-local Clipboard ownership without touching the OS Clipboard.
-        typeof(MainWindow).GetField("_projectClipboard", Private)!.SetValue(window, payload);
-        typeof(MainWindow).GetField("_clipboardDocument", Private)!.SetValue(window, session.Document);
+        // This baseline measures the lifetime of the local edit payload, not the
+        // shared clipboard. Keep the owned reference until the explicit release below.
         long beforeCancel = session.Document!.Compilation.SourceRevision;
         Phase("cancel-paste-zero-publication", () =>
         {
@@ -226,8 +225,6 @@ internal static class Program
         Phase("replace-clipboard", () =>
         {
             payload.Dispose(); payload = null;
-            typeof(MainWindow).GetField("_projectClipboard", Private)!.SetValue(window, null);
-            typeof(MainWindow).GetField("_clipboardDocument", Private)!.SetValue(window, null);
         });
         session.ActiveWorkspace = all; all.Mode = ProjectPresentationAllTracksModeV3.Compiled;
         PumpUntil(() => !all.IsBuilding, "All Tracks before save");

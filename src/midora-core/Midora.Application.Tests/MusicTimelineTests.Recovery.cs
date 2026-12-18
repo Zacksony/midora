@@ -11,6 +11,36 @@ namespace Midora.Application.Tests;
 public sealed partial class MusicTimelineTests
 {
     [Theory]
+    [InlineData(112)] // Evidence exceeds MAX_PATH even where the payload fits.
+    [InlineData(222)] // The per-user storage directory itself is long.
+    public void LongPortableRootCanPublishReadAndPreserveDamagedMusic(int rootLength)
+    {
+        string root = Directory.CreateDirectory(Path.Combine(_root,
+            "长目录-" + new string('x', Math.Max(1, rootLength - _root.Length - 5)))).FullName;
+        var paths = MidoraProgramData.Resolve(root);
+        MidoraProgramData.EnsureReadyAndProbe(paths);
+        var slot = new MusicSlot(paths);
+        slot.EnsureStorageReady();
+        using Song song = new();
+        var id = song.Note();
+        using var value = FrozenMusic.Capture(song.Doc, song.DirectNotes, [id]);
+        Assert.Equal(MusicOutcome.Copied, slot.Publish(value, song.Doc).Outcome);
+        Assert.False(slot.Query().Empty);
+        using var files = new MusicSlotFiles(paths);
+        var body = Assert.Single(Directory.GetFiles(files.Data, "*.music"));
+        using (var stream = File.OpenWrite(body)) stream.SetLength(stream.Length - 1);
+        var damaged = File.ReadAllBytes(body);
+        var original = File.ReadAllBytes(files.Index);
+        var damage = slot.InspectDamage();
+        Assert.True(files.Evidence(damage.IndexHash).Length >= 260);
+        slot.ResetDamage(damage);
+        Assert.True(new MusicSlot(paths).Query().Empty);
+        Assert.Equal(original, File.ReadAllBytes(files.Evidence(damage.IndexHash)));
+        Assert.Equal(damaged, File.ReadAllBytes(files.Isolated(damage.Generation)));
+        Assert.Empty(Directory.GetFiles(files.Work));
+    }
+
+    [Theory]
     [InlineData("missing")]
     [InlineData("index")]
     [InlineData("manifest")]

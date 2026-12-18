@@ -80,9 +80,16 @@ internal sealed class Participant(Fixtures files, int role) : IAsyncDisposable
             }
             catch (Exception ex) when (ex is Win32Exception or IOException or UnauthorizedAccessException)
             {
-                int code = ex is Win32Exception w ? w.NativeErrorCode : ex.HResult & 0xffff;
-                if (code != 32)
-                    Console.Error.WriteLine($"{command}: {ex.GetType().Name} {code} at {ex.TargetSite?.Name}");
+                // IOException(inner: Win32Exception) otherwise reports COR_E_IO
+                // (5664), hiding a sharing violation, missing file, etc. Report
+                // only the native code and method names, not paths or payloads.
+                int code = ex.GetBaseException() is Win32Exception w ? w.NativeErrorCode : ex.HResult & 0xffff;
+                if (code != 32 || command.StartsWith("music-fault ", StringComparison.Ordinal))
+                {
+                    string calls = string.Join(" <- ", new System.Diagnostics.StackTrace(ex, false)
+                        .GetFrames().Take(6).Select(frame => frame.GetMethod()?.Name));
+                    Console.Error.WriteLine($"{command}: {ex.GetType().Name} {code} at {calls}");
+                }
                 Console.WriteLine($"ERROR {ex.GetType().Name} {code}");
             }
         }

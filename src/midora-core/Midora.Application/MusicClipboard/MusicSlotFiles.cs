@@ -76,7 +76,7 @@ internal sealed class MusicSlotFiles : IDisposable
     private StorageIdentity Pin(string path)
     {
         const uint backupSemantics = 0x02000000, noFollow = 0x00200000;
-        var handle = CreateFileW(path, 0, FileShare.ReadWrite, 0, 3, backupSemantics | noFollow, 0);
+        var handle = CreateFileW(WindowsStorageIdentity.NativePath(path), 0, FileShare.ReadWrite, 0, 3, backupSemantics | noFollow, 0);
         if (handle.IsInvalid) throw Error();
         _pins.Add(handle);
         if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
@@ -109,7 +109,7 @@ internal sealed class MusicSlotFiles : IDisposable
     internal FileStream Open(string path, bool reclaim = false, bool moving = false)
     {
         const uint genericRead = 0x80000000, delete = 0x10000, noFollow = 0x00200000;
-        var handle = CreateFileW(path, genericRead | (reclaim ? delete : 0),
+        var handle = CreateFileW(WindowsStorageIdentity.NativePath(path), genericRead | (reclaim ? delete : 0),
             reclaim ? FileShare.None : moving ? FileShare.Read | FileShare.Delete : FileShare.Read, 0, 3, noFollow, 0);
         if (handle.IsInvalid) throw Error();
         FileStream? file = null;
@@ -136,7 +136,7 @@ internal sealed class MusicSlotFiles : IDisposable
     // never a second lookup of an untrusted source name. No replacement.
     internal void Isolate(FileStream exclusive, Guid generation)
     {
-        string path = Isolated(generation);
+        string path = WindowsStorageIdentity.NativePath(Isolated(generation));
         int length = checked(path.Length * sizeof(char));
         byte[] info = new byte[checked(24 + length)];
         System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(info.AsSpan(16), length);

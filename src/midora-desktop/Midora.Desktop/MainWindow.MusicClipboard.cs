@@ -16,9 +16,7 @@ namespace Midora.Desktop;
 
 public partial class MainWindow
 {
-    internal bool IsMusicCandidate => _independentWindows is not null;
-    private readonly MusicSlot? _musicSlot;
-    private MusicSlot SharedMusic => _musicSlot ?? MusicSlot.Current;
+    private MusicSlot SharedMusic { get; }
     private enum MusicAction { Copy, Cut, Paste, Clear }
     private sealed record MusicBinding(MusicCommandContext? Context, MusicCurrent? Observed = null,
         WeakReference<WorkspaceViewModel>? Editor = null, WeakReference<TimelineSurface>? Target = null,
@@ -26,12 +24,6 @@ public partial class MainWindow
 
     private Task<MusicCurrent>? _readingMusic;
     private int _recentRead;
-    private void InitializeMusicClipboard()
-    {
-        RecentMusicProjects.Visibility = ClearMusicMenu.Visibility = Visibility.Visible;
-        Activated += (_, _) => RefreshMusicState();
-    }
-
     private void RefreshMusicSelectionTargets()
     {
         if (_session.ActiveWorkspace is TimelineWorkspaceViewModel { IsArrangement: true } arrangement)
@@ -112,7 +104,7 @@ public partial class MainWindow
 
     private async void OnRecentMusicProjectsOpened(object sender, RoutedEventArgs e)
     {
-        if (!IsMusicCandidate || e.OriginalSource != sender) return;
+        if (e.OriginalSource != sender) return;
         int read = ++_recentRead;
         void Notice(string message)
         {
@@ -146,9 +138,8 @@ public partial class MainWindow
         if (sender is Control { DataContext: not LibraryWorkspaceViewModel } control) DisableStructureClipboard(control);
     }
 
-    private void DisableStructureClipboard(Control control)
+    private static void DisableStructureClipboard(Control control)
     {
-        if (!IsMusicCandidate) return;
         control.IsEnabled = false;
         control.ToolTip = MusicCommandContext.Unsupported;
         ToolTipService.SetShowOnDisabled(control, true);
@@ -242,10 +233,7 @@ public partial class MainWindow
     {
         if (sender is not ContextMenu { PlacementTarget: ListBox list } menu) return;
         EnterRegion(list);
-        if (IsMusicCandidate) BindObjectMenu(menu, StructureContext(list));
-        else if ((ActiveArea is EditorArea.Browser or EditorArea.Structure) &&
-            menu.Items.OfType<MenuItem>().FirstOrDefault(item => Equals(item.Header, "Paste")) is { } paste)
-            paste.IsEnabled = CanPasteLocal();
+        BindObjectMenu(menu, StructureContext(list));
     }
 
     private void BindObjectMenu(ContextMenu menu, MusicCommandContext? context)
@@ -334,7 +322,6 @@ public partial class MainWindow
         if (e.OriginalSource != sender) return;
         var focus = MusicFocus();
         PrepareEditorMenu(focus);
-        if (!IsMusicCandidate) return;
         BindMusicMenu(EditCut, EditCopy, EditPaste, CommandSurface,
             fromList: ActiveArea == EditorArea.Objects, text: IsTextClipboardTarget(focus) ? focus as IInputElement : null,
             captured: FocusedMusicContext(focus, CommandSurface), explicitOnly: true);
@@ -511,7 +498,7 @@ public partial class MainWindow
 
     private async void OnResetMusicClick(object sender, RoutedEventArgs e)
     {
-        if (!IsMusicCandidate || _operationInProgress || _session.IsForegroundTaskRunning
+        if (_operationInProgress || _session.IsForegroundTaskRunning
             || sender is not MenuItem { Tag: MusicDamage damage }) return;
         try
         {
@@ -534,7 +521,6 @@ public partial class MainWindow
     private async Task InvokeMusicAsync(object sender, MusicAction action, TimelineObjectSelection? partition = null, bool? subset = null,
         MusicCommandContext? direct = null)
     {
-        if (!IsMusicCandidate) return;
         var workspace = _session.ActiveWorkspace;
         var document = _session.Document;
         var focus = MusicFocus();

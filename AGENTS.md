@@ -41,7 +41,7 @@ Project Source Data
 
 ## 3. 初版范围护栏
 
-- 目标是 Windows Desktop、.NET 10、WPF、MIDI 1.0、`win-x64`、单个用户可启动的应用实例、单 Project、程序级有序多 SoundFont 列表、最多 16 Port × 16 Channel Unit。主应用、Native AOT 音频子进程及 BASS/BASSMIDI/BASSWASAPI 必须同为 x64；初版不发布 x86、Arm64 或 AnyCPU 正式产物。
+- 目标是 Windows Desktop、.NET 10、WPF、MIDI 1.0、`win-x64`、同一安装允许多个独立 UI 进程、每进程一个持久主窗口且至多一个活动 Project、程序级有序多 SoundFont 列表、最多 16 Port × 16 Channel Unit。主应用、Native AOT 音频子进程及 BASS/BASSMIDI/BASSWASAPI 必须同为 x64；初版不发布 x86、Arm64 或 AnyCPU 正式产物。
 - Logical/Event Instrument 获配的 Channel 10 必须按 melodic 初始化；Pure MIDI Root 的 Channel 10 由正式 Root Channel Mode 决定，不能把 BASSMIDI 默认鼓通道行为当作隐式语义。
 - 不得顺手加入 MIDI 2.0、VST/DAW host、传统实时 MIDI OUT、录音、由 Compiler/Overlap/Channel Group 实施的语义级 Voice Stealing、每 Project/Port/Track/Instrument 独立 SoundFont、DLS、Pause/Scrub、多 Project 或 SRS 明确排除的能力。程序级 SFZ 属于已确认范围；BASSMIDI 每 Stream sample voice 上限是已确认的后端资源配置，不属于该禁止项。
 - Event Instrument、SubVoice、Mapping、Lifecycle、Logical Track、MIDI Channel Root、Pure MIDI Track、Segment 等正式语义以各自 SRS 章节为准，不以当前原型类结构为准。
@@ -125,7 +125,7 @@ Project Source Data
 28. Logical Parameter Lane 只允许离散 Step point；不得恢复 Linear/自动曲线插值方式。Value Curve 与 Envelope 的插值语义不受此规则影响。
 29. Direct MIDI 编辑的精确碰撞规则固定：Note 在同 start tick + key 时保留原占位者并丢弃后来编辑者；Channel Event 在同 tick + 同正式 lane target 时后来编辑者覆盖原值。导入产生的既有重复记录在未被相关编辑命中时必须保留；碰撞检查必须限定到实际编辑键，不得扫描无关的大型 MIDI Track/Segment。
 30. 当前 `.midora` writer 固定为 Project Format 4，并要求唯一 `settings/project-presentation.json`。Format 1/2/3 继续只读并 detached migration；迁移会话普通 Save 必须在用户确认后先创建或复用来源逐字节一致的可见永久副本，再原子替换原路径。确认框显示并冻结副本路径；来源 identity 改变、路径被不同内容抢占或任一步失败均不得改变来源。Save Copy 写 Format 4，但不得清除 migration-dirty 或覆盖受保护来源。 新增必需 source `settings/instrument-changes.pb`（schema 1）保存显式包装与 raw 成员稳定 ID 关联；不复制音乐值、不从导入 raw 发现包装；坏关联不得按 presentation 回退。见 SRS §16.35。
-31. Midora 自建正式数据只写 `<ProgramRoot>\Data\{Preferences,Recent,Catalogs,Presets,Diagnostics}`，可重建工作数据只写 `<ProgramRoot>\.tmp\{AudioCache,SessionContent,CompilerRuns,AudioWorkerExchange}`；ProgramRoot 固定为 executable base directory。主窗口创建前必须验证本机 fixed drive、普通非 reparse-point 目录及 create/write/flush/atomic-replace/exclusive-lock/delete 能力，失败时 fail closed。当前版本不得 fallback、探测、读取、迁移或删除旧 `%LOCALAPPDATA%\Midora`。
+31. Midora 自建正式数据只写 `<ProgramRoot>\Data\{Preferences,Recent,Catalogs,Presets,Diagnostics,SharedClipboard}`，可重建工作数据只写 `<ProgramRoot>\.tmp\{AudioCache,SessionContent,CompilerRuns,AudioWorkerExchange,SharedClipboard}`；同一实际 ProgramRoot、同一 Windows 用户的持久音乐单槽及完整快照归 `Data\SharedClipboard`，未完成准备归 `.tmp\SharedClipboard`。ProgramRoot 固定为 executable base directory。主窗口创建前必须验证本机 fixed drive、普通非 reparse-point 目录及 create/write/flush/atomic-replace/exclusive-lock/delete 能力，失败时 fail closed。当前版本不得 fallback、探测、读取、迁移或删除旧 `%LOCALAPPDATA%\Midora`。
 
 32. 2026-09-10 已实施的 SMF 编码边界：超长 delta 仅由导出器插入空 Text Meta `FF 01 00` 分段，Compiler 不增加间隔扫描，Project/canonical/音频不包含占位。每个 MTrk 数据区最多 `0xFFFFFFFF` 字节（4 GiB − 1 byte，不含 8 字节 chunk 头），不因大小拆分，超限只令本次 MIDI 导出原子失败，编译不感知；不能误作整个 `.mid` 文件上限。保持其他 MIDI 硬限制，填充前做安全字节预算，有界流式写入且可取消，成功只给导出级 Info/README 汇总。完整规则见 SRS §14.12.2/8/9、§14.15.7、§14.19.8 与 INV-118；实施与验证见 `misc/Midora-SMF-Encoding-Boundaries-Implementation-2026-09-10.md`。不得恢复旧超长 delta 一律拒绝行为，不得把计数流验证等同于真实 4 GiB 文件 I/O 验证。
 

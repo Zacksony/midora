@@ -14,6 +14,7 @@ try
     }
 
     if (args is ["--music-faults"]) return await MusicFaultProbe.RunAsync();
+    if (args is ["--music-faults", "reset"]) return await MusicFaultProbe.RunAsync(resetOnly: true);
     if (args is ["--music-baseline"]) return await MusicBaselineProbe.RunAsync();
     bool owners = args is ["--project-owners"];
     bool benchmark = args is ["--project-io"];

@@ -54,7 +54,7 @@ public partial class MainWindow
                 if (header is "Cut" or "Delete") item.IsEnabled &= _session.CanEditProject;
                 if (header == "Properties…") item.IsEnabled &= workspace.Selection.Ids.Count == 1;
             }
-            if (IsMusicCandidate) BindObjectMenu(view.EventList.ContextMenu,
+            BindObjectMenu(view.EventList.ContextMenu,
                 MusicCommandContext.For(_session.Document, workspace, MusicCommandContext.Site.Conductor));
         };
     }
@@ -126,7 +126,7 @@ public partial class MainWindow
         if (sender is not ConductorWorkspaceView { DataContext: TimelineWorkspaceViewModel workspace } view) return;
         try
         {
-            if (IsMusicCandidate && command is "Copy" or "Cut" or "Paste")
+            if (command is "Copy" or "Cut" or "Paste")
             {
                 var item = view.EventList.ContextMenu.Items.OfType<MenuItem>().First(i => Equals(i.Header, command));
                 await InvokeMusicAsync(item, Enum.Parse<MusicAction>(command));
@@ -135,9 +135,6 @@ public partial class MainWindow
             switch (command)
             {
                 case "Properties": TryOpenActiveProperties(); break;
-                case "Copy": OnCopyClick(this, new()); break;
-                case "Cut": OnCutClick(this, new()); break;
-                case "Paste": OnPasteClick(this, new()); break;
                 case "Delete": OnDeleteWorkspaceSelectionClick(this, new()); break;
                 case "Locate":
                     if (workspace.Selection.Primary is MidoraId id)

@@ -191,12 +191,14 @@ internal static class Verification
             foreach (string path in new[] { p, q })
                 await using (await new ProjectOpenCoordinator(packages).OpenAsync(path)) { }
             Console.WriteLine("PASS restore, Undo isolation, normal close, peer death and reacquisition");
-            using var primary = new Peer(root, single: true);
-            await primary.Expect("EMPTY");
-            using (var forward = new Peer(root, appHost: true, single: true))
-                await forward.ExpectExit();
-            await primary.Close();
-            Console.WriteLine("PASS ordinary single-window launch forwards and exits");
+            using var first = new Peer(root);
+            await first.Expect("EMPTY");
+            using var second = new Peer(root, appHost: true);
+            await second.Expect("EMPTY");
+            await first.Close();
+            await second.Send("state", "::Normal");
+            await second.Close();
+            Console.WriteLine("PASS two independent empty launches and closing one keeps the other responsive");
             return 0;
         }
         catch (Exception exception)
@@ -277,7 +279,7 @@ internal static class Verification
     {
         private readonly Process _process;
 
-        public Peer(string directory, string? path = null, bool appHost = false, bool single = false)
+        public Peer(string directory, string? path = null, bool appHost = false)
         {
             string entry = "Midora.WindowProbe";
             string exe = appHost ? Path.Combine(directory, entry + ".exe") : Environment.ProcessPath!;
@@ -285,7 +287,7 @@ internal static class Verification
                 exe = Path.Combine(directory, entry + ".exe");
             var info = new DesktopWindowLaunch(exe, directory, entry).CreateStartInfo();
             info.RedirectStandardInput = info.RedirectStandardOutput = true;
-            info.Environment[Role] = single ? "single" : "participant";
+            info.Environment[Role] = "participant";
             if (path is not null)
             {
                 // A relative file argument is resolved against the caller's directory,

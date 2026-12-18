@@ -9,16 +9,7 @@ namespace Midora.Desktop;
 
 public partial class App : System.Windows.Application
 {
-    private SingleApplicationInstanceCoordinator? _instance;
     private readonly CancellationTokenSource _lifetime = new();
-    private readonly DesktopWindowLaunch? _independentWindows;
-
-    public App() { }
-
-    // Only the isolated development host uses this entry point. The normal
-    // application keeps forwarding until the complete clipboard rollout.
-    internal App(DesktopWindowLaunch independentWindows) =>
-        _independentWindows = independentWindows ?? throw new ArgumentNullException(nameof(independentWindows));
 
     static App()
     {
@@ -41,32 +32,14 @@ public partial class App : System.Windows.Application
                 Path.GetFullPath(Environment.CurrentDirectory),
                 e.Args);
             CancellationToken lifetime = _lifetime.Token;
-            if (_independentWindows is null)
+            string? project;
+            try { project = await DesktopWindowLaunch.PrepareStartupAsync(request, lifetime); }
+            catch (ProjectInUseException occupied)
             {
-                ApplicationInstanceStartResult result =
-                    await SingleApplicationInstanceCoordinator.StartOrForwardAsync(
-                        "Midora.Portable." + MidoraProgramData.Current.SingleInstanceScope,
-                        request, cancellationToken: lifetime);
-                if (result.ShouldExit)
-                {
-                    Shutdown();
-                    return;
-                }
-                _instance = result.PrimaryInstance
-                    ?? throw new InvalidOperationException("The primary Midora instance was not created.");
-            }
-            else if (DesktopWindowLaunch.ResolveProject(request) is { } project)
-            {
-                // A locator-only process has no window or preferences to retire.
-                // The real open below still needs its own claims if this check succeeds.
-                try { await ProjectWindowActivation.CheckAvailabilityAsync(project, lifetime); }
-                catch (ProjectInUseException occupied)
-                {
-                    if (!occupied.Located)
-                        ReportStartupNotice(occupied.Message, "Open Project", MessageBoxImage.Information);
-                    Shutdown(occupied.Located || occupied.ForegroundDenied ? 0 : 1);
-                    return;
-                }
+                if (!occupied.Located)
+                    ReportStartupNotice(occupied.Message, "Open Project", MessageBoxImage.Information);
+                Shutdown(occupied.Located || occupied.ForegroundDenied ? 0 : 1);
+                return;
             }
 
             MusicSlot.Current.EnsureStorageReady();
@@ -76,14 +49,13 @@ public partial class App : System.Windows.Application
                 new ApplicationPreferencesStore().Load().Preferences;
             _ = ApplicationSessionStorageCleanup.ClearInactiveSessions(startupPreferences);
 
-            MainWindow window = new(_independentWindows);
+            MainWindow window = new();
             MainWindow = window;
             window.Closed += OnMainWindowClosed;
             WindowCreated?.Invoke(window);
             window.Show();
-            await window.HandleInitialRequestAsync(request);
-            if (_instance is not null && !lifetime.IsCancellationRequested)
-                _ = ReceiveStartupRequestsAsync(_instance, window, lifetime);
+            if (project is not null)
+                await window.HandleInitialProjectAsync(project);
         }
         catch (Exception exception)
         {
@@ -126,41 +98,12 @@ public partial class App : System.Windows.Application
         try
         {
             _lifetime.Cancel();
-            // The pipe listener never captures the UI context. OnExit cannot
-            // await a dispatcher continuation after shutdown has started.
-            _instance?.DisposeAsync().AsTask().GetAwaiter().GetResult();
         }
         finally
         {
             _lifetime.Dispose();
             AudioWorkerProcessGroup.Shutdown();
             base.OnExit(e);
-        }
-    }
-
-    private static async Task ReceiveStartupRequestsAsync(
-        SingleApplicationInstanceCoordinator instance,
-        MainWindow window,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            await foreach (ApplicationStartupRequest request in
-                instance.ReadAllAsync(cancellationToken))
-            {
-                await window.Dispatcher.InvokeAsync(async () =>
-                {
-                    if (window.WindowState == WindowState.Minimized)
-                    {
-                        window.WindowState = WindowState.Normal;
-                    }
-                    window.Activate();
-                    await window.HandleStartupRequestAsync(request);
-                }, System.Windows.Threading.DispatcherPriority.Normal, cancellationToken).Task.Unwrap();
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
         }
     }
 }

@@ -65,6 +65,14 @@ internal static class WindowsStorageIdentity
     private const uint BackupSemantics = 0x02000000;
     private const int FileNotFound = 2;
 
+    // System.IO handles long paths, but direct Win32 calls otherwise depend
+    // on the process manifest and machine policy. Only qualify absolute local
+    // drive paths, never external identifiers, relative paths or device names.
+    internal static string NativePath(string path) =>
+        path.Length >= 248 && char.IsAsciiLetter(path[0]) && path[1] == ':' && Path.IsPathFullyQualified(path)
+            ? @"\\?\" + Path.GetFullPath(path)
+            : path;
+
     [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern SafeFileHandle CreateFileW(string name, uint access, FileShare share,
         nint security, uint creation, uint flags, nint template);
@@ -90,7 +98,7 @@ internal static class WindowsStorageIdentity
 
     internal static StorageIdentity CreateStagingDirectory(string path)
     {
-        if (!CreateDirectoryW(path, 0))
+        if (!CreateDirectoryW(NativePath(path), 0))
             throw new IOException("Could not create a private staging directory.",
                 new Win32Exception(Marshal.GetLastPInvokeError()));
         return DirectoryId(path);
@@ -144,7 +152,7 @@ internal static class WindowsStorageIdentity
     private static StorageIdentity? Query(string path, bool allowMissing)
     {
         const uint openReparsePoint = 0x00200000;
-        using SafeFileHandle handle = CreateFileW(path, 0, FileShare.ReadWrite | FileShare.Delete,
+        using SafeFileHandle handle = CreateFileW(NativePath(path), 0, FileShare.ReadWrite | FileShare.Delete,
             0, OpenExisting, allowMissing ? BackupSemantics | openReparsePoint : BackupSemantics, 0);
         if (!handle.IsInvalid)
             return Read(handle);

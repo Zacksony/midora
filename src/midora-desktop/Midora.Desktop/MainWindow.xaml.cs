@@ -18,6 +18,7 @@ using System.Windows.Threading;
 using Microsoft.Win32;
 using Midora.Application;
 using Midora.Application.Coordination;
+using Midora.Application.MusicClipboard;
 using Midora.Desktop.Presentation.Controls;
 using Midora.Desktop.Presentation.Interaction;
 using Midora.Desktop.Presentation.Rendering;
@@ -53,8 +54,6 @@ public partial class MainWindow : Window
     private bool _closeRequestInProgress;
     private bool _operationInProgress;
     private readonly DispatcherTimer _playbackTimer;
-    private ProjectObjectClipboardPayload? _projectClipboard;
-    private ProjectDocumentSession? _clipboardDocument;
     private (MidoraId SegmentId, long StartTick, int Pitch, int Velocity)? _notePlacement;
     private (MidoraId InstrumentId, MidoraId SubVoiceId, long StartTick, int Pitch, int Velocity)? _templateNotePlacement;
     private Point? _projectTreeDragStart;
@@ -115,22 +114,18 @@ public partial class MainWindow : Window
         CompressedMidoraIdSet? RetainedIds = null,
         long? FrozenSelectionRevision = null);
 
-    private readonly DesktopWindowLaunch? _independentWindows;
+    public MainWindow() : this(MusicSlot.Current) { }
 
-    public MainWindow() : this(null) { }
-
-    internal MainWindow(DesktopWindowLaunch? independentWindows, Midora.Application.MusicClipboard.MusicSlot? slot = null)
+    internal MainWindow(MusicSlot musicSlot)
     {
-        _independentWindows = independentWindows;
-        _musicSlot = slot;
+        SharedMusic = musicSlot ?? throw new ArgumentNullException(nameof(musicSlot));
         var startup = _preferenceStore.Load();
         _session = new(startup.Preferences, ProjectWindowActivation.OfferForeground);
         InitializeComponent();
-        NewWindowMenuItem.Visibility = independentWindows is null ? Visibility.Collapsed : Visibility.Visible;
-        if (independentWindows is not null) InitializeMusicClipboard();
+        Activated += (_, _) => RefreshMusicState();
         DataContext = _session;
         _session.TryLocateProject = TryLocateProject;
-        _session.PropertyChanged += OnClipboardSessionChanged;
+        _session.PropertyChanged += OnSessionStateChanged;
         SourceInitialized += OnSourceInitialized;
         StateChanged += OnWindowStateChanged;
         PreviewKeyDown += OnPreviewKeyDown;
@@ -179,32 +174,8 @@ public partial class MainWindow : Window
         }
     }
 
-    public async Task HandleStartupRequestAsync(ApplicationStartupRequest request)
+    internal async Task HandleInitialProjectAsync(string path)
     {
-        ArgumentNullException.ThrowIfNull(request);
-        try
-        {
-            string? candidate = request.Arguments
-                .FirstOrDefault(argument => string.Equals(
-                    Path.GetExtension(argument), ".midora", StringComparison.OrdinalIgnoreCase));
-            if (candidate is not null)
-                await OpenProjectFileAsync(Path.GetFullPath(candidate, request.WorkingDirectory));
-        }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException)
-        {
-            ShowError("Open Project", ex.Message);
-        }
-    }
-
-    internal async Task HandleInitialRequestAsync(ApplicationStartupRequest request)
-    {
-        if (_independentWindows is null)
-        {
-            await HandleStartupRequestAsync(request);
-            return;
-        }
-        if (DesktopWindowLaunch.ResolveProject(request) is not { } path) return;
-
         // The preflight was not a reservation. Another process may have won
         // between preflight and opening. Never close a pre-existing window.
         bool located = await OpenProjectFileAsync(path);
@@ -224,7 +195,6 @@ public partial class MainWindow : Window
 
     private void OnNewWindowClick(object sender, RoutedEventArgs e)
     {
-        if (_independentWindows is null) return;
         if (!CanReceiveWindowRequest())
         {
             _session.SetStatusMessage("This window is busy. Try New Window again later.", isError: true);
@@ -232,7 +202,7 @@ public partial class MainWindow : Window
         }
         try
         {
-            using var child = _independentWindows.Start();
+            using var child = DesktopWindowLaunch.Current().Start();
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or Win32Exception
             or UnauthorizedAccessException or NotSupportedException or ArgumentException)
@@ -330,12 +300,9 @@ public partial class MainWindow : Window
     private async Task FinishClosingAsync()
     {
         _session.TryLocateProject = null;
-        _session.PropertyChanged -= OnClipboardSessionChanged;
+        _session.PropertyChanged -= OnSessionStateChanged;
         ClearTimelineCommandTargets();
         ResetRegion();
-        _projectClipboard?.Dispose();
-        _projectClipboard = null;
-        _clipboardDocument = null;
         if (_windowSource is not null)
         {
             _windowSource.RemoveHook(OnWindowMessage);
@@ -833,20 +800,11 @@ public partial class MainWindow : Window
         }
         menu.IsOpen = true;
     }
-    private void OnCutClick(object sender, RoutedEventArgs e)
-    {
-        if (!HandledByEditor(sender, ApplicationCommands.Cut)) CutOrCopyProjectSelection(true, sender);
-    }
+    private void OnCutClick(object sender, RoutedEventArgs e) => DispatchMusic(sender, MusicAction.Cut);
 
-    private void OnCopyClick(object sender, RoutedEventArgs e)
-    {
-        if (!HandledByEditor(sender, ApplicationCommands.Copy)) CutOrCopyProjectSelection(false, sender);
-    }
+    private void OnCopyClick(object sender, RoutedEventArgs e) => DispatchMusic(sender, MusicAction.Copy);
 
-    private void OnPasteClick(object sender, RoutedEventArgs e)
-    {
-        if (!HandledByEditor(sender, ApplicationCommands.Paste)) PasteProjectSelection(sender);
-    }
+    private void OnPasteClick(object sender, RoutedEventArgs e) => DispatchMusic(sender, MusicAction.Paste);
 
     private void OnSelectAllClick(object sender, RoutedEventArgs e)
     {
@@ -1645,7 +1603,6 @@ public partial class MainWindow : Window
                 IsEnabled = enabled
             };
             item.Click += handler;
-            if (gesture is "Ctrl+C" or "Ctrl+X" or "Ctrl+V") DisableStructureClipboard(item);
             SetTimelineCommandIcon(item);
             menu.Items.Add(item);
         }
@@ -1655,25 +1612,14 @@ public partial class MainWindow : Window
         {
             case ProjectTreeNodeKind.InstrumentLibrary:
                 Add("New Event Instrument", OnNewInstrumentClick);
-                Separator();
-                Add("Paste Event Instrument", OnPasteTreeInstrumentClick, "Ctrl+V");
                 break;
             case ProjectTreeNodeKind.LogicalTracks:
                 Add("New Logical Track", OnNewTrackClick);
-                Separator();
-                Add(
-                    "Paste Logical Track",
-                    OnPasteTreeLogicalTrackClick,
-                    "Ctrl+V",
-                    CanPasteLogicalTrack());
                 break;
             case ProjectTreeNodeKind.LogicalTrack:
                 Add("Rename", OnTreeRenameClick, "F2");
                 Add("Bind Event Instrument…", OnTreeBindInstrumentClick);
                 Separator();
-                Add("Cut", OnCutTreeLogicalTrackClick, "Ctrl+X", _session.CanEditProject);
-                Add("Copy", OnCopyTreeLogicalTrackClick, "Ctrl+C");
-                Add("Paste", OnPasteTreeLogicalTrackClick, "Ctrl+V", CanPasteLogicalTrack());
                 Add("Duplicate", OnDuplicateTreeLogicalTrackClick, "Ctrl+D", _session.CanEditProject);
                 Separator();
                 Add("Move Up", OnTreeMoveUpClick);
@@ -1685,8 +1631,6 @@ public partial class MainWindow : Window
                 Add("Open", OnTreeOpenClick);
                 Add("Rename", OnTreeRenameClick, "F2");
                 Separator();
-                Add("Copy", OnCopyTreeInstrumentClick, "Ctrl+C");
-                Add("Paste", OnPasteTreeInstrumentClick, "Ctrl+V");
                 Add("Duplicate", OnDuplicateTreeInstrumentClick, "Ctrl+D");
                 Separator();
                 Add("Move Up", OnTreeMoveUpClick);
@@ -1774,7 +1718,7 @@ public partial class MainWindow : Window
                         Add("New Logical Track with Instrument…", OnNewTrackWithInstrumentClick,
                             enabled: _session.CanEditProject);
                         Add("New MIDI Track…", OnNewRawMidiTrackClick, enabled: _session.CanEditProject);
-                        if (IsMusicCandidate) BindMusicMenu(null, null, Add("Paste", OnPasteClick, "Ctrl+V"), surface,
+                        BindMusicMenu(null, null, Add("Paste", OnPasteClick, "Ctrl+V"), surface,
                             captured: MusicCommandContext.For(_session.Document, _session.ActiveWorkspace, MusicCommandContext.Site.Header), explicitOnly: true);
                         return;
                     }
@@ -1868,11 +1812,10 @@ public partial class MainWindow : Window
                     if (header.Kind != ArrangementLaneKind.Conductor) Separator();
                     if (header.Kind != ArrangementLaneKind.Conductor)
                     {
-                        var cut = Add("Cut", OnArrangementHeaderCutClick, "Ctrl+X", editable);
-                        var copy = Add("Copy", OnArrangementHeaderCopyClick, "Ctrl+C", header.ObjectId is not null);
-                        var paste = Add("Paste", OnArrangementHeaderPasteClick, "Ctrl+V",
-                            !IsMusicCandidate && _session.CanEditProject && CanPasteArrangementHeader(header));
-                        if (IsMusicCandidate) BindMusicMenu(cut, copy, paste, surface,
+                        var cut = Add("Cut", OnCutClick, "Ctrl+X", editable);
+                        var copy = Add("Copy", OnCopyClick, "Ctrl+C", header.ObjectId is not null);
+                        var paste = Add("Paste", OnPasteClick, "Ctrl+V", enabled: false);
+                        BindMusicMenu(cut, copy, paste, surface,
                             captured: MusicCommandContext.For(_session.Document, _session.ActiveWorkspace,
                                 MusicCommandContext.Site.Header, header.ObjectId), explicitOnly: true);
                         Add("Duplicate", OnArrangementHeaderDuplicateClick, "Ctrl+D", editable);
@@ -1921,7 +1864,7 @@ public partial class MainWindow : Window
                         isMidiEventLane ? "Add MIDI Event Lane…" : "Add Logical Parameter Lane…",
                         OnAddParameterLaneClick,
                         enabled: _session.CanEditProject);
-                    if (IsMusicCandidate && !isMidiEventLane && _session.ActiveWorkspace is TimelineWorkspaceViewModel logical)
+                    if (!isMidiEventLane && _session.ActiveWorkspace is TimelineWorkspaceViewModel logical)
                     {
                         var laneId = logical.GetActiveParameterLaneOption()?.LaneId;
                         Separator();
@@ -1970,7 +1913,7 @@ public partial class MainWindow : Window
         }
         if (_session.ActiveWorkspace is WorkspaceViewModel mixedWorkspace
             && mixedWorkspace.Selection.Ids.Count > 0
-            && !(IsMusicCandidate && MusicContext(surface)?.Place is MusicCommandContext.Site.WholeLane or MusicCommandContext.Site.Curve)
+            && MusicContext(surface)?.Place is not (MusicCommandContext.Site.WholeLane or MusicCommandContext.Site.Curve)
             && (mixedWorkspace.Selection.Ids.Count > 1 && mixedWorkspace.Selection.HomogeneousTimelineSource is null
                 || menu.Tag is not TimelineSelectionAction && surface.ContextTargetHasObject == false
                     && (mixedWorkspace.Selection.HomogeneousTimelineSource is not { } selectedSource
@@ -1999,13 +1942,12 @@ public partial class MainWindow : Window
         BindTimelineClipboard(Add("Cut", OnCutClick, "Ctrl+X", canEdit), Add("Copy", OnCopyClick, "Ctrl+C"));
         void BindTimelineClipboard(MenuItem? cut, MenuItem? copy)
         {
-            var paste = Add("Paste", OnPasteClick, "Ctrl+V", canEdit);
-            if (!IsMusicCandidate) return;
             if (menu.Tag is TimelineSelectionAction)
             {
                 PrepareFloatingCopy(surface, cut, copy);
                 return;
             }
+            var paste = Add("Paste", OnPasteClick, "Ctrl+V", enabled: false);
             long? tick = surface.TryGetNavigationTick(contextPoint, out long local) ? local : null;
             MusicCommandContext? captured = MusicContext(surface);
             Midora.Application.MusicClipboard.MusicEndpoint? hereTarget = null;
@@ -2788,59 +2730,6 @@ public partial class MainWindow : Window
         StartWorkspaceEdit(ProjectDomainEditCommands.DuplicateEventInstrument(selected.Id));
     }
 
-    private void OnCopyLibraryInstrumentClick(object sender, RoutedEventArgs e)
-    {
-        if (IsMusicCandidate) DispatchMusic(sender, MusicAction.Copy);
-        else CopySelectedEventInstrument();
-    }
-
-    private void OnPasteLibraryInstrumentClick(object sender, RoutedEventArgs e)
-    {
-        if (IsMusicCandidate) DispatchMusic(sender, MusicAction.Paste);
-        else PasteEventInstrumentClipboard();
-    }
-
-    private bool CopySelectedEventInstrument()
-    {
-        if (!TryGetSelectedEventInstrumentId(out MidoraId instrumentId))
-        {
-            return false;
-        }
-        return CopyEventInstrument(instrumentId);
-    }
-
-    private bool CopyEventInstrument(MidoraId instrumentId)
-    {
-        if (_session.Document is not ProjectDocumentSession document) return false;
-        StartClipboardTransfer(document, () => ProjectObjectClipboard.CopyEventInstrument(document, instrumentId));
-        return true;
-    }
-
-    private bool PasteEventInstrumentClipboard(bool allowSelectedTreeTarget = false)
-    {
-        if (!_session.CanEditProject
-            || _session.Document is not ProjectDocumentSession document
-            || _session.Project is not MidoraProject project
-            || _projectClipboard is not ProjectObjectClipboardPayload
-            { Kind: ProjectObjectClipboardKind.EventInstrument } payload
-            || !ReferenceEquals(document, _clipboardDocument)
-            || !IsEventInstrumentClipboardTarget(allowSelectedTreeTarget))
-        {
-            return false;
-        }
-        long firstNewStableId = project.NextStableId;
-        StartWorkspaceEdit(ProjectObjectClipboard.CreatePasteEventInstrumentCommand(document, payload), () =>
-        {
-            if (_session.ActiveWorkspace is LibraryWorkspaceViewModel library)
-            {
-                library.SelectedInstrument = library.Instruments
-                    .FirstOrDefault(value => value.Id.Value >= firstNewStableId);
-            }
-            _session.SetStatusMessage($"Pasted {payload.PlainTextSummary}.");
-        });
-        return true;
-    }
-
     private bool TryGetSelectedEventInstrumentId(out MidoraId instrumentId)
     {
         if (_session.ActiveWorkspace is LibraryWorkspaceViewModel
@@ -2862,27 +2751,6 @@ public partial class MainWindow : Window
         return false;
     }
 
-    private bool IsEventInstrumentClipboardTarget(bool allowSelectedTreeTarget) =>
-        _session.ActiveWorkspace is LibraryWorkspaceViewModel
-        || (ProjectTree.IsKeyboardFocusWithin || allowSelectedTreeTarget)
-            && ProjectTree.SelectedItem is ProjectTreeNode
-            {
-                Kind: ProjectTreeNodeKind.InstrumentLibrary
-                    or ProjectTreeNodeKind.EventInstrument
-            };
-
-    private void OnCopyTreeInstrumentClick(object sender, RoutedEventArgs e)
-    {
-        if (ProjectTree.SelectedItem is ProjectTreeNode
-            { Kind: ProjectTreeNodeKind.EventInstrument, ObjectId: MidoraId instrumentId })
-        {
-            _ = CopyEventInstrument(instrumentId);
-        }
-    }
-
-    private void OnPasteTreeInstrumentClick(object sender, RoutedEventArgs e) =>
-        _ = PasteEventInstrumentClipboard(allowSelectedTreeTarget: true);
-
     private void OnDuplicateTreeInstrumentClick(object sender, RoutedEventArgs e)
     {
         if (ProjectTree.SelectedItem is not ProjectTreeNode
@@ -2893,15 +2761,6 @@ public partial class MainWindow : Window
         StartWorkspaceEdit(
             ProjectDomainEditCommands.DuplicateEventInstrument(instrumentId));
     }
-
-    private void OnCutTreeLogicalTrackClick(object sender, RoutedEventArgs e) =>
-        CutOrCopySelectedLogicalTrack(cut: true, requireTreeSelection: true);
-
-    private void OnCopyTreeLogicalTrackClick(object sender, RoutedEventArgs e) =>
-        CutOrCopySelectedLogicalTrack(cut: false, requireTreeSelection: true);
-
-    private void OnPasteTreeLogicalTrackClick(object sender, RoutedEventArgs e) =>
-        PasteLogicalTrackClipboard(ResolveLogicalTrackPasteIndex(preferTreeSelection: true));
 
     private void OnDuplicateTreeLogicalTrackClick(object sender, RoutedEventArgs e)
     {
@@ -2914,138 +2773,7 @@ public partial class MainWindow : Window
             ProjectDomainEditCommands.DuplicateLogicalTrack(trackId));
     }
 
-    private bool CutOrCopySelectedLogicalTrack(bool cut, bool requireTreeSelection = false)
-    {
-        if (!TryGetSelectedLogicalTrack(out LogicalTrack? track, out _, requireTreeSelection)
-            || _session.Document is not ProjectDocumentSession document
-            || cut && !_session.CanEditProject)
-        {
-            return false;
-        }
-        MidoraId trackId = track.Id;
-        StartClipboardTransfer(document, () => ProjectObjectClipboard.CopyLogicalTrack(document, trackId),
-            cut ? ProjectDomainEditCommands.DeleteLogicalTrack(trackId, nonEmptyDeletionConfirmed: true) : null);
-        return true;
-    }
-
-    private bool CanPasteLogicalTrack() =>
-        _session.CanEditProject
-        && _session.Document is ProjectDocumentSession document
-        && _projectClipboard is { Kind: ProjectObjectClipboardKind.LogicalTrack }
-        && ReferenceEquals(document, _clipboardDocument);
-
-    private bool PasteLogicalTrackClipboard(int insertionIndex)
-    {
-        if (!CanPasteLogicalTrack()
-            || _session.Document is not ProjectDocumentSession document
-            || _projectClipboard is not ProjectObjectClipboardPayload payload
-            || _session.Project is not MidoraProject project)
-        {
-            return false;
-        }
-        MidoraId? targetInstrumentId = ResolveLogicalTrackPasteTarget(project);
-        if (targetInstrumentId is null) return false;
-        int targetIndex = Math.Clamp(insertionIndex, 0, project.ArrangementTracks.Count);
-        StartWorkspaceEdit(ProjectObjectClipboard.CreatePasteLogicalTrackCommand(
-            document, payload, targetInstrumentId.Value, targetIndex),
-            () => _session.SetStatusMessage($"Pasted {payload.PlainTextSummary}."));
-        return true;
-    }
-
-    private MidoraId? ResolveLogicalTrackPasteTarget(MidoraProject project)
-    {
-        if (_session.ActiveWorkspace is TimelineWorkspaceViewModel
-            {
-                Mode: TimelineWorkspaceMode.Arrangement
-            } arrangement)
-        {
-            int? lane = _trackHeaderContextLane ?? arrangement.ActiveLane;
-            if (lane is int laneIndex
-                && arrangement.GetArrangementLane(laneIndex) is ArrangementLaneDescriptor descriptor)
-            {
-                if (descriptor.Kind == ArrangementLaneKind.LogicalTrack
-                    && descriptor.ParentId is MidoraId id
-                    && project.EventInstruments.Any(value => value.Id == id))
-                {
-                    return id;
-                }
-            }
-        }
-        if (project.EventInstruments.Count == 1)
-            return project.EventInstruments[0].Id;
-        if (project.EventInstruments.Count == 0)
-        {
-            ShowUnavailable("Paste Logical Track", "Create an Event Instrument first.");
-            return null;
-        }
-        SelectionDialog dialog = new(
-            "Paste Logical Track",
-            "Select the Event Instrument Definition for the pasted independent usage.",
-            project.EventInstruments.Select(value => new SelectionDialogItem(
-                value.Id,
-                string.IsNullOrWhiteSpace(value.Name) ? "Unnamed Event Instrument" : value.Name,
-                $"{value.SubVoices.Count} SubVoice(s)")))
-        {
-            Owner = this
-        };
-        return ShowModalDialog(dialog) == true && dialog.SelectedValue is MidoraId selected
-            ? selected
-            : null;
-    }
-
-    private int ResolveLogicalTrackPasteIndex(
-        bool preferTreeSelection = false,
-        bool preferTrackHeaderContext = false)
-    {
-        if (_session.Project is not MidoraProject project)
-        {
-            return 0;
-        }
-        if ((preferTreeSelection || ProjectTree.IsKeyboardFocusWithin)
-            && ProjectTree.SelectedItem is ProjectTreeNode treeNode)
-        {
-            if (treeNode is { Kind: ProjectTreeNodeKind.LogicalTrack, ObjectId: MidoraId trackId })
-            {
-                int index = project.ArrangementTracks.FindIndex(value => value.TrackId == trackId);
-                if (index >= 0) return index + 1;
-            }
-            if (treeNode.Kind == ProjectTreeNodeKind.LogicalTracks)
-            {
-                return project.ArrangementTracks.Count;
-            }
-        }
-        if (preferTrackHeaderContext
-            && _trackHeaderContextLane is int contextLane
-            && _session.ActiveWorkspace is TimelineWorkspaceViewModel arrangement
-            && arrangement.GetArrangementLane(contextLane) is { ObjectId: MidoraId contextTrackId })
-        {
-            int index = project.ArrangementTracks.FindIndex(value => value.TrackId == contextTrackId);
-            if (index >= 0) return index + 1;
-        }
-        if (_logicalTrackShortcutTrackId is MidoraId shortcutTrackId
-            && ActiveArea == EditorArea.Headers && CommandSurface is { SurfaceMode: TimelineSurfaceMode.Arrangement }
-            && _session.ActiveWorkspace is TimelineWorkspaceViewModel
-            { Mode: TimelineWorkspaceMode.Arrangement })
-        {
-            int shortcutIndex = project.ArrangementTracks.FindIndex(value => value.TrackId == shortcutTrackId);
-            if (shortcutIndex >= 0) return shortcutIndex + 1;
-        }
-        if (_session.ActiveWorkspace is TimelineWorkspaceViewModel
-            { Mode: TimelineWorkspaceMode.Arrangement, ActiveLane: int activeLane } timeline)
-        {
-            ArrangementLaneDescriptor? lane = timeline.GetArrangementLane(activeLane);
-            int index = lane?.ObjectId is MidoraId activeTrackId
-                ? project.ArrangementTracks.FindIndex(value => value.TrackId == activeTrackId)
-                : -1;
-            return index < 0 ? project.ArrangementTracks.Count : index + 1;
-        }
-        return project.ArrangementTracks.Count;
-    }
-
-    private bool TryGetSelectedLogicalTrack(
-        out LogicalTrack track,
-        out int index,
-        bool requireTreeSelection = false)
+    private bool TryGetSelectedLogicalTrack(out LogicalTrack track, out int index)
     {
         track = null!;
         index = -1;
@@ -3055,12 +2783,11 @@ public partial class MainWindow : Window
         }
         if (ProjectTree.SelectedItem is ProjectTreeNode
             { Kind: ProjectTreeNodeKind.LogicalTrack, ObjectId: MidoraId trackId }
-            && (ProjectTree.IsKeyboardFocusWithin || requireTreeSelection))
+            && ProjectTree.IsKeyboardFocusWithin)
         {
             index = project.Tracks.FindIndex(value => value.Id == trackId);
         }
-        else if (!requireTreeSelection
-            && _logicalTrackShortcutTrackId is MidoraId shortcutTrackId
+        else if (_logicalTrackShortcutTrackId is MidoraId shortcutTrackId
             && ActiveArea == EditorArea.Headers && CommandSurface is { SurfaceMode: TimelineSurfaceMode.Arrangement }
             && _session.ActiveWorkspace is TimelineWorkspaceViewModel
             { Mode: TimelineWorkspaceMode.Arrangement })
@@ -3101,15 +2828,6 @@ public partial class MainWindow : Window
         StartWorkspaceEdit(ProjectDomainEditCommands.DuplicateSubVoice(instrumentId, subVoiceId),
             () => SelectCreatedWorkspaceObjects(workspace, firstId));
     }
-
-    private void OnInstrumentStructureCutClick(object sender, RoutedEventArgs e) =>
-        CutOrCopyProjectSelection(cut: true, sender);
-
-    private void OnInstrumentStructureCopyClick(object sender, RoutedEventArgs e) =>
-        CutOrCopyProjectSelection(cut: false, sender);
-
-    private void OnInstrumentStructurePasteClick(object sender, RoutedEventArgs e) =>
-        PasteProjectSelection(sender);
 
     private void OnInstrumentStructureDeleteClick(object sender, RoutedEventArgs e) =>
         DeleteWorkspaceSelection();
@@ -4404,7 +4122,7 @@ public partial class MainWindow : Window
         // The clicked lane is part of the selection's formal presentation
         // source. Publish it before deriving the lightweight routing context so
         // a click that also switches lanes cannot inherit the previous lane.
-        if (IsMusicCandidate && workspace is TimelineWorkspaceViewModel { IsArrangement: true } arrangementView)
+        if (workspace is TimelineWorkspaceViewModel { IsArrangement: true } arrangementView)
             ClearArrangementTrackSelection(arrangementView);
         workspace.ActiveLane = e.Item.Lane;
         WorkspaceTimelineSelectionSource? timelineSource = sender is TimelineSurface sourceSurface
@@ -4907,57 +4625,6 @@ public partial class MainWindow : Window
         StartWorkspaceEdit(ProjectDomainEditCommands.DuplicateEventInstrumentOnly(row.Id));
     }
 
-    private void OnEventInstrumentBrowserCopyClick(object sender, RoutedEventArgs e) =>
-        CopyBrowserMusic(sender, false);
-
-    private void OnEventInstrumentBrowserCutClick(object sender, RoutedEventArgs e) =>
-        CopyBrowserMusic(sender, true);
-
-    private void CopyBrowserMusic(object sender, bool cut)
-    {
-        if (IsMusicCandidate) DispatchMusic(sender, cut ? MusicAction.Cut : MusicAction.Copy);
-        else CopyEventInstrumentBrowserItem(sender, cut);
-    }
-
-    private void CopyEventInstrumentBrowserItem(object sender, bool cut)
-    {
-        EventInstrumentBrowserRow? row = EventInstrumentBrowserRowFrom(sender);
-        if (row is null
-            || _session.Document is not ProjectDocumentSession document
-            || cut && (!_session.CanEditProject || row.UsageCount != 0))
-        {
-            return;
-        }
-        MidoraId instrumentId = row.Id;
-        StartClipboardTransfer(document, () => ProjectObjectClipboard.CopyEventInstrument(document, instrumentId),
-            cut ? ProjectDomainEditCommands.DeleteEventInstrument(instrumentId, true) : null);
-    }
-
-    private void OnEventInstrumentBrowserPasteClick(object sender, RoutedEventArgs e)
-    {
-        if (IsMusicCandidate) { DispatchMusic(sender, MusicAction.Paste); return; }
-        if (!_session.CanEditProject
-            || _session.Project is not MidoraProject project
-            || _session.Document is not ProjectDocumentSession document
-            || _projectClipboard is not ProjectObjectClipboardPayload
-            {
-                Kind: ProjectObjectClipboardKind.EventInstrument
-            } payload
-            || !ReferenceEquals(document, _clipboardDocument))
-        {
-            return;
-        }
-        EventInstrumentBrowserRow? row = EventInstrumentBrowserRowFrom(sender);
-        int insertionIndex = row is null
-            ? project.EventInstruments.Count
-            : project.EventInstruments.FindIndex(value => value.Id == row.Id) + 1;
-        StartWorkspaceEdit(
-            ProjectObjectClipboard.CreatePasteEventInstrumentCommand(
-                document,
-                payload,
-                insertionIndex: insertionIndex));
-    }
-
     private void OnEventInstrumentBrowserMoveUpClick(object sender, RoutedEventArgs e) =>
         MoveEventInstrumentBrowserItem(sender, -1);
 
@@ -5422,22 +5089,6 @@ public partial class MainWindow : Window
             _ => false
         };
 
-    private bool CanPasteArrangementHeader(ArrangementLaneDescriptor descriptor)
-    {
-        if (_session.Document is not ProjectDocumentSession document
-            || _projectClipboard is not ProjectObjectClipboardPayload payload
-            || !ReferenceEquals(document, _clipboardDocument))
-        {
-            return false;
-        }
-        return payload.Kind switch
-        {
-            ProjectObjectClipboardKind.LogicalTrack => descriptor.Kind == ArrangementLaneKind.LogicalTrack,
-            ProjectObjectClipboardKind.PureMidiTrack => descriptor.Kind == ArrangementLaneKind.PureMidiTrack,
-            _ => false
-        };
-    }
-
     private void OnArrangementHeaderOpenClick(object sender, RoutedEventArgs e)
     {
         if (!TryGetArrangementHeaderContext(out ArrangementLaneDescriptor descriptor)) return;
@@ -5857,96 +5508,6 @@ public partial class MainWindow : Window
             ProjectDomainEditCommands.MoveArrangementTrackOutsideSharedGroup(trackId, index));
     }
 
-    private void OnArrangementHeaderCutClick(object sender, RoutedEventArgs e)
-    {
-        if (IsMusicCandidate) DispatchMusic(sender, MusicAction.Cut);
-        else CopyArrangementHeader(cut: true);
-    }
-    private void OnArrangementHeaderCopyClick(object sender, RoutedEventArgs e)
-    {
-        if (IsMusicCandidate) DispatchMusic(sender, MusicAction.Copy);
-        else CopyArrangementHeader(cut: false);
-    }
-
-    private void CopyArrangementHeader(bool cut)
-    {
-        if (_session.Document is not ProjectDocumentSession document
-            || !TryGetArrangementHeaderContext(out ArrangementLaneDescriptor descriptor)
-            || descriptor.ObjectId is not MidoraId id || cut && !_session.CanEditProject) return;
-        if (descriptor.Kind == ArrangementLaneKind.LogicalTrack)
-            StartClipboardTransfer(document, () => ProjectObjectClipboard.CopyLogicalTrack(document, id),
-                cut ? ProjectDomainEditCommands.DeleteLogicalTrack(id, true) : null);
-        else if (descriptor.Kind == ArrangementLaneKind.PureMidiTrack)
-            StartClipboardTransfer(document, () => ProjectObjectClipboard.CopyPureMidiTrack(document, id),
-                cut ? ProjectDomainEditCommands.DeletePureMidiTrack(id, true) : null);
-    }
-
-    private void OnArrangementHeaderPasteClick(object sender, RoutedEventArgs e)
-    {
-        if (IsMusicCandidate) { DispatchMusic(sender, MusicAction.Paste); return; }
-        if (!_session.CanEditProject
-            || _session.Document is not ProjectDocumentSession document
-            || _session.Project is not MidoraProject project
-            || _projectClipboard is not ProjectObjectClipboardPayload payload
-            || !ReferenceEquals(document, _clipboardDocument)
-            || !TryGetArrangementHeaderContext(out ArrangementLaneDescriptor descriptor))
-        {
-            return;
-        }
-        try
-        {
-            IProjectEditCommand command = payload.Kind switch
-            {
-                ProjectObjectClipboardKind.LogicalTrack => CreateLogicalTrackHeaderPasteCommand(document, payload, project, descriptor),
-                ProjectObjectClipboardKind.PureMidiTrack => CreatePureMidiTrackHeaderPasteCommand(document, payload, project, descriptor),
-                _ => throw new InvalidOperationException("The clipboard object cannot be pasted at this Arrangement row.")
-            };
-            StartWorkspaceEdit(command, () => _session.SetStatusMessage($"Pasted {payload.PlainTextSummary}."));
-        }
-        catch (Exception exception) { _session.SetStatusMessage($"Paste Arrangement Object: {exception.Message}", isError: true); }
-    }
-
-    private static IProjectEditCommand CreateLogicalTrackHeaderPasteCommand(
-        ProjectDocumentSession document,
-        ProjectObjectClipboardPayload payload,
-        MidoraProject project,
-        ArrangementLaneDescriptor descriptor)
-    {
-        LogicalTrack target = project.Tracks.Single(
-            value => value.Id == descriptor.ObjectId!.Value);
-        int index = ArrangementInsertionAfterTargetGroup(project, target.Id);
-        return target.EventInstrumentUsageId is MidoraId usageId
-            ? ProjectObjectClipboard.CreatePasteLogicalTrackIntoUsageCommand(
-                document,
-                payload,
-                usageId,
-                index)
-            : ProjectObjectClipboard.CreatePasteLogicalTrackIndependentCommand(
-                document,
-                payload,
-                index);
-    }
-
-    private static IProjectEditCommand CreatePureMidiTrackHeaderPasteCommand(
-        ProjectDocumentSession document,
-        ProjectObjectClipboardPayload payload,
-        MidoraProject project,
-        ArrangementLaneDescriptor descriptor)
-    {
-        PureMidiTrack target = project.PureMidiTracks.Single(
-            value => value.Id == descriptor.ObjectId!.Value);
-        MidiChannelRoot root = project.MidiChannelRoots.Single(
-            value => value.Id == target.MidiChannelRootId);
-        int index = root.RoutingMode == MidiChannelRootRoutingMode.Auto
-            ? ArrangementInsertionAfterTargetGroup(project, target.Id)
-            : project.ArrangementTracks.FindIndex(value => value.TrackId == target.Id) + 1;
-        return ProjectObjectClipboard.CreatePastePureMidiTrackCommand(
-            document,
-            payload,
-            root.Id,
-            index);
-    }
-
     private static int ArrangementInsertionAfterTargetGroup(
         MidoraProject project,
         MidoraId targetTrackId)
@@ -6117,35 +5678,11 @@ public partial class MainWindow : Window
             _session.Execute(ProjectDomainEditCommands.BindLogicalTrack(track.Id, null)));
     }
 
-    private void OnTrackHeaderCutClick(object sender, RoutedEventArgs e)
-    {
-        if (!TryGetTrackHeaderContext(out LogicalTrack track, out _)) return;
-        CutOrCopyLogicalTrack(track, cut: true);
-    }
-
-    private void OnTrackHeaderCopyClick(object sender, RoutedEventArgs e)
-    {
-        if (!TryGetTrackHeaderContext(out LogicalTrack track, out _)) return;
-        CutOrCopyLogicalTrack(track, cut: false);
-    }
-
-    private void OnTrackHeaderPasteClick(object sender, RoutedEventArgs e) =>
-        PasteLogicalTrackClipboard(ResolveLogicalTrackPasteIndex(preferTrackHeaderContext: true));
-
     private void OnTrackHeaderDuplicateClick(object sender, RoutedEventArgs e)
     {
         if (!TryGetTrackHeaderContext(out LogicalTrack track, out _)) return;
         StartWorkspaceEdit(
             ProjectDomainEditCommands.DuplicateLogicalTrack(track.Id));
-    }
-
-    private void CutOrCopyLogicalTrack(LogicalTrack track, bool cut)
-    {
-        ArgumentNullException.ThrowIfNull(track);
-        if (_session.Document is not ProjectDocumentSession document || cut && !_session.CanEditProject) return;
-        MidoraId id = track.Id;
-        StartClipboardTransfer(document, () => ProjectObjectClipboard.CopyLogicalTrack(document, id),
-            cut ? ProjectDomainEditCommands.DeleteLogicalTrack(id, true) : null);
     }
 
     private void OnTrackHeaderSelectSegmentsClick(object sender, RoutedEventArgs e) =>
@@ -10217,8 +9754,6 @@ public partial class MainWindow : Window
                 break;
             case Key.Z: OnUndoClick(this, new RoutedEventArgs()); e.Handled = true; break;
             case Key.Y: OnRedoClick(this, new RoutedEventArgs()); e.Handled = true; break;
-            case Key.X when ProjectTree.IsKeyboardFocusWithin: OnCutClick(this, new()); e.Handled = true; break;
-            case Key.C when ProjectTree.IsKeyboardFocusWithin: OnCopyClick(this, new()); e.Handled = true; break;
             case Key.V: OnPasteClick(this, new RoutedEventArgs()); e.Handled = true; break;
             case Key.A: OnSelectAllClick(this, new RoutedEventArgs()); e.Handled = true; break;
         }
@@ -10361,7 +9896,7 @@ public partial class MainWindow : Window
         catch (Exception exception) { _session.SetStatusMessage($"{command.Name}: {exception.Message}", isError: true); }
     }
 
-    private void OnClipboardSessionChanged(object? sender, PropertyChangedEventArgs e)
+    private void OnSessionStateChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(DesktopSessionController.ActiveWorkspace))
         {
@@ -10371,12 +9906,8 @@ public partial class MainWindow : Window
         }
         if (e.PropertyName == nameof(DesktopSessionController.IsMainWindowTaskLocked))
             UpdateOutline();
-        if (IsMusicCandidate && e.PropertyName == nameof(DesktopSessionController.Document))
+        if (e.PropertyName == nameof(DesktopSessionController.Document))
             RefreshMusicSelectionTargets();
-        if (_clipboardDocument is null || ReferenceEquals(_clipboardDocument, _session.Document)) return;
-        _projectClipboard?.Dispose();
-        _projectClipboard = null;
-        _clipboardDocument = null;
     }
 
     private void ClearTimelineCommandTargets()
@@ -10385,472 +9916,6 @@ public partial class MainWindow : Window
         _pendingTimelineAltTarget.Clear();
         _timelineSelectionOperationContext = null;
         _timelineQuantizeOperationContext = null;
-    }
-
-    private async void StartClipboardTransfer(ProjectDocumentSession document,
-        Func<ProjectObjectClipboardPayload> copy, IProjectEditCommand? delete = null)
-    {
-        if (_session.ActiveWorkspace is not WorkspaceViewModel workspace) return;
-        try { await RunClipboardTransferAsync(document, workspace, copy, delete); }
-        catch (Exception exception) { _session.SetStatusMessage($"Clipboard: {exception.Message}", isError: true); }
-    }
-
-    private async void CutOrCopyProjectSelection(bool cut, object? sender = null)
-    {
-        if (IsMusicCandidate)
-        {
-            await InvokeMusicAsync(sender ?? this, cut ? MusicAction.Cut : MusicAction.Copy);
-            return;
-        }
-        if (BrowserListTarget is { } browser) { CopyEventInstrumentBrowserItem(browser, cut); return; }
-        using IDisposable? objectListFocus = PreserveObjectListCommandFocus();
-        if (IsArrangementHeaderShortcutContext()) { CopyArrangementHeader(cut); return; }
-        if (CutOrCopySelectedLogicalTrack(cut)) return;
-        if (!cut && TryGetSelectedEventInstrumentId(out _)) { _ = CopySelectedEventInstrument(); return; }
-        if (_session.Document is not ProjectDocumentSession document
-            || _session.Project is not MidoraProject project
-            || _session.ActiveWorkspace is not WorkspaceViewModel workspace
-            || workspace.Selection.Ids.Count == 0 || cut && !_session.CanEditProject) return;
-        try
-        {
-            if (IsObjectListSelectionCommandContext(workspace)
-                && await ReadObjectListSelectionAsync(workspace) is { } listSelection)
-            {
-                if (!listSelection.CanCopyOrCut) return;
-                if (listSelection.InstrumentMembers.Count != 0)
-                { RunInstrumentAction(workspace, cut ? "Cut" : "Copy"); return; }
-            }
-            ClipboardTransferRequest request = ResolveWorkspaceClipboardRequest(document, project, workspace);
-            await RunClipboardTransferAsync(document, workspace, request.Copy, cut ? request.Delete : null);
-        }
-        catch (Exception exception)
-        {
-            _session.SetStatusMessage($"{(cut ? "Cut" : "Copy")} Project Objects: {exception.Message}", isError: true);
-        }
-    }
-
-    private sealed record ClipboardTransferRequest(Func<ProjectObjectClipboardPayload> Copy, IProjectEditCommand Delete);
-
-    private static ClipboardTransferRequest ResolveWorkspaceClipboardRequest(
-        ProjectDocumentSession document, MidoraProject project, WorkspaceViewModel workspace,
-        CompressedMidoraIdSet? subset = null, MidoraId? subsetPrimary = null)
-    {
-        // Freeze the immutable ID root. All expensive copying belongs to the background
-        // preparation; the Dispatcher only resolves the primary object's owner.
-        IReadOnlyCollection<MidoraId> ids = subset ?? workspace.Selection.SharedIds;
-        MidoraId primary = subsetPrimary ?? workspace.Selection.Primary
-            ?? throw new InvalidOperationException("The selection has no primary object.");
-        if (workspace is TimelineWorkspaceViewModel timeline)
-        {
-            if (timeline.Mode == TimelineWorkspaceMode.Arrangement)
-            {
-                return new(() => ProjectObjectClipboard.CopyArrangementSegments(document, ids, primary),
-                    ProjectDomainEditCommands.DeleteArrangementSegments(ids));
-            }
-            if (timeline.Mode == TimelineWorkspaceMode.Conductor)
-                return new(() => ProjectObjectClipboard.CopyConductorEvents(document, ids),
-                    ProjectDomainEditCommands.DeleteConductorEvents(ids));
-            if (timeline.ObjectId is not MidoraId segmentId)
-                throw new InvalidOperationException("The Segment no longer exists.");
-            if (TimelineWorkspaceViewModel.FindMidiSegment(project, segmentId) is { } midi)
-            {
-                if (midi.Segment.Notes.TryGetById(primary, out _))
-                    return new(() => ProjectObjectClipboard.CopyDirectMidiNotes(document, segmentId, ids),
-                        ProjectDomainEditCommands.DeleteDirectMidiNotes(segmentId, ids));
-                if (midi.Segment.ChannelEvents.TryGetById(primary, out _))
-                    return new(() => ProjectObjectClipboard.CopyDirectMidiEvents(document, segmentId, ids),
-                        ProjectDomainEditCommands.DeleteDirectMidiEvents(segmentId, ids));
-                return new(() => ProjectObjectClipboard.CopyOpaqueMidiEvents(document, segmentId, ids),
-                    ProjectDomainEditCommands.DeleteOpaqueMidiEvents(segmentId, ids));
-            }
-            Segment segment = TimelineWorkspaceViewModel.FindSegment(project, segmentId)?.Segment
-                ?? throw new InvalidOperationException("The Segment no longer exists.");
-            if (segment.Notes.TryGetById(primary, out _))
-                return new(() => ProjectObjectClipboard.CopyLogicalNotes(document, segmentId, ids),
-                    ProjectDomainEditCommands.DeleteLogicalNotes(segmentId, ids));
-            foreach (LogicalParameterLane lane in segment.ParameterLanes)
-            {
-                MidoraId laneId = lane.Id;
-                if (ids.Count == 1 && lane.Id == primary)
-                    return new(() => ProjectObjectClipboard.CopyLogicalParameterLane(document, segmentId, laneId),
-                        ProjectDomainEditCommands.DeleteLogicalParameterLane(segmentId, laneId, deletionConfirmed: true));
-                if (lane.Points.TryGetById(primary, out _))
-                    return new(() => ProjectObjectClipboard.CopyLogicalParameterLaneContent(document, segmentId, laneId, ids),
-                        ProjectDomainEditCommands.DeleteLogicalParameterPoints(segmentId, laneId, ids));
-            }
-        }
-        if (workspace is InstrumentWorkspaceViewModel { ObjectId: MidoraId instrumentId })
-        {
-            EventInstrument instrument = project.EventInstruments.Single(item => item.Id == instrumentId);
-            if (ids.Count == 1)
-            {
-                if (instrument.SubVoices.Any(item => item.Id == primary))
-                    return new(() => ProjectObjectClipboard.CopySubVoice(document, instrumentId, primary),
-                        ProjectDomainEditCommands.DeleteSubVoice(instrumentId, primary, nonEmptyDeletionConfirmed: true));
-                if (instrument.LogicalParameters.Any(item => item.Id == primary))
-                    return new(() => ProjectObjectClipboard.CopyLogicalParameterDefinition(document, instrumentId, primary),
-                        ProjectDomainEditCommands.DeleteLogicalParameter(instrumentId, primary, referencedDeletionConfirmed: true));
-                if (instrument.ParameterMappings.Any(item => item.Id == primary))
-                    return new(() => ProjectObjectClipboard.CopyLogicalParameterMapping(document, instrumentId, primary),
-                        ProjectDomainEditCommands.DeleteLogicalParameterMapping(instrumentId, primary, deletionConfirmed: true));
-                if (instrument.Envelopes.Any(item => item.Id == primary))
-                    return new(() => ProjectObjectClipboard.CopyEnvelopePreset(document, instrumentId, primary),
-                        ProjectDomainEditCommands.DeleteInstrumentEnvelope(instrumentId, primary, referencedDeletionConfirmed: true));
-                if (instrument.MappingFunctions.Any(item => item.Id == primary))
-                    return new(() => ProjectObjectClipboard.CopyMappingFunction(document, instrumentId, primary),
-                        ProjectDomainEditCommands.DeleteMappingFunction(instrumentId, primary, referencedDeletionConfirmed: true));
-                foreach (MappingChain chain in EnumerateInstrumentMappingChains(instrument))
-                {
-                    MidoraId chainId = chain.Id;
-                    if (chain.Id == primary)
-                        return new(() => ProjectObjectClipboard.CopyMappingChain(document, instrumentId, chainId),
-                            ProjectDomainEditCommands.DeleteMappingChain(instrumentId, chainId, nonEmptyDeletionConfirmed: true));
-                    if (chain.Any(item => item.Id == primary))
-                        return new(() => ProjectObjectClipboard.CopyMappingStep(document, instrumentId, chainId, primary),
-                            ProjectDomainEditCommands.DeleteMappingStep(instrumentId, chainId, primary));
-                }
-            }
-            foreach (SubVoice voice in instrument.SubVoices)
-            {
-                MidoraId voiceId = voice.Id;
-                if (voice.Events.TryGetById(primary, out _))
-                    return new(() => ProjectObjectClipboard.CopySubVoiceTimelineEvents(document, instrumentId, voiceId, ids),
-                        ProjectDomainEditCommands.DeleteTemplateEvents(instrumentId, voiceId, ids));
-                foreach (ValueCurve curve in voice.Curves)
-                {
-                    MidoraId curveId = curve.Id;
-                    if (curve.Points.TryGetById(primary, out _))
-                        return new(() => ProjectObjectClipboard.CopyValueCurveContent(document, instrumentId, voiceId, curveId, ids),
-                            ProjectDomainEditCommands.DeleteValueCurvePoints(instrumentId, voiceId, curveId, ids));
-                }
-            }
-        }
-        throw new InvalidOperationException("The selection cannot be copied in this Workspace.");
-    }
-
-    private async Task<bool> RunClipboardTransferAsync(
-        ProjectDocumentSession document, WorkspaceViewModel workspace,
-        Func<ProjectObjectClipboardPayload> copy, IProjectEditCommand? delete = null,
-        CompressedMidoraIdSet? retainedSelectionIds = null)
-    {
-        if (IsMusicCandidate) { RejectStructureClipboard(); return false; }
-        bool cut = delete is not null;
-        TimelineSurface? sourceSurface = _lastTimelineCommandSurface;
-        bool completed = await RunOperationAsync(cut ? "Cut Project Objects" : "Copy Project Objects",
-            async token =>
-            {
-                using DispatcherCoalescingProgress<TimelineEditPreparationProgress> progress = new(
-                    Dispatcher, TimeSpan.FromMilliseconds(100),
-                    value => _session.ActiveForegroundTask?.Report(
-                        FormatTimelineEditPreparationProgress(value), value.IsIndeterminate ? null : value.OverallFraction));
-                using PreparedProjectClipboardTransfer prepared = await Task.Run(
-                    () =>
-                    {
-                        PreparedProjectClipboardTransfer transfer = ProjectObjectClipboard.PrepareTransfer(document, copy, delete, token, progress);
-                        try
-                        {
-                            if (transfer.Deletion is not null && retainedSelectionIds is not null)
-                                _session.PrepareWorkspaceSelectionForStagedEdit(transfer.Deletion, workspace, retainedSelectionIds, token);
-                            return transfer;
-                        }
-                        catch { transfer.Dispose(); throw; }
-                    }, token);
-                progress.Flush();
-                _session.ActiveForegroundTask!.SealCancellationBeforePublication();
-                prepared.ValidatePublication(_session.Document
-                    ?? throw new InvalidOperationException("The Project was closed while copying."));
-                IDataObject? previousClipboard = Clipboard.GetDataObject();
-                Clipboard.SetDataObject(prepared.Payload.PlainTextSummary, copy: true);
-                try
-                {
-                    if (prepared.Deletion is not null)
-                        _session.ExecutePreparedPreservingWorkspaceSelection(prepared.Deletion, workspace);
-                }
-                catch
-                {
-                    if (previousClipboard is null) Clipboard.Clear();
-                    else Clipboard.SetDataObject(previousClipboard, copy: true);
-                    throw;
-                }
-                ProjectObjectClipboardPayload? previous = _projectClipboard;
-                _projectClipboard = prepared.TakePayload();
-                previous?.Dispose();
-                _clipboardDocument = document;
-                if (cut)
-                {
-                    if (retainedSelectionIds is null) workspace.Selection.Clear();
-                    if (workspace is InstrumentWorkspaceViewModel instrument)
-                        ClearInstrumentStructureVisualSelection(instrument);
-                    _session.RefreshWorkspaceSelection(workspace);
-                }
-                _session.SetStatusMessage($"{(cut ? "Cut" : "Copied")} {prepared.Payload.PlainTextSummary}.");
-            }, canCancel: true);
-        RestoreModalCommandFocus(workspace, sourceSurface);
-        return completed;
-    }
-
-    private async void PasteProjectSelection(object? sender = null)
-    {
-        if (IsMusicCandidate)
-        {
-            await InvokeMusicAsync(sender ?? this, MusicAction.Paste);
-            return;
-        }
-        if ((sender == this || sender == EditPaste) && !CanPasteLocal()) return;
-        if (BrowserListTarget is { } browser) { OnEventInstrumentBrowserPasteClick(browser, new()); return; }
-        using IDisposable? objectListFocus = PreserveObjectListCommandFocus();
-        if (IsArrangementHeaderShortcutContext()
-            && TryGetArrangementHeaderContext(out ArrangementLaneDescriptor header)
-            && CanPasteArrangementHeader(header))
-        {
-            OnArrangementHeaderPasteClick(this, new RoutedEventArgs());
-            return;
-        }
-        if (_projectClipboard?.Kind == ProjectObjectClipboardKind.LogicalTrack
-            && IsLogicalTrackShortcutContext()
-            && PasteLogicalTrackClipboard(ResolveLogicalTrackPasteIndex()))
-        {
-            return;
-        }
-        if (_projectClipboard?.Kind == ProjectObjectClipboardKind.EventInstrument
-            && PasteEventInstrumentClipboard())
-        {
-            return;
-        }
-        if (!_session.CanEditProject
-            || _session.Document is not ProjectDocumentSession document
-            || _session.Project is not MidoraProject project
-            || _session.ActiveWorkspace is not WorkspaceViewModel workspace
-            || _projectClipboard is not ProjectObjectClipboardPayload payload
-            || !ReferenceEquals(document, _clipboardDocument))
-        {
-            return;
-        }
-
-        try
-        {
-            if (workspace is TimelineWorkspaceViewModel { Mode: TimelineWorkspaceMode.Arrangement } arrangementPaste
-                && payload.Kind is ProjectObjectClipboardKind.Segments or ProjectObjectClipboardKind.MidiSegments
-                    or ProjectObjectClipboardKind.ArrangementSegments)
-            {
-                await PasteArrangementSegmentsAsync(arrangementPaste, document, project, payload);
-                return;
-            }
-            if (payload.Kind == ProjectObjectClipboardKind.InstrumentChanges && InstrumentOwner(workspace) is not null)
-            { RunInstrumentAction(workspace, "Paste"); return; }
-            long cursor = workspace is TimelineWorkspaceViewModel timeline
-                ? timeline.EditCursorTick ?? 0
-                : 0;
-            IProjectEditCommand command;
-            MidoraId? retainedStructureSelection = null;
-            if (workspace is InstrumentWorkspaceViewModel chainWorkspace
-                && chainWorkspace.ObjectId is MidoraId chainInstrumentId
-                && payload.Kind == ProjectObjectClipboardKind.MappingChain)
-            {
-                MidoraId targetChainId = ResolveMappingChainTarget(chainWorkspace);
-                MappingChainListItem target = chainWorkspace.MappingChains.Single(item => item.Id == targetChainId);
-                if (target.StepCount != 0
-                    && MessageDialog.Show(
-                        this,
-                        $"Replace all {target.StepCount} step(s) in '{target.Owner}' with the copied Mapping Chain?",
-                        "Replace Mapping Chain",
-                        MessageBoxButton.YesNo,
-                        MessageBoxImage.Warning) != MessageBoxResult.Yes)
-                {
-                    return;
-                }
-                command = ProjectObjectClipboard.CreatePasteMappingChainCommand(
-                    document,
-                    payload,
-                    chainInstrumentId,
-                    targetChainId,
-                    nonEmptyReplacementConfirmed: target.StepCount != 0);
-            }
-            else if (workspace is InstrumentWorkspaceViewModel mappingWorkspace
-                && mappingWorkspace.ObjectId is MidoraId mappingInstrumentId
-                && payload.Kind == ProjectObjectClipboardKind.LogicalParameterMapping)
-            {
-                MidoraId targetMappingId = mappingWorkspace.Selection.Primary is MidoraId selected
-                    && mappingWorkspace.ParameterMappings.Any(value => value.Id == selected)
-                    ? selected
-                    : throw new InvalidOperationException(
-                        "Select a target Logical Parameter Mapping before pasting its configuration.");
-                ParameterMappingListItem target = mappingWorkspace.ParameterMappings
-                    .Single(value => value.Id == targetMappingId);
-                if (target.StepCount != 0
-                    && MessageDialog.Show(
-                        this,
-                        $"Replace all {target.StepCount} step(s) in the selected Logical Parameter Mapping?",
-                        "Replace Logical Parameter Mapping",
-                        MessageBoxButton.YesNo,
-                        MessageBoxImage.Warning) != MessageBoxResult.Yes)
-                {
-                    return;
-                }
-                command = ProjectObjectClipboard.CreatePasteLogicalParameterMappingCommand(
-                    document,
-                    payload,
-                    mappingInstrumentId,
-                    targetMappingId,
-                    nonEmptyReplacementConfirmed: target.StepCount != 0);
-                retainedStructureSelection = targetMappingId;
-            }
-            else if (workspace is InstrumentWorkspaceViewModel stepWorkspace
-                && stepWorkspace.ObjectId is MidoraId stepInstrumentId
-                && payload.Kind == ProjectObjectClipboardKind.MappingStep)
-            {
-                (MidoraId ChainId, int InsertionIndex) target =
-                    ResolveMappingStepPasteTarget(stepWorkspace);
-                command = ProjectObjectClipboard.CreatePasteMappingStepCommand(
-                    document,
-                    payload,
-                    stepInstrumentId,
-                    target.ChainId,
-                    target.InsertionIndex);
-            }
-            else command = workspace switch
-            {
-                TimelineWorkspaceViewModel { Mode: TimelineWorkspaceMode.Arrangement } arrangement
-                    when payload.Kind == ProjectObjectClipboardKind.Segments =>
-                    ProjectObjectClipboard.CreatePasteSegmentsCommand(
-                        document,
-                        payload,
-                        ResolveArrangementTargetTrack(project, arrangement),
-                        cursor),
-                TimelineWorkspaceViewModel { Mode: TimelineWorkspaceMode.Arrangement } arrangement
-                    when payload.Kind == ProjectObjectClipboardKind.MidiSegments =>
-                    ProjectObjectClipboard.CreatePasteMidiSegmentsCommand(
-                        document,
-                        payload,
-                        ResolveArrangementTargetMidiTrack(project, arrangement),
-                        cursor),
-                TimelineWorkspaceViewModel
-                {
-                    Mode: TimelineWorkspaceMode.Segment,
-                    ObjectId: MidoraId segmentId
-                } when payload.Kind is ProjectObjectClipboardKind.LogicalNotes
-                    or ProjectObjectClipboardKind.DirectMidiNotes =>
-                    ProjectObjectClipboard.CreatePasteNotesCommand(
-                        document,
-                        payload,
-                        segmentId,
-                        cursor,
-                        TimelineWorkspaceViewModel.FindMidiSegment(project, segmentId) is not null),
-                TimelineWorkspaceViewModel
-                {
-                    Mode: TimelineWorkspaceMode.Segment,
-                    ObjectId: MidoraId segmentId
-                } when payload.Kind == ProjectObjectClipboardKind.DirectMidiEvents
-                    && TimelineWorkspaceViewModel.FindMidiSegment(project, segmentId) is not null =>
-                    ProjectObjectClipboard.CreatePasteDirectMidiEventsCommand(
-                        document, payload, segmentId, cursor),
-                TimelineWorkspaceViewModel
-                {
-                    Mode: TimelineWorkspaceMode.Segment,
-                    ObjectId: MidoraId segmentId
-                } when payload.Kind == ProjectObjectClipboardKind.OpaqueMidiEvents
-                    && TimelineWorkspaceViewModel.FindMidiSegment(project, segmentId) is not null =>
-                    ProjectObjectClipboard.CreatePasteOpaqueMidiEventsCommand(
-                        document, payload, segmentId, cursor),
-                TimelineWorkspaceViewModel
-                {
-                    Mode: TimelineWorkspaceMode.Segment,
-                    ObjectId: MidoraId segmentId
-                } segmentWorkspace when payload.Kind == ProjectObjectClipboardKind.LogicalParameterLaneContent =>
-                    ProjectObjectClipboard.CreatePasteLogicalParameterLaneContentCommand(
-                        document,
-                        payload,
-                        segmentId,
-                        ResolveSegmentTargetLane(project, segmentWorkspace, segmentId),
-                        cursor),
-                TimelineWorkspaceViewModel
-                {
-                    Mode: TimelineWorkspaceMode.Segment,
-                    ObjectId: MidoraId segmentId
-                } when payload.Kind == ProjectObjectClipboardKind.LogicalParameterLane =>
-                    ProjectObjectClipboard.CreatePasteLogicalParameterLaneCommand(document, payload, segmentId, cursor),
-                TimelineWorkspaceViewModel { Mode: TimelineWorkspaceMode.Conductor }
-                    when payload.Kind == ProjectObjectClipboardKind.ConductorEvents =>
-                    ProjectObjectClipboard.CreatePasteConductorEventsCommand(document, payload, cursor),
-                InstrumentWorkspaceViewModel instrumentWorkspace
-                    when instrumentWorkspace.ObjectId is MidoraId instrumentId
-                    && payload.Kind == ProjectObjectClipboardKind.SubVoice =>
-                    ProjectObjectClipboard.CreatePasteSubVoiceCommand(
-                        document,
-                        payload,
-                        instrumentId,
-                        ResolveSubVoicePasteIndex(project, instrumentWorkspace, instrumentId)),
-                InstrumentWorkspaceViewModel instrumentWorkspace
-                    when instrumentWorkspace.ObjectId is MidoraId instrumentId
-                    && payload.Kind == ProjectObjectClipboardKind.LogicalParameterDefinition =>
-                    ProjectObjectClipboard.CreatePasteLogicalParameterDefinitionCommand(
-                        document,
-                        payload,
-                        instrumentId,
-                        ResolveStructurePasteIndex(
-                            project.EventInstruments.Single(value => value.Id == instrumentId).LogicalParameters,
-                            instrumentWorkspace.Selection.Primary,
-                            value => value.Id)),
-                InstrumentWorkspaceViewModel instrumentWorkspace
-                    when instrumentWorkspace.ObjectId is MidoraId instrumentId
-                    && payload.Kind == ProjectObjectClipboardKind.EnvelopePreset =>
-                    ProjectObjectClipboard.CreatePasteEnvelopePresetCommand(
-                        document,
-                        payload,
-                        instrumentId,
-                        ResolveStructurePasteIndex(
-                            project.EventInstruments.Single(value => value.Id == instrumentId).Envelopes,
-                            instrumentWorkspace.Selection.Primary,
-                            value => value.Id)),
-                InstrumentWorkspaceViewModel instrumentWorkspace
-                    when instrumentWorkspace.ObjectId is MidoraId instrumentId
-                    && payload.Kind == ProjectObjectClipboardKind.MappingFunction =>
-                    ProjectObjectClipboard.CreatePasteMappingFunctionCommand(
-                        document,
-                        payload,
-                        instrumentId,
-                        ResolveStructurePasteIndex(
-                            project.EventInstruments.Single(value => value.Id == instrumentId).MappingFunctions,
-                            instrumentWorkspace.Selection.Primary,
-                            value => value.Id)),
-                InstrumentWorkspaceViewModel instrumentWorkspace
-                    when instrumentWorkspace.ObjectId is MidoraId instrumentId
-                    && payload.Kind == ProjectObjectClipboardKind.SubVoiceTimelineEvents =>
-                    ProjectObjectClipboard.CreatePasteSubVoiceTimelineEventsCommand(
-                        document,
-                        payload,
-                        instrumentId,
-                        ResolveInstrumentTargetLane(instrumentWorkspace).SubVoiceId,
-                        DesktopSessionController.MusicPasteTick(instrumentWorkspace),
-                        ResolveInstrumentTargetLane(instrumentWorkspace).Target),
-                InstrumentWorkspaceViewModel instrumentWorkspace
-                    when instrumentWorkspace.ObjectId is MidoraId instrumentId
-                    && payload.Kind == ProjectObjectClipboardKind.ValueCurveContent =>
-                    CreatePasteValueCurveCommand(document, payload, instrumentWorkspace, instrumentId, cursor),
-                _ => throw new InvalidOperationException(
-                    $"{payload.Kind} cannot be pasted into the active Workspace selection scope.")
-            };
-            long firstNewStableId = project.NextStableId;
-            if (!await ExecuteWorkspaceEditAsync(command)) return;
-            if (workspace is InstrumentWorkspaceViewModel structureWorkspace
-                && IsInstrumentStructureClipboardKind(payload.Kind))
-            {
-                SelectInstrumentStructurePasteResult(
-                    structureWorkspace,
-                    payload.Kind,
-                    firstNewStableId,
-                    retainedStructureSelection);
-            }
-            else
-            {
-                SelectCreatedWorkspaceObjects(workspace, firstNewStableId);
-            }
-            _session.SetStatusMessage($"Pasted {payload.PlainTextSummary}.");
-        }
-        catch (Exception exception)
-        {
-            _session.SetStatusMessage($"Paste Project Objects: {exception.Message}", isError: true);
-        }
     }
 
     private static MidoraId ResolveArrangementTargetTrack(
@@ -10878,166 +9943,10 @@ public partial class MainWindow : Window
                     : project.Tracks[0].Id;
     }
 
-    private static MidoraId ResolveArrangementTargetMidiTrack(
-        MidoraProject project,
-        TimelineWorkspaceViewModel workspace)
-    {
-        if (project.PureMidiTracks.Count == 0)
-            throw new InvalidOperationException("Create a MIDI Track before pasting MIDI Segments.");
-        if (workspace.Selection.Primary is MidoraId segmentId
-            && TimelineWorkspaceViewModel.FindMidiSegment(project, segmentId) is { } located)
-        {
-            return located.Track.Id;
-        }
-        if (workspace.GetArrangementLane(workspace.ActiveLane ?? -1) is
-            { Kind: ArrangementLaneKind.PureMidiTrack, ObjectId: MidoraId activeTrackId })
-        {
-            return activeTrackId;
-        }
-        return project.TracksInArrangementOrder()
-            .FirstOrDefault(value => value.Kind == ArrangementTrackKind.PureMidiTrack) is
-        { TrackId: var first } && first != default
-                    ? first
-                    : project.PureMidiTracks[0].Id;
-    }
-
-    private static int ResolveSubVoicePasteIndex(
-        MidoraProject project,
-        InstrumentWorkspaceViewModel workspace,
-        MidoraId instrumentId)
-    {
-        EventInstrument instrument = project.EventInstruments.Single(value => value.Id == instrumentId);
-        if (workspace.Selection.Primary is MidoraId selected)
-        {
-            int index = instrument.SubVoices.FindIndex(value => value.Id == selected);
-            if (index >= 0) return index + 1;
-        }
-        return instrument.SubVoices.Count;
-    }
-
-    private static int ResolveStructurePasteIndex<T>(
-        IReadOnlyList<T> values,
-        MidoraId? selectedId,
-        Func<T, MidoraId> getId)
-    {
-        if (selectedId is MidoraId selected)
-        {
-            for (int index = 0; index < values.Count; index++)
-            {
-                if (getId(values[index]) == selected) return index + 1;
-            }
-        }
-        return values.Count;
-    }
-
-    private static (MidoraId ChainId, int InsertionIndex) ResolveMappingStepPasteTarget(
-        InstrumentWorkspaceViewModel workspace)
-    {
-        MidoraId selected = workspace.Selection.Primary
-            ?? throw new InvalidOperationException(
-                "Select a target Mapping Chain or Mapping Step before pasting.");
-        MappingStepListItem? step = workspace.MappingSteps
-            .FirstOrDefault(value => value.Id == selected);
-        if (step is not null) return (step.ChainId, step.Index + 1);
-        MappingChainListItem? chain = workspace.MappingChains
-            .FirstOrDefault(value => value.Id == selected);
-        return chain is not null
-            ? (chain.Id, chain.StepCount)
-            : throw new InvalidOperationException(
-                "The current selection is not a Mapping Chain target.");
-    }
-
-    private static bool IsInstrumentStructureClipboardKind(ProjectObjectClipboardKind kind) =>
-        kind is ProjectObjectClipboardKind.SubVoice
-            or ProjectObjectClipboardKind.LogicalParameterDefinition
-            or ProjectObjectClipboardKind.LogicalParameterMapping
-            or ProjectObjectClipboardKind.MappingChain
-            or ProjectObjectClipboardKind.MappingStep
-            or ProjectObjectClipboardKind.EnvelopePreset
-            or ProjectObjectClipboardKind.MappingFunction;
-
-    private void SelectInstrumentStructurePasteResult(
-        InstrumentWorkspaceViewModel workspace,
-        ProjectObjectClipboardKind kind,
-        long firstNewStableId,
-        MidoraId? retainedSelection)
-    {
-        MidoraId? selected = retainedSelection ?? kind switch
-        {
-            ProjectObjectClipboardKind.SubVoice => workspace.SubVoices
-                .Select(value => value.Id).FirstOrDefault(value => value.Value >= firstNewStableId),
-            ProjectObjectClipboardKind.LogicalParameterDefinition => workspace.Parameters
-                .Select(value => value.Id).FirstOrDefault(value => value.Value >= firstNewStableId),
-            ProjectObjectClipboardKind.MappingChain => workspace.MappingChains
-                .Select(value => value.Id).FirstOrDefault(value => value.Value >= firstNewStableId),
-            ProjectObjectClipboardKind.MappingStep => workspace.MappingSteps
-                .Select(value => value.Id).FirstOrDefault(value => value.Value >= firstNewStableId),
-            ProjectObjectClipboardKind.EnvelopePreset => workspace.Envelopes
-                .Select(value => value.Id).FirstOrDefault(value => value.Value >= firstNewStableId),
-            ProjectObjectClipboardKind.MappingFunction => workspace.MappingFunctions
-                .Select(value => value.Id).FirstOrDefault(value => value.Value >= firstNewStableId),
-            _ => null
-        };
-        if (selected is not MidoraId id || id == default)
-        {
-            workspace.Selection.Clear();
-        }
-        else
-        {
-            workspace.Selection.Replace(id);
-        }
-        _session.RefreshWorkspaceSelection(workspace);
-        if (selected is MidoraId selectedId && selectedId != default)
-        {
-            SetInstrumentStructureVisualSelection(workspace, selectedId);
-        }
-        else
-        {
-            ClearInstrumentStructureVisualSelection(workspace);
-        }
-    }
-
-    private static MidoraId ResolveSegmentTargetLane(
-        MidoraProject project,
-        TimelineWorkspaceViewModel workspace,
-        MidoraId segmentId)
-    {
-        (LogicalTrack Track, Segment Segment)? located = TimelineWorkspaceViewModel.FindSegment(project, segmentId);
-        if (located is null || located.Value.Segment.ParameterLanes.Count == 0)
-        {
-            throw new InvalidOperationException("Create a Logical Parameter Lane before pasting points.");
-        }
-        return workspace.GetActiveParameterLaneOption()?.LaneId
-            ?? throw new InvalidOperationException("Select an existing Logical Parameter Lane before pasting points.");
-    }
-
     private static InstrumentRenderLane ResolveInstrumentTargetLane(InstrumentWorkspaceViewModel workspace) =>
         workspace.GetRenderLane(workspace.ActiveRenderLaneIndex) is InstrumentRenderLane target
             ? target
             : throw new InvalidOperationException("Select the target SubVoice Event Lane before pasting.");
-
-    private static MidoraId ResolveMappingChainTarget(InstrumentWorkspaceViewModel workspace)
-    {
-        MidoraId selected = workspace.Selection.Primary
-            ?? throw new InvalidOperationException("Select a target Mapping Chain or Mapping Step before pasting.");
-        if (workspace.MappingChains.Any(chain => chain.Id == selected)) return selected;
-        return workspace.MappingSteps.FirstOrDefault(step => step.Id == selected)?.ChainId
-            ?? throw new InvalidOperationException("The current selection is not a Mapping Chain target.");
-    }
-
-    private static IProjectEditCommand CreatePasteValueCurveCommand(
-        ProjectDocumentSession document,
-        ProjectObjectClipboardPayload payload,
-        InstrumentWorkspaceViewModel workspace,
-        MidoraId instrumentId,
-        long cursor)
-    {
-        InstrumentRenderLane lane = ResolveInstrumentTargetLane(workspace);
-        MidoraId curveId = lane.ValueCurveId
-            ?? throw new InvalidOperationException("Select a Value Curve lane before pasting curve points.");
-        return ProjectObjectClipboard.CreatePasteValueCurveContentCommand(
-            document, payload, instrumentId, lane.SubVoiceId, curveId, cursor);
-    }
 
     private async void SelectAllInFocusedScope()
     {
@@ -11776,14 +10685,6 @@ public partial class MainWindow : Window
             || FindVisualAncestor<ComboBox>(source) is not null
             || FindVisualAncestor<MenuItem>(source) is not null;
     }
-
-    private bool IsLogicalTrackShortcutContext() =>
-        ProjectTree.IsKeyboardFocusWithin
-        || _logicalTrackShortcutTrackId is MidoraId trackId
-        && _session.Project?.Tracks.Any(value => value.Id == trackId) == true
-        && ActiveArea == EditorArea.Headers && CommandSurface is { SurfaceMode: TimelineSurfaceMode.Arrangement }
-        && _session.ActiveWorkspace is TimelineWorkspaceViewModel
-        { Mode: TimelineWorkspaceMode.Arrangement };
 
     private bool IsArrangementHeaderShortcutContext()
     {

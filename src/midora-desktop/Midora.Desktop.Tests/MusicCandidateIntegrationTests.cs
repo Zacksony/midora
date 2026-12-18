@@ -17,15 +17,16 @@ public static partial class TimelineObjectListIntegrationTests
 {
     // Keep the WPF Application's single STA. No HWND, menu opening, system clipboard,
     // real command input or live app data. Only raise Click on detached menu models.
-    private static void VerifyCandidateClipboard()
+    private static void VerifySharedMusicCommands()
     {
-        CurrentTestStage = "C2d detached candidate commands";
+        CurrentTestStage = "C4e detached desktop music commands";
         using PreferenceDirectory preferences = new();
         var root = Path.GetDirectoryName(preferences.FilePath)!;
         var paths = MidoraProgramData.Resolve(root);
         MidoraProgramData.EnsureReadyAndProbe(paths);
         MusicSlot slot = new(paths);
-        MainWindow window = new(new DesktopWindowLaunch(Path.Combine(root, "Candidate.exe"), root, "Candidate"), slot);
+        slot.EnsureStorageReady();
+        MainWindow window = new(slot);
         Set(window, "_preferenceStore", new ApplicationPreferencesStore(preferences.FilePath));
         var session = (DesktopSessionController)Field(window, "_session")!;
         ((DispatcherTimer)Field(window, "_playbackTimer")!).Stop();
@@ -57,7 +58,7 @@ public static partial class TimelineObjectListIntegrationTests
             var original = slot.Query();
             Assert.True(original.Timeline.HasValue, $"Music copy: {session.StatusMessage} (empty={original.Empty}, type={original.Objects?.Family})");
             Assert.Equal(2, original.Timeline?.Count);
-            Assert.Null(Field(window, "_projectClipboard"));
+            Assert.Equal(original, new MusicSlot(paths).Query());
             CurrentTestStage = "C3g typed selection: switching to a CC lane blocks note actions, not Paste or Snap";
             var cc = new TimelineSurface { SurfaceMode = TimelineSurfaceMode.EventLanes, Tag = "ParameterLanes", DataContext = workspace };
             var velocity = new TimelineSurface { SurfaceMode = TimelineSurfaceMode.Velocity, Tag = "Velocity", DataContext = workspace };
@@ -177,7 +178,7 @@ public static partial class TimelineObjectListIntegrationTests
             Assert.True(browserCopy.IsEnabled);
             Assert.False(browserPaste.IsEnabled);
             Assert.False(browserMenu.IsOpen);
-            Invoke(window, "OnEventInstrumentBrowserCopyClick", browserCopy, new RoutedEventArgs(MenuItem.ClickEvent, browserCopy));
+            Invoke(window, "OnCopyClick", browserCopy, new RoutedEventArgs(MenuItem.ClickEvent, browserCopy));
             Settle();
             Assert.Equal(ProjectObjectClipboardKind.EventInstrument, slot.Query().Objects?.Family);
             CurrentTestStage = "C3f track header to blank Arrangement";
@@ -220,7 +221,7 @@ public static partial class TimelineObjectListIntegrationTests
                 MusicCommandContext.Site.Header, sourceTrack.Id));
             Settle();
             Assert.True(copyTrack.IsEnabled);
-            Invoke(window, "OnArrangementHeaderCopyClick", copyTrack, new RoutedEventArgs(MenuItem.ClickEvent, copyTrack));
+            Invoke(window, "OnCopyClick", copyTrack, new RoutedEventArgs(MenuItem.ClickEvent, copyTrack));
             Settle();
             Assert.Equal(ProjectObjectClipboardKind.PureMidiTrack, slot.Query().Objects?.Family);
             arrangement.SelectedArrangementTrackId = null;
@@ -228,7 +229,7 @@ public static partial class TimelineObjectListIntegrationTests
                 MusicCommandContext.Site.Arrangement));
             Settle();
             Assert.True(pasteTrack.IsEnabled, pasteTrack.ToolTip as string);
-            Invoke(window, "OnArrangementHeaderPasteClick", pasteTrack, new RoutedEventArgs(MenuItem.ClickEvent, pasteTrack));
+            Invoke(window, "OnPasteClick", pasteTrack, new RoutedEventArgs(MenuItem.ClickEvent, pasteTrack));
             Settle();
             Assert.Equal(tracks + 1, session.Project.PureMidiTracks.Count);
             Assert.NotNull(arrangement.SelectedArrangementTrackId);
@@ -266,7 +267,7 @@ public static partial class TimelineObjectListIntegrationTests
             Assert.Equal(72, session.Project.Tracks.Last().Segments.Single().LengthTicks);
             Assert.Equal(definitions + 1, session.Project.EventInstruments.Count);
             Assert.False(header.IsOpen);
-            Assert.Null(Field(window, "_projectClipboard"));
+            Assert.Equal(slot.Query(), new MusicSlot(paths).Query());
             Assert.Null(PresentationSource.FromVisual(window));
 
             CurrentTestStage = "C4b detached recovery menu; no dialog";

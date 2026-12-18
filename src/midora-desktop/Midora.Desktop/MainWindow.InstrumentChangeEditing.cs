@@ -23,7 +23,7 @@ public partial class MainWindow
     internal async void RunInstrumentAction(WorkspaceViewModel workspace, string action, Action? completed = null,
         long delta = 0, bool duplicate = false)
     {
-        if (IsMusicCandidate && action is "Copy" or "Cut" or "Paste")
+        if (action is "Copy" or "Cut" or "Paste")
         {
             if (!ReferenceEquals(_session.ActiveWorkspace, workspace)) return;
             var context = MusicCommandContext.For(_session.Document, workspace, MusicCommandContext.Site.Inst);
@@ -38,26 +38,11 @@ public partial class MainWindow
             completed?.Invoke();
             return;
         }
-        if (_session.Document is not { } document || InstrumentOwner(workspace) is not { } owner
-            || !_session.CanEditProject && action is not ("Copy" or "Properties") || !ReferenceEquals(workspace, _session.ActiveWorkspace)) return;
+        if (_session.Document is null || InstrumentOwner(workspace) is not { } owner
+            || !_session.CanEditProject && action != "Properties" || !ReferenceEquals(workspace, _session.ActiveWorkspace)) return;
         var ids = workspace.Selection.SharedIds;
         try
         {
-            if (action is "Copy" or "Cut")
-            {
-                await RunClipboardTransferAsync(document, workspace,
-                    () => ProjectObjectClipboard.CopyInstrumentChanges(document, owner, ids),
-                    action == "Cut" ? ProjectDomainEditCommands.EditInstrumentChanges(owner, ids, new(InstrumentChangeOperation.Delete)) : null);
-                return;
-            }
-            if (action == "Paste")
-            {
-                if (_projectClipboard is not { Kind: ProjectObjectClipboardKind.InstrumentChanges } payload) return;
-                long tick = workspace switch { TimelineWorkspaceViewModel t => t.EditCursorTick ?? 0,
-                    InstrumentWorkspaceViewModel v => v.EditCursorTick ?? 0, _ => 0 };
-                await ExecuteWorkspaceEditAsync(ProjectObjectClipboard.CreatePasteInstrumentChangesCommand(document, payload, owner, tick, ids));
-                return;
-            }
             if (action == "Move" && duplicate)
             { await ExecuteWorkspaceEditAsync(ProjectDomainEditCommands.DuplicateInstrumentChanges(owner, ids, delta)); return; }
             InstrumentChangeEdit edit = new(action switch
@@ -136,15 +121,12 @@ public partial class MainWindow
         var copy = Add("Copy", "Ctrl+C");
         var cut = Add("Cut", "Ctrl+X");
         var paste = Add("Paste", "Ctrl+V");
-        if (IsMusicCandidate)
-        {
-            var context = MusicCommandContext.For(_session.Document, workspace, MusicCommandContext.Site.Inst);
-            if (partition != null && context is { } selected)
-                BindCopyItems(selected, workspace, cut, copy, partition, notes: false);
-            if (!floating)
-                BindMusicMenu(hasSelection && partition == null ? cut : null, hasSelection && partition == null ? copy : null,
-                    paste, null, here.HasValue ? Add("Paste", "", "Paste Here") : null, here, captured: context, explicitOnly: true);
-        }
+        var context = MusicCommandContext.For(_session.Document, workspace, MusicCommandContext.Site.Inst);
+        if (partition != null && context is { } selected)
+            BindCopyItems(selected, workspace, cut, copy, partition, notes: false);
+        if (!floating)
+            BindMusicMenu(hasSelection && partition == null ? cut : null, hasSelection && partition == null ? copy : null,
+                paste, null, here.HasValue ? Add("Paste", "", "Paste Here") : null, here, captured: context, explicitOnly: true);
         Add("Delete", "Del");
         menu.Items.Add(new Separator()); Add("Flip", "", "Flip Horizontal"); Add("Scale", "Ctrl+Q", "Scale…");
         Add("Quantize", "", "Quantize…"); Add("Properties", "Ctrl+P", "Properties…");
@@ -152,9 +134,9 @@ public partial class MainWindow
         MenuItem Add(string action, string gesture, string? title = null)
         {
             var item = new MenuItem { Header = title ?? action, InputGestureText = gesture,
-                IsEnabled = (_session.CanEditProject || action is "Copy" or "Properties") && (action == "Paste" ? !IsMusicCandidate && _projectClipboard?.Kind == ProjectObjectClipboardKind.InstrumentChanges : hasSelection) };
+                IsEnabled = (_session.CanEditProject || action is "Copy" or "Properties") && action != "Paste" && hasSelection };
             SetTimelineCommandIcon(item);
-            if (IsMusicCandidate && action is "Copy" or "Cut" or "Paste")
+            if (action is "Copy" or "Cut" or "Paste")
                 item.Click += async (_, _) =>
                 {
                     await InvokeMusicAsync(item, Enum.Parse<MusicAction>(action), partition, partition is null ? null : false);

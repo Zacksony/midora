@@ -33,15 +33,14 @@ internal static class Program
         if (args is ["--verify"] or ["--verify-audio", _])
             return Verification.RunAsync(args.Length == 2 ? args[1] : null).GetAwaiter().GetResult();
 
-        var launch = DesktopWindowLaunch.Current();
         string? role = Environment.GetEnvironmentVariable(Verification.Role);
         if (Guid.TryParseExact(role, "N", out Guid check))
-            return Participant.VerifyEmptyChild(launch, check);
+            return Participant.VerifyEmptyChild(check);
         if (!Console.IsInputRedirected || !Console.IsOutputRedirected) role = null;
-        var app = role == "single" ? new App() : new App(launch);
-        if (role is "participant" or "single")
+        var app = new App();
+        if (role == "participant")
         {
-            app.WindowCreated += window => Participant.Prepare(window, role == "single");
+            app.WindowCreated += Participant.Prepare;
             app.StartupNotice += message => Console.Error.WriteLine(message);
         }
         app.InitializeComponent();
@@ -56,10 +55,10 @@ internal static class Participant
     // command launches an ordinary child without any probe or project arguments.
     private static string SignalName(Guid check) => $@"Local\Midora.WindowProbe.{check:N}";
 
-    internal static int VerifyEmptyChild(DesktopWindowLaunch launch, Guid check)
+    internal static int VerifyEmptyChild(Guid check)
     {
         using var ready = EventWaitHandle.OpenExisting(SignalName(check));
-        var app = new App(launch);
+        var app = new App();
         bool empty = false;
         app.WindowCreated += window =>
         {
@@ -95,10 +94,10 @@ internal static class Participant
             throw new TimeoutException("File / New Window did not produce an independent empty window.");
     }
 
-    internal static void Prepare(MainWindow window, bool single)
+    internal static void Prepare(MainWindow window)
     {
         Hide(window);
-        _ = window.Dispatcher.InvokeAsync(() => Serve(window, single), DispatcherPriority.ApplicationIdle);
+        _ = window.Dispatcher.InvokeAsync(() => Serve(window), DispatcherPriority.ApplicationIdle);
     }
 
     private static void Hide(MainWindow window)
@@ -141,15 +140,16 @@ internal static class Participant
         WaveFileValidation.ValidateInitialReleaseFile(path, 48_000, 480_000);
     }
 
-    private static async void Serve(MainWindow window, bool single)
+    private static async void Serve(MainWindow window)
     {
         try
         {
             var session = (DesktopSessionController)window.DataContext;
             while (session.ActiveForegroundTask is not null)
                 await Task.Delay(20);
-            if (!window.IsVisible || (window.NewWindowMenuItem.Visibility == Visibility.Visible) == single)
-                throw new InvalidOperationException("Unexpected window mode.");
+            if (!window.IsVisible || window.NewWindowMenuItem.Visibility != Visibility.Visible ||
+                window.ClearMusicMenu.Visibility != Visibility.Visible || window.RecentMusicProjects.Visibility != Visibility.Visible)
+                throw new InvalidOperationException("The desktop entry is missing multi-instance commands.");
             int applied = 0;
             session.PropertyChanged += (_, change) =>
             {

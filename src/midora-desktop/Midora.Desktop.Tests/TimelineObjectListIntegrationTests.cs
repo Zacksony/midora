@@ -8,6 +8,8 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Midora.Application;
+using Midora.Application.MusicClipboard;
+using Midora.Common;
 using Midora.Desktop.Presentation.Controls;
 using Midora.Desktop.Presentation.Interaction;
 using Midora.Desktop.Presentation.Rendering;
@@ -34,7 +36,7 @@ public static partial class TimelineObjectListIntegrationTests
         try
         {
             VerifyOnDispatcher(interactive);
-            if (!interactive) VerifyCandidateClipboard();
+            if (!interactive) VerifySharedMusicCommands();
         }
         finally { SynchronizationContext.SetSynchronizationContext(previous); }
     }
@@ -42,12 +44,21 @@ public static partial class TimelineObjectListIntegrationTests
     private static void VerifyOnDispatcher(bool interactive)
     {
         using PreferenceDirectory preferences = new();
-        MainWindow window = new();
-        Assert.False(window.IsMusicCandidate);
+        // Exercise the same storage preflight as App.OnStartup, never the
+        // test runner's or the developer's existing music clipboard.
+        var paths = MidoraProgramData.Resolve(System.IO.Path.GetDirectoryName(preferences.FilePath)!);
+        MidoraProgramData.EnsureReadyAndProbe(paths);
+        var slot = new MusicSlot(paths);
+        slot.EnsureStorageReady();
+        MainWindow window = new(slot);
+        Assert.Equal(Visibility.Visible, window.NewWindowMenuItem.Visibility);
+        Assert.Equal(Visibility.Visible, window.RecentMusicProjects.Visibility);
+        Assert.Equal(Visibility.Visible, window.ClearMusicMenu.Visibility);
+        Assert.Equal(Visibility.Collapsed, window.ResetMusicMenu.Visibility);
         Set(window, "_preferenceStore", new ApplicationPreferencesStore(preferences.FilePath));
         var session = (DesktopSessionController)Field(window, "_session")!;
         ((DispatcherTimer)Field(window, "_playbackTimer")!).Stop();
-        var fixture = CreateFixture();
+        var fixture = CreateFixture(includeInstrumentChanges: !interactive);
         bool activated = false;
         FrameworkElement? content = null;
         HwndSource? host = null;
@@ -358,7 +369,7 @@ public static partial class TimelineObjectListIntegrationTests
         }
     }
 
-    private static (MidoraProject Project, Segment Logical, MidiSegment Midi, EventInstrument Instrument) CreateFixture()
+    private static (MidoraProject Project, Segment Logical, MidiSegment Midi, EventInstrument Instrument) CreateFixture(bool includeInstrumentChanges = false)
     {
         MidoraProject project = new(192);
         EventInstrument instrument = EventInstrumentLibrary.Create(project, "List integration");
@@ -385,6 +396,21 @@ public static partial class TimelineObjectListIntegrationTests
             logical.Notes.Add(new(project) { StartTick = tick, LengthTicks = 4, Note = 60 + i % 12, Velocity = 100 });
             midi.Notes.Add(new(project) { StartTick = tick, LengthTicks = 4, Key = 60 + i % 12, NoteOnVelocity = 100 });
             voice.Events.Add(new(project) { Tick = tick, Kind = TemplateEventKind.Note, LengthTicks = 4, Number = 60 + i % 12, Value = 100 });
+        }
+        if (includeInstrumentChanges)
+        {
+            foreach (var command in new[]
+            {
+                ProjectDomainEditCommands.SetMidiInstrumentChange(midi.Id, 3200, new(1, 2, 3)),
+                ProjectDomainEditCommands.SetSubVoiceInstrumentChange(instrument.Id, voice.Id, 3200, new(1, 2, 3))
+            })
+            {
+                var edit = command.Prepare(project);
+                try { edit.Apply(project); }
+                finally { (edit as IDisposable)?.Dispose(); }
+            }
+            midi = project.PureMidiTracks.Single().Segments.Single();
+            instrument = project.EventInstruments.Single();
         }
         return (project, logical, midi, instrument);
     }

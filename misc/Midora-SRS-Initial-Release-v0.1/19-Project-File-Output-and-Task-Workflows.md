@@ -90,7 +90,7 @@ Stop
 ## 19.2 File 菜单与 Project 生命周期命令
 ### 19.2.1 File 菜单
 ```text
-New Window（C2）
+New Window
 New Project
 Open Project
 Open MIDI as New Project

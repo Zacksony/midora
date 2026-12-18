@@ -2,11 +2,11 @@
 
 日期：2026-09-11。源码审计基线：`0bb96707d78af10c2c4f6ed8e6117849c26da970`。
 
-状态（2026-12-17 更新）：**Q1 95 项、Q2 9 项均已回答并归并；A1～A4b 及已归档追加修订获验收；B1、B2 已实施并通过人工验收；B3 已实施；C1a～C1d 已实施，工程门保留未验证项，C2a 仅在独立开发宿主启用多窗口，C2b、C2c 已实现正式音乐传输服务和编辑事务，C2d 隔离候选已通过两项人工验收；C3a～C3f 已在隔离候选接通，UAT-C3 两项通过；C3g、C3h 各三项人工验收均通过；C4a～C4d 已实施，平台验证未闭合，普通入口未切换** 。当前证据以 [执行索引](execution/00-Execution-Plan.md) 为准，以下 2026-09-11 源码线索保留历史上下文。
+状态（2026-12-19 更新）：**Q1 95 项、Q2 9 项均已回答并归并；A1～A4b 及已归档追加修订获验收；B1、B2 已实施并通过人工验收；B3 已实施；C1a～C1d 已实施，工程门保留未验证项，C2a 仅在独立开发宿主启用多窗口，C2b、C2c 已实现正式音乐传输服务和编辑事务，C2d 隔离候选已通过两项人工验收；C3a～C3f 已在隔离候选接通，UAT-C3 两项通过；C3g、C3h 各三项人工验收均通过；C4a～C4e 已实施，普通版 UAT-C4-01.a～d 全部通过，VM-07 未测、非阻塞且保留补测** 。当前证据以 [执行索引](execution/00-Execution-Plan.md) 为准，以下 2026-09-11 源码线索保留历史上下文。
 
-> 当前交接：[B3 §10.7～10.8](execution/06b-Workspace-State-Restore-B3.md) 区分用户确认、自动复验和原地替换补验。[C1a/b/c/d 实测](../Midora-C1-Foundation-Verification-2026-12-14.md) 包括跨根定位、项目写保护、外改与替换失败、共享设置与额度、独立 Worker。[C1d 持久音乐槽与综合验证](execution/06c-Multi-Instance-Foundation-C1.md) 已交付内部服务。[C2 细分](execution/06d-Multi-Instance-and-Basic-Clipboard-C2.md) 按 [D-MI07.a](04-Decisions-and-Preparation.md#d-mi07-a) 方案 A 开发；[C2a 窗口验证](../Midora-C2a-Window-Verification-2026-12-14.md) 与 [C2b 音乐传输验证](../Midora-C2b-Music-Verification-2026-12-14.md) 已记录；[C2c 事务验证](../Midora-C2c-Clipboard-Transactions-Verification-2026-12-14.md) 已完成内部命令接入；[C2d 候选验证](../Midora-C2d-Candidate-Verification-2026-12-14.md) 已交付，[UAT-C2](execution/06d-Multi-Instance-and-Basic-Clipboard-C2.md#uat-c2) 两项均已通过，含重复打开时的前台定位补验。日常入口仍保持单实例。 [C3 细分](execution/06e-Complex-Clipboard-and-TPQN-C3.md) 承接复杂对象与跨 TPQN，[8 项已答](04-Decisions-and-Preparation.md#c3-questions)。
+> 当前交接：[B3 §10.7～10.8](execution/06b-Workspace-State-Restore-B3.md) 区分用户确认、自动复验和原地替换补验。[C1a/b/c/d 实测](../Midora-C1-Foundation-Verification-2026-12-14.md) 包括跨根定位、项目写保护、外改与替换失败、共享设置与额度、独立 Worker。[C1d 持久音乐槽与综合验证](execution/06c-Multi-Instance-Foundation-C1.md) 已交付内部服务。[C2 细分](execution/06d-Multi-Instance-and-Basic-Clipboard-C2.md) 按 [D-MI07.a](04-Decisions-and-Preparation.md#d-mi07-a) 方案 A 开发；[C2a 窗口验证](../Midora-C2a-Window-Verification-2026-12-14.md) 与 [C2b 音乐传输验证](../Midora-C2b-Music-Verification-2026-12-14.md) 已记录；[C2c 事务验证](../Midora-C2c-Clipboard-Transactions-Verification-2026-12-14.md) 已完成内部命令接入；[C2d 候选验证](../Midora-C2d-Candidate-Verification-2026-12-14.md) 已交付，[UAT-C2](execution/06d-Multi-Instance-and-Basic-Clipboard-C2.md#uat-c2) 两项均已通过，含重复打开时的前台定位补验。C2d 当时的日常入口仍保持单实例。 [C3 细分](execution/06e-Complex-Clipboard-and-TPQN-C3.md) 承接复杂对象与跨 TPQN，[8 项已答](04-Decisions-and-Preparation.md#c3-questions)。
 
-> [C3 验收结果](execution/06e-Complex-Clipboard-and-TPQN-C3.md#c3-accepted) → [C3g 命令区域](execution/06f-Command-Focus-and-Region-Highlight-C3g.md) → [C3h 跨 TPQN 逻辑轨](execution/06g-Logical-Clipboard-Time-Conversion-C3h.md)。两组[追加决策](04-Decisions-and-Preparation.md#c3gh-questions)均已确认，[C4 综合稳定性与入口切换](execution/06h-Multi-Instance-Stability-and-Rollout-C4.md) 的 [D-MI12.a～d](04-Decisions-and-Preparation.md#c4-questions) 四项已答。[C4a 基线](../Midora-C4a-Baseline-Verification-2026-12-17.md)、[C4b 恢复与换版验证](../Midora-C4b-Slot-Verification-2026-12-17.md) 及 [C4c 文件、窗口与资源验证](../Midora-C4c-Coordination-Verification-2026-12-17.md) 见分门记录，旧单例版过渡不在 C 专题范围。 [C4d 实测](../Midora-C4d-Clipboard-Verification-2026-12-17.md) 归并逐门证据及切换限制。
+> [C3 验收结果](execution/06e-Complex-Clipboard-and-TPQN-C3.md#c3-accepted) → [C3g 命令区域](execution/06f-Command-Focus-and-Region-Highlight-C3g.md) → [C3h 跨 TPQN 逻辑轨](execution/06g-Logical-Clipboard-Time-Conversion-C3h.md)。两组[追加决策](04-Decisions-and-Preparation.md#c3gh-questions)均已确认，[C4 综合稳定性与入口切换](execution/06h-Multi-Instance-Stability-and-Rollout-C4.md) 的 [D-MI12.a～d](04-Decisions-and-Preparation.md#c4-questions) 四项已答。[C4a 基线](../Midora-C4a-Baseline-Verification-2026-12-17.md)、[C4b 恢复与换版验证](../Midora-C4b-Slot-Verification-2026-12-17.md) 及 [C4c 文件、窗口与资源验证](../Midora-C4c-Coordination-Verification-2026-12-17.md) 见分门记录，旧单例版过渡不在 C 专题范围。 [C4d 实测](../Midora-C4d-Clipboard-Verification-2026-12-17.md) 归并逐门证据及切换限制。 [C4e 普通入口切换](../Midora-C4e-Desktop-Rollout-2026-12-18.md) 后，用户于 2026-12-19 确认 [UAT-C4-01.a～d](execution/06h-Multi-Instance-Stability-and-Rollout-C4.md#uat-c4) 全部通过。
 
 归并日期：2026-09-14。Q1 原答归档为 `3619dee`；本轮已先提交并推送 `7227090`，保留 Q1 归并文档及 Q2 全部原答。其后的 Q2 整理改动留工作区，未再次提交。
 
@@ -150,13 +150,13 @@ R28 必须先固定目标 Tab 身份。R30 尚未做时预留 profile 扩展点�
 3. [C3 执行计划](execution/06e-Complex-Clipboard-and-TPQN-C3.md)：C3a～f 一轮两项已验收。已批准覆盖全部现有可复制对象，落实复杂依赖闭包、共享Root/Usage、新Root默认Auto；基础对象／适用Pure MIDI支持跨TPQN换算，当时复杂逻辑依赖限同TPQN。首个同TPQN基础切片不代表最终范围已完成。
 4. [C3g](execution/06f-Command-Focus-and-Region-Highlight-C3g.md)：统一编辑命令目标和高亮，含乐器栏 Ctrl+V，三项已验收。
 5. [C3h](execution/06g-Logical-Clipboard-Time-Conversion-C3h.md)：补充完整逻辑轨与依赖的跨 TPQN 换算，含保留原 Tick、风险确认与失败保护，[三项已验收](execution/06g-Logical-Clipboard-Time-Conversion-C3h.md#uat-c3h)。
-6. [C4](execution/06h-Multi-Instance-Stability-and-Rollout-C4.md#c4-flow)：真实双 / 多进程、源退出、传输中断、损坏输入、并发保存、缓存回收和百万级取消 / 性能门。 复核 C1～C3h 证据及仓库产品约束后才可一次切换普通入口，保留 [UAT-C4-01](execution/06h-Multi-Instance-Stability-and-Rollout-C4.md#uat-c4)。
+6. [C4](execution/06h-Multi-Instance-Stability-and-Rollout-C4.md#c4-flow)：真实双 / 多进程、源退出、传输中断、损坏输入、并发保存、缓存回收和百万级取消 / 性能门。普通入口已切换并通过 [UAT-C4-01.a～d](execution/06h-Multi-Instance-Stability-and-Rollout-C4.md#uat-c4)。
 
 C1 未通过不得仅删除 Mutex 发布“多实例支持”。
 
 ### D：低优先级与待准备事项
 
-- R04：统一打开入口可提前独立做；多实例发布时再接入选窗策略。
+- R04：统一打开入口独立排期，沿用 C4 已启用的多实例选窗与同文件定位规则。
 - R03：发布前原生窗口专项，可可靠回退／不做；Win10只能安排用户可提供的VM，不能写实机通过。R08：局部图标已由D-UI01.a/04指定，其余等用户准备。R09：已获补键授权，实施前冻结冲突检查后的键表，不改旧键位、不扩可配置系统。
 - R10/11：Q1／Q2行为／默认／衔接已定，连续跟随纳入Arrangement／Conductor，但琴键染色仍仅两类Segment及All Tracks；先做各自冷／热缓存性能对比。不能用小样本替代大型MIDI，也不以像素读取代替Gate正确性。
 - R30：Tracks 面板复用专项，可在状态专题前或后，避免复制 Arrangement 业务代码。

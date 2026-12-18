@@ -112,7 +112,7 @@ internal static class MusicFaultProbe
         return "Verified";
     }
 
-    internal static async Task<int> RunAsync()
+    internal static async Task<int> RunAsync(bool resetOnly = false)
     {
         var files = new Fixtures(Guid.NewGuid());
         files.Create();
@@ -121,8 +121,11 @@ internal static class MusicFaultProbe
             var paths = MidoraProgramData.Resolve(files.A);
             MidoraProgramData.EnsureReadyAndProbe(paths);
             using var barrier = new EventWaitHandle(false, EventResetMode.ManualReset, files.Barrier);
-            await Writers(files, paths);
-            await Readers(files, paths, barrier);
+            if (!resetOnly)
+            {
+                await Writers(files, paths);
+                await Readers(files, paths, barrier);
+            }
             await Reset(files, paths);
         }
         catch

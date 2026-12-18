@@ -144,8 +144,13 @@ public static partial class TimelineObjectListIntegrationTests
             Assert.False(blank.IsOpen);
             if (owner is InstrumentWorkspaceViewModel || source.Kind == WorkspaceTimelineSelectionKind.DirectMidiNote)
             {
+                // "Selected" must describe the actual workspace: Cut and Copy
+                // now capture the real member IDs, not just a menu flag.
+                var group = (owner is InstrumentWorkspaceViewModel
+                    ? instrument.SubVoices[0].InstrumentChanges : midi.InstrumentChanges).Values.Single();
                 foreach (bool selected in new[] { true, false })
                 {
+                    owner.Selection.AdoptMaterialized(selected ? group.MemberIds.ToArray() : []);
                     var inst = window.InstrumentMenu(owner, selected);
                     AssertInstrumentCommands(inst, selected);
                     Assert.False(inst.IsOpen);
@@ -166,7 +171,10 @@ public static partial class TimelineObjectListIntegrationTests
     private static void AssertInstrumentCommands(ContextMenu menu, bool selected)
     {
         foreach (string command in new[] { "Copy", "Cut", "Delete", "Flip Horizontal", "Scale…", "Quantize…", "Properties…" })
-            Assert.Equal(selected, menu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, command)).IsEnabled);
+        {
+            var item = menu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, command));
+            Assert.True(item.IsEnabled == selected, $"Inst. {command} selected={selected}: {item.ToolTip}");
+        }
     }
 
     private static void AssertSelectionMenu(ContextMenu menu, bool mixed)
@@ -189,7 +197,10 @@ public static partial class TimelineObjectListIntegrationTests
         var noteCommands = mixed
             ? menu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "For Notes")).Items : menu.Items;
         foreach (string command in new[] { "Copy", "Cut", "Flip Horizontal", "Flip Vertical", "Scale", "Transpose", "Batch Edit", "Humanize", "Split", "Join", "Quantize", "Properties" })
-            Assert.Contains(noteCommands.OfType<MenuItem>(), item => ((string)item.Header).StartsWith(command) && item.IsEnabled);
+        {
+            var action = Assert.Single(noteCommands.OfType<MenuItem>(), item => ((string)item.Header).StartsWith(command));
+            Assert.True(action.IsEnabled, $"{CurrentTestStage} / {command}: {action.ToolTip}");
+        }
     }
 
     private static void VerifyA3Commands(MainWindow window, DesktopSessionController session,

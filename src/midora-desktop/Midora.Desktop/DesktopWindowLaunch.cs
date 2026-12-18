@@ -5,7 +5,7 @@ using Midora.Application;
 
 namespace Midora.Desktop;
 
-/// <summary>Only the independent desktop host supplies a launch target. Never replay argv.</summary>
+/// <summary>Start a fresh window in the same installation. Never replay argv.</summary>
 internal sealed class DesktopWindowLaunch
 {
     private readonly string _executable;
@@ -50,6 +50,17 @@ internal sealed class DesktopWindowLaunch
             throw new FileNotFoundException("The Midora application entry assembly is missing.", _managedEntry);
         return Process.Start(CreateStartInfo())
             ?? throw new InvalidOperationException("Windows could not start another Midora window.");
+    }
+
+    // Locate an existing owner before creating a window or loading preferences.
+    // A successful preflight is not a claim: OpenAsync checks again.
+    internal static async Task<string?> PrepareStartupAsync(ApplicationStartupRequest request, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        string? project = ResolveProject(request);
+        if (project is not null)
+            await ProjectWindowActivation.CheckAvailabilityAsync(project, token);
+        return project;
     }
 
     internal static string? ResolveProject(ApplicationStartupRequest request)

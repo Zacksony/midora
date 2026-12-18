@@ -1,27 +1,21 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using Midora.Application;
 using Midora.Desktop.Presentation.Controls;
 using Midora.Desktop.Presentation.Interaction;
 using Midora.Domain;
 using Site = Midora.Desktop.MusicCommandContext.Site;
-using Kind = Midora.Application.ProjectObjectClipboardKind;
 
 namespace Midora.Desktop;
 
 public partial class MainWindow
 {
-    private bool CanPasteBrowserInstrument() => _session.CanEditProject &&
-        _projectClipboard?.Kind == ProjectObjectClipboardKind.EventInstrument &&
-        ReferenceEquals(_session.Document, _clipboardDocument);
-
     private ListBox? BrowserListTarget => ActiveArea == EditorArea.Browser &&
         _session.ActiveWorkspace is TimelineWorkspaceViewModel ? CommandElement as ListBox : null;
 
     private sealed record EditTarget(long Version, long Selection, long Publication, WeakReference<IInputElement>? Text);
 
-    private async void PrepareEditorMenu(DependencyObject? focus)
+    private void PrepareEditorMenu(DependencyObject? focus)
     {
         var workspace = _session.ActiveWorkspace;
         var text = IsTextClipboardTarget(focus) ? focus as IInputElement : null;
@@ -32,28 +26,8 @@ public partial class MainWindow
         EditSelectAll.IsEnabled = text != null ? ApplicationCommands.SelectAll.CanExecute(null, text)
             : ActiveArea is EditorArea.Objects or EditorArea.Arrangement or EditorArea.Tempo or EditorArea.Meta
                 or EditorArea.ConductorList or EditorArea.Events or EditorArea.Piano or EditorArea.Velocity or EditorArea.InstrumentChanges;
-        if (!IsMusicCandidate)
-        {
-            EditCopy.Tag = EditCut.Tag = EditPaste.Tag = ticket;
-            EditCut.IsEnabled = text != null && ApplicationCommands.Cut.CanExecute(null, text);
-            EditCopy.IsEnabled = text != null && ApplicationCommands.Copy.CanExecute(null, text);
-            EditPaste.IsEnabled = text != null ? ApplicationCommands.Paste.CanExecute(null, text) : CanPasteLocal();
-        }
-        if (workspace == null || text != null) return;
-        try
-        {
-            if (!IsMusicCandidate && AllowsRegionSelection(workspace, Key.C) is null)
-                await ReadObjectListSelectionAsync(workspace);
-            if (!ReferenceEquals(ticket, EditDuplicate.Tag) || !IsCurrent(ticket)) return;
+        if (workspace != null && text == null)
             EditDuplicate.IsEnabled = _session.CanEditProject && AllowsRegionSelection(workspace, Key.D) == true;
-            if (!IsMusicCandidate)
-            {
-                EditCopy.IsEnabled = AllowsRegionSelection(workspace, Key.C) == true;
-                EditCut.IsEnabled = EditCopy.IsEnabled && _session.CanEditProject &&
-                    BrowserListTarget?.SelectedItem is not EventInstrumentBrowserRow { UsageCount: > 0 };
-            }
-        }
-        catch (Exception e) { _session.SetStatusMessage($"Selection: {e.Message}", isError: true); }
     }
 
     private bool IsCurrent(EditTarget ticket) => ticket.Version == _regionVersion &&
@@ -67,58 +41,6 @@ public partial class MainWindow
         if (ticket.Text is null) return false;
         if (ticket.Text.TryGetTarget(out var text) && command.CanExecute(null, text)) command.Execute(null, text);
         return true;
-    }
-
-    private bool CanPasteLocal()
-    {
-        if (!_session.CanEditProject || _projectClipboard is not { } payload
-            || !ReferenceEquals(_session.Document, _clipboardDocument)) return false;
-        var kind = payload.Kind;
-        return ActiveArea switch
-        {
-            EditorArea.Browser => CanPasteBrowserInstrument(),
-            EditorArea.Headers => IsArrangementHeaderShortcutContext() && TryGetArrangementHeaderContext(out var header)
-                && CanPasteArrangementHeader(header),
-            EditorArea.Arrangement => kind is Kind.Segments or Kind.MidiSegments or Kind.ArrangementSegments,
-            EditorArea.Tempo or EditorArea.Meta or EditorArea.ConductorList => kind == Kind.ConductorEvents,
-            EditorArea.InstrumentChanges => kind == Kind.InstrumentChanges,
-            EditorArea.Structure => CanPasteStructure(kind),
-            EditorArea.Events or EditorArea.Piano or EditorArea.Objects or EditorArea.Velocity =>
-                CanPasteInRoll(kind),
-            _ => false
-        };
-    }
-
-    private bool CanPasteStructure(Kind kind)
-    {
-        // Insertion may have no reference row. Replacement and step insertion
-        // need a real destination in this list, not an old selection elsewhere.
-        if (kind is not (Kind.LogicalParameterMapping or Kind.MappingChain or Kind.MappingStep))
-            return kind == _region.Structure;
-        return (kind == Kind.LogicalParameterMapping
-                ? _region.Structure == kind
-                : _region.Structure is Kind.MappingChain or Kind.MappingStep)
-            && CommandElement is ListBox { DataContext: InstrumentWorkspaceViewModel owner } list
-            && TryGetInstrumentStructureItemId(list.SelectedItem, out var id) && owner.Selection.Primary == id;
-    }
-
-    private bool CanPasteInRoll(Kind kind)
-    {
-        if (kind == Kind.InstrumentChanges)
-            return ActiveArea is EditorArea.Piano or EditorArea.Objects &&
-                _session.ActiveWorkspace is { } owner && InstrumentOwner(owner) != null;
-        if (_session.ActiveWorkspace is InstrumentWorkspaceViewModel instrument)
-            return instrument.GetRenderLane(instrument.ActiveRenderLaneIndex) != null &&
-                (kind == Kind.SubVoiceTimelineEvents || kind == Kind.ValueCurveContent && ActiveArea == EditorArea.Events);
-        if (_session.ActiveWorkspace is not TimelineWorkspaceViewModel { IsSegment: true } segment) return false;
-        if (kind is Kind.LogicalNotes or Kind.DirectMidiNotes) return ActiveArea != EditorArea.Events;
-        if (ActiveArea == EditorArea.Velocity) return false;
-        if (segment.TabIconKind == WorkspaceTabIconKind.PureMidiTrack)
-            return kind is Kind.DirectMidiEvents or Kind.OpaqueMidiEvents &&
-                (ActiveArea != EditorArea.Events || segment.GetActiveParameterLaneOption() is { } lane &&
-                    lane.IsOpaqueMidiLane == (kind == Kind.OpaqueMidiEvents));
-        return kind == Kind.LogicalParameterLane ||
-            kind == Kind.LogicalParameterLaneContent && segment.GetActiveParameterLaneOption()?.LaneId != null;
     }
 
     // No enumeration or page reads during a focus change. Only an invocation

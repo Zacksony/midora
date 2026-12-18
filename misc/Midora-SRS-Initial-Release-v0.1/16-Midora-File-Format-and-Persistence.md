@@ -2017,7 +2017,7 @@ B3 将当前 presentation entry 的 writer 升为 schema 4，增加独立 `works
 
 主窗口创建前必须确认 ProgramRoot 是 ready local fixed drive 上的普通非 reparse-point 目录，并验证上述树可创建，以及写入、flush-to-disk、同卷原子 replace、独占 file lock 和删除均可用。任一失败必须以明确启动错误 fail closed；不得 fallback 到 `%LOCALAPPDATA%`、`%TEMP%`、当前工作目录、用户 profile 或另一卷。
 
-当前版本不探测、不读取、不迁移、不删除旧 `%LOCALAPPDATA%\Midora` 。不同 ProgramRoot 的 Data 与 .tmp 隔离；同文件占位不得按安装根分割。SharedClipboard 两目录随 C1d 存储接入；仅同根同 Windows 用户共享，Data 存完整快照和单槽索引，.tmp 存未完成准备。未接入前不提前创建，不向外部目录回退。
+当前版本不探测、不读取、不迁移、不删除旧 `%LOCALAPPDATA%\Midora` 。不同 ProgramRoot 的 Data 与 .tmp 隔离；同文件占位不得按安装根分割。SharedClipboard 仅同根同 Windows 用户共享，Data 存完整快照和单槽索引，.tmp 存未完成准备，不向外部目录回退。
 
 ### 16.34.3 `.tmp` owner/lease 与回收
 

@@ -2,7 +2,7 @@
 
 2026-12-17 · `de22b99` + 本工作区 C4a～d · Windows x64，本机 NTFS，同账户、同登录会话，.NET 10 Release。依据 [T-MI-12d](Midora-Next-Development-Requirements-2026-09-11/execution/06h-Multi-Instance-Stability-and-Rollout-C4.md#c4d)、[D-MI12.a～d](Midora-Next-Development-Requirements-2026-09-11/04-Decisions-and-Preparation.md#c4-questions)、[ADR-MI-001 §21](Midora-C1-Coordination-ADR-2026-12-14.md)。本轮为静默工程验证，不启动真实窗口、音频设备，不改写系统剪贴板。
 
-> 2026-12-18 追补：[VM 结果与剩余前置条件](Midora-Next-Development-Requirements-2026-09-11/execution/06h-Multi-Instance-Stability-and-Rollout-C4.md#c4-vm)。12 修复后用户复测通过；仅 07 同账户并行双会话受阻。下文保留原始工程判定。
+> 2026-12-18 追补：[VM 结果与增量判定](Midora-Next-Development-Requirements-2026-09-11/execution/06h-Multi-Instance-Stability-and-Rollout-C4.md#c4-vm)。12 修复后用户复测通过；07 同账户并行双会话缺环境，按用户确认非阻塞、仍需补测。[C4e 切后对照](Midora-C4e-Desktop-Rollout-2026-12-18.md) 单列。下文保留原始工程判定。
 
 ## 1. 交接摘要
 

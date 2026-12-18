@@ -1,6 +1,6 @@
 # 多实例、持久音乐剪贴板与文件打开：执行边界
 
-更新：2026-12-18。状态：**[C1 执行计划](06c-Multi-Instance-Foundation-C1.md) 已实施 C1a 基础、C1b 项目文件所有权/安全保存、C1c 共享资源及 C1d 持久音乐槽底层，综合门见实测 §7；[C2 任务与验收](06d-Multi-Instance-and-Basic-Clipboard-C2.md) 已实施 C2a 隔离工程宿主、C2b 正式音乐载荷、C2c 编辑事务、C2d 候选接线并通过两项人工验收；[C3 计划](06e-Complex-Clipboard-and-TPQN-C3.md) 已实施 C3a～C3f 隔离候选，两项人工验收均通过；C3g、C3h 各三项人工验收均通过；[C4 综合验证](06h-Multi-Instance-Stability-and-Rollout-C4.md) 已实施 C4a～d，[VM-12 已通过，剩 VM-07 受阻](06h-Multi-Instance-Stability-and-Rollout-C4.md#c4-vm)，未放行 C4e；OPEN 仍为后续轮廓** 。普通入口仍不开放多实例。
+更新：2026-12-19。状态：**[C1 执行计划](06c-Multi-Instance-Foundation-C1.md) 已实施 C1a 基础、C1b 项目文件所有权/安全保存、C1c 共享资源及 C1d 持久音乐槽底层，综合门见实测 §7；[C2 任务与验收](06d-Multi-Instance-and-Basic-Clipboard-C2.md) 已实施 C2a 隔离工程宿主、C2b 正式音乐载荷、C2c 编辑事务、C2d 候选接线并通过两项人工验收；[C3 计划](06e-Complex-Clipboard-and-TPQN-C3.md) 已实施 C3a～C3f 隔离候选，两项人工验收均通过；C3g、C3h 各三项人工验收均通过；[C4 综合验证](06h-Multi-Instance-Stability-and-Rollout-C4.md) C4a～e 已实施，[VM-07 未测、非阻塞且保留补测](06h-Multi-Instance-Stability-and-Rollout-C4.md#c4-vm)；OPEN 仍为后续轮廓** 。普通入口已启用多实例和共享音乐剪贴板，普通版 [UAT-C4-01.a～d](06h-Multi-Instance-Stability-and-Rollout-C4.md#uat-c4) 全部验收通过。
 
 入口：[执行总计划](00-Execution-Plan.md)。需求／源码依据：[03](../03-Multi-Instance-and-Workspace-State.md)；唯一原答：[04](../04-Decisions-and-Preparation.md) D-MI01～07、D-OPEN01；[D-MI08～09](../04-Decisions-and-Preparation.md#c3-questions) 8 项已答。本文件保留 C1～C4 的父任务与验收编号，不重开Q1/Q2，不承诺未经实测的协议吞吐。 [D-MI10～11](../04-Decisions-and-Preparation.md#c3gh-questions) 10 项已答。 [D-MI12.a～d](../04-Decisions-and-Preparation.md#c4-questions) 4 项已答，整个 C 专题不做旧单例版衔接。
 
@@ -62,11 +62,11 @@ C1完成是设计、实现和自动证据齐备，不是仅写完协议文档。
 | T-OPEN-01 | D-OPEN01；既有单窗口Open事务 | 拖入或Open With接受单个.midora/.mid/.midi；多文件整次拒绝、模态/前台忙明确拒绝、失败保原项目；不自动注册关联 |
 | T-OPEN-02 | T-OPEN-01；多实例启用时依T-MI-07 | 外部带文件默认新窗，同文件定位已有可写会话；窗口内Open替换当前；路径空格/Unicode/重复请求和焦点测试 |
 
-R04可先接单实例既有路由，待多实例正式接通后再验新增窗口策略；不借低优先级入口提前绕过C1安全门。
+普通入口已接通多实例。R04 后续沿用同项目定位和唯一写权，另验拖入、外部打开和 MIDI 导入路由；不计入 C4 的验收范围。
 
 ## 5. 人工验收批次轮廓
 
-2026-12-14 用户已确认 C2 两项通过，含重复打开时的前台定位补验。两项合为[一次双窗口验收](06d-Multi-Instance-and-Basic-Clipboard-C2.md#uat-c2)，具体样本、步骤及结果以该页为准；[C3](06e-Complex-Clipboard-and-TPQN-C3.md#uat-c3) 一轮两项于 2026-12-17 通过。C3g、C3h 各三项均通过。[C4](06h-Multi-Instance-Stability-and-Rollout-C4.md) 保留一轮集中验收，另列平台验证；OPEN 独立排期。
+2026-12-14 用户已确认 C2 两项通过，含重复打开时的前台定位补验。两项合为[一次双窗口验收](06d-Multi-Instance-and-Basic-Clipboard-C2.md#uat-c2)，具体样本、步骤及结果以该页为准；[C3](06e-Complex-Clipboard-and-TPQN-C3.md#uat-c3) 一轮两项于 2026-12-17 通过。C3g、C3h 各三项均通过。[C4](06h-Multi-Instance-Stability-and-Rollout-C4.md) 已通过一轮集中验收，另列平台验证；OPEN 独立排期。
 
 - [x] UAT-C2-01：打开两个项目窗口，重复打开同一项目时定位已有窗口；同TPQN复制音符/事件至另一窗口；目标碰撞与选中结果正确，两窗口Undo分别作用于自身。
 - [x] UAT-C2-02：复制后关源项目／窗口，目标仍可粘贴；外部复制文字不改变音乐槽，文本框仍能粘贴文字。
@@ -74,7 +74,7 @@ R04可先接单实例既有路由，待多实例正式接通后再验新增窗�
 - [x] [UAT-C3-02](06e-Complex-Clipboard-and-TPQN-C3.md#uat-c3)：基础音符跨不同TPQN，节拍比例与保留Tick两种方式符合预期；按 C3f 原合同，复杂逻辑依赖不同TPQN明确拒绝，不部分粘贴。
 - [x] [UAT-C3g-01～03](06f-Command-Focus-and-Region-Highlight-C3g.md#uat-c3g)：乐器栏粘贴、命令目标与焦点恢复。2026-12-17 用户确认通过，追加微调另记。
 - [x] [UAT-C3h-01～03](06g-Logical-Clipboard-Time-Conversion-C3h.md#uat-c3h)：逻辑整轨保拍、保留原 Tick、风险确认与失败原子性。2026-12-17 用户确认全部通过。
-- [ ] [UAT-C4-01](06h-Multi-Instance-Stability-and-Rollout-C4.md#uat-c4)：在独立测试副本上验证重启后的当前音乐槽和显式Clear；同项目文件重复打开定位已有可写窗口；出现冲突时提示可理解。
+- [x] [UAT-C4-01.a～d](06h-Multi-Instance-Stability-and-Rollout-C4.md#uat-c4)：2026-12-19 用户确认普通版四项全部通过，包括打开定位、音乐槽重开与清空、保存冲突以及关闭与隔离。
 - [ ] UAT-OPEN-01：拖入单项目/MIDI与多文件，确认成功路由和整批拒绝；当前有未保存修改时保留确认流程。
 
 并发抢占、损坏字节、磁盘满、lease中途退出、成百次竞争及资源预算由自动化承担，用户不需要人为制造系统故障。Windows重启测试只在获准环境进行，不为验证强制重启用户系统。
@@ -84,3 +84,5 @@ R04可先接单实例既有路由，待多实例正式接通后再验新增窗�
 [06c §7～10](06c-Multi-Instance-Foundation-C1.md) 已列出协议字段与字节上限试验值、23 类载荷、故障注入点及 14 项工程门。[C1a～d 试验台与能力记录](../../Midora-C1-Foundation-Verification-2026-12-14.md) 记录并发试验、补验和未覆盖边界；已测项目 I/O、共享资源、独立 Worker、试验音乐槽与持租约竞争；不等于正式音乐载荷和双窗口联调，尚未签收全门或冻结正式预算。[C3 §3](06e-Complex-Clipboard-and-TPQN-C3.md#matrix-c3) 已列逐对象依赖与命令能力计划，含 R27 包装；[C3a](06e-Complex-Clipboard-and-TPQN-C3.md#c3a-report) 已接通普通 Marker；[C3b](06e-Complex-Clipboard-and-TPQN-C3.md#c3b-report) 已接通独立事件、包装和参数的应用命令；[C3c](06e-Complex-Clipboard-and-TPQN-C3.md#c3c-report) 接通整件乐器、SubVoice、参数定义、映射与曲线等九类对象；[C3d](06e-Complex-Clipboard-and-TPQN-C3.md#c3d-report) 接通同 TPQN 的三类片段与两类整轨。[C3e](06e-Complex-Clipboard-and-TPQN-C3.md#c3e-report) 已接通跨 TPQN 换算和预审；[C3f](06e-Complex-Clipboard-and-TPQN-C3.md#c3f-report) 已交隔离候选和三份可重建样例，普通入口暂不切换。各阶段遵守[共同验证门](00-Execution-Plan.md)。
 
 2026-12-17 交接：[C4 任务书](06h-Multi-Instance-Stability-and-Rollout-C4.md) 将 T-MI-12 拆为基线复核、槽事务与回收、文件与资源、综合负载、条件满足后一次切换普通入口。先复盘 C3f E03 的首次残留及 V1～V4 冻结字节差异；[工程门交叉表](06h-Multi-Instance-Stability-and-Rollout-C4.md#c4-gates) 逐项承接 C1 与 C3，不用已通过的 UAT 代替。[04 §19](../04-Decisions-and-Preparation.md#c4-questions) 已归并；[C4a 报告](../../Midora-C4a-Baseline-Verification-2026-12-17.md) 记录冻结字节修复和两种残留的对照实验，[C4b 报告](../../Midora-C4b-Slot-Verification-2026-12-17.md) 记录后台回收、受保护重置及换版实测，[C4c 报告](../../Midora-C4c-Coordination-Verification-2026-12-17.md) 记录项目唯一写者、双窗设置接管与同根资源账；平台验证缺口独立保留。 [C4d 实测](../../Midora-C4d-Clipboard-Verification-2026-12-17.md) 汇总 23 类、规模、长会话和原工程门；本次未变更普通入口。
+
+2026-12-18 交接：[C4e 切换与验证](../../Midora-C4e-Desktop-Rollout-2026-12-18.md)。11 项 VM 通过；仅 VM-07 按用户决定改为非阻塞、保留补测。普通版与候选共用 WPF 入口，候选不再有专用行为。只验收一次 [UAT-C4-01](06h-Multi-Instance-Stability-and-Rollout-C4.md#uat-c4)，不以候选签收替代。

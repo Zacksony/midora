@@ -1,12 +1,14 @@
 # 多实例、跨项目剪贴板与工作区恢复
 
-覆盖R01、R06、R07（均P2）以及文件打开R04（P3）。这两个大型专题应分别分阶段，不与几处UI小修合并成不可验收的大提交。本文区分 Q1/Q2 已决定的产品方向和仍待验证的实现设计；B1～B3 已实施，C1a～C1d 已交付文件型音乐单槽底层、内部原语、试验台、共享资源协调和[项目写保护](../Midora-C1-Foundation-Verification-2026-12-14.md#5-c1b项目文件所有权与保存)，多窗口未开放。
+覆盖R01、R06、R07（均P2）以及文件打开R04（P3）。这两个大型专题应分别分阶段，不与几处UI小修合并成不可验收的大提交。本文区分 Q1/Q2 已决定的产品方向和仍待验证的实现设计；B1～B3 已实施，C1a～C1d 已交付文件型音乐单槽底层、内部原语、试验台、共享资源协调和[项目写保护](../Midora-C1-Foundation-Verification-2026-12-14.md#5-c1b项目文件所有权与保存)；C4e 已启用普通版多窗口和共享音乐剪贴板。
 
 共同入口：[需求总表](00-Overview-and-Delivery-Plan.md)、[决策与问答主文档](04-Decisions-and-Preparation.md)。源码行号基于 `0bb9670`。
 
 2026-09-20 补充入口：[主题05](execution/05-Workspace-State-and-Track-Navigation.md) 的 B1 已实施并通过用户验收，提交 `a6ac12a` 已推送；[实施证据](../Midora-B1-Workspace-State-Implementation-2026-09-18.md) 记录资源预算与验证。[B2 执行文档](execution/06-Workspace-State-Persistence-B2.md) 记录 schema 3 codec、Save/Copy、损坏隔离、Mute/Solo、保存省略诊断及 UAT-B2-01～06 全部通过。后续更新（2026-12-14）：[B3 §10.7](execution/06b-Workspace-State-Restore-B3.md) 记录恢复修复、人工与自动验收边界；[C1 任务书](execution/06c-Multi-Instance-Foundation-C1.md) 补充当前启动和保存审计、文件所有权、共享目录、额度和剪贴板验证。下文行号保留原调查基线。
 
-2026-12-17：[C4 任务书](execution/06h-Multi-Instance-Stability-and-Rollout-C4.md) 接续已通过的 C3g／C3h，按 T-MI-12a～e 复核原有缺口并准备有条件切换。[04 §19](04-Decisions-and-Preparation.md#c4-questions) 四项已确认。整个 C 专题不做旧单例版与新版衔接；项目旧格式、非协作外改和多实例协议版本检查仍保留。[C4a 实测](../Midora-C4a-Baseline-Verification-2026-12-17.md)、[C4b 实测](../Midora-C4b-Slot-Verification-2026-12-17.md) 及 [C4c 实测](../Midora-C4c-Coordination-Verification-2026-12-17.md) 已记录。[C4d 实测](../Midora-C4d-Clipboard-Verification-2026-12-17.md) 已归并逐门判定，平台证据未齐，普通入口未切换。
+2026-12-17：[C4 任务书](execution/06h-Multi-Instance-Stability-and-Rollout-C4.md) 接续已通过的 C3g／C3h，按 T-MI-12a～e 复核原有缺口并准备有条件切换。[04 §19](04-Decisions-and-Preparation.md#c4-questions) 四项已确认。整个 C 专题不做旧单例版与新版衔接；项目旧格式、非协作外改和多实例协议版本检查仍保留。[C4a 实测](../Midora-C4a-Baseline-Verification-2026-12-17.md)、[C4b 实测](../Midora-C4b-Slot-Verification-2026-12-17.md) 及 [C4c 实测](../Midora-C4c-Coordination-Verification-2026-12-17.md) 已记录。[C4d 实测](../Midora-C4d-Clipboard-Verification-2026-12-17.md) 已归并逐门判定，当时平台证据未齐，普通入口未切换。
+
+2026-12-19：[C4e 普通入口切换](../Midora-C4e-Desktop-Rollout-2026-12-18.md) 已完成，[UAT-C4-01.a～d](execution/06h-Multi-Instance-Stability-and-Rollout-C4.md#uat-c4) 全部通过。[VM-07](execution/06h-Multi-Instance-Stability-and-Rollout-C4.md#c4-vm) 为非阻塞的待补测项。下文保留原调查基线，§5 的 R04 仍为独立需求。
 
 2026-09-14 Q1/Q2 答复归并：用户已经逐项填写 Q1/Q2，并明确“同意”表示同意对应推荐；原回答保留在 `04`，本文不改写、不另建第二套回答。Q2 的用户修正优先于此前推荐，当前工具按 D-UI01.d 的最终共享 Draw 方案解释。相关产品边界已定，不再以旧 Q2 待答项阻塞实施规划；方向获批不等于协议/schema 已冻结、SRS 已更新、代码已实施或测试已通过。原答与前轮归并已提交推送至 `7227090`；本轮仅归并文档，不提交／推送，不运行发布。
 
