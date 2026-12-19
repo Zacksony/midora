@@ -85,12 +85,16 @@ public static partial class TimelineObjectListIntegrationTests
         return new("Midora.LaneTab", Activator.CreateInstance(type, header, state, key)!);
     }
 
-    private static DragEventArgs LaneDragEvent(IDataObject data, UIElement target, Point position, RoutedEvent routedEvent)
+    private static DragEventArgs LaneDragEvent(IDataObject data, UIElement target, Point position, RoutedEvent routedEvent) =>
+        CreateDragEvent(data, target, position, routedEvent, DragDropEffects.Move);
+
+    internal static DragEventArgs CreateDragEvent(IDataObject data, UIElement target, Point position,
+        RoutedEvent routedEvent, DragDropEffects allowed)
     {
         // WPF keeps construction internal. This runs its normal GetPosition and
         // routing against the hidden HwndSource, without desktop input injection.
         var constructor = typeof(DragEventArgs).GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic).Single();
-        var args = (DragEventArgs)constructor.Invoke([data, DragDropKeyStates.LeftMouseButton, DragDropEffects.Move, target, position]);
+        var args = (DragEventArgs)constructor.Invoke([data, DragDropKeyStates.LeftMouseButton, allowed, target, position]);
         args.RoutedEvent = routedEvent;
         return args;
     }

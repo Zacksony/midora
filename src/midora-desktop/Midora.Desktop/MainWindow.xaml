@@ -11,6 +11,8 @@
         Background="{StaticResource Brush.Surface.0}"
         ResizeMode="CanResize" WindowStartupLocation="CenterScreen" WindowStyle="None"
         SnapsToDevicePixels="True" UseLayoutRounding="True"
+        AllowDrop="True" PreviewDragEnter="OnFileDrag" PreviewDragOver="OnFileDrag"
+        PreviewDragLeave="OnFileDragLeave" PreviewDrop="OnFileDrop"
         Closing="OnWindowClosing">
   <shell:WindowChrome.WindowChrome>
     <shell:WindowChrome CaptionHeight="36" CornerRadius="0" GlassFrameThickness="0"
@@ -1274,7 +1276,7 @@
             </Grid>
           </Border>
         </Grid>
-        <StackPanel Grid.Column="1" shell:WindowChrome.IsHitTestVisibleInChrome="True" Orientation="Horizontal">
+        <StackPanel x:Name="CaptionButtons" Grid.Column="1" shell:WindowChrome.IsHitTestVisibleInChrome="True" Orientation="Horizontal">
           <Button Style="{StaticResource Button.Caption}" ToolTip="Minimize" Click="OnMinimizeClick"><ui:FluentIcon Style="{StaticResource Icon.WindowControl.Minimize}" Data="{StaticResource WindowControl.Minimize}"/></Button>
           <Button Style="{StaticResource Button.Caption}" ToolTip="Maximize or restore" Click="OnMaximizeClick"><ui:FluentIcon x:Name="MaximizeGlyph" Style="{StaticResource Icon.WindowControl}" Data="{StaticResource WindowControl.Maximize}"/></Button>
           <Button Style="{StaticResource Button.Caption.Close}" ToolTip="Close" Click="OnCloseClick"><ui:FluentIcon Style="{StaticResource Icon.WindowControl}" Data="{StaticResource WindowControl.Close}"/></Button>
@@ -1506,6 +1508,15 @@
             <Button Height="20" Margin="7,0,0,0" Padding="6,0" Content="Dismiss" Click="OnDismissStatusMessageClick"><Button.Style><Style TargetType="Button" BasedOn="{StaticResource Button.Ghost}"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding HasStatusMessage}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></Button.Style></Button>
           </StackPanel>
         </Grid>
+      </Border>
+
+      <Border x:Name="FileDropHint" Grid.Row="1" Grid.RowSpan="4" Panel.ZIndex="1001"
+              Visibility="Collapsed" IsHitTestVisible="False" Focusable="False"
+              HorizontalAlignment="Center" VerticalAlignment="Top" Margin="16,12,16,0"
+              Padding="16,10" CornerRadius="6" Background="{StaticResource Brush.Surface.1}"
+              BorderThickness="1" BorderBrush="{StaticResource Brush.Border.Strong}">
+        <TextBlock x:Name="FileDropHintText" TextWrapping="Wrap" MaxWidth="720"
+                   Foreground="{StaticResource Brush.Text.Primary}" FontWeight="SemiBold"/>
       </Border>
 
       <Border x:Name="TaskLockOverlay" Grid.RowSpan="6" Panel.ZIndex="1000" Focusable="True"

@@ -100,6 +100,9 @@ public sealed class ProjectPersistenceCoordinator
     public bool OwnsFile(string path) => _owner.Baseline is { } baseline &&
         ProjectLocation.Matches(baseline, path);
 
+    internal void CheckMidiSourceDestination(string path) =>
+        _owner.CheckMidiSourceDestination(path);
+
     public void EnableLocation(Func<bool> tryActivate)
     {
         ArgumentNullException.ThrowIfNull(tryActivate);

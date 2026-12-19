@@ -123,10 +123,7 @@ public partial class MainWindow
                 MenuItem item = new() { Header = entry.Path.Replace("_", "__", StringComparison.Ordinal),
                     IsEnabled = entry.IsCurrentlyAvailable && CanReceiveWindowRequest() };
                 item.Click += async (_, _) =>
-                {
-                    try { await OpenProjectFileAsync(entry.Path); }
-                    catch (Exception ex) { _session.SetStatusMessage($"Open Project: {ex.Message}", isError: true); }
-                };
+                    await RequestFileOpenAsync(() => FileOpenRequest.FromWindow(FileOpenSource.Recent, entry.Path));
                 RecentMusicProjects.Items.Add(item);
             }
         }

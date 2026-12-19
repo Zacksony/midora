@@ -133,7 +133,11 @@ public partial class MainWindow : Window
         PreviewMouseDown += OnPreviewMouseDownForPlaybackShortcut;
         Deactivated += OnWindowDeactivated;
         Activated += (_, _) => UpdateOutline();
-        IsEnabledChanged += (_, _) => UpdateOutline();
+        IsEnabledChanged += (_, _) =>
+        {
+            if (!IsEnabled) InvalidateFileDrop();
+            UpdateOutline();
+        };
         Loaded += (_, _) => QueueRegionRecovery();
         ContextMenuOpening += OnEditingSurfaceContextMenuOpening;
         AddHandler(TimelineSurface.SelectionActionRequestedEvent,
@@ -174,20 +178,13 @@ public partial class MainWindow : Window
         }
     }
 
-    internal async Task HandleInitialProjectAsync(string path)
-    {
-        // The preflight was not a reservation. Another process may have won
-        // between preflight and opening. Never close a pre-existing window.
-        bool located = await OpenProjectFileAsync(path);
-        if (located && _session.Document is null && CanReceiveWindowRequest())
-            Close();
-    }
-
     [DllImport("user32.dll", ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool IsWindowEnabled(IntPtr hWnd);
 
-    private bool CanReceiveWindowRequest() =>
+    private bool CanReceiveWindowRequest() => !_fileOpen.InProgress && WindowAvailableForFileOpen();
+
+    private bool WindowAvailableForFileOpen() =>
         !Dispatcher.HasShutdownStarted && !_closeApproved && !_closeRequestInProgress &&
         !_operationInProgress && _session.ActiveForegroundTask is null &&
         IsVisible && IsEnabled && !ComponentDispatcher.IsThreadModal &&
@@ -236,61 +233,11 @@ public partial class MainWindow : Window
         }
     }
 
-    // True only when a different process has already handled the request.
-    private async Task<bool> OpenProjectFileAsync(string candidate)
-    {
-        if (!CanReceiveWindowRequest())
-        {
-            _session.SetStatusMessage("The current window is busy. Try opening the project again later.", isError: true);
-            return false;
-        }
-        bool located = false;
-        bool same = false;
-        if (!await RunOperationAsync("Check Project", async token =>
-            {
-                same = _session.Persistence?.OwnsFile(candidate) == true;
-                if (!same) await ProjectWindowActivation.CheckAvailabilityAsync(candidate, token);
-            }, canCancel: false, handledException: HandleLocatedProject)) return located;
-        if (same)
-        {
-            Activate();
-            return false;
-        }
-        if (!StopPlaybackForProjectCommand("Open Project") || !await ConfirmCloseCurrentProjectAsync()) return false;
-        if (!await RefreshSharedSettingsAsync()) return false;
-        Exception? audioInitializationFailure = null;
-        if (await RunOperationAsync(
-                "Open Project",
-                async cancellationToken =>
-                {
-                    await _session.OpenProjectAsync(candidate, cancellationToken: cancellationToken);
-                    audioInitializationFailure =
-                        await InitializeAudioWorkerForActiveProjectAsync(cancellationToken);
-                },
-                canCancel: false, handledException: HandleLocatedProject))
-        {
-            RecordRecentDirectory(RecentDirectoryPurpose.OpenProject, Path.GetDirectoryName(candidate));
-            RecordRecentProject(candidate);
-            ReportAudioWorkerInitializationFailure(audioInitializationFailure);
-        }
-        return located;
-
-        string? HandleLocatedProject(Exception exception)
-        {
-            if (exception is not ProjectInUseException occupied) return null;
-            if (!occupied.Located && !occupied.ForegroundDenied) return null;
-            located = true;
-            _session.Notice = occupied.Message;
-            if (occupied.ForegroundDenied)
-                MessageDialog.Show(this, occupied.Message, "Open Project", MessageBoxButton.OK, MessageBoxImage.Information);
-            return occupied.Message;
-        }
-    }
-
     internal Task ShutdownCleanup { get; private set; } = Task.CompletedTask;
 
     protected override void OnClosed(EventArgs e)
     {
+        InvalidateFileDrop();
         ComponentDispatcher.EnterThreadModal -= OnModalStateChanged;
         ComponentDispatcher.LeaveThreadModal -= OnModalStateChanged;
         ShutdownCleanup = FinishClosingAsync();
@@ -354,19 +301,6 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void OnOpenProjectClick(object sender, RoutedEventArgs e)
-    {
-        OpenFileDialog dialog = new()
-        {
-            Title = "Open Midora Project",
-            Filter = "Midora Project (*.midora;*.zip)|*.midora;*.zip|Midora Package (*.midora)|*.midora|ZIP Package (*.zip)|*.zip|All files (*.*)|*.*",
-            CheckFileExists = true,
-            Multiselect = false,
-            InitialDirectory = ExistingRecentDirectory(RecentDirectoryPurpose.OpenProject)
-        };
-        if (dialog.ShowDialog(this) == true) await OpenProjectFileAsync(dialog.FileName);
-    }
-
     private async void OnSaveProjectClick(object sender, RoutedEventArgs e) => await SaveProjectAsync();
 
     private async Task<bool> SaveProjectAsync()
@@ -428,7 +362,7 @@ public partial class MainWindow : Window
             SaveFileDialog dialog = CreateProjectSaveDialog("Save Midora Project");
             if (dialog.ShowDialog(this) != true) return false;
             firstPath = dialog.FileName;
-            target = await ConfirmSaveDestinationAsync(firstPath);
+            target = await ConfirmSaveDestinationAsync(firstPath, persistence);
             if (target is null) return false;
         }
         MidoraProjectSaveResultV1? saveResult = null;
@@ -487,11 +421,16 @@ public partial class MainWindow : Window
             detailsTitle: "Presentation Save");
     }
 
-    private async Task<ProjectSaveTarget?> ConfirmSaveDestinationAsync(string path)
+    private async Task<ProjectSaveTarget?> ConfirmSaveDestinationAsync(
+        string path, ProjectPersistenceCoordinator? savingProject = null)
     {
         ProjectSaveTarget? target = null;
         if (!await RunOperationAsync("Check Project Destination",
-            async token => target = await Task.Run(() => ProjectSaveTarget.InspectAsync(path, token), token),
+            async token => target = await Task.Run(() =>
+            {
+                savingProject?.CheckMidiSourceDestination(path);
+                return ProjectSaveTarget.InspectAsync(path, token);
+            }, token),
             canCancel: true) || target is null) return null;
         if (!target.Exists) return target;
         return MessageDialog.Show(this,
@@ -514,7 +453,7 @@ public partial class MainWindow : Window
         if (!StopPlaybackForProjectCommand("Save Project Copy")) return;
         SaveFileDialog dialog = CreateProjectSaveDialog("Save Project Copy");
         if (dialog.ShowDialog(this) != true) return;
-        if (await ConfirmSaveDestinationAsync(dialog.FileName) is not { } target) return;
+        if (await ConfirmSaveDestinationAsync(dialog.FileName, _session.Persistence) is not { } target) return;
         MidoraProjectSaveResultV1? saveResult = null;
         if (await RunOperationAsync(
             "Save Project Copy",
@@ -2247,6 +2186,7 @@ public partial class MainWindow : Window
         }
         catch (Exception exception)
         {
+            if (_endingDropEdit) _dropEditRejected = true;
             node.IsRenaming = true;
             textBox.BorderBrush = (Brush)FindResource("Brush.Red");
             textBox.ToolTip = exception.Message;
@@ -4706,86 +4646,6 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void OnOpenMidiAsNewProjectClick(object sender, RoutedEventArgs e)
-    {
-        if (!StopPlaybackForProjectCommand("Open MIDI as New Project")
-            || !await ConfirmCloseCurrentProjectAsync()) return;
-        OpenFileDialog dialog = new()
-        {
-            Title = "Open MIDI as New Midora Project",
-            Filter = "Standard MIDI File (*.mid;*.midi)|*.mid;*.midi|All files (*.*)|*.*",
-            CheckFileExists = true,
-            Multiselect = false,
-            InitialDirectory = ExistingRecentDirectory(RecentDirectoryPurpose.OpenProject)
-        };
-        if (dialog.ShowDialog(this) != true) return;
-
-        IReadOnlyDictionary<byte, byte>? portMap = null;
-        IReadOnlyList<MidiProjectImportDiagnostic>? diagnostics = null;
-        Exception? audioInitializationFailure = null;
-        while (true)
-        {
-            MidiImportPortMappingRequiredException? mappingRequired = null;
-            using DispatcherCoalescingProgress<MidiProjectImportProgress> progress = new(
-                Dispatcher,
-                TimeSpan.FromMilliseconds(100),
-                value =>
-                {
-                    DesktopTaskViewModel? active = _session.ActiveForegroundTask;
-                    if (active is not null)
-                    {
-                        _session.ReportTask(
-                            active,
-                            FormatMidiImportProgress(value),
-                            value.Fraction);
-                    }
-                });
-            if (!await RefreshSharedSettingsAsync()) return;
-            bool succeeded = await RunOperationAsync(
-                "Open MIDI as New Project",
-                async cancellationToken =>
-                {
-                    diagnostics = await _session.ImportMidiAsNewProjectAsync(
-                        dialog.FileName,
-                        portMap,
-                        cancellationToken,
-                        progress);
-                    _session.ActiveForegroundTask?.SetCancellationAvailable(false);
-                    audioInitializationFailure =
-                        await InitializeAudioWorkerForActiveProjectAsync(CancellationToken.None);
-                },
-                canCancel: true,
-                handledException: exception =>
-                {
-                    mappingRequired = exception as MidiImportPortMappingRequiredException;
-                    return mappingRequired is null
-                        ? null
-                        : "MIDI Port mapping review is required before import can continue.";
-                });
-            if (succeeded) break;
-            if (mappingRequired is null) return;
-            portMap = ReviewMidiImportPortMapping(mappingRequired.SourcePorts);
-            if (portMap is null) return;
-        }
-        RecordRecentDirectory(RecentDirectoryPurpose.OpenProject, Path.GetDirectoryName(dialog.FileName));
-        if (diagnostics is { Count: > 0 })
-        {
-            int warningCount = diagnostics.Count(value => value.Severity == DiagnosticSeverity.Warning);
-            int informationCount = diagnostics.Count(value => value.Severity == DiagnosticSeverity.Info);
-            string report = BuildMidiImportReport(diagnostics);
-            _session.SetStatusMessage(
-                $"MIDI import completed with {warningCount} warning(s) and {informationCount} information notice(s).",
-                isError: false,
-                details: report,
-                detailsTitle: "MIDI Import Report");
-            ShowMidiImportReport(report);
-        }
-        ReportAudioWorkerInitializationFailure(audioInitializationFailure);
-        _ = Dispatcher.BeginInvoke(
-            DispatcherPriority.Input,
-            RestorePlaybackShortcutFocus);
-    }
-
     private static string FormatMidiImportProgress(MidiProjectImportProgress value) =>
         value.Phase switch
         {
@@ -6082,6 +5942,7 @@ public partial class MainWindow : Window
         }
         catch (Exception exception)
         {
+            if (_endingDropEdit) _dropEditRejected = true;
             if (restoreOnFailure)
             {
                 field.Value = originalValue;
@@ -9314,6 +9175,7 @@ public partial class MainWindow : Window
         }
         catch (Exception exception)
         {
+            if (_endingDropEdit) _dropEditRejected = true;
             _session.SetStatusMessage($"{title}: {exception.Message}", isError: true);
             return false;
         }
@@ -9572,9 +9434,10 @@ public partial class MainWindow : Window
 
     private async void OnWindowClosing(object? sender, CancelEventArgs e)
     {
+        InvalidateFileDrop();
         if (_closeApproved) return;
         e.Cancel = true;
-        if (_closeRequestInProgress || _operationInProgress) return;
+        if (_closeRequestInProgress || _operationInProgress || _fileOpen.InProgress) return;
 
         _closeRequestInProgress = true;
         try
@@ -9624,6 +9487,7 @@ public partial class MainWindow : Window
 
     private void OnWindowDeactivated(object? sender, EventArgs e)
     {
+        InvalidateFileDrop();
         _pendingTimelineAltReleaseFocus = null;
         UpdateOutline();
     }
@@ -9898,6 +9762,9 @@ public partial class MainWindow : Window
 
     private void OnSessionStateChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(DesktopSessionController.IsForegroundTaskRunning) && _session.IsForegroundTaskRunning
+            || e.PropertyName == nameof(DesktopSessionController.PlaybackState) && _session.PlaybackState == Midora.Playback.PlaybackState.Stopping)
+            InvalidateFileDrop();
         if (e.PropertyName == nameof(DesktopSessionController.ActiveWorkspace))
         {
             ClearTimelineCommandTargets();

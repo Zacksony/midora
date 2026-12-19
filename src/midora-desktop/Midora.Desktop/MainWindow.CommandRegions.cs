@@ -135,7 +135,11 @@ public partial class MainWindow
     private EditorArea ActiveArea => CommandElement is null ? EditorArea.None : _region.Area;
     private TimelineSurface? CommandSurface => CommandElement as TimelineSurface;
 
-    private void OnModalStateChanged(object? sender, EventArgs e) => UpdateOutline();
+    private void OnModalStateChanged(object? sender, EventArgs e)
+    {
+        InvalidateFileDrop();
+        UpdateOutline();
+    }
 
     private void UpdateOutline()
     {

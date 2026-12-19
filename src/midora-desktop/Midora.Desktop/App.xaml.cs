@@ -32,13 +32,20 @@ public partial class App : System.Windows.Application
                 Path.GetFullPath(Environment.CurrentDirectory),
                 e.Args);
             CancellationToken lifetime = _lifetime.Token;
-            string? project;
-            try { project = await DesktopWindowLaunch.PrepareStartupAsync(request, lifetime); }
+            FileOpenRequest? file;
+            try { file = await DesktopWindowLaunch.PrepareStartupAsync(request, lifetime); }
             catch (ProjectInUseException occupied)
             {
                 if (!occupied.Located)
                     ReportStartupNotice(occupied.Message, "Open Project", MessageBoxImage.Information);
                 Shutdown(occupied.Located || occupied.ForegroundDenied ? 0 : 1);
+                return;
+            }
+            catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException
+                or NotSupportedException)
+            {
+                ReportStartupNotice(ex.Message, "Open File", MessageBoxImage.Error);
+                Shutdown(1);
                 return;
             }
 
@@ -54,8 +61,8 @@ public partial class App : System.Windows.Application
             window.Closed += OnMainWindowClosed;
             WindowCreated?.Invoke(window);
             window.Show();
-            if (project is not null)
-                await window.HandleInitialProjectAsync(project);
+            if (file is not null)
+                await window.HandleInitialFileAsync(file);
         }
         catch (Exception exception)
         {

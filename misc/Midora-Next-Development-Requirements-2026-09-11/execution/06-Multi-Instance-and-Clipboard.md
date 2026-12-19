@@ -1,6 +1,6 @@
 # 多实例、持久音乐剪贴板与文件打开：执行边界
 
-更新：2026-12-19。状态：**[C1 执行计划](06c-Multi-Instance-Foundation-C1.md) 已实施 C1a 基础、C1b 项目文件所有权/安全保存、C1c 共享资源及 C1d 持久音乐槽底层，综合门见实测 §7；[C2 任务与验收](06d-Multi-Instance-and-Basic-Clipboard-C2.md) 已实施 C2a 隔离工程宿主、C2b 正式音乐载荷、C2c 编辑事务、C2d 候选接线并通过两项人工验收；[C3 计划](06e-Complex-Clipboard-and-TPQN-C3.md) 已实施 C3a～C3f 隔离候选，两项人工验收均通过；C3g、C3h 各三项人工验收均通过；[C4 综合验证](06h-Multi-Instance-Stability-and-Rollout-C4.md) C4a～e 已实施，[VM-07 未测、非阻塞且保留补测](06h-Multi-Instance-Stability-and-Rollout-C4.md#c4-vm)；OPEN 仍为后续轮廓** 。普通入口已启用多实例和共享音乐剪贴板，普通版 [UAT-C4-01.a～d](06h-Multi-Instance-Stability-and-Rollout-C4.md#uat-c4) 全部验收通过。
+更新：2026-12-19。状态：**[C1 执行计划](06c-Multi-Instance-Foundation-C1.md) 已实施 C1a 基础、C1b 项目文件所有权/安全保存、C1c 共享资源及 C1d 持久音乐槽底层，综合门见实测 §7；[C2 任务与验收](06d-Multi-Instance-and-Basic-Clipboard-C2.md) 已实施 C2a 隔离工程宿主、C2b 正式音乐载荷、C2c 编辑事务、C2d 候选接线并通过两项人工验收；[C3 计划](06e-Complex-Clipboard-and-TPQN-C3.md) 已实施 C3a～C3f 隔离候选，两项人工验收均通过；C3g、C3h 各三项人工验收均通过；[C4 综合验证](06h-Multi-Instance-Stability-and-Rollout-C4.md) C4a～e 已实施，[VM-07 未测、非阻塞且保留补测](06h-Multi-Instance-Stability-and-Rollout-C4.md#c4-vm)；阶段 D [R04／OPEN](06i-Unified-File-Opening-OPEN.md) OPEN-a／b 已实施，UAT-OPEN-01.a～e 全部通过** 。普通入口已启用多实例和共享音乐剪贴板，普通版 [UAT-C4-01.a～d](06h-Multi-Instance-Stability-and-Rollout-C4.md#uat-c4) 全部验收通过。
 
 入口：[执行总计划](00-Execution-Plan.md)。需求／源码依据：[03](../03-Multi-Instance-and-Workspace-State.md)；唯一原答：[04](../04-Decisions-and-Preparation.md) D-MI01～07、D-OPEN01；[D-MI08～09](../04-Decisions-and-Preparation.md#c3-questions) 8 项已答。本文件保留 C1～C4 的父任务与验收编号，不重开Q1/Q2，不承诺未经实测的协议吞吐。 [D-MI10～11](../04-Decisions-and-Preparation.md#c3gh-questions) 10 项已答。 [D-MI12.a～d](../04-Decisions-and-Preparation.md#c4-questions) 4 项已答，整个 C 专题不做旧单例版衔接。
 
@@ -8,7 +8,7 @@
 
 | 维度 | 已定边界 |
 |---|---|
-| 需求／优先级 | R01=P2多阶段专题；R04=P3可独立做，之后接入多实例选窗 |
+| 需求／优先级 | R01=P2 多阶段专题；R04=P3 独立交付，复用已启用的多实例选窗，不重开 C4 |
 | 输入／输出 | 冻结源修订／选择→有界完整快照→同ProgramRoot持久当前槽→目标独立原子Paste；Stable ID重新分配，不按名称猜依赖 |
 | 存储 | `<ProgramRoot>\Data\SharedClipboard`完整快照／current索引；`<ProgramRoot>\.tmp\SharedClipboard`未完成准备；同ProgramRoot、同用户共享，不在外部用户目录兜底 |
 | 生命周期 | 仅一个持久当前槽，不做历史库；源退出／崩溃／Windows重启后完整兼容项仍可用；显式Clear或下次成功Copy/Cut替换 |
@@ -55,14 +55,18 @@ C1完成是设计、实现和自动证据齐备，不是仅写完协议文档。
 
 跨项目Paste沿目标现有owner语义，不自动更改Usage／Root／Instrument；需保留源绑定应复制完整Track。剪贴板不包含SoundFonts，不承诺跨项目听感一致。音乐仍经正式编译／消费者链，不让交换文件变成第二套业务解释器。
 
+<a id="open-parent"></a>
+
 ## 4. R04：统一打开入口（P3，独立OPEN批次）
+
+[OPEN 任务书](06i-Unified-File-Opening-OPEN.md) · [已确认的 D-OPEN01](../04-Decisions-and-Preparation.md#open-original) · [已确认的 D-OPEN02 及补充答复](../04-Decisions-and-Preparation.md#open-questions)。阶段 D 先做本项。OPEN-a／b 是交付顺序，以下是跨步骤保留的父任务，不增加人工轮次。
 
 | ID | 前置／决定 | 工作与完成证据 |
 |---|---|---|
-| T-OPEN-01 | D-OPEN01；既有单窗口Open事务 | 拖入或Open With接受单个.midora/.mid/.midi；多文件整次拒绝、模态/前台忙明确拒绝、失败保原项目；不自动注册关联 |
-| T-OPEN-02 | T-OPEN-01；多实例启用时依T-MI-07 | 外部带文件默认新窗，同文件定位已有可写会话；窗口内Open替换当前；路径空格/Unicode/重复请求和焦点测试 |
+| T-OPEN-01 | D-OPEN01／02；项目打开与 MIDI 导入两条现有事务 | [01a～c](06i-Unified-File-Opening-OPEN.md#open-a) 请求、切换保护、按路径执行；[01d～f](06i-Unified-File-Opening-OPEN.md#open-b) 主窗拖入、反馈、放手。外部一次仅一个 `.midora`／`.zip`／`.mid`／`.midi`，多文件整批拒绝，忙时不排队，不注册关联 |
+| T-OPEN-02 | T-OPEN-01；已交付的 T-MI-07、C4e | [02a～b](06i-Unified-File-Opening-OPEN.md#open-a) 带文件启动、同项目定位和竞争；[02c～d](06i-Unified-File-Opening-OPEN.md#open-b) 重入、回收与联合验证。外部默认新窗，窗口内替换本窗，保持失败原子性 |
 
-普通入口已接通多实例。R04 后续沿用同项目定位和唯一写权，另验拖入、外部打开和 MIDI 导入路由；不计入 C4 的验收范围。
+已交付 [OPEN-a](06i-Unified-File-Opening-OPEN.md#open-a-report) 的统一命令和带文件启动。[OPEN-b](06i-Unified-File-Opening-OPEN.md#open-b-report) 主窗口拖放已接入，合并验收五项全部通过；不计入 C4。
 
 ## 5. 人工验收批次轮廓
 
@@ -75,7 +79,7 @@ C1完成是设计、实现和自动证据齐备，不是仅写完协议文档。
 - [x] [UAT-C3g-01～03](06f-Command-Focus-and-Region-Highlight-C3g.md#uat-c3g)：乐器栏粘贴、命令目标与焦点恢复。2026-12-17 用户确认通过，追加微调另记。
 - [x] [UAT-C3h-01～03](06g-Logical-Clipboard-Time-Conversion-C3h.md#uat-c3h)：逻辑整轨保拍、保留原 Tick、风险确认与失败原子性。2026-12-17 用户确认全部通过。
 - [x] [UAT-C4-01.a～d](06h-Multi-Instance-Stability-and-Rollout-C4.md#uat-c4)：2026-12-19 用户确认普通版四项全部通过，包括打开定位、音乐槽重开与清空、保存冲突以及关闭与隔离。
-- [ ] UAT-OPEN-01：拖入单项目/MIDI与多文件，确认成功路由和整批拒绝；当前有未保存修改时保留确认流程。
+- [x] [UAT-OPEN-01.a～e](06i-Unified-File-Opening-OPEN.md#uat-open)：外部启动、窗口内替换、MIDI 导入、整批拒绝／忙碌、拖放与焦点。2026-12-19 用户确认五项全部通过。
 
 并发抢占、损坏字节、磁盘满、lease中途退出、成百次竞争及资源预算由自动化承担，用户不需要人为制造系统故障。Windows重启测试只在获准环境进行，不为验证强制重启用户系统。
 

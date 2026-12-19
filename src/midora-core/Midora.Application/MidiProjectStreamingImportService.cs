@@ -155,6 +155,7 @@ public static partial class MidiProjectImportService
                 secondPassTimer.Elapsed,
                 GC.GetTotalMemory(forceFullCollection: false),
                 Environment.WorkingSet);
+            ProjectFileSession.For(project).ProtectMidiSource(importSource);
             return new(project, diagnostics.ToArray(), metrics);
         }
         catch (Exception importFailure)

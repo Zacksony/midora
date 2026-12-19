@@ -1,6 +1,6 @@
 # 下一批开发：主题执行计划与验收批次总索引
 
-更新：2026-12-19。状态：**A1～A4b 及已归档追加修订、B1、B2 已验收；B3 已实施，人工与自动证据分列；[C1](06c-Multi-Instance-Foundation-C1.md) 已实施 C1a～d，综合验证见 §18；[C2](06d-Multi-Instance-and-Basic-Clipboard-C2.md) 隔离候选已通过两项人工验收；[C3](06e-Complex-Clipboard-and-TPQN-C3.md) 已完成 C3a～C3e 内部命令与 C3f 隔离候选接线，UAT-C3 两项通过；C3g、C3h 各三项人工验收均通过；[C4](06h-Multi-Instance-Stability-and-Rollout-C4.md) 已实施 C4a～C4e，普通版 UAT-C4-01.a～d 全部通过，[VM-07 为非阻塞验证缺口](06h-Multi-Instance-Stability-and-Rollout-C4.md#c4-vm)；逻辑参数写入约束继续延期** 。A2b/A3/A4a/A4b 实际工程门分别见 §10/§11/§12/§13；B1 见 §15；B2 见 [06](06-Workspace-State-Persistence-B2.md)；B3 见 [06b](06b-Workspace-State-Restore-B3.md)。当前交接见 [§18](#c4-handoff)。
+更新：2026-12-19。状态：**A1～A4b 及已归档追加修订、B1、B2 已验收；B3 已实施，人工与自动证据分列；[C1](06c-Multi-Instance-Foundation-C1.md) 已实施 C1a～d，综合验证见 §18；[C2](06d-Multi-Instance-and-Basic-Clipboard-C2.md) 隔离候选已通过两项人工验收；[C3](06e-Complex-Clipboard-and-TPQN-C3.md) 已完成 C3a～C3e 内部命令与 C3f 隔离候选接线，UAT-C3 两项通过；C3g、C3h 各三项人工验收均通过；[C4](06h-Multi-Instance-Stability-and-Rollout-C4.md) 已实施 C4a～C4e，普通版 UAT-C4-01.a～d 全部通过，[VM-07 为非阻塞验证缺口](06h-Multi-Instance-Stability-and-Rollout-C4.md#c4-vm)；逻辑参数写入约束继续延期** 。A2b/A3/A4a/A4b 实际工程门分别见 §10/§11/§12/§13；B1 见 §15；B2 见 [06](06-Workspace-State-Persistence-B2.md)；B3 见 [06b](06b-Workspace-State-Restore-B3.md)。阶段 D [R04／OPEN](#open-handoff) OPEN-a／b 已实施，UAT-OPEN-01.a～e 全部通过。
 
 本目录按用户要求将32项需求拆为9份主题执行文档，临近实施时补齐具体代码落点、样本、验证入口及预算冻结方式。**工程子任务数不等于用户验收轮数** 。A1～A4b 的归档见 §8～13；B1 的前序文档细化见 §14，实施交接见 §15。C4 普通版验收与遗留验证项见 §18。
 
@@ -25,7 +25,7 @@
 | [03 Lane Tabs与事件显示](03-Lane-Tabs-and-Event-Display.md) | R28、R12、R29 | P1/P2 | R28/A2b 全部人工通过；A4a 原清单大体通过，Lines 范围／开关返修验收通过；样例已自动验证，逻辑参数约束强化延期，证据/缺测见 §12 |
 | [04 手势与浮动工具](04-Gestures-and-Selection-Tools.md) | R18、R19、R20、R21 | P1；R20为P2 | A3 主清单及局部返修全部验收通过，见 04 §5。R20因关联而合并，不改变优先级 |
 | [05 工作区状态与轨道导航](05-Workspace-State-and-Track-Navigation.md) | R06、R07、R30 | P2；R30为P3 | B1、B2 已验收；B2 任务记录见 [06](06-Workspace-State-Persistence-B2.md)；B3 细化见 [06b](06b-Workspace-State-Restore-B3.md)；R30 独立 TRACK |
-| [06 多实例与共享剪贴板](06-Multi-Instance-and-Clipboard.md) | R01、R04 | P2；R04为P3 | [06c C1](06c-Multi-Instance-Foundation-C1.md) 四个内部增量，无独立人工轮；[06d C2](06d-Multi-Instance-and-Basic-Clipboard-C2.md) 四个内部增量、一次双窗口验收；[06e C3](06e-Complex-Clipboard-and-TPQN-C3.md) 六个内部增量、一轮两项通过；[06f C3g](06f-Command-Focus-and-Region-Highlight-C3g.md)、[06g C3h](06g-Logical-Clipboard-Time-Conversion-C3h.md) 各一轮三项通过；[06h C4](06h-Multi-Instance-Stability-and-Rollout-C4.md) 五个内部增量，一轮四项人工验收通过；R04 独立 OPEN 后续细化 |
+| [06 多实例与共享剪贴板](06-Multi-Instance-and-Clipboard.md) | R01、R04 | P2；R04为P3 | [06c C1](06c-Multi-Instance-Foundation-C1.md) 四个内部增量，无独立人工轮；[06d C2](06d-Multi-Instance-and-Basic-Clipboard-C2.md) 四个内部增量、一次双窗口验收；[06e C3](06e-Complex-Clipboard-and-TPQN-C3.md) 六个内部增量、一轮两项通过；[06f C3g](06f-Command-Focus-and-Region-Highlight-C3g.md)、[06g C3h](06g-Logical-Clipboard-Time-Conversion-C3h.md) 各一轮三项通过；[06h C4](06h-Multi-Instance-Stability-and-Rollout-C4.md) 五个内部增量，一轮四项人工验收通过；[06i R04／OPEN](06i-Unified-File-Opening-OPEN.md) 已实施第一步，第二步后合验五项 |
 | [07 模板、标尺与编译反馈](07-Template-Timeline-and-Compile-Feedback.md) | R15、R22、R31、R32 | P2；R22为P3 | A4b 及新增手柄/编译提示、Template 标签/圆角柔化全部验收通过，见 §13 |
 | [08 连续跟随与琴键染色](08-Playback-Follow-and-Key-Highlights.md) | R10、R11 | P3 | 后续独立性能门；FOLLOW、KEYCOLOR |
 | [09 窗口、菜单、快捷键与动效](09-Window-Menus-and-Effects.md) | R02、R03、R08、R09 | P3；R02为P4 | 条件化后续；WINDOW、MENU、HOTKEY、FX |
@@ -68,7 +68,8 @@
 | [C3g 命令区域与高亮](06f-Command-Focus-and-Region-Highlight-C3g.md) | C3f 路由、D-MI10.a～c | T-MI-13：输入目标、区域标识、快捷键和失效恢复，独立于时间换算。 |
 | [C3h 跨 TPQN 逻辑整轨](06g-Logical-Clipboard-Time-Conversion-C3h.md) | C3g、D-MI11.a～g、规格变更确认 | T-MI-14：依赖投影、时间风险、整批事务与大规模验证。 |
 | [C4 综合稳定性](06h-Multi-Instance-Stability-and-Rollout-C4.md) | C1 复核、C2 与 C3a～h；[D-MI12](../04-Decisions-and-Preparation.md#c4-questions) 已答 | T-MI-12a～e：先核基线和故障，复验多进程与长会话；满足前置门后才同次切普通入口，不自动发布。 |
-| TRACK、OPEN | 各自轨头/统一打开入口；未来状态/多实例适配点明确 | 可独立交付，不为了依赖圈把R30或R04擅自升优先级。 |
+| [R04／OPEN](06i-Unified-File-Opening-OPEN.md) | C4e 已启用；[D-OPEN02.a～e](../04-Decisions-and-Preparation.md#open-questions) 已确认 | OPEN-a 已统一打开事务并分流启动参数，OPEN-b 已接通主窗口拖入，[UAT-OPEN-01.a～e](06i-Unified-File-Opening-OPEN.md#uat-open) 全部通过。不依赖其他 D 主题。 |
+| TRACK | 轨头及视图状态适配边界明确 | R30 可独立交付，不改变优先级。 |
 | FOLLOW、KEYCOLOR | 各自冷/热对照性能门 | 五类跟随与三类琴键矩阵分开，组合再测；性能不合格可暂缓。 |
 | WINDOW、MENU、HOTKEY、FX | OS能力、用户其余图标、命令键表、正式发布稳定等各自条件 | 不阻塞近期音乐编辑。新按钮涉及的既有焦点/快捷键回归不能等HOTKEY才测。 |
 
@@ -224,4 +225,13 @@ Event 工具 profile/numeric contract 升至 v2，Mapping ABI、Project Format�
 4. [C4d 实测](../../Midora-C4d-Clipboard-Verification-2026-12-17.md)：同文档、换项目和同根多进程复验、长会话与停止线验证已实施。原报告保留 12 月 17 日的证据范围。
 5. [VM 补测与复核](06h-Multi-Instance-Stability-and-Rollout-C4.md#c4-vm)：11 项通过，含修复后的 VM-12 及 9KX2 配大型音色库双窗口并播复测。仅 VM-07（同一 Windows 账户的两个并行登录会话）缺环境。用户确认改为非阻塞、保留补测，不计为通过。
 6. [C4e 实施与复验](../../Midora-C4e-Desktop-Rollout-2026-12-18.md)：已一次切换普通程序的启动、项目定位和全部音乐剪贴板入口。[工程验证](../../Midora-C4e-Desktop-Rollout-2026-12-18.md#engineering) 保留当时的手柄缓存分配断言失败。2026-12-19 已[修正计量并复验](../../Midora-C4e-Desktop-Rollout-2026-12-18.md#marker-cap-allocation)，未放宽阈值。
-7. 2026-12-19 用户确认 [UAT-C4-01.a～d](06h-Multi-Instance-Stability-and-Rollout-C4.md#uat-c4) 全部通过。C 专题人工验收完成，VM-07 仍保留补测。R04／OPEN 是独立批次，未实施；本次未发布。
+7. 2026-12-19 用户确认 [UAT-C4-01.a～d](06h-Multi-Instance-Stability-and-Rollout-C4.md#uat-c4) 全部通过。C 专题人工验收完成，VM-07 仍保留补测。R04／OPEN 是独立批次，C4 收尾时尚未实施；进展另见 §19。
+
+<a id="open-handoff"></a>
+
+## 19. 2026-12-19｜阶段 D 开始：R04／OPEN
+
+1. [06i 任务书](06i-Unified-File-Opening-OPEN.md) 承接 T-OPEN-01／02。依据 [D-OPEN01.a～d 原答](../04-Decisions-and-Preparation.md#open-original)，仅补问 [04 §20 修订 1 的 5 项](../04-Decisions-and-Preparation.md#open-questions)。5 项已答，已同步 SRS；02.a 以后续明确的四后缀为准。
+2. [OPEN-a](06i-Unified-File-Opening-OPEN.md#open-a) 先统一文件请求、切换保护、项目与 MIDI 命令，补外部启动 MIDI；[OPEN-b](06i-Unified-File-Opening-OPEN.md#open-b) 再接文件拖入、反馈与内部手势隔离。两步各有[工程检查](06i-Unified-File-Opening-OPEN.md#open-gates)，只交付一轮 [UAT-OPEN-01.a～e](06i-Unified-File-Opening-OPEN.md#uat-open)。
+3. [OPEN-a 工程记录](06i-Unified-File-Opening-OPEN.md#open-a-report)：已实施，启动按 `.midora`／`.zip` 读项目包、`.mid`／`.midi` 导入 MIDI。[OPEN-b 工程记录](06i-Unified-File-Opening-OPEN.md#open-b-report)：已接通拖放。
+4. 2026-12-19 用户确认 [UAT-OPEN-01.a～e](06i-Unified-File-Opening-OPEN.md#uat-open) 全部验收通过，R04／OPEN 完成。其余 D 主题未排定先后。

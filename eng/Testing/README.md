@@ -29,6 +29,10 @@ dotnet test src/midora-desktop/midora-desktop.slnx -c Release -e MIDORA_INTERACT
 
 - C4d [Direct 音符追加补测](../../misc/Midora-C4d-Direct-Note-Paste-2026-12-17.md)：先验证同一保护线程，之后串行运行 `--music-sizes load` 和 `--music-paste local`、`--music-paste same`、`--music-paste reopen`、`--music-paste cross`。后四项分别测原剪贴板同项目、候选同项目、同进程换文档和两个进程；每种使用两批新进程，先预热再交换密集／稀疏顺序。只对比命令内 Paste 到提交的 `done`，不要把 Copy、控制端墙钟或故意等待读者的轮次并入。
 
+## OPEN 文件打开回归
+
+普通版的[静默命令、脱敏合成样例及一次人工验收](../../misc/Midora-Next-Development-Requirements-2026-09-11/execution/06i-Unified-File-Opening-OPEN.md#open-gates)。在仓库根执行 `dotnet run --project eng/CoordinationProbe -c Release -- --open-samples`，只在探针输出目录新建 `UAT-OPEN-*`，自检项目、ZIP、导入提示和端口复审，不启动桌面程序。真实文件拖放、Open With、输入焦点和播放检查留给人工验收。
+
 ## 编辑正确性回归
 
 [编辑正确性验证包](EditCorrectness.md)：用 `pwsh -NoProfile -File eng/Testing/Test-EditCorrectness.ps1` 执行静默 Quick。大改加 `-Suite Full`，可用 `-Midi` 追加固定 9KX2 样本的桌面命令链。核对数据、选区、属性、剪贴板和历史，不以性能探针能跑完代替正确性断言。

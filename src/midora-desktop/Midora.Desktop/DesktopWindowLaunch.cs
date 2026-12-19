@@ -54,21 +54,14 @@ internal sealed class DesktopWindowLaunch
 
     // Locate an existing owner before creating a window or loading preferences.
     // A successful preflight is not a claim: OpenAsync checks again.
-    internal static async Task<string?> PrepareStartupAsync(ApplicationStartupRequest request, CancellationToken token)
+    internal static async Task<FileOpenRequest?> PrepareStartupAsync(
+        ApplicationStartupRequest request, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        string? project = ResolveProject(request);
-        if (project is not null)
-            await ProjectWindowActivation.CheckAvailabilityAsync(project, token);
-        return project;
-    }
-
-    internal static string? ResolveProject(ApplicationStartupRequest request)
-    {
         if (request.Arguments.Count == 0) return null;
-        if (request.Arguments.Count != 1 ||
-            !string.Equals(Path.GetExtension(request.Arguments[0]), ".midora", StringComparison.OrdinalIgnoreCase))
-            throw new ArgumentException("Open one .midora project at a time.");
-        return Path.GetFullPath(request.Arguments[0], request.WorkingDirectory);
+        var file = FileOpenRequest.FromStartup(request.Arguments, request.WorkingDirectory);
+        if (file.Kind == FileOpenKind.Project)
+            await file.CheckAsync(null, token);
+        return file;
     }
 }

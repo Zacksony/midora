@@ -21,8 +21,8 @@ public sealed partial class ClipboardSelectionRoutingTests
         var a = new ApplicationStartupRequest(root, [@".\A.midora"]);
         var b = new ApplicationStartupRequest(root, ["B.midora"]);
         var empty = new ApplicationStartupRequest(root, []);
-        Task<string?> Launch(ApplicationStartupRequest request) =>
-            DesktopWindowLaunch.PrepareStartupAsync(request, CancellationToken.None);
+        async Task<string?> Launch(ApplicationStartupRequest request) =>
+            (await DesktopWindowLaunch.PrepareStartupAsync(request, CancellationToken.None))?.FullPath;
 
         Assert.Null(await Launch(empty));
         Assert.Null(await Launch(empty));

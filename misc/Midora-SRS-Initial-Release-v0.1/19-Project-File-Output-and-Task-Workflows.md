@@ -102,7 +102,11 @@ Exit
 ```
 初版没有传统 Save As。
 ### 19.2.2 通用 Project Switch Guard
-针对当前实例的 New、Open Project、Open MIDI as New Project、Close 和 Exit（New Window 及定位已有文件所有者不替换当前项目）。OPEN 启用后外部打开默认新窗，窗口内菜单/拖入仍替换本窗口，单次只接受一个 .midora/.mid/.midi，多文件整次拒绝，忙时明确拒绝不排队，不自动注册关联：
+外部启动（含 Windows 打开方式）和主窗口拖入每次只接受一个文件路径。只按最后一个扩展名分流，忽略大小写：`.midora`、`.zip` 走 Open Project，`.mid`、`.midi` 走 Open MIDI as New Project；无后缀或其他后缀拒绝。不按内容猜类型，由相应正式读取器完整校验，不在失败后改试另一种。多文件整次拒绝。外部启动使用本次新窗口，窗口内菜单、Recent 和拖入只针对本窗。仅定位已有项目所有者不替换当前会话，不要求保存。忙时明确拒绝不排队，不自动注册关联或修改默认应用。
+
+已经新建启动窗口但候选打开失败或用户取消时，保留可用的欢迎页；仅为定位已有项目而启动的进程不留额外窗口。建窗前的参数错误不专门创建主窗口。不得因迟到结果关闭用户已有或另作他用的窗口。已交接后预热失败保留新项目（§17.5）。
+
+两个手选命令先选文件；取消选择器不询问保存、不停止普通播放。弹窗前结束事件乐器键盘试奏的约定不变。针对本次实际替换的 New、Open Project、Open MIDI as New Project、Close 和 Exit（不含 New Window）：
 ```text
 1. Stop active playback or preview
 2. Complete playback cleanup
@@ -153,7 +157,7 @@ Use current in-memory accumulated project time snapshot
 .midora
 .zip
 ```
-实际是否为 Project 由包内 magic、manifest 和 schema 校验决定，不只依赖扩展名。
+实际是否为 Project 由包内 magic、manifest 和 schema 校验决定，不只依赖扩展名。保留“所有文件”；手动 Open Project 和 Recent 只读项目包，不按路径猜测为 MIDI。
 ### 19.3.2 Open Progress
 ```text
 +--------------------------------------------------------------------------+
@@ -855,6 +859,7 @@ Exit
 MIDI Export
 Audio Render
 ```
+打开文件时，选择器本身不算请求切换；选定候选且需要替换本窗后才执行以下流程。外部文件拖放见 §20.5.7～8。
 统一流程：
 ```text
 Request command
@@ -906,7 +911,7 @@ Playback > Reset Playback Engine
 
 ### 19.11.1 入口与范围
 
-File 菜单的 `Open MIDI as New Project` 使用独立 `.mid` 文件选择器。它只接受第 23.11 节规定的 SMF Format 0/1、MIDI 1.0、TPQN 文件；不得把 `.mid` 交给 `.midora` Open Project 包读取器，也不提供 `Import MIDI into Current Project`。
+File 菜单的 `Open MIDI as New Project` 使用独立的 `.mid`／`.midi` 文件选择器，保留“所有文件”且只按 SMF 读取。它只接受第 23.11 节规定的 SMF Format 0/1、MIDI 1.0、TPQN 文件；不得把 MIDI 导入请求交给 `.midora` Open Project 包读取器，也不提供 `Import MIDI into Current Project`。
 
 ### 19.11.2 事务流程
 
@@ -943,7 +948,7 @@ Arrangement opens as the permanent first workspace
 all imported source data is one initial state, not Undo history
 ```
 
-关闭或切换该 Project 时，即使用户未做额外编辑，也必须提示保存为 `.midora`。源 `.mid` 路径不成为 Project 保存路径；保存不得覆盖源 MIDI 文件。
+关闭或切换该 Project 时，即使用户未做额外编辑，也必须提示保存为 `.midora`。源 MIDI 路径不成为 Project 保存路径；保存不得覆盖源 MIDI 文件。此保护与源后缀无关，含当前导入会话的首次保存和 Save Copy；导入来源不是项目写权，也不持久化。
 
 ### 19.11.5 进度、诊断与锁定
 

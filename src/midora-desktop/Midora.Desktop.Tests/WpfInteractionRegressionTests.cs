@@ -62,6 +62,16 @@ public sealed partial class WpfInteractionRegressionTests
                 handler.Remove();
             Border taskOverlay = (Border)System.Windows.Markup.XamlReader.Parse(taskMarkup.ToString());
             AssertProgressTemplate(taskOverlay, shared);
+            Assert.Equal("True", (string?)mainXaml.Root!.Attribute("AllowDrop"));
+            XElement dropMarkup = new(mainXaml.Descendants(presentation + "Border")
+                .Single(element => (string?)element.Attribute(x + "Name") == "FileDropHint"));
+            dropMarkup.SetAttributeValue(XNamespace.Xmlns + "x", x.NamespaceName);
+            var hint = (Border)System.Windows.Markup.XamlReader.Parse(dropMarkup.ToString());
+            Assert.False(hint.IsHitTestVisible);
+            Assert.False(hint.Focusable);
+            Assert.Equal(Visibility.Collapsed, hint.Visibility);
+            Assert.True(Panel.GetZIndex(hint) > Panel.GetZIndex(taskOverlay));
+            Assert.IsType<TextBlock>(hint.Child);
         }
         finally
         {

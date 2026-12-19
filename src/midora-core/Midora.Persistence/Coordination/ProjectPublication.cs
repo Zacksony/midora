@@ -56,6 +56,7 @@ internal sealed class ProjectPublication(ProjectFileSession? owner, string path,
         try
         {
             _target = ProjectFileVersion.Observe(path);
+            owner?.CheckMidiSource(path, _target.File);
             if (baseline is not null && baseline.Coordinates.Name != _target.Name)
                 throw ProjectFileVersion.Changed(path);
             if (authorization is not null &&

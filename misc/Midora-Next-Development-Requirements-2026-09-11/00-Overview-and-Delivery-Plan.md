@@ -2,7 +2,7 @@
 
 日期：2026-09-11。源码审计基线：`0bb96707d78af10c2c4f6ed8e6117849c26da970`。
 
-状态（2026-12-19 更新）：**Q1 95 项、Q2 9 项均已回答并归并；A1～A4b 及已归档追加修订获验收；B1、B2 已实施并通过人工验收；B3 已实施；C1a～C1d 已实施，工程门保留未验证项，C2a 仅在独立开发宿主启用多窗口，C2b、C2c 已实现正式音乐传输服务和编辑事务，C2d 隔离候选已通过两项人工验收；C3a～C3f 已在隔离候选接通，UAT-C3 两项通过；C3g、C3h 各三项人工验收均通过；C4a～C4e 已实施，普通版 UAT-C4-01.a～d 全部通过，VM-07 未测、非阻塞且保留补测** 。当前证据以 [执行索引](execution/00-Execution-Plan.md) 为准，以下 2026-09-11 源码线索保留历史上下文。
+状态（2026-12-19 更新）：**Q1 95 项、Q2 9 项均已回答并归并；A1～A4b 及已归档追加修订获验收；B1、B2 已实施并通过人工验收；B3 已实施；C1a～C1d 已实施，工程门保留未验证项，C2a 仅在独立开发宿主启用多窗口，C2b、C2c 已实现正式音乐传输服务和编辑事务，C2d 隔离候选已通过两项人工验收；C3a～C3f 已在隔离候选接通，UAT-C3 两项通过；C3g、C3h 各三项人工验收均通过；C4a～C4e 已实施，普通版 UAT-C4-01.a～d 全部通过，VM-07 未测、非阻塞且保留补测** 。阶段 D 从 [R04／OPEN](execution/06i-Unified-File-Opening-OPEN.md) 开始，[5 项已答](04-Decisions-and-Preparation.md#open-questions)，OPEN-a／b 已实施，UAT-OPEN-01.a～e 全部通过。当前证据以 [执行索引](execution/00-Execution-Plan.md) 为准，以下 2026-09-11 源码线索保留历史上下文。
 
 > 当前交接：[B3 §10.7～10.8](execution/06b-Workspace-State-Restore-B3.md) 区分用户确认、自动复验和原地替换补验。[C1a/b/c/d 实测](../Midora-C1-Foundation-Verification-2026-12-14.md) 包括跨根定位、项目写保护、外改与替换失败、共享设置与额度、独立 Worker。[C1d 持久音乐槽与综合验证](execution/06c-Multi-Instance-Foundation-C1.md) 已交付内部服务。[C2 细分](execution/06d-Multi-Instance-and-Basic-Clipboard-C2.md) 按 [D-MI07.a](04-Decisions-and-Preparation.md#d-mi07-a) 方案 A 开发；[C2a 窗口验证](../Midora-C2a-Window-Verification-2026-12-14.md) 与 [C2b 音乐传输验证](../Midora-C2b-Music-Verification-2026-12-14.md) 已记录；[C2c 事务验证](../Midora-C2c-Clipboard-Transactions-Verification-2026-12-14.md) 已完成内部命令接入；[C2d 候选验证](../Midora-C2d-Candidate-Verification-2026-12-14.md) 已交付，[UAT-C2](execution/06d-Multi-Instance-and-Basic-Clipboard-C2.md#uat-c2) 两项均已通过，含重复打开时的前台定位补验。C2d 当时的日常入口仍保持单实例。 [C3 细分](execution/06e-Complex-Clipboard-and-TPQN-C3.md) 承接复杂对象与跨 TPQN，[8 项已答](04-Decisions-and-Preparation.md#c3-questions)。
 
@@ -50,7 +50,7 @@
 | R01 | P2 | 多实例；跨实例、跨项目共享剪贴板，重点支持 Note Art | 独立多阶段专题；写入协调、生命周期、对象范围与跨 TPQN 决策 | 03 |
 | R02 | P4 | 弹窗、菜单、下拉动画 / 亚克力；瓦片加载及完成动效 | 正式发布且功能稳定后；动画示例不视为定案 | 01 |
 | R03 | P3 | Windows 原生窗口动画、Win11 圆角阴影 / Win10 方角阴影 | 值得发布前单做；先验证与自绘 WindowChrome 兼容 | 01 |
-| R04 | P3 | 拖入 `.midora` / MIDI 打开；支持 Windows Open With | 复用统一打开流程；与多实例目标窗口策略联动 | 03 |
+| R04 | P3 | 拖入 `.midora`／`.zip` 项目包或 `.mid`／`.midi` 文件；支持 Windows Open With | [OPEN-a／b](execution/06i-Unified-File-Opening-OPEN.md)，五项人工验收均通过；沿用 C4 多实例选窗 | 03 |
 | R05 | P1 | 底部 SoundFont 状态可点击，直接打开 SoundFonts 设置页 | 可先做；保留播放 / 前台任务与试听所有权规则 | 01 |
 | R06 | P2 | 项目保存完整可恢复视图、Tabs / 顺序、Track Mute/Solo | 独立多阶段专题；先固定白名单，后版本化 presentation | 03 |
 | R07 | P2 | 同 Track 的 Segment 通用视图参数即时共享、关闭仍记忆 | 为 R06 建立状态所有权；R28 的 lane 状态先定结构 | 03 |
@@ -156,7 +156,7 @@ C1 未通过不得仅删除 Mutex 发布“多实例支持”。
 
 ### D：低优先级与待准备事项
 
-- R04：统一打开入口独立排期，沿用 C4 已启用的多实例选窗与同文件定位规则。
+- [R04／OPEN](execution/06i-Unified-File-Opening-OPEN.md)：阶段 D 首项。先统一菜单与带文件启动，再接主窗口文件拖入；沿用 C4 选窗和同文件定位。[D-OPEN02.a～e](04-Decisions-and-Preparation.md#open-questions) 已确认，[OPEN-a／b 工程记录](execution/06i-Unified-File-Opening-OPEN.md#open-a-report) 已归档，[UAT-OPEN-01.a～e](execution/06i-Unified-File-Opening-OPEN.md#uat-open) 五项均通过。其余 D 主题仍按各自前置条件安排。
 - R03：发布前原生窗口专项，可可靠回退／不做；Win10只能安排用户可提供的VM，不能写实机通过。R08：局部图标已由D-UI01.a/04指定，其余等用户准备。R09：已获补键授权，实施前冻结冲突检查后的键表，不改旧键位、不扩可配置系统。
 - R10/11：Q1／Q2行为／默认／衔接已定，连续跟随纳入Arrangement／Conductor，但琴键染色仍仅两类Segment及All Tracks；先做各自冷／热缓存性能对比。不能用小样本替代大型MIDI，也不以像素读取代替Gate正确性。
 - R30：Tracks 面板复用专项，可在状态专题前或后，避免复制 Arrangement 业务代码。

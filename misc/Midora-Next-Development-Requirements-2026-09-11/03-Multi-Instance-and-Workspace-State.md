@@ -8,7 +8,7 @@
 
 2026-12-17：[C4 任务书](execution/06h-Multi-Instance-Stability-and-Rollout-C4.md) 接续已通过的 C3g／C3h，按 T-MI-12a～e 复核原有缺口并准备有条件切换。[04 §19](04-Decisions-and-Preparation.md#c4-questions) 四项已确认。整个 C 专题不做旧单例版与新版衔接；项目旧格式、非协作外改和多实例协议版本检查仍保留。[C4a 实测](../Midora-C4a-Baseline-Verification-2026-12-17.md)、[C4b 实测](../Midora-C4b-Slot-Verification-2026-12-17.md) 及 [C4c 实测](../Midora-C4c-Coordination-Verification-2026-12-17.md) 已记录。[C4d 实测](../Midora-C4d-Clipboard-Verification-2026-12-17.md) 已归并逐门判定，当时平台证据未齐，普通入口未切换。
 
-2026-12-19：[C4e 普通入口切换](../Midora-C4e-Desktop-Rollout-2026-12-18.md) 已完成，[UAT-C4-01.a～d](execution/06h-Multi-Instance-Stability-and-Rollout-C4.md#uat-c4) 全部通过。[VM-07](execution/06h-Multi-Instance-Stability-and-Rollout-C4.md#c4-vm) 为非阻塞的待补测项。下文保留原调查基线，§5 的 R04 仍为独立需求。
+2026-12-19：[C4e 普通入口切换](../Midora-C4e-Desktop-Rollout-2026-12-18.md) 已完成，[UAT-C4-01.a～d](execution/06h-Multi-Instance-Stability-and-Rollout-C4.md#uat-c4) 全部通过。[VM-07](execution/06h-Multi-Instance-Stability-and-Rollout-C4.md#c4-vm) 为非阻塞的待补测项。下文保留原调查基线，[§5 R04](#r04-open) OPEN-a／b 已实施，UAT-OPEN-01.a～e 全部通过。
 
 2026-09-14 Q1/Q2 答复归并：用户已经逐项填写 Q1/Q2，并明确“同意”表示同意对应推荐；原回答保留在 `04`，本文不改写、不另建第二套回答。Q2 的用户修正优先于此前推荐，当前工具按 D-UI01.d 的最终共享 Draw 方案解释。相关产品边界已定，不再以旧 Q2 待答项阻塞实施规划；方向获批不等于协议/schema 已冻结、SRS 已更新、代码已实施或测试已通过。原答与前轮归并已提交推送至 `7227090`；本轮仅归并文档，不提交／推送，不运行发布。
 
@@ -198,13 +198,17 @@ B专题必须通过资源实验冻结可执行的数值预算：presentation总�
 
 恢复大量Tabs不能显著增加首次可用时间，也不能使所有隐藏Onion/All Tracks索引常驻。自动化检查订阅计数、关闭后引用释放和缓存上限，人工只验恢复准确与焦点。
 
+<a id="r04-open"></a>
+
 ## 5. R04：外部文件拖入 / Open With
 
-源码确认：`MainWindow.xaml.cs:163` 已接收第一个`.midora`启动参数、相对请求WorkingDirectory解析，接入打开流程。`:4706`菜单MIDI导入有Port复审、可取消任务、原子会话替换、完整报告和Worker预热；未发现FileDrop处理或Open With注册路径。存在内部AllowDrop不等于外部文件打开已实现。
+2026-12-19：[OPEN-a 统一命令与启动](execution/06i-Unified-File-Opening-OPEN.md#open-a-report) 已实施 · [D-OPEN02.a～e 已确认](04-Decisions-and-Preparation.md#open-questions)。普通版带文件启动按末尾后缀分流：`.midora`／`.zip` 项目先定位已存在的写者，`.mid`／`.midi` 各自独立导入；手工命令保留选择器。[OPEN-b](execution/06i-Unified-File-Opening-OPEN.md#open-b-report) 已接通主窗口文件拖入，包含文本输入区。[UAT-OPEN-01.a～e](execution/06i-Unified-File-Opening-OPEN.md#uat-open) 全部通过。下两段为旧版调查和当时建议。
 
-建议先抽统一“请求打开一个外部文件”协调器，让菜单、命令行、转发和拖入共同使用：扩展名/路径→停止与未保存确认→detached打开/导入→一次会话提交→报告/Recent/预热。DragOver只判断可接受类型，不读取MIDI或构建项目。
+原调查（历史）：`MainWindow.xaml.cs:163` 已接收第一个`.midora`启动参数、相对请求WorkingDirectory解析，接入打开流程。`:4706`菜单MIDI导入有Port复审、可取消任务、原子会话替换、完整报告和Worker预热；未发现FileDrop处理或Open With注册路径。存在内部AllowDrop不等于外部文件打开已实现。
 
-D-OPEN01.a～d 已批准：接受 `.midora/.mid/.midi`，每次一个文件，MIDI复用现有导入范围；多文件明确拒绝，不偷偷只取第一个，也不为每个文件分别开实例。拖入/窗口内Open替换当前并守未保存确认；多实例完成后系统Open With/命令行带文件开新窗口，同文件已有可写实例则定位它。模态/前台长任务期间明确拒绝，不暗排迟到打开队列。
+原建议（历史）：先抽统一“请求打开一个外部文件”协调器，让菜单、命令行、转发和拖入共同使用：扩展名/路径→停止与未保存确认→detached打开/导入→一次会话提交→报告/Recent/预热。DragOver只判断可接受类型，不读取MIDI或构建项目。
+
+D-OPEN01.a～d 及 02.a 最终修订：接受 `.midora/.zip/.mid/.midi`，每次一个文件，MIDI复用现有导入范围；多文件明确拒绝，不偷偷只取第一个，也不为每个文件分别开实例。拖入/窗口内Open替换当前并守未保存确认；多实例完成后系统Open With/命令行带文件开新窗口，同一项目包已有可写实例则定位它。模态/前台长任务期间明确拒绝，不暗排迟到打开队列。
 
 Open With应支持用户手工选Midora.exe时正确处理带空格/Unicode路径；不自动注册默认关联、不修改默认应用，保持最小系统侵入。安装/portable发布的显式关联入口不在本次范围。ENV-WIN10 已说明用户可提供Win10虚拟机、不能提供实机；可以安排虚拟机验证，报告须如实区分虚拟机与实机，不把尚未执行的验证写成已通过。
 

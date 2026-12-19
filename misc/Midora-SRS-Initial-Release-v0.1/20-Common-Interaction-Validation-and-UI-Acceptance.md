@@ -573,21 +573,19 @@ Shared Usage / Auto Root block 的 brace 是整体移动 hit target；Track body
 只在主窗口内重排，不支持拖出。
 ### 20.5.7 外部文件
 ```text
-.midora or candidate .zip dropped on Main Window -> Open Project flow
+One .midora / .zip -> Open Project; one .mid / .midi -> Open MIDI as New Project (§19.2.2)
 SF2 or SFZ dropped on Application Preferences SoundFont list -> Add local path entry; SFZ still requires a target mapping before Apply
 ```
-初版不通过拖放导入：
+主窗口客户区包括文本、可编辑下拉框输入区与内嵌代码区。外部真实文件优先于附带的文本表示，不向控件写入路径；普通文本、内部对象拖放不变。菜单、窗口控制按钮与独立弹窗除外；模态期间不穿透。悬停不打开、不停播、不改变焦点。主窗口不通过文件拖放导入以下内容：
 ```text
-MIDI
 Audio
-Code
-Arbitrary files
+Code or other unsupported content
 Folder
 Standalone Event Instrument file
 ```
 初版不支持把 Project 对象拖出到 Windows Explorer。
 ### 20.5.8 播放期间
-只允许 View-only Drag。所有 Project 修改拖放 Disabled。
+内部对象只允许 View-only Drag。所有 Project 修改拖放 Disabled。外部文件放手是单独的 Open 命令，按 §19.2.2、§19.10.9～10 处理，不向轨道追加内容。
 重要拖放必须有可见按钮、菜单或其他正常键鼠入口，但不要求纯键盘完整替代。
 ---
 ## 20.6 Clipboard Object Formats

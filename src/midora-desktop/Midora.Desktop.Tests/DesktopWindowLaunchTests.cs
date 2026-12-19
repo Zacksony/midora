@@ -79,13 +79,26 @@ public sealed class DesktopWindowLaunchTests
     }
 
     [Fact]
-    public void IndependentStartupIsEmptyOrExactlyOneProject()
+    public async Task IndependentStartupIsEmptyOrExactlyOneSupportedFile()
     {
-        Assert.Null(DesktopWindowLaunch.ResolveProject(new(Root, [])));
-        Assert.Equal(Path.Combine(Root, "作品 1.MIDORA"),
-            DesktopWindowLaunch.ResolveProject(new(Root, [@".\作品 1.MIDORA"])));
-        foreach (string[] invalid in new string[][] { [""], ["a.mid"], ["a.midi"], ["a.zip"],
-            ["--"], ["a.midora", "b.midora"], ["a.mid", "b.midora"], ["a.midora", "x"] })
-            Assert.Throws<ArgumentException>(() => DesktopWindowLaunch.ResolveProject(new(Root, invalid)));
+        Assert.Null(await DesktopWindowLaunch.PrepareStartupAsync(new(Root, []), default));
+        foreach (string[] invalid in new string[][] { [""], ["  "], ["song"], ["a.mid.bak"], ["a.wav"],
+            ["--"], ["https://example.test/a.mid"], ["file:///D:/a.mid"], ["a.txt:track.mid"],
+            ["a.midora", "b.midora"], ["a.mid", "b.midora"], ["a.midora", "x"], ["a.mid", "a.mid"] })
+            await Assert.ThrowsAsync<ArgumentException>(() =>
+                DesktopWindowLaunch.PrepareStartupAsync(new(Root, invalid), default));
+    }
+
+    [Theory]
+    [InlineData("作品 1.MIDORA", false)]
+    [InlineData("作品 2.MID.zIp", false)]
+    [InlineData("日本語 3.MiD", true)]
+    [InlineData("作品.zip.MIDI", true)]
+    public void ExternalFileUsesOnlyFinalExtensionAndTheOriginalDirectory(string name, bool midi)
+    {
+        var file = FileOpenRequest.FromStartup([@".\" + name], Root);
+        Assert.Equal(Path.Combine(Root, name), file.FullPath);
+        Assert.Equal(FileOpenSource.Startup, file.Source);
+        Assert.Equal(midi ? FileOpenKind.Midi : FileOpenKind.Project, file.Kind);
     }
 }

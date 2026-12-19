@@ -55,6 +55,8 @@ internal sealed class ProjectFileSession : IDisposable
     private bool _saving;
     private bool _uncertain;
     private ProjectSaveTarget? _baseline;
+    private string? _importPath;
+    private StorageIdentity? _importFile;
     private Action<ProjectCoordinates?>? _notify;
 
     internal ProjectClaims Claims { get; } = new();
@@ -74,6 +76,30 @@ internal sealed class ProjectFileSession : IDisposable
     }
 
     internal ProjectSaveTarget? Baseline { get { lock (_gate) return _baseline; } }
+
+    // A read-only import is not a working file. Remember its name and, where supported,
+    // the actual source handle's identity without acquiring a claim or retaining the handle.
+    internal void ProtectMidiSource(FileStream source)
+    {
+        _importPath = source.Name;
+        if (!OperatingSystem.IsWindows()) return;
+        try { _importFile = WindowsStorageIdentity.Read(source.SafeFileHandle); }
+        catch (System.ComponentModel.Win32Exception) { /* Identity unavailable on this volume. */ }
+        catch (IOException) { /* The original path is still protected. */ }
+    }
+
+    internal void CheckMidiSourceDestination(string path)
+    {
+        if (_importPath is not null)
+            CheckMidiSource(Path.GetFullPath(path), ProjectFileVersion.Observe(path).File);
+    }
+
+    internal void CheckMidiSource(string path, StorageIdentity? file)
+    {
+        if (_importPath is not null && (string.Equals(path, _importPath, StringComparison.OrdinalIgnoreCase)
+            || (file.HasValue && file == _importFile)))
+            throw new InvalidOperationException("A project cannot overwrite its source MIDI file. Choose another destination.");
+    }
 
     internal void Register(Action<ProjectCoordinates?> notify)
     {

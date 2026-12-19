@@ -146,6 +146,9 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
 
     internal bool CanReceiveSharedSettings => CanStartForegroundTask && !_isPlaybackStartPending
         && !_pitchAuditionActive && _context?.Tasks?.IsBusy != true;
+    internal bool CanReceiveFileDrop => !IsForegroundTaskRunning && !_isPlaybackStartPending
+        && PlaybackState != PlaybackState.Stopping && Persistence?.IsOperationActive != true
+        && (IsPlaybackActive || _context?.Tasks?.IsBusy != true);
     private long _displayCurrentTick;
     private TempoChange[] _orderedTempoChanges = [];
     private int _activeTempoIndex = -1;
@@ -700,10 +703,11 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(imported);
-        cancellationToken.ThrowIfCancellationRequested();
         NewProjectCreationResult adopted;
         try
         {
+            // A cancellation posted after the streaming pass still owns the detached page packs.
+            cancellationToken.ThrowIfCancellationRequested();
             adopted = _creation.AdoptImportedProject(imported.Project);
         }
         catch
@@ -720,6 +724,10 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
                 _applicationPreferences,
                 TakePreparedPlaybackBackend());
             adopted = null!;
+            // Activation may yield while draining the old session. From this point the
+            // switch is non-cancellable, even if the candidate hasn't been published yet.
+            cancellationToken.ThrowIfCancellationRequested();
+            ActiveForegroundTask?.SealCancellationBeforePublication();
             await ActivateAsync(next);
             next = null;
             return imported.Diagnostics;
@@ -1093,6 +1101,12 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
     {
         try { _context?.Playback?.EndPitchAudition(); }
         finally { _pitchAuditionActive = false; }
+    }
+
+    internal void StopPitchAuditionForFileSwitch()
+    {
+        // A ruler audition uses no formal playback task; PlaybackState stays Stopped.
+        if (_pitchAuditionActive) EndPitchAudition();
     }
 
     public void StartHeldSegmentPitchRulerPreview(
