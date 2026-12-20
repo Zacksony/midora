@@ -16,7 +16,7 @@ using Xunit.Abstractions;
 
 namespace Midora.Desktop.Presentation.Tests;
 
-public sealed class TimelineA3GestureTests(ITestOutputHelper output)
+public sealed partial class TimelineA3GestureTests(ITestOutputHelper output)
 {
     private static string _stage = "start";
 

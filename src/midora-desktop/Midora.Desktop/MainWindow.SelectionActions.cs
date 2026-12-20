@@ -19,10 +19,17 @@ public partial class MainWindow
     {
         if (key != Key.A || modifiers != (ModifierKeys.Control | ModifierKeys.Shift) || repeat
             || IsSelectionToolsInputBlocked(focus) || !CanUseSelectionCommands()
-            || ActiveArea is not (EditorArea.Arrangement or EditorArea.Piano or EditorArea.Velocity
+            || ActiveArea is not (EditorArea.SegmentStrip or EditorArea.Arrangement or EditorArea.Piano or EditorArea.Velocity
                 or EditorArea.Events or EditorArea.InstrumentChanges or EditorArea.Objects
                 or EditorArea.Tempo or EditorArea.Meta or EditorArea.ConductorList)
-            || _session.ActiveWorkspace is not { } workspace || workspace.Selection.Ids.Count == 0)
+            || _session.ActiveWorkspace is not { } workspace)
+            return false;
+        if (ActiveArea == EditorArea.SegmentStrip && workspace is TimelineWorkspaceViewModel segment)
+        {
+            segment.Strip.Deselect();
+            return true;
+        }
+        if (workspace.Selection.Ids.Count == 0)
             return false;
 
         // Unlike editing commands, Deselect All is not limited to one type or the visible lane.
@@ -68,7 +75,7 @@ public partial class MainWindow
 
     private void OnSelectionCommandSurfaceLoaded(object sender, RoutedEventArgs args)
     {
-        if (args.OriginalSource is TimelineSurface surface && surface.DataContext is WorkspaceViewModel and not AllTracksWorkspaceViewModel)
+        if (args.OriginalSource is TimelineSurface { SurfaceMode: not TimelineSurfaceMode.SegmentStrip } surface && surface.DataContext is WorkspaceViewModel and not AllTracksWorkspaceViewModel)
         { surface.SelectionActionAvailabilityProvider = ReadSelectionActionAvailabilityAsync; surface.InvalidateVisual(); }
     }
 
@@ -123,6 +130,12 @@ public partial class MainWindow
         if (args.OriginalSource is not TimelineSurface surface || surface.DataContext is not WorkspaceViewModel workspace
             || !ReferenceEquals(_session.ActiveWorkspace, workspace)) return;
         EnterRegion(surface);
+        if (surface.SurfaceMode == TimelineSurfaceMode.SegmentStrip)
+        {
+            if (args.Action == TimelineSelectionAction.DeselectAll && TryGetStripEditor(surface, out var segment))
+                segment.Strip.Deselect();
+            return;
+        }
         long version = _regionVersion;
         var selectionRevision = workspace.Selection.Revision;
         var source = surface.Snapshot;

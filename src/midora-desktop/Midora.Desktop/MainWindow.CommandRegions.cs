@@ -16,7 +16,7 @@ namespace Midora.Desktop;
 internal enum EditorArea
 {
     None, Browser, Headers, Arrangement, Piano, Velocity, Events, InstrumentChanges,
-    Objects, Structure, Tempo, Meta, ConductorList, AllTracks, SegmentTracks
+    Objects, Structure, Tempo, Meta, ConductorList, AllTracks, SegmentTracks, SegmentStrip
 }
 
 internal readonly record struct CommandRegion(EditorArea Area, Kind? Structure = null)
@@ -27,6 +27,7 @@ internal readonly record struct CommandRegion(EditorArea Area, Kind? Structure =
         return element switch
         {
             SegmentTrackHeaders => new(EditorArea.SegmentTracks),
+            TimelineSurface { SurfaceMode: TimelineSurfaceMode.SegmentStrip } => new(EditorArea.SegmentStrip),
             TimelineSurface { SurfaceMode: TimelineSurfaceMode.Arrangement } =>
                 new(headers ? EditorArea.Headers : EditorArea.Arrangement),
             TimelineSurface { Tag: "ConductorTempo" } => new(EditorArea.Tempo),
@@ -195,6 +196,9 @@ public partial class MainWindow
     private void OnRegionUnloaded(object sender, RoutedEventArgs? e)
     {
         if (_regionElement?.TryGetTarget(out var target) != true || target != sender) return;
+        if (_region.Area == EditorArea.SegmentStrip &&
+            _session.ActiveWorkspace is TimelineWorkspaceViewModel { IsSegment: true, Strip.Expanded: false } owner)
+            _regionHints.GetOrCreateValue(owner).Region = new(EditorArea.Piano);
         ResetRegion();
         QueueRegionRecovery();
     }
@@ -214,7 +218,8 @@ public partial class MainWindow
         target.Unloaded += OnRegionUnloaded;
         if (target is TimelineSurface surface) _lastTimelineCommandSurface = surface;
         if (!headers && target is ISelectionToolTarget tools && region.Area != EditorArea.AllTracks)
-            workspace.SelectionTools.Activate(tools.SelectionToolToken, tools.HasSelectionToolTarget);
+            workspace.SelectionTools.Activate(tools.SelectionToolToken, tools.HasSelectionToolTarget,
+                manualOnly: region.Area == EditorArea.SegmentStrip);
         else
             workspace.SelectionTools.Activate(null, false);
         // Focus and shortcuts belong to the editor. Outline the complete pane,
@@ -223,6 +228,7 @@ public partial class MainWindow
         {
             EditorArea.Browser when FindVisualAncestor<Border>(GetUiParent(target)) is { Name: "BrowserRegion" } browser => browser,
             EditorArea.SegmentTracks when target.Parent is Grid { Name: "TracksPane" } tracks => tracks,
+            EditorArea.SegmentStrip when target.Parent is Grid { Parent: Grid { Name: "StripPane" } strip } => strip,
             _ => target
         };
         if (AdornerLayer.GetAdornerLayer(framed) is { } layer)
@@ -260,6 +266,11 @@ public partial class MainWindow
             // These buttons either address the current surface or zoom the shared
             // time axis. The enclosing EditorTools strip must not select the piano.
             if (node is Button { Name: "SelectionToolsButton" } or Button { Tag: "In" or "Out" }) return;
+            if (node is ToggleButton { Name: "SegmentsToggle" }) return;
+            // These are shared by the piano and its segment strip. Changing
+            // tool or snap must not redirect the strip's next shortcut.
+            if (node is ToggleButton { Tag: "Draw" or "Select" or "Erase" } or ToggleButton { Name: "EditorSnap" }
+                && ActiveArea == EditorArea.SegmentStrip) return;
             if (node is MenuBase or Popup || node == WorkspaceTabs) break;
             if (node is LaneTabHeader) insideLaneHeader = true;
             if (node is ListBoxItem or ButtonBase or TextBoxBase or ComboBox or Thumb or ScrollBar)
@@ -277,6 +288,11 @@ public partial class MainWindow
             // The strip's ListBox is a navigation control, not an editor. Continue to
             // its host instead of swallowing clicks after the last visible tab.
             if (element is ListBox { Name: "Tabs" } && FindVisualAncestor<LaneTabHeader>(element) != null) continue;
+            if (element is Grid { Name: "StripPane" } stripPane)
+            {
+                if (FindDescendant<TimelineSurface>(stripPane, _ => true) is { } strip) EnterRegion(strip);
+                return;
+            }
             if (element is Grid { Name: "TracksPane" } panel)
             {
                 if (FindDescendant<SegmentTrackHeaders>(panel, _ => true) is { } tracks) EnterRegion(tracks);
@@ -345,7 +361,7 @@ public partial class MainWindow
                     || !ReferenceEquals(candidate.DataContext, workspace)) return false;
                 var region = CommandRegion.Identify(candidate, hint.Area == EditorArea.Headers);
                 if (region == default) return false;
-                if (candidate is TimelineSurface || workspace is LibraryWorkspaceViewModel)
+                if (candidate is TimelineSurface { SurfaceMode: not TimelineSurfaceMode.SegmentStrip } || workspace is LibraryWorkspaceViewModel)
                     fallback ??= candidate;
                 return region == hint || hint == default && fallback != null;
             }) ?? fallback;

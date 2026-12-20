@@ -13,6 +13,8 @@ namespace Midora.Desktop.Presentation.Controls;
 /// </summary>
 public sealed class TimelineOverviewSurface : Control
 {
+    internal const double BarHeight = 22;
+
     public static readonly DependencyProperty SnapshotProperty = DependencyProperty.Register(
         nameof(Snapshot), typeof(TimelineRenderSnapshot), typeof(TimelineOverviewSurface),
         new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender, OnOverviewChanged));
@@ -60,8 +62,8 @@ public sealed class TimelineOverviewSurface : Control
 
     public TimelineOverviewSurface()
     {
-        Height = 22;
-        MinHeight = 22;
+        Height = BarHeight;
+        MinHeight = BarHeight;
         Focusable = true;
         Cursor = Cursors.Arrow;
         ClipToBounds = true;
@@ -84,7 +86,11 @@ public sealed class TimelineOverviewSurface : Control
         if (args.OldValue is TimelineRenderSnapshot oldSnapshot
             && args.NewValue is TimelineRenderSnapshot newSnapshot
             && oldSnapshot.ContentFingerprint == newSnapshot.ContentFingerprint) return;
-        ((TimelineOverviewSurface)owner).CancelPendingBuild();
+        var overview = (TimelineOverviewSurface)owner;
+        // A strip can be rebound to another track. Don't display the previous
+        // track's starts (or positions at the old extent) while rebuilding.
+        if (overview.Snapshot is { IsSegmentStrip: true }) overview._hasCachedOverview = false;
+        overview.CancelPendingBuild();
     }
 
     private void CancelPendingBuild()
@@ -455,7 +461,7 @@ public sealed class TimelineOverviewSurface : Control
         _cachedWidth <= 0 || projectedWidth <= 0
             ? 0
             : Math.Clamp(
-                Math.Floor(sourceColumn / (double)_cachedWidth * projectedWidth),
+                Math.Floor(sourceColumn * projectedWidth / _cachedWidth),
                 0,
                 Math.Max(0, ActualWidth - 1));
 

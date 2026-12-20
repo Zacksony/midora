@@ -53,16 +53,17 @@ public partial class MainWindow
 {
     // The stock GridSplitter applies the preview delta even on a cancelled
     // DragCompleted. Keep the two-way binding explicit until we know the outcome.
-    private void OnTrackWidthDragStarted(object sender, DragStartedEventArgs e)
+    private void OnTrackSplitterDragStarted(object sender, DragStartedEventArgs e)
     {
         if (sender is GridSplitter grip) grip.Tag = grip.DataContext;
     }
 
-    private void OnTrackWidthDragCompleted(object sender, DragCompletedEventArgs e)
+    private void OnTrackSplitterDragCompleted(object sender, DragCompletedEventArgs e)
     {
         if (sender is not GridSplitter { Parent: Grid grid } grip) return;
-        var column = grid.ColumnDefinitions[Grid.GetColumn(grip) - 1];
-        var binding = column.GetBindingExpression(ColumnDefinition.WidthProperty);
+        BindingExpression? binding = grip.ResizeDirection == GridResizeDirection.Rows
+            ? grid.RowDefinitions[Grid.GetRow(grip) - 1].GetBindingExpression(RowDefinition.HeightProperty)
+            : grid.ColumnDefinitions[Grid.GetColumn(grip) - 1].GetBindingExpression(ColumnDefinition.WidthProperty);
         if (binding != null && !e.Canceled && ReferenceEquals(grip.Tag, grip.DataContext) &&
             ReferenceEquals(grip.DataContext, _session.ActiveWorkspace))
             binding.UpdateSource();
@@ -158,9 +159,7 @@ public partial class MainWindow
                 RunSynchronous("Open Segment", () =>
                 {
                     if (_session.NavigateFromTracks(source, track) is not { } target) return;
-                    _regionHints.GetOrCreateValue(target).Region = new(EditorArea.Piano);
-                    ResetRegion();
-                    QueueRegionRecovery();
+                    ReturnToSegmentPiano(target);
                 });
                 break;
         }

@@ -2,7 +2,7 @@
 
 > **当前入口：** [05b 实施阶段与人工验收](05b-TRACK-Delivery-and-Acceptance.md#sequence) · [§15 当前决策与验证](#track-final) · [§15.4 分割行为](#track-split) · [04 §28 原答 09.a／b](../04-Decisions-and-Preparation.md#track-final-questions)。§1～11 为方案沿革，§12 保留手柄示例，§13～14 说明 Segment 页签、命令区域和现有代码。
 
-2026-12-19 · 阶段 D · P3 · 只读核对基线 `aed395c`。**状态：R30 当前范围的决策已归并，09.a=B、09.b=A，无待答项。[TRACK-a 已实施](05c-TRACK-a-Implementation.md)，[TRACK-b 已实施](05d-TRACK-b-Implementation.md)，[第一轮联验](05b-TRACK-Delivery-and-Acceptance.md#uat-1) 8 项已通过。** 用户已核对产品范围。本文保留行为与决策依据，七步实施、三轮验收以 05b 为准。对应 [主题 05 的 T-TRACK-01／02](05-Workspace-State-and-Track-Navigation.md)；不重新打开 B1～B3、C3、OPEN 的验收。
+2026-12-19 · 阶段 D · P3 · 只读核对基线 `aed395c`。**状态：R30 当前范围的决策已归并，09.a=B、09.b=A，无待答项。[TRACK-a 已实施](05c-TRACK-a-Implementation.md)，[TRACK-b 已实施](05d-TRACK-b-Implementation.md)，[第一轮联验](05b-TRACK-Delivery-and-Acceptance.md#uat-1) 8 项已通过；[TRACK-c 已实施](05e-TRACK-c-Implementation.md)、[TRACK-d 已实施](05f-TRACK-d-Implementation.md)，[第二轮 6 项联验](05b-TRACK-Delivery-and-Acceptance.md#uat-2) 已通过，[段条细节](05b-TRACK-Delivery-and-Acceptance.md#strip-polish) 已通过，[默认缩放和蓝框](05b-TRACK-Delivery-and-Acceptance.md#strip-viewport) 已通过。** 用户已核对产品范围。本文保留行为与决策依据，七步实施、三轮验收以 05b 为准。对应 [主题 05 的 T-TRACK-01／02](05-Workspace-State-and-Track-Navigation.md)；不重新打开 B1～B3、C3、OPEN 的验收。
 
 **以下至 §8 为旧执行草案，已由 05b 取代。** [04 §21](../04-Decisions-and-Preparation.md#track-questions) 已封存，不需补答。
 
@@ -535,13 +535,16 @@
 | 动作 | 时间来源和落点 | 不跟着改变的状态 |
 |---|---|---|
 | 双击左侧 Tracks 的音乐轨 | 先取下方卷帘蓝线换算出的全曲 Tick；若不存在，依次用 Arrangement 蓝线、当前段起点。命中段内才映射、尽量居中。未命中择近，恢复目标原视野，新页用普通初值。焦点回目标卷帘。 | 上方蓝线不参与择段；不改 Arrangement，不 Seek。没段不打开，有段无音照常。 |
-| 上方 Draw／Select 双击段体 | 明确打开命中段，按双击的全曲位置换算、尽量居中。已有页直接激活，点本段在原页定位。菜单“打开此段”无指定坐标，恢复原视野。 | 手柄、拖动和 Erase 不触发打开。只建段、复制、粘贴或搬段时留在原页，在上方选成功结果。 |
+| 上方 Draw／Select 双击段体 | 明确打开命中段，按双击的全曲位置换算、尽量居中。已有页直接激活。双击另一段还会展开目标页的 Segments 并执行 Locate；点本段在原页定位。菜单“打开此段”无指定坐标，恢复原视野。 | 手柄、拖动和 Erase 不触发打开。只建段、复制、粘贴或搬段时留在原页，在上方选成功结果。 |
+| 上方 Select 内容区 | 2026-12-20 追加：段体和空隙未拖动单击都按卷帘 Snap 设置上方全曲蓝线，不点选段。无修饰键清上方旧选区；框选仍按修饰键。 | 蓝线和选择都不穿透到下方。上层水平概览仅统计本轨每个段的起点，拖动只平移上层。 |
 | 上方独立全曲尺 | Ctrl+单击设上方蓝线；Ctrl+V 将最早源段对齐它。Paste Here 用菜单打开时右击位置。已确定的粘贴落点不再吸附。普通单击尺按原播放定位规则操作。 | 尺不拖选时间范围，不改下方编辑线或项目循环。定位按钮只平移上方视野，不重置蓝线。 |
 | 原 Arrangement、普通换 Tab、诊断、恢复 | 沿用各自入口。Arrangement 双击已有段仍查其自己的编辑线，见 §13.2。 | 不借用上方点击定位策略，不给普通轨头或空隙追加双击入口。 |
 
 **坐标核对。** 设当前段全曲起点 S，内容偏移 O，长度 L，本地蓝线 u。按现有映射取 `P = S + (clamp(u, O, O+L) − O)`。命中目标 `[S′, S′+L′)` 时，目标本地为 `O′ + (P − S′)`。例：S=1000、O=120、L=192、u=168，得到 P=1048；目标 S′=1024、O′=40、L′=96，得到 64。若 u=320，截到 P=1192；**不减 1** ，下一段恰从 1192 开始就命中下一段。落空时比较到两边段界的距离，等距取前。0 是有效位置，不是“缺失”。只查段区间，按极端 Tick 安全运算。
 
 上方首次没有蓝线记录才借下方映射值，若下方没有蓝线直接取 S，**不走侧栏的 Arrangement 回退** 。此后用独立全曲坐标，可处在 A 外、其他段或空隙；不得每帧由 A 的本地坐标反推，或在恢复时夹到 A 内。
+
+**03.g～i 验收后追加（2026-12-20）。** Arrangement 和上方 Segments 的初始水平视野至少覆盖 8 个项目小节，不强制用户后续缩放。取消上方当前段的独立绿框，仅用蓝框表示下方钢琴卷帘在段内实际可见的时间和琴键范围，允许触及段的四边。详见[实现与复核](05f-TRACK-d-Implementation.md#strip-viewport)。
 
 ### 15.2 一页内的操作边界（08.d～h）
 

@@ -5633,14 +5633,14 @@ public sealed partial class TimelineRenderingTests(ITestOutputHelper output)
             surface.Measure(new Size(800, 28));
             surface.Arrange(new Rect(0, 0, 800, 28));
             _ = RenderVisual(surface);
-            WaitFor(() => GetPrivateField(surface, "_cachedContentFingerprint") is ulong key
+            WaitForOverview(() => GetPrivateField(surface, "_cachedContentFingerprint") is ulong key
                 && key == a.ContentFingerprint);
             foreach (bool unload in new[] { false, true })
             {
                 var slow = new CancelableOverviewSource();
                 surface.Snapshot = new TimelineRenderSnapshot(2, "slow", [], overviewSource: slow);
                 _ = RenderVisual(surface);
-                WaitFor(() => slow.Started.IsCompleted);
+                WaitForOverview(() => slow.Started.IsCompleted);
                 if (unload)
                     surface.RaiseEvent(new RoutedEventArgs(FrameworkElement.UnloadedEvent, surface));
                 else
@@ -5648,22 +5648,73 @@ public sealed partial class TimelineRenderingTests(ITestOutputHelper output)
                     surface.Snapshot = a;
                     _ = RenderVisual(surface);
                 }
-                WaitFor(() => slow.Cancelled.IsCompleted && GetPrivateField(surface, "_overviewBuildTask") is null);
+                WaitForOverview(() => slow.Cancelled.IsCompleted && GetPrivateField(surface, "_overviewBuildTask") is null);
                 Assert.Null(GetPrivateField(surface, "_requestedOverviewBuild"));
                 Assert.Equal(a.ContentFingerprint, GetPrivateField(surface, "_cachedContentFingerprint"));
                 Assert.Equal(1, cached.AccumulateCalls);
             }
+        });
+    }
 
-            static void WaitFor(Func<bool> condition)
+    private static void WaitForOverview(Func<bool> condition)
+    {
+        var watch = Stopwatch.StartNew();
+        while (!condition() && watch.Elapsed < TimeSpan.FromSeconds(5))
+        {
+            PumpDispatcher();
+            Thread.Sleep(2);
+        }
+        Assert.True(condition());
+    }
+
+    [Fact]
+    public void SegmentStripOverviewPaintsOnlyCurrentTrackStartsAcrossRebinds()
+    {
+        RunOnSta(() =>
+        {
+            var arrangement = new TimelineRenderSnapshot(1, "tracks",
+                [Item(1, 113, 150, 0, kind: TimelineItemKind.Segment),
+                 Item(2, 350, 410, 0, kind: TimelineItemKind.Segment),
+                 Item(3, 480, 600, 1, kind: TimelineItemKind.Segment)],
+                arrangementLanes:
+                [new(0, ArrangementLaneKind.LogicalTrack, new(10), null, 0, true, false, true),
+                 new(1, ArrangementLaneKind.PureMidiTrack, new(11), null, 0, true, false, true)]);
+            var a = arrangement.ProjectSegmentStrip(new(10), new(1))!;
+            var b = arrangement.ProjectSegmentStrip(new(11), new(3))!;
+            var surface = new TimelineOverviewSurface { ExtentEndTick = 800, TickSpan = 80 };
+            surface.Measure(new Size(800, 22));
+            surface.Arrange(new Rect(0, 0, 800, 22));
+            var empty = RenderVisual(surface);
+            void Show(TimelineRenderSnapshot row)
             {
-                var watch = Stopwatch.StartNew();
-                while (!condition() && watch.Elapsed < TimeSpan.FromSeconds(5))
-                {
-                    PumpDispatcher();
-                    Thread.Sleep(2);
-                }
-                Assert.True(condition());
+                surface.Snapshot = row;
+                Assert.False((bool)GetPrivateField(surface, "_hasCachedOverview")!);
+                surface.UpdateLayout();
+                _ = RenderVisual(surface);
             }
+            void Check(params int[] expected)
+            {
+                WaitForOverview(() => GetPrivateField(surface, "_hasCachedOverview") is true);
+                surface.UpdateLayout();
+                var pixels = RenderVisual(surface);
+                // Sample outside the thumb. Column 113 is below its boundary
+                // if normalized with floating-point division before scaling.
+                var drawn = Enumerable.Range(100, 690).Where(x =>
+                    BitConverter.ToInt32(pixels, (10 * 800 + x) * 4) !=
+                    BitConverter.ToInt32(empty, (10 * 800 + x) * 4));
+                Assert.Equal(expected, drawn);
+            }
+            try
+            {
+                Show(a);
+                Check(113, 350);
+                Show(b);
+                Check(480);
+                Show(a);
+                Show(b);
+                Check(480);
+            }
+            finally { surface.RaiseEvent(new RoutedEventArgs(FrameworkElement.UnloadedEvent)); }
         });
     }
 

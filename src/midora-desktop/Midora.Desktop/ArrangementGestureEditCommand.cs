@@ -86,34 +86,23 @@ internal sealed class ArrangementGestureEditCommand(
                     kind == TimelineItemEditKind.ResizeStart ? startDelta : 0,
                     kind == TimelineItemEditKind.ResizeEnd ? endDelta : 0, minimumLength);
         }
-        else if (kind == TimelineItemEditKind.Move)
-        {
-            ArrangementLaneKind required = logicalCount != 0
-                ? ArrangementLaneKind.LogicalTrack : ArrangementLaneKind.PureMidiTrack;
-            if (target is not { ObjectId: MidoraId trackId } lane || lane.Kind != required)
-                return new NoChange();
-            long tick = checked(primaryStartTick + Math.Max(startDelta, -minimumStart));
-            command = logicalCount != 0
-                ? copy ? ProjectDomainEditCommands.DuplicateSegments(resolved, primaryId, trackId, tick)
-                    : ProjectDomainEditCommands.MoveSegments(resolved, primaryId, trackId, tick)
-                : copy ? ProjectDomainEditCommands.DuplicateMidiSegments(resolved, primaryId, trackId, tick)
-                    : ProjectDomainEditCommands.MoveMidiSegments(resolved, primaryId, trackId, tick);
-            PreparedCopy = copy;
-        }
         else
         {
-            long left = kind == TimelineItemEditKind.ResizeStart ? startDelta : 0;
-            long right = kind == TimelineItemEditKind.ResizeEnd ? endDelta : 0;
-            command = logicalCount != 0
-                ? ProjectDomainEditCommands.AdjustSegmentEdges(resolved, left, right, minimumLength)
-                : ProjectDomainEditCommands.AdjustMidiSegmentEdges(resolved, left, right, minimumLength);
+            bool midi = midiCount != 0;
+            ArrangementLaneKind required = midi ? ArrangementLaneKind.PureMidiTrack : ArrangementLaneKind.LogicalTrack;
+            if (kind == TimelineItemEditKind.Move && (target?.ObjectId is null || target.Value.Kind != required))
+                return new NoChange();
+            long delta = kind switch
+            {
+                TimelineItemEditKind.Move => Math.Max(startDelta, -minimumStart),
+                TimelineItemEditKind.ResizeStart => startDelta,
+                _ => endDelta
+            };
+            command = ForOneKind(resolved, midi, primaryId, primaryStartTick, target?.ObjectId,
+                kind, copy, delta, minimumLength);
+            PreparedCopy = kind == TimelineItemEditKind.Move && copy;
         }
-        return command switch
-        {
-            IProgressReportingProjectEditCommand reporting => reporting.Prepare(project, token, progress),
-            ICancellableProjectEditCommand cancellable => cancellable.Prepare(project, token),
-            _ => command.Prepare(project)
-        };
+        return PrepareInner(command, project, token, progress);
 
         void Checkpoint()
         {
@@ -139,6 +128,34 @@ internal sealed class ArrangementGestureEditCommand(
                 }
         }
     }
+
+    internal static IProjectEditCommand ForOneKind(IReadOnlyCollection<MidoraId> ids, bool midi,
+        MidoraId primary, long primaryStart, MidoraId? targetTrack, TimelineItemEditKind editKind,
+        bool duplicate, long delta, long step)
+    {
+        if (editKind == TimelineItemEditKind.Move)
+        {
+            long tick = checked(primaryStart + delta);
+            var track = targetTrack ?? throw new ArgumentNullException(nameof(targetTrack));
+            return midi
+                ? duplicate ? ProjectDomainEditCommands.DuplicateMidiSegments(ids, primary, track, tick)
+                    : ProjectDomainEditCommands.MoveMidiSegments(ids, primary, track, tick)
+                : duplicate ? ProjectDomainEditCommands.DuplicateSegments(ids, primary, track, tick)
+                    : ProjectDomainEditCommands.MoveSegments(ids, primary, track, tick);
+        }
+        long left = editKind == TimelineItemEditKind.ResizeStart ? delta : 0;
+        long right = editKind == TimelineItemEditKind.ResizeEnd ? delta : 0;
+        return midi ? ProjectDomainEditCommands.AdjustMidiSegmentEdges(ids, left, right, step)
+            : ProjectDomainEditCommands.AdjustSegmentEdges(ids, left, right, step);
+    }
+
+    internal static IPreparedProjectEdit PrepareInner(IProjectEditCommand command, MidoraProject project,
+        CancellationToken token, IProgress<TimelineEditPreparationProgress>? progress) => command switch
+    {
+        IProgressReportingProjectEditCommand reporting => reporting.Prepare(project, token, progress),
+        ICancellableProjectEditCommand cancellable => cancellable.Prepare(project, token),
+        _ => command.Prepare(project)
+    };
 
     private sealed class ResolvedIds(int count, Func<IEnumerable<MidoraId>> values) : IReadOnlyCollection<MidoraId>
     {

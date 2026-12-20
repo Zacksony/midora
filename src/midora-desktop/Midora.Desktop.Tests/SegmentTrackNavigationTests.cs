@@ -353,6 +353,63 @@ public sealed class SegmentTrackNavigationTests(ITestOutputHelper output)
             var layers = OnionPresentation.CaptureTracks(p, new HashSet<MidoraId> { last.Id });
             output.WriteLine($"TRACK onion {count}: {Stopwatch.GetElapsedTime(before).TotalMilliseconds:F3} ms");
             Assert.Equal(last.Id, Assert.Single(layers).Id);
+            // Include an actual Arrangement shell and its shared 10k-interval projection.
+            // Construction of existing preview providers is outside the timed strip work.
+            arrangement.Rebuild(p, 1);
+            var parent = arrangement.Snapshot!;
+            var pages = (pack.PageCacheHitCount, pack.PageCacheMissCount, pack.DecodedCacheByteCount);
+            List<TimelineRenderItem> visible = new(8);
+            for (int round = 0; round < 3; ++round)
+            {
+                long time = Stopwatch.GetTimestamp();
+                var strip = parent.ProjectSegmentStrip(last.Id, first.Id)!;
+                double create = Stopwatch.GetElapsedTime(time).TotalMilliseconds;
+                Assert.Equal(10000, strip.TotalItemCount);
+                Assert.Same(parent.SegmentPreviews[first.Id], strip.SegmentPreviews[first.Id]);
+                long bytes = GC.GetAllocatedBytesForCurrentThread();
+                time = Stopwatch.GetTimestamp();
+                bool correct = true;
+                for (int i = 0; i < 2000; i++)
+                {
+                    int j = 1 + i * 4999 % 9993;
+                    long tick = 50000 + j * 20;
+                    visible.Clear();
+                    correct &= strip.TryQueryIntoCached(tick, tick + 100, 0, 1, visible)
+                        && visible.Count == 5 && visible[0].Id == last.Segments[j].Id && visible[0].Lane == 0
+                        && visible[^1].Id == last.Segments[j + 4].Id;
+                }
+                double us = Stopwatch.GetElapsedTime(time).TotalMicroseconds;
+                bytes = GC.GetAllocatedBytesForCurrentThread() - bytes;
+                Assert.True(correct);
+                output.WriteLine($"TRACK-c strip {count}: create {create:F3} ms, visible {us/2000:F3} us, {bytes} B / 2000");
+            }
+            var source = parent.ProjectSegmentStrip(last.Id, first.Id)!;
+            Assert.True(source.TryGetSegmentWindow(first.Id, out var owner));
+            var context = new SegmentEditContext(1, last.Id, true, owner);
+            foreach (int stride in new[] { 1, 2 })
+            {
+                var ids = last.Segments.Where((_, i) => i % stride == 0).Select(v => v.Id).ToArray();
+                var selection = new TimelineSelectionSnapshot(1, ids, first.Id);
+                var begin = Stopwatch.GetTimestamp();
+                var plan = SegmentDragPlan.ForStrip(context, new(1, false, null), source, selection, first.Id,
+                    Presentation.Controls.TimelineItemEditKind.Move, false)!;
+                var ms = Stopwatch.GetElapsedTime(begin).TotalMilliseconds;
+                bool valid = true;
+                begin = Stopwatch.GetTimestamp();
+                long bytes = GC.GetAllocatedBytesForCurrentThread();
+                for (int k = 0; k < 128; k++)
+                {
+                    long delta = stride == 1 ? k + 1 : 250_000 + k;
+                    var edit = plan.Resolve(delta);
+                    valid &= edit.IsValid && edit.Delta == delta;
+                }
+                bytes = GC.GetAllocatedBytesForCurrentThread() - bytes;
+                double us = Stopwatch.GetElapsedTime(begin).TotalMicroseconds;
+                Assert.True(valid);
+                Assert.Equal(stride == 1, plan.Resolve(21).IsValid);
+                output.WriteLine($"TRACK-d drag {count}/{ids.Length}: down {ms:F3} ms, step {us/128:F3} us, {bytes} B / 128");
+            }
+            Assert.Equal(pages, (pack.PageCacheHitCount, pack.PageCacheMissCount, pack.DecodedCacheByteCount));
         }
         finally { directory.Delete(recursive: true); }
     }

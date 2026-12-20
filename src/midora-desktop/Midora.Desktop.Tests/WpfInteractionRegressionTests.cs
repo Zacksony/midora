@@ -22,7 +22,7 @@ using Xunit;
 namespace Midora.Desktop.Tests;
 
 [Collection(DesktopSharedPresentationStateCollection.Name)]
-public sealed partial class WpfInteractionRegressionTests
+public sealed partial class WpfInteractionRegressionTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     private static void AssertSharedTaskProgressStyleResolvesInPropertiesBamlAndRealMainWindowOverlayMarkup(
         System.Windows.Application application)
@@ -517,7 +517,7 @@ public sealed partial class WpfInteractionRegressionTests
         VerifyThemedControls(interactive: true);
     }
 
-    private static void VerifyThemedControls(bool interactive)
+    private void VerifyThemedControls(bool interactive)
     {
         RunOnSta(() =>
         {
@@ -733,7 +733,7 @@ public sealed partial class WpfInteractionRegressionTests
                     AssertA1PopupHoverDoesNotScrollBeforeTheScrollViewerHandlesTheRequest();
                     AssertInstrumentSelectionModalKeys();
                 }
-                TimelineObjectListIntegrationTests.VerifyMenusAndTemplates(interactive);
+                TimelineObjectListIntegrationTests.VerifyMenusAndTemplates(interactive, output.WriteLine);
                 if (interactive)
                     HostedWorkspaceLifecycleTests.VerifyLoadedTemplatesAndModalReturnTargets();
             }

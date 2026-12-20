@@ -88,6 +88,7 @@ public static class TimelineToolPolicy
 
     public static bool IsDirectEditingSurface(TimelineSurfaceMode surfaceMode) =>
         surfaceMode is TimelineSurfaceMode.Arrangement
+            or TimelineSurfaceMode.SegmentStrip
             or TimelineSurfaceMode.PianoRoll
             or TimelineSurfaceMode.EventLanes
             or TimelineSurfaceMode.Velocity
@@ -202,7 +203,7 @@ public static class TimelineToolPolicy
         ModifierKeys modifiers) =>
         (modifiers & ModifierKeys.Alt) != 0
         && toolMode == TimelineToolMode.Draw
-        && surfaceMode is TimelineSurfaceMode.Arrangement or TimelineSurfaceMode.PianoRoll
+        && surfaceMode is TimelineSurfaceMode.Arrangement or TimelineSurfaceMode.SegmentStrip or TimelineSurfaceMode.PianoRoll
         && IsDirectManipulationItem(itemKind);
 
     public static TimelineItemEditKind ResolveItemEditKind(
@@ -260,7 +261,7 @@ public static class TimelineToolPolicy
         TimelineItemKind itemKind,
         TimelineItemEditKind editKind) =>
         editKind == TimelineItemEditKind.Move
-        && ((surfaceMode is TimelineSurfaceMode.Arrangement or TimelineSurfaceMode.PianoRoll
+        && ((surfaceMode is TimelineSurfaceMode.Arrangement or TimelineSurfaceMode.SegmentStrip or TimelineSurfaceMode.PianoRoll
                 && itemKind is TimelineItemKind.Segment
                     or TimelineItemKind.LogicalNote
                     or TimelineItemKind.DirectMidiNote

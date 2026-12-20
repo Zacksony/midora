@@ -396,6 +396,100 @@ public sealed class DesktopSessionControllerTests
         Assert.Equal(refreshPasses, session.ModelRefreshPassCount);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task ClosingDuringContentProjectionDrainsOldSnapshotBeforeDisposal(bool replace, bool overlap)
+    {
+        await using DesktopSessionController session = new(ApplicationPreferences.Default);
+        NewProjectCreationRequest request = new()
+        {
+            ProjectName = "Retiring",
+            PersistenceMode = NewProjectPersistenceMode.CreateUnsaved
+        };
+        await session.CreateProjectAsync(request);
+        var document = session.Document!;
+        var compilation = document.Compilation;
+        var arrangement = session.OpenArrangement();
+        var command = ProjectDomainEditCommands.CreateEventInstrument("Too late");
+        using var staged = session.PrepareProjectEdit(command, arrangement);
+        if (overlap) session.BeginTask("Publishing", true, DesktopTaskLockLevel.ProjectEdit);
+        var projecting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var resume = new ManualResetEventSlim();
+        var timeout = TimeSpan.FromSeconds(10);
+        arrangement.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName != nameof(arrangement.Snapshot) || !projecting.TrySetResult()) return;
+            if (!resume.Wait(timeout)) throw new TimeoutException("The refresh was not released.");
+        };
+        // Inject the same post-commit notification without pausing a transaction
+        // or holding the compiler lock. No Dispatcher: the caller projects inline.
+        const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
+        var content = typeof(DesktopSessionController).GetMethod("OnDocumentContentChanged", flags)!;
+        var late = typeof(DesktopSessionController).GetMethod("OnCompilationChanged", flags)!;
+        var compiling = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var resumeCompilation = new ManualResetEventSlim();
+        Task other = Task.CompletedTask;
+        var refresh = Task.Run(() => content.Invoke(session,
+            [document, new ProjectContentChangedEventArgs(ProjectChangeSet.Everything)]));
+        Task transition;
+        try
+        {
+            await projecting.Task.WaitAsync(timeout);
+            if (overlap)
+            {
+                session.PropertyChanged += (_, args) =>
+                {
+                    if (args.PropertyName != nameof(session.CompileState) || !compiling.TrySetResult()) return;
+                    if (!resumeCompilation.Wait(timeout)) throw new TimeoutException("The compilation refresh was not released.");
+                };
+                other = Task.Run(() => late.Invoke(session, [compilation, EventArgs.Empty]));
+                await compiling.Task.WaitAsync(timeout);
+            }
+            transition = replace
+                ? session.CreateProjectAsync(request with { ProjectName = "Replacement" })
+                : session.CloseProjectAsync();
+            await WaitUntilAsync(() => !session.HasProject);
+            Assert.False(transition.IsCompleted);
+            Assert.False(arrangement.IsDisposed);
+            if (overlap)
+            {
+                // Either notification can be the last reader.
+                if (replace) resume.Set();
+                else resumeCompilation.Set();
+                await (replace ? refresh : other).WaitAsync(timeout);
+                Assert.False(transition.IsCompleted);
+                Assert.False(arrangement.IsDisposed);
+                Assert.Same(document, session.Document);
+            }
+            Assert.False(session.CanEditProject);
+            Assert.Throws<InvalidOperationException>(() => session.Execute(command));
+            Assert.Throws<InvalidOperationException>(() => session.PrepareProjectEdit(command, arrangement));
+            Assert.Throws<InvalidOperationException>(() => session.CompleteSegmentNotePlacement(10, command));
+            Assert.Throws<InvalidOperationException>(() =>
+                session.ExecutePreparedPreservingWorkspaceSelection(staged, arrangement));
+            Assert.Empty(document.Project.EventInstruments);
+            long passes = session.ModelRefreshPassCount;
+            late.Invoke(session, [compilation, EventArgs.Empty]);
+            Assert.Equal(passes, session.ModelRefreshPassCount);
+        }
+        finally
+        {
+            resume.Set();
+            resumeCompilation.Set();
+        }
+        await Task.WhenAll(refresh, other, transition).WaitAsync(timeout);
+        Assert.True(arrangement.IsDisposed);
+        Assert.Equal(replace, session.HasProject);
+        Assert.Equal(replace ? "Replacement" : "No Project", session.ProjectDisplayName);
+        Assert.NotSame(document, session.Document);
+        var completed = session.ModelRefreshPassCount;
+        late.Invoke(session, [compilation, EventArgs.Empty]);
+        Assert.Equal(completed, session.ModelRefreshPassCount);
+    }
+
     [Fact]
     public async Task FlatArrangementUsesOneQuarterDefaultAndShowsBoundInstrumentSubtitle()
     {

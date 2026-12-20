@@ -48,7 +48,7 @@ public sealed partial class TimelineSurface
     private void TrackEditAutoScroll(Point point)
     {
         _editAutoScrollPointer = point;
-        if (_dragItem is null || !_dragActivated || !CanEdit || !IsMouseCaptured || !IsAtEditScrollEdge(point))
+        if ((_dragItem is null && !DraggingLocalEnd) || !_dragActivated || !CanEdit || !IsMouseCaptured || !IsAtEditScrollEdge(point))
         { StopEditAutoScroll(); return; }
         if (_editAutoScrollTimer is not null) return;
         _editAutoScrollSource = Snapshot;
@@ -59,17 +59,22 @@ public sealed partial class TimelineSurface
 
     private bool IsAtEditScrollEdge(Point point) =>
         (!_dragTimeLocked && (point.X < GetLaneHeaderWidth() + 24 || point.X > ActualWidth - 24))
-        || point.Y < GetRulerHeight() + 24 || point.Y > TimelineBodyBottom - 24;
+        || (!DraggingLocalEnd && SurfaceMode != TimelineSurfaceMode.SegmentStrip
+            && (point.Y < GetRulerHeight() + 24 || point.Y > TimelineBodyBottom - 24));
 
     private void OnEditAutoScrollTick(object? sender, EventArgs args)
     {
-        if (!IsLoaded || !IsMouseCaptured || !CanEdit || _dragItem is null
+        if (!IsLoaded || !IsMouseCaptured || !CanEdit || (_dragItem is null && !DraggingLocalEnd)
             || !ReferenceEquals(_editAutoScrollSource, Snapshot) || !EditGestureIsCurrent())
         { StopEditAutoScroll(); return; }
         try
         {
             AutoScrollEditGesture(_editAutoScrollPointer, !_dragTimeLocked);
-            if (TryCreateViewport(out TimelineViewport viewport)) UpdateCapturedItemDrag(_editAutoScrollPointer, viewport);
+            if (TryCreateViewport(out TimelineViewport viewport))
+            {
+                if (DraggingLocalEnd) UpdateLocalSegmentEnd(_editAutoScrollPointer, viewport);
+                else UpdateCapturedItemDrag(_editAutoScrollPointer, viewport);
+            }
         }
         catch (OverflowException)
         {
@@ -127,12 +132,14 @@ public sealed partial class TimelineSurface
     {
         if (sender is ContextMenu menu) menu.Closed -= OnReadyContextMenuClosed;
         ContextTargetPosition = null;
+        StripContextItemId = null;
         ContextTargetHasObject = null;
         _suppressAutomaticContextMenuOpening = false;
     }
 
     private void CancelInvalidItemGesture()
     {
+        CancelObsoleteSegmentEdit();
         if (_publishingItemEdit || _dragItem is null || CanEdit && EditGestureIsCurrent()) return;
         ClearCapturedInteraction();
         if (IsMouseCaptured) ReleaseMouseCapture();
@@ -149,7 +156,9 @@ public sealed partial class TimelineSurface
         _marqueeModifiers = modifiers;
         _marqueeSelectionRevision = SelectionSnapshot?.Revision;
         _marqueeSource = Snapshot;
-        _marqueeAnchorTick = viewport.XToTick(point.X - GetLaneHeaderWidth());
+        double x = point.X - GetLaneHeaderWidth();
+        _marqueeAnchorTick = SurfaceMode == TimelineSurfaceMode.SegmentStrip && button == MouseButton.Right
+            ? viewport.XToContainingTick(x) : viewport.XToTick(x);
         _marqueeAnchorLane = YToLane(viewport, point.Y - GetRulerHeight());
         _marqueeAnchorNormalizedValue = ValueYToNormalized(point.Y, GetRulerHeight());
     }

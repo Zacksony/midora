@@ -28,20 +28,20 @@ namespace Midora.Desktop.Tests;
 public static partial class TimelineObjectListIntegrationTests
 {
     internal static string CurrentTestStage = "not started";
-    internal static void VerifyMenusAndTemplates(bool interactive)
+    internal static void VerifyMenusAndTemplates(bool interactive, Action<string> report)
     {
         if (interactive) InteractiveDesktop.Require();
         SynchronizationContext? previous = SynchronizationContext.Current;
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
         try
         {
-            VerifyOnDispatcher(interactive);
+            VerifyOnDispatcher(interactive, report);
             if (!interactive) VerifySharedMusicCommands();
         }
         finally { SynchronizationContext.SetSynchronizationContext(previous); }
     }
 
-    private static void VerifyOnDispatcher(bool interactive)
+    private static void VerifyOnDispatcher(bool interactive, Action<string> report)
     {
         using PreferenceDirectory preferences = new();
         // Exercise the same storage preflight as App.OnStartup, never the
@@ -73,6 +73,7 @@ public static partial class TimelineObjectListIntegrationTests
                 VerifyClosedMenus(window, session, fixture.Logical, fixture.Midi, fixture.Instrument);
                 VerifyCommandRegions(window, session, fixture.Instrument);
                 VerifyTracks(window, session, fixture.Logical, fixture.Midi);
+                VerifySegmentStrip(window, session, fixture.Logical, fixture.Midi, report);
                 Assert.Null(PresentationSource.FromVisual(window));
                 return;
             }

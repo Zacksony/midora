@@ -15,24 +15,28 @@ public partial class MainWindow
 
     private sealed record EditTarget(long Version, long Selection, long? HeaderSelection, long Publication, WeakReference<IInputElement>? Text);
 
+    private long RegionSelectionRevision => ActiveArea == EditorArea.SegmentStrip
+        && _session.ActiveWorkspace is TimelineWorkspaceViewModel timeline
+        ? timeline.Strip.Selection.Revision : _session.ActiveWorkspace?.Selection.Revision ?? -1;
+
     private void PrepareEditorMenu(DependencyObject? focus)
     {
         var workspace = _session.ActiveWorkspace;
         var text = IsTextClipboardTarget(focus) ? focus as IInputElement : null;
-        var ticket = new EditTarget(_regionVersion, workspace?.Selection.Revision ?? -1,
+        var ticket = new EditTarget(_regionVersion, RegionSelectionRevision,
             HeaderHost?.TrackHeaders.SelectionVersion,
             _session.Document?.PublicationRevision ?? -1, text == null ? null : new(text));
         EditDuplicate.Tag = EditSelectAll.Tag = ticket;
         EditDuplicate.IsEnabled = false;
         EditSelectAll.IsEnabled = text != null ? ApplicationCommands.SelectAll.CanExecute(null, text)
-            : ActiveArea is EditorArea.Objects or EditorArea.Arrangement or EditorArea.Tempo or EditorArea.Meta
+            : ActiveArea is EditorArea.SegmentStrip or EditorArea.Objects or EditorArea.Arrangement or EditorArea.Tempo or EditorArea.Meta
                 or EditorArea.ConductorList or EditorArea.Events or EditorArea.Piano or EditorArea.Velocity or EditorArea.InstrumentChanges;
         if (workspace != null && text == null)
             EditDuplicate.IsEnabled = _session.CanEditProject && AllowsRegionSelection(workspace, Key.D) == true;
     }
 
     private bool IsCurrent(EditTarget ticket) => ticket.Version == _regionVersion &&
-        ticket.Selection == (_session.ActiveWorkspace?.Selection.Revision ?? -1)
+        ticket.Selection == RegionSelectionRevision
         && ticket.HeaderSelection == HeaderHost?.TrackHeaders.SelectionVersion
         && ticket.Publication == (_session.Document?.PublicationRevision ?? -1);
 
@@ -49,6 +53,7 @@ public partial class MainWindow
     // without a typed source or cached partition needs background classification.
     private bool? AllowsRegionSelection(WorkspaceViewModel workspace, Key key)
     {
+        if (ActiveArea == EditorArea.SegmentStrip) return false;
         if (ActiveArea == EditorArea.Browser)
             return key is Key.X or Key.C or Key.Delete or Key.D && CommandElement is ListBox { SelectedItem: not null };
         if (HeaderRegion)
@@ -93,6 +98,11 @@ public partial class MainWindow
     {
         if (EditMenu.IsSubmenuOpen) return false;
         bool ctrl = Keyboard.Modifiers == ModifierKeys.Control;
+        if (ctrl && e.Key == Key.V && ActiveArea == EditorArea.SegmentStrip)
+        {
+            e.Handled = true;
+            return true;
+        }
         if (CommandElement is InstrumentChangeLane inst &&
             (e.Key == Key.Escape || e.Key == Key.A || ctrl && e.Key == Key.V))
             return inst.HandleShortcut(e);

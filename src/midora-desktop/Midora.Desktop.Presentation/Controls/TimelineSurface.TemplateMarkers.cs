@@ -253,6 +253,17 @@ public sealed partial class TimelineSurface
         _ => Brush("Brush.Warning", Color.FromRgb(232, 179, 75))
     };
 
+    private void DrawMarkerCap(DrawingContext context, TemplateTimelineMarker marker, Rect cap,
+        double anchorX, Brush color, DpiScale dpi)
+    {
+        cap.Inflate(-1, 0);
+        _templateMarkerCaps ??= new(InvalidateVisual);
+        var image = _templateMarkerCaps.Get(marker, cap.Size, color, dpi);
+        context.DrawImage(image, TimelineTemplateMarkerCapCache.Destination(image, cap, dpi));
+        var connector = ReferenceEquals(color, _penInfoBrush) ? _infoPen : new Pen(color, 1);
+        context.DrawLine(connector, new(cap.X + cap.Width / 2, cap.Bottom), new(anchorX, GetRulerHeight()));
+    }
+
     private void DrawTemplateMarkerHandles(DrawingContext context, TimelineViewport viewport)
     {
         Span<TemplateMarkerHandle> handles = stackalloc TemplateMarkerHandle[4];
@@ -265,11 +276,7 @@ public sealed partial class TimelineSurface
         {
             var handle = handles[i];
             Brush color = TemplateMarkerBrush(handle.Marker);
-            Rect cap = handle.Bounds; cap.Inflate(-1, 0);
-            _templateMarkerCaps ??= new(InvalidateVisual);
-            var image = _templateMarkerCaps.Get(handle.Marker, cap.Size, color, dpi);
-            context.DrawImage(image, TimelineTemplateMarkerCapCache.Destination(image, cap, dpi));
-            context.DrawLine(new Pen(color, 1), new(cap.X + cap.Width / 2, cap.Bottom), new(handle.AnchorX, GetRulerHeight()));
+            DrawMarkerCap(context, handle.Marker, handle.Bounds, handle.AnchorX, color, dpi);
             if (handle.Marker == TemplateTimelineMarker.TemplateEnd)
                 context.DrawLine(new Pen(color, 1), new(handle.AnchorX, GetRulerHeight()), new(handle.AnchorX, ActualHeight));
         }

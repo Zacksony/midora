@@ -123,7 +123,8 @@ public enum TimelineSurfaceMode
     PianoRoll,
     EventLanes,
     Conductor,
-    Velocity
+    Velocity,
+    SegmentStrip
 }
 
 internal readonly record struct TimelineSurfaceRenderPhaseTiming(
@@ -660,7 +661,6 @@ public sealed partial class TimelineSurface : Control
     private Pen? _infoPen;
     private Pen? _textPen;
     private Pen? _redPen;
-    private Pen? _successPen;
     private Pen? _selectionPen;
     private Pen? _segmentSelectionPen;
     private Pen? _beatGridPen;
@@ -894,7 +894,8 @@ public sealed partial class TimelineSurface : Control
         _templateMarkerCaps?.Clear();
         CancelSelectionActionAvailability();
         StopEditAutoScroll();
-        ClearCapturedInteraction();
+        if (SurfaceMode == TimelineSurfaceMode.SegmentStrip) ResetStripInteraction();
+        else ClearCapturedInteraction();
         if (IsMouseCaptured) ReleaseMouseCapture();
         CancelOnionRequests();
         _onionCancellation.Cancel();
@@ -1427,6 +1428,8 @@ public sealed partial class TimelineSurface : Control
     protected override void OnRenderSizeChanged(SizeChangedInfo sizeInfo)
     {
         base.OnRenderSizeChanged(sizeInfo);
+        if (SurfaceMode == TimelineSurfaceMode.SegmentStrip)
+            CoerceValue(LaneHeightProperty);
         UpdateVerticalViewportMetrics();
         QueueVisibleExactPrefetch();
     }
@@ -1447,6 +1450,8 @@ public sealed partial class TimelineSurface : Control
                 surface.CancelTrackHeaderGesture();
                 surface.CancelInvalidItemGesture();
                 surface.CancelDelayedContextMenu();
+                if (surface.SurfaceMode == TimelineSurfaceMode.SegmentStrip)
+                    surface.ResetStripInteraction();
                 surface.CancelConductorHit();
             }
             if (args.Property == LaneHeaderWidthOverrideProperty || args.Property == SurfaceModeProperty)
@@ -1520,6 +1525,9 @@ public sealed partial class TimelineSurface : Control
 
     private void QueueVisibleExactPrefetch()
     {
+        // The strip already owns an immutable, memory-resident interval index.
+        // Only actual visible previews may start work, never a speculative neighbour.
+        if (SurfaceMode == TimelineSurfaceMode.SegmentStrip) return;
         if (_speculativePrefetch && _exactPrefetchSignature is not null)
         {
             _exactPrefetchCancellation.Cancel();
@@ -1828,6 +1836,13 @@ public sealed partial class TimelineSurface : Control
         TimelineSurface surface = (TimelineSurface)dependencyObject;
         if (surface.DataContext is not ISelectionToolWorkspace) surface._selectionTools.ChangeMode(surface.ToolMode);
         surface.ClearSelectionFloatingToolBounds();
+        if (surface._segmentDrag is not null || surface._stripPlacementContext is not null
+            || surface.SurfaceMode == TimelineSurfaceMode.SegmentStrip
+                && (surface._marqueeOrigin is not null || surface._stripDoubleClick is not null))
+        {
+            surface.ClearCapturedInteraction();
+            if (surface.IsMouseCaptured) surface.ReleaseMouseCapture();
+        }
         if (surface._pendingConductorPress is not null) surface.CancelConductorHit();
         surface.RefreshHoverIntent();
     }
@@ -1868,6 +1883,8 @@ public sealed partial class TimelineSurface : Control
     private static object CoerceLaneHeight(DependencyObject dependencyObject, object baseValue)
     {
         TimelineSurface surface = (TimelineSurface)dependencyObject;
+        if (surface.SurfaceMode == TimelineSurfaceMode.SegmentStrip)
+            return Math.Max(1, surface.TimelineBodyBottom - surface.GetRulerHeight());
         double value = (double)baseValue;
         if (!double.IsFinite(value)) value = 24;
         if (surface.SurfaceMode != TimelineSurfaceMode.PianoRoll)
@@ -1916,6 +1933,7 @@ public sealed partial class TimelineSurface : Control
         SetValue(MaximumFirstLanePropertyKey, maximum);
         SetValue(CanScrollLanesPropertyKey, maximum > 0);
         CoerceValue(FirstLaneProperty);
+        UpdateVisibleKeys();
         UpdateValueScrollMetrics();
     }
 
@@ -1943,7 +1961,7 @@ public sealed partial class TimelineSurface : Control
     {
         return SurfaceMode == TimelineSurfaceMode.PianoRoll
             ? 128
-            : SurfaceMode is TimelineSurfaceMode.EventLanes or TimelineSurfaceMode.Velocity
+            : SurfaceMode is TimelineSurfaceMode.EventLanes or TimelineSurfaceMode.Velocity or TimelineSurfaceMode.SegmentStrip
                 ? 1
                 : Math.Max(
                     Snapshot?.LaneLabels.Count ?? 0,
@@ -2207,7 +2225,7 @@ public sealed partial class TimelineSurface : Control
                 }
                 bool allowDetailedSegmentPreviewRequests = true;
                 _visibleSegmentPreviewFallbackFrames.Clear();
-                if (SurfaceMode == TimelineSurfaceMode.Arrangement)
+                if (RendersSegments)
                 {
                     allowDetailedSegmentPreviewRequests = PrepareVisibleSegmentPreviewFallbacks(
                         snapshot,
@@ -2246,9 +2264,17 @@ public sealed partial class TimelineSurface : Control
             ? System.Diagnostics.Stopwatch.GetTimestamp()
             : 0;
 
+        DrawSegmentStripGuide(drawingContext, viewport, laneHeaderWidth, rulerHeight);
         DrawDragPreview(drawingContext, viewport, laneHeaderWidth, rulerHeight);
-        DrawDirectManipulationHover(drawingContext, viewport, laneHeaderWidth, rulerHeight);
-        DrawCreationHoverPreview(drawingContext, viewport, red, info, laneHeaderWidth, rulerHeight);
+        // Captured moves may still arrive outside the strip after MouseLeave.
+        // Do not project them onto its only row or its new overview.
+        if (SurfaceMode != TimelineSurfaceMode.SegmentStrip
+            || _hoverPoint is { } cursor && cursor.X >= laneHeaderWidth && cursor.X < ActualWidth
+                && cursor.Y >= rulerHeight && cursor.Y < TimelineBodyBottom)
+        {
+            DrawDirectManipulationHover(drawingContext, viewport, laneHeaderWidth, rulerHeight);
+            DrawCreationHoverPreview(drawingContext, viewport, red, info, laneHeaderWidth, rulerHeight);
+        }
         DrawSegmentPlacementPreview(drawingContext, viewport, laneHeaderWidth, rulerHeight);
         DrawNotePlacementPreview(drawingContext, viewport, red, laneHeaderWidth, rulerHeight);
         DrawEventPointTrace(drawingContext, laneHeaderWidth, rulerHeight);
@@ -2272,6 +2298,7 @@ public sealed partial class TimelineSurface : Control
         }
         DrawRulerOverview(drawingContext, viewport, text, warning, laneHeaderWidth, rulerHeight);
         DrawTemplateMarkerHandles(drawingContext, viewport);
+        DrawSegmentEnd(drawingContext, viewport, laneHeaderWidth, rulerHeight);
         DrawMarquee(drawingContext, viewport, info);
         DrawSelectionFloatingTool(
             drawingContext,
@@ -2316,6 +2343,7 @@ public sealed partial class TimelineSurface : Control
         _gestureToken = checked(_gestureToken + 1);
         Point point = InteractionPosition(e);
         ContextTargetPosition = null;
+        StripContextItemId = null;
         ContextTargetHasObject = null;
         if (BeginTemplateMarkerDrag(e)) { e.Handled = true; return; }
         if (SurfaceMode == TimelineSurfaceMode.PianoRoll
@@ -2348,6 +2376,12 @@ public sealed partial class TimelineSurface : Control
         if (e.ChangedButton == MouseButton.Left
             && TryBeginSelectionFloatingToolGesture(point, viewport))
         {
+            e.Handled = true;
+            return;
+        }
+        if (e.ChangedButton == MouseButton.Left && StartLocalSegmentEnd(point, viewport))
+        {
+            if (!CaptureMouse()) ClearItemDrag();
             e.Handled = true;
             return;
         }
@@ -2508,7 +2542,7 @@ public sealed partial class TimelineSurface : Control
         {
             long rulerTick = viewport.XToTick(point.X - laneHeaderWidth);
             _rulerEditCursorRequested = (modifiers & ModifierKeys.Control) != 0;
-            if (_rulerEditCursorRequested)
+            if (_rulerEditCursorRequested || SurfaceMode == TimelineSurfaceMode.SegmentStrip)
             {
                 _rulerDragOrigin = point;
                 _rulerDragStartTick = _rulerDragCurrentTick = rulerTick;
@@ -2661,13 +2695,26 @@ public sealed partial class TimelineSurface : Control
         {
             _marqueeOrigin = point;
             _marqueeCurrent = point;
-            _marqueeAnchorTick = Math.Max(0, tick);
-            _marqueeAnchorLane = lane;
-            _marqueeAnchorNormalizedValue = normalizedValue;
-            _marqueeButton = MouseButton.Left;
-            _marqueeModifiers = modifiers;
+            if (SurfaceMode == TimelineSurfaceMode.SegmentStrip)
+                FreezeMarqueeAnchor(point, viewport, MouseButton.Left, modifiers);
+            else
+            {
+                _marqueeAnchorTick = Math.Max(0, tick);
+                _marqueeAnchorLane = lane;
+                _marqueeAnchorNormalizedValue = normalizedValue;
+                _marqueeButton = MouseButton.Left;
+                _marqueeModifiers = modifiers;
+            }
             CaptureMouse();
             InvalidateVisual();
+            e.Handled = true;
+            return;
+        }
+        if (pointIsInContent && SurfaceMode == TimelineSurfaceMode.SegmentStrip
+            && (e.ClickCount != 1 || ToolMode is not (TimelineToolMode.Draw or TimelineToolMode.Erase)
+                || !CanEdit || SegmentEditing is null))
+        {
+            InvokeStripBody(point, viewport, e.ClickCount, modifiers);
             e.Handled = true;
             return;
         }
@@ -2684,7 +2731,7 @@ public sealed partial class TimelineSurface : Control
                 e.Handled = true;
                 return;
             }
-            if (_hitItems.Count == 0 && Snapshot is { ConductorSource: null })
+            if (SurfaceMode != TimelineSurfaceMode.SegmentStrip && _hitItems.Count == 0 && Snapshot is { ConductorSource: null })
             {
                 long pointTolerance = TimelineTickMath.CeilingDistance(4 / viewport.PixelsPerTick);
                 if (!Snapshot.TryHitTestCached(tick, pointTolerance, lane, _hitItems))
@@ -2740,9 +2787,9 @@ public sealed partial class TimelineSurface : Control
                     modifiers,
                     IsSelected(hit));
             bool deferPlainDrawSegmentSelection = ToolMode == TimelineToolMode.Draw
-                && SurfaceMode == TimelineSurfaceMode.Arrangement
+                && RendersSegments
                 && hit.Kind == TimelineItemKind.Segment
-                && modifiers == ModifierKeys.None
+                && (modifiers == ModifierKeys.None || SurfaceMode == TimelineSurfaceMode.SegmentStrip && modifiers == ModifierKeys.Alt)
                 && IsSelected(hit)
                 && (SelectionSnapshot?.Count ?? 0) > 1;
             ItemInvoked?.Invoke(
@@ -2771,15 +2818,14 @@ public sealed partial class TimelineSurface : Control
             {
                 double left = laneHeaderWidth + viewport.TickToX(hit.StartTick);
                 double right = laneHeaderWidth + viewport.TickToX(hit.EndTick);
+                double grip = GripWidth(right - left);
                 _dragKind = TimelineToolPolicy.ResolveItemEditKind(
                     ToolMode,
                     SurfaceMode,
                     hit.Kind,
                     modifiers,
-                    isNearStart: Math.Abs(point.X - left)
-                        <= TimelineToolPolicy.DirectEditEdgeTolerancePixels,
-                    isNearEnd: Math.Abs(point.X - right)
-                        <= TimelineToolPolicy.DirectEditEdgeTolerancePixels);
+                    isNearStart: grip > 0 && Math.Abs(point.X - left) <= grip,
+                    isNearEnd: grip > 0 && Math.Abs(point.X - right) <= grip);
                 if (TimelineToolPolicy.ForcesItemMove(
                         ToolMode,
                         SurfaceMode,
@@ -2816,11 +2862,18 @@ public sealed partial class TimelineSurface : Control
                 _dragPreviewSelection = null;
                 InvalidateDragPreviewGeometry();
                 PrepareDragPitchPreview(hit);
-                CaptureMouse();
+                CaptureItemDrag(hit);
             }
         }
         else
         {
+            if (SurfaceMode == TimelineSurfaceMode.SegmentStrip)
+            {
+                if (CanEdit && ToolMode == TimelineToolMode.Draw && pointIsInContent && TrySnapPointerTick(tick, out long at)
+                    && StartStripPlacement(at, point) && !CaptureMouse()) ClearCapturedInteraction();
+                e.Handled = true;
+                return;
+            }
             if (CanEdit
                 && ToolMode == TimelineToolMode.Draw
                 && SurfaceMode == TimelineSurfaceMode.Arrangement
@@ -2908,6 +2961,7 @@ public sealed partial class TimelineSurface : Control
     private bool IsEditableTimelineContent(Point point, TimelineViewport viewport)
     {
         if (SurfaceMode is not (TimelineSurfaceMode.Arrangement
+            or TimelineSurfaceMode.SegmentStrip
             or TimelineSurfaceMode.PianoRoll
             or TimelineSurfaceMode.EventLanes
             or TimelineSurfaceMode.Velocity
@@ -3137,6 +3191,7 @@ public sealed partial class TimelineSurface : Control
         if (_delayedContextMenuTargetApplied) return;
         _delayedContextMenuTargetApplied = true;
         ContextTargetHasObject = _delayedContextMenuHit.HasValue;
+        if (SurfaceMode == TimelineSurfaceMode.SegmentStrip) StripContextItemId = _delayedContextMenuHit?.Id;
         if (_delayedContextMenuHit is not TimelineRenderItem item) return;
         bool wasSelectedAtRightDown =
             _delayedContextMenuSelectionSnapshot?.Contains(item.Id) == true;
@@ -3224,6 +3279,7 @@ public sealed partial class TimelineSurface : Control
         }
         IsContextTargetPending = false;
         ContextTargetPosition = null;
+        StripContextItemId = null;
         ContextTargetHasObject = null;
         CompleteDelayedContextMenuRequest(cancelQuery: true);
         _suppressAutomaticContextMenuOpening = false;
@@ -3322,6 +3378,31 @@ public sealed partial class TimelineSurface : Control
     private void HandleTimelineMouseMove(MouseEventArgs e)
     {
         Point point = InteractionPosition(e);
+        if (SurfaceMode == TimelineSurfaceMode.SegmentStrip && (_stripDoubleClick?.Origin ?? _rulerDragOrigin) is Point origin)
+        {
+            _stripDrag |= PassedGestureThreshold(origin, point);
+            e.Handled = true;
+            return;
+        }
+        if (DraggingLocalEnd)
+        {
+            if (TryCreateViewport(out var localViewport))
+            {
+                UpdateLocalSegmentEnd(point, localViewport);
+                TrackEditAutoScroll(point);
+            }
+            e.Handled = true;
+            return;
+        }
+        if (!IsMouseCaptured && CanEdit && SegmentEditing is not null && TryCreateViewport(out var handleViewport)
+            && SegmentHandleBounds(handleViewport).Contains(point))
+        {
+            _hoverPoint = point;
+            ResetPointerPositionText();
+            Cursor = Cursors.SizeWE;
+            InvalidateVisual();
+            return;
+        }
         if (UpdateTemplateMarkerDrag(point)) { e.Handled = true; return; }
         if (!IsMouseCaptured && CanEdit && HitTemplateMarker(point) is { } marker)
         {
@@ -3381,10 +3462,7 @@ public sealed partial class TimelineSurface : Control
             InvalidateVisual();
             return;
         }
-        bool hoverChangesVisual = ToolMode == TimelineToolMode.Draw
-            && SurfaceMode is TimelineSurfaceMode.Arrangement
-                or TimelineSurfaceMode.PianoRoll
-                or TimelineSurfaceMode.EventLanes;
+        bool hoverChangesVisual = DrawHoverChangesVisual;
         hoverChangesVisual |= SurfaceMode == TimelineSurfaceMode.Arrangement
             && point.X < GetLaneHeaderWidth();
         if (_pendingRightGestureOrigin is Point rightOrigin
@@ -3443,6 +3521,11 @@ public sealed partial class TimelineSurface : Control
             && e.LeftButton == MouseButtonState.Pressed
             && TryCreateViewport(out TimelineViewport segmentPlacementViewport))
         {
+            if (_stripPlacementContext is not null)
+            {
+                UpdateStripPlacement(point, segmentPlacementViewport);
+                return;
+            }
             _segmentPlacementActivated |= Math.Abs(point.X - _segmentPlacementOrigin.X) >= 3;
             if (_segmentPlacementActivated)
             {
@@ -3497,14 +3580,15 @@ public sealed partial class TimelineSurface : Control
             double deltaX = point.X - pan.X;
             double deltaY = point.Y - pan.Y;
             long tickDelta = TimelineTickMath.RoundSignedDistance(deltaX / viewport.PixelsPerTick);
-            StartTick = Math.Min(long.MaxValue - 1, TimelineTickMath.Clamp((Int128)_panStartTick - tickDelta));
+            long limit = SurfaceMode == TimelineSurfaceMode.SegmentStrip ? long.MaxValue - TickSpan : long.MaxValue - 1;
+            StartTick = Math.Min(limit, TimelineTickMath.Clamp((Int128)_panStartTick - tickDelta));
             if (SurfaceMode is TimelineSurfaceMode.EventLanes or TimelineSurfaceMode.Velocity)
             {
                 double contentHeight = Math.Max(1, ActualHeight - GetRulerHeight());
                 ValueScrollOffset = _panValueScrollOffset
                     - deltaY / contentHeight * ValueScrollViewportSize;
             }
-            else
+            else if (SurfaceMode != TimelineSurfaceMode.SegmentStrip)
             {
                 FirstLane = _panFirstLane - (int)Math.Round(deltaY / LaneHeight);
             }
@@ -3542,7 +3626,8 @@ public sealed partial class TimelineSurface : Control
         _dragCurrentTick = _dragTimeLocked
             ? _dragOriginTick
             : WorldEditTick(dragViewport, point.X - GetLaneHeaderWidth());
-        _dragCurrentLane = SurfaceMode == TimelineSurfaceMode.Conductor && Snapshot?.ConductorSource is not null
+        _dragCurrentLane = SurfaceMode == TimelineSurfaceMode.SegmentStrip
+            || SurfaceMode == TimelineSurfaceMode.Conductor && Snapshot?.ConductorSource is not null
             ? _dragOriginLane : WorldEditLane(dragViewport, point.Y - GetRulerHeight());
     }
 
@@ -3564,6 +3649,11 @@ public sealed partial class TimelineSurface : Control
             PrepareDragPreviewSelection(dragItem);
             // Validate before scheduling OnRender. An impossible edit must
             // never leave a throwing preview attached to the WPF render loop.
+            if (_segmentDrag is not null)
+            {
+                UpdateSegmentDrag();
+                return;
+            }
             _ = GetDragPreviewTransform(dragItem);
             UpdateDragPitchPreview();
             bool invalidArrangementParentTarget = SurfaceMode == TimelineSurfaceMode.Arrangement
@@ -3606,6 +3696,7 @@ public sealed partial class TimelineSurface : Control
                 changed = true;
             }
         }
+        bool horizontalOnly = SurfaceMode == TimelineSurfaceMode.SegmentStrip || DraggingLocalEnd;
         if (SurfaceMode is TimelineSurfaceMode.EventLanes or TimelineSurfaceMode.Velocity)
         {
             double oldOffset = ValueScrollOffset;
@@ -3614,12 +3705,12 @@ public sealed partial class TimelineSurface : Control
             else if (point.Y > ActualHeight - edge) ValueScrollOffset = Math.Min(ValueScrollMaximum, oldOffset + step);
             changed |= oldOffset != ValueScrollOffset;
         }
-        else if (point.Y < GetRulerHeight() + edge && FirstLane > 0)
+        else if (!horizontalOnly && point.Y < GetRulerHeight() + edge && FirstLane > 0)
         {
             FirstLane--;
             changed = true;
         }
-        else if (point.Y > TimelineBodyBottom - edge)
+        else if (!horizontalOnly && point.Y > TimelineBodyBottom - edge)
         {
             if (FirstLane < MaximumFirstLane)
             {
@@ -3649,6 +3740,31 @@ public sealed partial class TimelineSurface : Control
             return;
         }
         StopEditAutoScroll();
+        if (e.ChangedButton == MouseButton.Left && (_segmentDrag is not null || _stripPlacementContext is not null))
+        {
+            if (TryCreateViewport(out var segmentViewport))
+            {
+                Point release = InteractionPosition(e);
+                if (_stripPlacementContext is not null) FinishStripPlacement(release, segmentViewport);
+                else FinishSegmentDrag(release, segmentViewport);
+            }
+            else
+            {
+                ClearCapturedInteraction();
+                if (IsMouseCaptured) ReleaseMouseCapture();
+            }
+            if (_dragItem is null) { e.Handled = true; return; }
+        }
+        if (e.ChangedButton == MouseButton.Left && _stripDoubleClick is { } press)
+        {
+            bool open = !_stripDrag && !PassedGestureThreshold(press.Origin, InteractionPosition(e))
+                && ToolMode is TimelineToolMode.Select or TimelineToolMode.Draw;
+            _stripDoubleClick = null;
+            ReleaseMouseCapture();
+            if (open) ItemInvoked?.Invoke(this, press.Item);
+            e.Handled = true;
+            return;
+        }
         if (e.ChangedButton == MouseButton.Left && _selectionActionPress is int actionIndex)
         {
             Point point = InteractionPosition(e);
@@ -3825,14 +3941,15 @@ public sealed partial class TimelineSurface : Control
         }
         if (e.ChangedButton == MouseButton.Left && _rulerDragOrigin is Point rulerOrigin)
         {
-            if (_rulerEditCursorRequested)
+            if (_rulerEditCursorRequested || SurfaceMode == TimelineSurfaceMode.SegmentStrip)
             {
-                bool click = !PassedGestureThreshold(rulerOrigin, InteractionPosition(e));
+                bool edit = _rulerEditCursorRequested;
+                bool click = !_stripDrag && !PassedGestureThreshold(rulerOrigin, InteractionPosition(e));
                 long tick = SnapAbsolute(_rulerDragStartTick);
                 _rulerEditCursorRequested = false;
                 _rulerDragOrigin = null;
                 ReleaseMouseCapture();
-                if (click) RulerClicked?.Invoke(this, new(tick, isEditCursor: true));
+                if (click) RulerClicked?.Invoke(this, new(tick, isEditCursor: edit));
                 InvalidateVisual();
                 e.Handled = true;
                 return;
@@ -3970,6 +4087,8 @@ public sealed partial class TimelineSurface : Control
         ClearItemDrag();
         _panOrigin = null;
         _marqueeOrigin = null;
+        _stripDoubleClick = null;
+        _stripDrag = false;
         _marqueeCurrent = null;
         _rulerDragOrigin = null;
         _rulerEditCursorRequested = false;
@@ -4021,7 +4140,11 @@ public sealed partial class TimelineSurface : Control
 
     protected override void OnMouseWheel(MouseWheelEventArgs e)
     {
-        if (_templateMarkerDrag is not null) { e.Handled = true; return; }
+        if (_templateMarkerDrag is not null || _segmentDrag is not null || _stripPlacementContext is not null)
+        {
+            e.Handled = true;
+            return;
+        }
         base.OnMouseWheel(e);
         if (CanPresentSelectionTool && _selectionToolBounds.Contains(InteractionPosition(e))
             && _selectionToolContentHeight > _selectionToolBounds.Height)
@@ -4086,13 +4209,22 @@ public sealed partial class TimelineSurface : Control
             long newSpan = TimelineTickMath.ScaleSpan(TickSpan, factor);
             double anchorRatio = (anchor - viewport.StartTick) / (double)viewport.TickLength;
             long offset = TimelineTickMath.RoundSignedDistance(newSpan * anchorRatio);
-            StartTick = TimelineTickMath.Pan(anchor, -offset);
-            TickSpan = newSpan;
+            if (SurfaceMode == TimelineSurfaceMode.SegmentStrip)
+            {
+                TickSpan = newSpan;
+                StartTick = Math.Min(long.MaxValue - newSpan, TimelineTickMath.Pan(anchor, -offset));
+            }
+            else
+            {
+                StartTick = TimelineTickMath.Pan(anchor, -offset);
+                TickSpan = newSpan;
+            }
         }
-        else if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0)
+        else if (SurfaceMode == TimelineSurfaceMode.SegmentStrip || (Keyboard.Modifiers & ModifierKeys.Shift) != 0)
         {
             long delta = Math.Max(1, TickSpan / 10);
-            StartTick = TimelineTickMath.Pan(StartTick, e.Delta > 0 ? -delta : delta);
+            long next = TimelineTickMath.Pan(StartTick, e.Delta > 0 ? -delta : delta);
+            StartTick = SurfaceMode == TimelineSurfaceMode.SegmentStrip ? Math.Min(long.MaxValue - TickSpan, next) : next;
         }
         else
         {
@@ -4112,16 +4244,15 @@ public sealed partial class TimelineSurface : Control
         e.Handled = true;
     }
 
+    private bool DrawHoverChangesVisual => ToolMode == TimelineToolMode.Draw
+        && (RendersSegments || SurfaceMode is TimelineSurfaceMode.PianoRoll or TimelineSurfaceMode.EventLanes);
+
     protected override void OnMouseLeave(MouseEventArgs e)
     {
         UpdateSelectionToolTip(new Point(-1, -1));
         bool retainsEventPointPosition = IsMouseCaptured
             && HasActiveEventPointGesture();
-        bool hoverChangedVisual = _hoverPoint is not null
-            && ToolMode == TimelineToolMode.Draw
-            && SurfaceMode is TimelineSurfaceMode.Arrangement
-                or TimelineSurfaceMode.PianoRoll
-                or TimelineSurfaceMode.EventLanes;
+        bool hoverChangedVisual = _hoverPoint is not null && DrawHoverChangesVisual;
         hoverChangedVisual |= _hoverLaneHeader is not null;
         hoverChangedVisual |= _hoverSharedGroupId is not null;
         if (!retainsEventPointPosition)
@@ -4151,6 +4282,20 @@ public sealed partial class TimelineSurface : Control
 
     protected override void OnKeyDown(KeyEventArgs e)
     {
+        if (e.Key == Key.Escape && _stripDoubleClick is not null)
+        {
+            _stripDoubleClick = null;
+            ReleaseMouseCapture();
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == Key.Escape && (_segmentDrag is not null || _stripPlacementContext is not null))
+        {
+            ClearCapturedInteraction();
+            if (IsMouseCaptured) ReleaseMouseCapture();
+            e.Handled = true;
+            return;
+        }
         if (e.Key == Key.Escape && _templateMarkerDrag is not null)
         { CancelTemplateMarkerDrag(); e.Handled = true; return; }
         if (e.Key == Key.Escape && _pendingConductorPress is not null)
@@ -4283,10 +4428,20 @@ public sealed partial class TimelineSurface : Control
 
     private void CompleteMarquee(Point origin, Point current)
     {
-        if (_marqueeButton == MouseButton.Right && (!ReferenceEquals(_marqueeSource, Snapshot)
+        if ((_marqueeButton == MouseButton.Right || SurfaceMode == TimelineSurfaceMode.SegmentStrip) && (!ReferenceEquals(_marqueeSource, Snapshot)
             || _marqueeSelectionRevision != SelectionSnapshot?.Revision)) return;
         if (Snapshot is null || !TryCreateViewport(out TimelineViewport viewport))
         {
+            return;
+        }
+        if (SurfaceMode == TimelineSurfaceMode.SegmentStrip && _marqueeButton == MouseButton.Left
+            && !PassedGestureThreshold(origin, current))
+        {
+            // Never reinterpret a pending Select press as an Erase command on release.
+            if (ToolMode != TimelineToolMode.Select) return;
+            // A Select click positions the edit cursor, even over a segment.
+            // Keep the press-time modifiers; drag selection is handled below.
+            BackgroundInvoked?.Invoke(this, new(_marqueeAnchorTick, 0, 0, _marqueeModifiers, false));
             return;
         }
         if (!TryGetMarqueeBounds(
@@ -4472,7 +4627,7 @@ public sealed partial class TimelineSurface : Control
     {
         if (SurfaceMode != TimelineSurfaceMode.PianoRoll
             || RangeStartTick is not long start
-            || RangeEndTick is not long end
+            || PianoEnd is not long end
             || end <= start)
         {
             return;
@@ -4516,7 +4671,7 @@ public sealed partial class TimelineSurface : Control
     {
         long? startValue = TimeRangeStartTick;
         long? endValue = TimeRangeEndTick;
-        if (_rulerDragOrigin is not null && !_rulerEditCursorRequested)
+        if (SurfaceMode != TimelineSurfaceMode.SegmentStrip && _rulerDragOrigin is not null && !_rulerEditCursorRequested)
         {
             startValue = Math.Min(_rulerDragStartTick, _rulerDragCurrentTick);
             endValue = Math.Max(_rulerDragStartTick, _rulerDragCurrentTick);
@@ -5277,7 +5432,7 @@ public sealed partial class TimelineSurface : Control
         double left = laneHeaderWidth + Math.Max(-1, viewport.TickToX(item.StartTick));
         double right = laneHeaderWidth + Math.Min(viewport.Width + 1, viewport.TickToX(item.EndTick));
         double itemLaneHeight = GetLaneVisualHeight(item.Lane);
-        bool fillsArrangementLane = SurfaceMode == TimelineSurfaceMode.Arrangement
+        bool fillsArrangementLane = RendersSegments
             && item.Kind == TimelineItemKind.Segment;
         double laneTop = GetLaneTop(viewport, item.Lane, rulerHeight);
         double top = laneTop + (fillsArrangementLane ? 0 : 3);
@@ -5314,7 +5469,7 @@ public sealed partial class TimelineSurface : Control
         if (item.Kind == TimelineItemKind.Segment
             && Snapshot?.SegmentPreviews.TryGetValue(item.Id, out TimelineSegmentPreview? preview) == true)
         {
-            Rect fullSegmentBounds = SurfaceMode == TimelineSurfaceMode.Arrangement
+            Rect fullSegmentBounds = RendersSegments
                 ? new Rect(
                     laneHeaderWidth + viewport.TickToX(item.StartTick),
                     laneTop,
@@ -5728,7 +5883,7 @@ public sealed partial class TimelineSurface : Control
             context.Pop();
             return;
         }
-        if (!hasFallback && SurfaceMode == TimelineSurfaceMode.Arrangement)
+        if (!hasFallback && RendersSegments)
         {
             context.Pop();
             return;
@@ -7553,7 +7708,8 @@ public sealed partial class TimelineSurface : Control
                     Math.Max(0, ActualWidth - laneHeaderWidth),
                     Math.Max(0, ActualHeight - rulerHeight));
                 context.PushClip(new RectangleGeometry(contentBounds));
-                context.DrawGeometry(null, _dragPreviewPen ?? _infoPen, geometry);
+                context.DrawGeometry(null, _segmentDrag is not null && !_segmentResult.IsValid
+                    ? _redPen : _dragPreviewPen ?? _infoPen, geometry);
                 context.Pop();
                 DrawDragCopyMarker(
                     context,
@@ -8485,7 +8641,7 @@ public sealed partial class TimelineSurface : Control
                 start = SaturatingAddTick(start, transform.TickDelta);
                 end = SaturatingAddTick(start, item.Length);
                 lane = checked(lane + transform.LaneDelta);
-                int laneCount = SurfaceMode == TimelineSurfaceMode.PianoRoll
+                int laneCount = SurfaceMode == TimelineSurfaceMode.SegmentStrip ? 1 : SurfaceMode == TimelineSurfaceMode.PianoRoll
                     ? 128
                     : Snapshot?.LaneLabels.Count ?? int.MaxValue;
                 if (lane < 0 || lane >= laneCount)
@@ -8497,7 +8653,7 @@ public sealed partial class TimelineSurface : Control
             case TimelineItemEditKind.ResizeStart:
                 long startMinimumLength = TimelineToolPolicy.ResolveResizeMinimumLength(
                     Math.Max(1, item.Length),
-                    Math.Max(1, OperationStepTicks));
+                    _segmentDrag?.Grid.Step ?? Math.Max(1, OperationStepTicks));
                 start = Math.Clamp(
                     SaturatingAddTick(start, transform.TickDelta),
                     0,
@@ -8506,7 +8662,7 @@ public sealed partial class TimelineSurface : Control
             case TimelineItemEditKind.ResizeEnd:
                 long endMinimumLength = TimelineToolPolicy.ResolveResizeMinimumLength(
                     Math.Max(1, item.Length),
-                    Math.Max(1, OperationStepTicks));
+                    _segmentDrag?.Grid.Step ?? Math.Max(1, OperationStepTicks));
                 end = Math.Max(
                     start + endMinimumLength,
                     SaturatingAddTick(end, transform.TickDelta));
@@ -8526,6 +8682,7 @@ public sealed partial class TimelineSurface : Control
 
     private DragPreviewTransform GetDragPreviewTransform(TimelineRenderItem anchor)
     {
+        if (_segmentDrag is not null) return new(_segmentResult.Delta, 0, 0);
         long rawTickDelta = _dragTimeLocked
             ? 0
             : checked(_dragCurrentTick - _dragOriginTick);
@@ -8735,7 +8892,7 @@ public sealed partial class TimelineSurface : Control
         double laneHeaderWidth,
         double rulerHeight)
     {
-        if (_dragItem is not null
+        if (_dragItem is not null || DraggingLocalEnd
             || !CanEdit
             || _hoverPoint is not Point pointer
             || TimelineToolPolicy.ForcesValueTrace(
@@ -9312,7 +9469,7 @@ public sealed partial class TimelineSurface : Control
 
         ReadOnlySpan<TimelineItemKind> candidates = SurfaceMode switch
         {
-            TimelineSurfaceMode.Arrangement => [TimelineItemKind.Segment],
+            TimelineSurfaceMode.Arrangement or TimelineSurfaceMode.SegmentStrip => [TimelineItemKind.Segment],
             TimelineSurfaceMode.PianoRoll =>
             [
                 TimelineItemKind.LogicalNote,
@@ -9616,7 +9773,7 @@ public sealed partial class TimelineSurface : Control
         _dragPreviewSelection = null;
         InvalidateDragPreviewGeometry();
         PrepareDragPitchPreview(anchor);
-        CaptureMouse();
+        CaptureItemDrag(anchor);
         return true;
     }
 
@@ -9705,6 +9862,7 @@ public sealed partial class TimelineSurface : Control
         DrawingContext context,
         DragPreviewTransform transform)
     {
+        if (_segmentDrag is not null) { DrawSegmentDelta(context); return; }
         string text;
         if (_dragKind is TimelineItemEditKind.ResizeStart or TimelineItemEditKind.ResizeEnd)
         {
@@ -9724,6 +9882,12 @@ public sealed partial class TimelineSurface : Control
             text = $"{FormatSigned(transform.LaneDelta)} Lanes, {FormatSigned(transform.TickDelta)} Ticks";
         }
 
+        DrawDeltaLabel(context, text);
+        static string FormatSigned(long value) => value.ToString("+0;-0;0", CultureInfo.InvariantCulture);
+    }
+
+    private void DrawDeltaLabel(DrawingContext context, string text)
+    {
         FormattedText formatted = GetFormattedText(
             text,
             Brush("Brush.Text.Primary", Color.FromRgb(241, 243, 245)),
@@ -9752,8 +9916,6 @@ public sealed partial class TimelineSurface : Control
             3,
             3);
         context.DrawText(formatted, new(background.X + 6, background.Y + 4));
-
-        static string FormatSigned(long value) => value.ToString("+0;-0;0", CultureInfo.InvariantCulture);
     }
 
     private void RefreshSelectionToolTarget()
@@ -9926,14 +10088,14 @@ public sealed partial class TimelineSurface : Control
         double laneHeaderWidth,
         double rulerHeight)
     {
-        if ((_notePlacementStartTick is not null || _segmentPlacementStartTick is not null)
+        if ((_notePlacementStartTick is not null || _segmentPlacementStartTick is not null) || DraggingLocalEnd
             || _dragItem is not null
             || ToolMode != TimelineToolMode.Draw
             || _hoverPoint is not Point pointer
             || pointer.X < laneHeaderWidth
             || pointer.Y < rulerHeight
             || IsBelowTimelineRows(viewport, pointer.Y, rulerHeight)
-            || SurfaceMode is not (TimelineSurfaceMode.Arrangement
+            || SurfaceMode is not (TimelineSurfaceMode.Arrangement or TimelineSurfaceMode.SegmentStrip
                 or TimelineSurfaceMode.PianoRoll
                 or TimelineSurfaceMode.EventLanes))
         {
@@ -9976,7 +10138,16 @@ public sealed partial class TimelineSurface : Control
             ? long.MaxValue
             : start + Math.Max(1, DefaultCreationLengthTicks);
         bool invalid = start > long.MaxValue - Math.Max(1, DefaultCreationLengthTicks);
-        if (SurfaceMode == TimelineSurfaceMode.Arrangement
+        if (SurfaceMode == TimelineSurfaceMode.SegmentStrip)
+        {
+            if (!CanEdit || SegmentEditing is null || Snapshot is not { } strip) return;
+            strip.GetSegmentPlacementInfo(0, start, out bool occupied, out long next);
+            long length = SegmentEditWindow.AvailableLength(start, DefaultCreationLengthTicks, next);
+            if (occupied || length == 0) return;
+            end = start + length;
+            invalid = false;
+        }
+        else if (SurfaceMode == TimelineSurfaceMode.Arrangement
             && Snapshot is TimelineRenderSnapshot snapshot)
         {
             snapshot.GetSegmentPlacementInfo(
@@ -10084,8 +10255,8 @@ public sealed partial class TimelineSurface : Control
         {
             double left = header + viewport.TickToX(hit.StartTick);
             double right = header + viewport.TickToX(hit.EndTick);
-            nearEdge = Math.Abs(point.X - left) <= TimelineToolPolicy.DirectEditEdgeTolerancePixels
-                || Math.Abs(point.X - right) <= TimelineToolPolicy.DirectEditEdgeTolerancePixels;
+            double grip = GripWidth(right - left);
+            nearEdge = grip > 0 && (Math.Abs(point.X - left) <= grip || Math.Abs(point.X - right) <= grip);
         }
         TimelinePointerIntent intent = TimelineToolPolicy.GetPointerIntent(
             ToolMode,
@@ -10249,7 +10420,9 @@ public sealed partial class TimelineSurface : Control
             });
             return true;
         }
-        if (preferDirectEditEdges)
+        // Strip grips point inward. A seam belongs to the right Segment, and the
+        // neighbouring five-pixel tolerance must never consume a narrow empty gap.
+        if (preferDirectEditEdges && SurfaceMode != TimelineSurfaceMode.SegmentStrip)
         {
             long toleranceTicks = TimelineTickMath.CeilingDistance(
                 TimelineToolPolicy.DirectEditEdgeTolerancePixels / viewport.PixelsPerTick);
@@ -10726,7 +10899,6 @@ public sealed partial class TimelineSurface : Control
         _infoPen = FrozenPen(info, 1);
         _textPen = FrozenPen(text, 2);
         _redPen = FrozenPen(red, 1);
-        _successPen = FrozenPen(success, 1);
         Brush selection = Brush("Brush.Red.Hover", Color.FromRgb(255, 96, 101));
         _selectionPen = FrozenPen(selection, 2);
         Brush segmentSelectionOutline = segmentSelection.Clone();
@@ -10755,6 +10927,9 @@ public sealed partial class TimelineSurface : Control
     private void ClearItemDrag()
     {
         StopEditAutoScroll();
+        ClearSegmentDrag();
+        _editGestureSource = null;
+        _editGestureSelectionRevision = null;
         EndDragPitchPreview();
         _dragItem = null;
         _dragActivated = false;

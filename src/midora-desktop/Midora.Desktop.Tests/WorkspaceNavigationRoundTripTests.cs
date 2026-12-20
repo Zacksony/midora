@@ -115,7 +115,9 @@ public sealed class WorkspaceNavigationRoundTripTests
             switch (kind)
             {
                 case WorkspaceKind.Arrangement:
-                    session.OpenArrangement().FirstLane = 145;
+                    var arrangement = session.OpenArrangement();
+                    arrangement.FirstLane = 145;
+                    arrangement.TickSpan = 1843;
                     break;
                 case WorkspaceKind.SegmentEditor:
                     var segment = session.OpenSegment(session.Project!.Tracks[0].Segments[0].Id);
@@ -139,7 +141,11 @@ public sealed class WorkspaceNavigationRoundTripTests
             Assert.Equal(keys, session.Workspaces.Select(tab => tab.Key));
             Assert.Equal(kind, session.ActiveWorkspace!.Kind);
             if (kind == WorkspaceKind.Arrangement)
-                Assert.Equal(145, Assert.IsType<TimelineWorkspaceViewModel>(session.ActiveWorkspace).FirstLane);
+            {
+                var restoredArrangement = Assert.IsType<TimelineWorkspaceViewModel>(session.ActiveWorkspace);
+                Assert.Equal(145, restoredArrangement.FirstLane);
+                Assert.Equal(1843, restoredArrangement.TickSpan);
+            }
             if (session.ActiveWorkspace is InstrumentWorkspaceViewModel restored)
             {
                 Assert.False(restored.IsLowerEditorVisible);

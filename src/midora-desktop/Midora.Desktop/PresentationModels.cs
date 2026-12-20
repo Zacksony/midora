@@ -942,6 +942,16 @@ public sealed class TimelineEditorSettings : ObservableObject
         }
     }
 
+    // An overview should never open more zoomed in than before, even for
+    // low-TPQN files or short bars. This is not a manual zoom constraint.
+    internal long InitialSegmentTimelineSpan(SegmentStripGuide? strip = null)
+    {
+        long bars = TimeSignatureMap is { } map
+            ? strip?.InitialSpan(map) ?? SegmentStripGuide.EightBarsAround(map, 0)
+            : 32L * TicksPerQuarterNote;
+        return Math.Max(PianoEditorDefaults.SegmentTickSpan(TicksPerQuarterNote), bars);
+    }
+
     public void ConfigureProject(MidoraProject project, long referenceTick)
     {
         ArgumentNullException.ThrowIfNull(project);
@@ -1105,6 +1115,7 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
     private double _lowerEditorHeight = TimelineLowerEditorLayout.DefaultHeight;
     private bool _isEventInstrumentPaneVisible;
     public TrackHeaderState TrackHeaders { get; internal set; } = new();
+    public SegmentStrip Strip { get; }
     private ConductorEventRow? _selectedConductorEvent;
     private GridLength _conductorBottomEditorRowHeight = new(1, GridUnitType.Star);
     private CancellationTokenSource _midiTargetDiscoveryCancellation = new();
@@ -1121,6 +1132,7 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
         : base(key, header)
     {
         Mode = mode;
+        Strip = new(this);
         EditorSettings = editorSettings ?? new TimelineEditorSettings();
         EditorSettings.PropertyChanged += OnEditorSettingsPropertyChanged;
         _laneHeight = mode switch
@@ -1151,6 +1163,7 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
     protected override void OnPresentationSuspended()
     {
         ClearTemporaryTracks();
+        Strip.Suspend();
         TrackIndicators = TrackOnionIndicators.Empty;
         SuspendConductorPresentation();
         base.OnPresentationSuspended();
@@ -1159,6 +1172,7 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
     protected override void OnPresentationResumed()
     {
         ResumeConductorPresentation();
+        if (IsSegment) Strip.Refresh();
         if (_midiTargetDiscoverySegment is { } segment && _midiTargetDiscoverySnapshot is { } snapshot)
             ScheduleMidiTargetDiscovery(segment, snapshot);
         base.OnPresentationResumed();
@@ -1167,6 +1181,7 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
     protected override void DisposeCore()
     {
         EditorSettings.PropertyChanged -= OnEditorSettingsPropertyChanged;
+        Strip.Release();
         _midiTargetDiscoveryCancellation.Dispose();
         _midiTargetDiscoverySegment = null;
         _midiTargetDiscoverySnapshot = null;
@@ -1490,12 +1505,12 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
     public long StartTick
     {
         get => _startTick;
-        set => Set(ref _startTick, Math.Max(0, value));
+        set { if (Set(ref _startTick, Math.Max(0, value))) Strip.UpdateGuide(); }
     }
     public long TickSpan
     {
         get => _tickSpan;
-        set => Set(ref _tickSpan, Math.Max(16, value));
+        set { if (Set(ref _tickSpan, Math.Max(16, value))) Strip.UpdateGuide(); }
     }
     public int FirstLane
     {
@@ -1585,7 +1600,7 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
     public void ResetViewport()
     {
         StartTick = 0;
-        TickSpan = 3072;
+        TickSpan = IsArrangement ? EditorSettings.InitialSegmentTimelineSpan() : PianoEditorDefaults.TickSpan;
         FirstLane = Mode == TimelineWorkspaceMode.Segment ? 48 : 0;
         LaneHeight = Mode switch
         {
@@ -1650,6 +1665,7 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
             PlaybackCursorTick = Math.Max(0, projectTick);
             return;
         }
+        Strip.PlaybackTick = Math.Max(0, projectTick);
         (long ProjectStartTick, long LengthTicks, long ContentOffsetTick)? located =
             FindSegment(project, ObjectId) is { } logical
                 ? (logical.Segment.ProjectStartTick, logical.Segment.LengthTicks, logical.Segment.ContentOffsetTick)
@@ -1737,6 +1753,14 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
         return ids.Length != 0;
     }
 
+    internal void RefreshTimelineGrid(MidoraProject project)
+    {
+        long referenceTick = ProjectTickOffset > 0 && StartTick > long.MaxValue - ProjectTickOffset
+            ? long.MaxValue : Math.Max(0, StartTick + ProjectTickOffset);
+        EditorSettings.ConfigureProject(project, referenceTick);
+        LaneEditorSettings.ConfigureProject(project, referenceTick);
+    }
+
     public override void Rebuild(MidoraProject project, long revision)
     {
         using var editorStateUpdate = EditorState?.BeginRebuild();
@@ -1756,21 +1780,20 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
                     : 0
             : 0;
         HasInstrumentChangesLane = IsSegment && FindMidiSegment(project, ObjectId) is not null;
-        if (!_viewportInitialized)
-        {
+        if (!_viewportInitialized && !IsArrangement)
             TickSpan = Math.Max(TickSpan, PianoEditorDefaults.SegmentTickSpan(project.TicksPerQuarterNote));
-            _viewportInitialized = true;
-        }
         if (IsSegment)
         {
             MidoraId? trackId = FindSegment(project, ObjectId)?.Track.Id ?? FindMidiSegment(project, ObjectId)?.Track.Id;
             TracksOwnerId = trackId;
             if (trackId is { } owner) EditorState?.PrepareSegment(project, owner);
         }
-        long referenceTick = ProjectTickOffset > 0 && StartTick > long.MaxValue - ProjectTickOffset
-            ? long.MaxValue : Math.Max(0, StartTick + ProjectTickOffset);
-        EditorSettings.ConfigureProject(project, referenceTick);
-        LaneEditorSettings.ConfigureProject(project, referenceTick);
+        RefreshTimelineGrid(project);
+        if (!_viewportInitialized)
+        {
+            if (IsArrangement) TickSpan = EditorSettings.InitialSegmentTimelineSpan();
+            _viewportInitialized = true;
+        }
         switch (Mode)
         {
             case TimelineWorkspaceMode.Arrangement:
@@ -1778,6 +1801,7 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
                 break;
             case TimelineWorkspaceMode.Segment:
                 RebuildSegment(project, revision);
+                Strip.Refresh();
                 ObjectList.SetFactory(() => FindSegment(project, ObjectId) is { } logical
                     ? TimelineObjectListSource.CreateLogical(project, logical.Segment)
                     : FindMidiSegment(project, ObjectId) is { } midi
@@ -1792,16 +1816,14 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
         long contentEnd = Math.Max(
             Math.Max(Snapshot?.MaximumEndTick ?? 0, ConductorTempoSnapshot?.MaximumEndTick ?? 0),
             RangeEndTick ?? 0);
-        long minimumExtent = StartTick <= long.MaxValue - TickSpan
-            ? StartTick + TickSpan
-            : long.MaxValue;
-        long padding = Math.Max(1, checked((long)project.TicksPerQuarterNote * 4));
-        long paddedContent = contentEnd <= long.MaxValue - padding ? contentEnd + padding : long.MaxValue;
-        TimelineExtentEndTick = Math.Max(minimumExtent, paddedContent);
+        TimelineExtentEndTick = OverviewExtent(contentEnd, project.TicksPerQuarterNote, StartTick, TickSpan);
         Raise(nameof(GridStepTicks));
         Raise(nameof(OperationStepTicks));
         Raise(nameof(GridLabel));
     }
+
+    internal static long OverviewExtent(long contentEnd, int tpqn, long startTick, long tickSpan) =>
+        TimelineTickMath.Clamp(Int128.Max((Int128)startTick + tickSpan, (Int128)contentEnd + Math.Max(1, 4L * tpqn)));
 
     // Building the header catalogue must never require a segment or a preview.
     // Only the Arrangement consumer asks for the content owners during this pass.
@@ -2155,11 +2177,11 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
             List<TimelineSegmentPreviewEvent> events = [];
             source.QueryNotes(0, Math.BitIncrement(1d), notes);
             source.QueryEvents(0, Math.BitIncrement(1d), events);
-            preview = new(segment.Id, notes, events);
+            preview = new(segment.Id, notes, events) { ContentOffsetTick = segment.ContentOffsetTick };
         }
         else
         {
-            preview = new(segment.Id, source);
+            preview = new(segment.Id, source) { ContentOffsetTick = segment.ContentOffsetTick };
         }
         _segmentPreviewCache[segment.Id] = new(
             segment.ContentOffsetTick,
@@ -2250,11 +2272,11 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
             List<TimelineSegmentPreviewEvent> events = [];
             source.QueryNotes(0, Math.BitIncrement(1d), notes);
             source.QueryEvents(0, Math.BitIncrement(1d), events);
-            preview = new(segment.Id, notes, events);
+            preview = new(segment.Id, notes, events) { ContentOffsetTick = segment.ContentOffsetTick };
         }
         else
         {
-            preview = new(segment.Id, source);
+            preview = new(segment.Id, source) { ContentOffsetTick = segment.ContentOffsetTick };
         }
         _segmentPreviewCache[segment.Id] = new(
             segment.ContentOffsetTick,

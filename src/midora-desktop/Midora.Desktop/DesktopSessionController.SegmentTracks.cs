@@ -66,7 +66,37 @@ public sealed partial class DesktopSessionController
             : Workspaces.OfType<TimelineWorkspaceViewModel>().FirstOrDefault(w => w.IsArrangement)?.EditCursorTick
                 ?? start.Value;
         if (FindTrackDestination(project, track, tick) is not { } result) return null;
+        return ActivateSegmentDestination(source, track, result, SegmentReveal.Tracks);
+    }
 
+    internal TimelineWorkspaceViewModel? NavigateFromStrip(TimelineWorkspaceViewModel source,
+        TimelineRenderSnapshot snapshot, MidoraId targetId, long? tick)
+    {
+        if (Project is not { } project || !ReferenceEquals(ActiveWorkspace, source)
+            || !ReferenceEquals(source.Strip.Snapshot, snapshot) || source.TracksOwnerId is not { } track
+            || !snapshot.TryGetItem(targetId, out var item)
+            || tick.HasValue && (tick.Value < item.StartTick || tick.Value >= item.EndTick)) return null;
+
+        if (TimelineWorkspaceViewModel.FindSegment(project, targetId) is { } logical && logical.Track.Id == track)
+            return Open(logical.Segment.ProjectStartTick, logical.Segment.LengthTicks, logical.Segment.ContentOffsetTick);
+        if (TimelineWorkspaceViewModel.FindMidiSegment(project, targetId) is { } midi && midi.Track.Id == track)
+            return Open(midi.Segment.ProjectStartTick, midi.Segment.LengthTicks, midi.Segment.ContentOffsetTick);
+        return null;
+
+        TimelineWorkspaceViewModel? Open(long start, long length, long offset)
+        {
+            if (start != item.StartTick || length != item.Length) return null;
+            long? local = tick is long position ? checked(offset + (position - start)) : null;
+            return ActivateSegmentDestination(source, track, new(targetId, local),
+                tick.HasValue && targetId != source.ObjectId ? SegmentReveal.Strip : SegmentReveal.None);
+        }
+    }
+
+    private enum SegmentReveal { None, Tracks, Strip }
+
+    private TimelineWorkspaceViewModel? ActivateSegmentDestination(TimelineWorkspaceViewModel source,
+        MidoraId track, SegmentDestination result, SegmentReveal reveal)
+    {
         var document = Document;
         var revision = document?.PublicationRevision;
         var target = GetSegmentEditor(result.Id);
@@ -77,12 +107,21 @@ public sealed partial class DesktopSessionController
         // Resume applies the current shared zoom. Do not post deferred viewport writes.
         ActiveWorkspace = target;
         if (!Current(target)) return null;
-        target.RevealTracks();
+        if (reveal == SegmentReveal.Tracks) target.RevealTracks();
         if (result.LocalTick is long position && Current(target))
         {
             target.EditCursorTick = position;
             if (Current(target) && target.EditCursorTick == position)
+            {
                 target.CenterViewportOnTick(position);
+                // Locate needs the destination's final piano viewport, not the one
+                // restored from a previous visit. Keep its independent strip zoom.
+                if (reveal == SegmentReveal.Strip && Current(target))
+                {
+                    target.Strip.Expanded = true;
+                    if (Current(target)) target.Strip.Locate();
+                }
+            }
         }
         return Current(target) ? target : null;
     }

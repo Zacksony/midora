@@ -71,6 +71,7 @@ public sealed class ExtremeTickTimelineTests
     [InlineData(TimelineSurfaceMode.EventLanes, TimelineItemKind.DirectMidiEvent)]
     [InlineData(TimelineSurfaceMode.EventLanes, TimelineItemKind.TemplateEvent)]
     [InlineData(TimelineSurfaceMode.Velocity, TimelineItemKind.Velocity)]
+    [InlineData(TimelineSurfaceMode.SegmentStrip, TimelineItemKind.Segment)]
     public void NonemptyContentAndHoverAtInt64End(TimelineSurfaceMode mode, TimelineItemKind kind)
     {
         Sta(() =>
@@ -93,6 +94,51 @@ public sealed class ExtremeTickTimelineTests
             surface.StartTick = 0;
             Render(surface);
             surface.TickSpan = 3072;
+            Render(surface);
+        });
+    }
+
+    [Theory]
+    [InlineData(TimelineToolMode.Draw)]
+    [InlineData(TimelineToolMode.Select)]
+    [InlineData(TimelineToolMode.Erase)]
+    public void StripSeamTargetsContainingTickEvenOnAColdFrame(TimelineToolMode tool)
+    {
+        Sta(() =>
+        {
+            const long top = long.MaxValue;
+            TimelineRenderSnapshot parent = new(3, "track",
+                [new(new(1), TimelineItemKind.Segment, top - 1024, top - 512, 1, 0, 0, TimelineItemState.None),
+                 new(new(2), TimelineItemKind.Segment, top - 512, top, 1, 0, 0, TimelineItemState.None)],
+                arrangementLanes: [default, new(1, ArrangementLaneKind.PureMidiTrack, new(3), null, 0, true, false, true)]);
+            var surface = new TimelineSurface
+            {
+                SurfaceMode = TimelineSurfaceMode.SegmentStrip, ToolMode = tool,
+                Snapshot = parent.ProjectSegmentStrip(new(3), new(1)), StartTick = top - 1024, TickSpan = 1024,
+                StripKeys = new(0, 128),
+                StripGuide = new(top - 1024, top - 512, top - 512, top - 512)
+            };
+            surface.Measure(new Size(1024, 96));
+            surface.Arrange(new Rect(0, 0, 1024, 96));
+            TimelineViewport viewport = new(top - 1024, top, 0, 1, 1024, 72, 72);
+            TimelineItemEventArgs? Hit(double x, double y) =>
+                surface.ResolveStripClick(new(x, y), viewport, 2, ModifierKeys.None);
+            Assert.Null(Hit(512, 23));
+            Assert.Null(Hit(1024, 24));
+            Assert.Null(Hit(512, 96));
+            Assert.Equal(tool == TimelineToolMode.Select, TimelineToolPolicy.StartsMarqueeBeforeItemHit(tool, surface.SurfaceMode, 1));
+            Assert.False(TimelineToolPolicy.StartsMarqueeBeforeItemHit(tool, surface.SurfaceMode, 2));
+            if (tool == TimelineToolMode.Erase) Assert.Null(Hit(512, 40));
+            else
+            {
+                Assert.Equal(new MidoraId(1), Hit(511.9, 24)!.Item.Id);
+                var hit = Assert.IsType<TimelineItemEventArgs>(Hit(512, 40));
+                Assert.Equal(new MidoraId(2), hit.Item.Id);
+                Assert.Equal(top - 512, hit.Tick);
+                Assert.True(hit.IsDoubleClick);
+            }
+            Render(surface);
+            surface.StripGuide = new(top - 1024, top - 512, top - 1024, top - 1024);
             Render(surface);
         });
     }

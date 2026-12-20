@@ -1,4 +1,6 @@
 using System.IO;
+using System.Windows.Input;
+using Midora.Desktop.Presentation.Interaction;
 using Midora.Application;
 using Midora.Common;
 using Midora.Compiler;
@@ -169,6 +171,58 @@ public sealed class TrackAcceptanceSampleTests(ITestOutputHelper output)
                 Assert.Same(editor, session.OpenSegment(a.Id));
                 var note = a.Notes.Single(n => n.StartTick == 288).Id;
                 session.SelectWorkspaceObject(editor, note);
+                Assert.False(editor.Strip.Expanded);
+                Assert.Same(editor, session.OpenSegment(a.Id));
+                var strip = editor.Strip;
+                Assert.Equal(864, strip.Editing!.Owner.LocalEnd);
+                Assert.Equal(1546, strip.Editing.Owner.NextStart);
+                strip.Expanded = true;
+                void CheckStarts(params int[] ticks)
+                {
+                    var density = new int[10000];
+                    strip.Snapshot!.AccumulateOverviewDensity(density.Length, density);
+                    Assert.Equal(ticks.Length, density.Sum());
+                    foreach (int tick in ticks) Assert.Equal(1, density[tick]);
+                }
+                CheckStarts(768, 1546, 2304, 3264, 7680);
+                var grid = new SegmentEditGrid(editor.OperationStepTicks, false, null);
+                var left = opened.Tracks[1].Segments[1].Id;
+                strip.Select(left, ModifierKeys.None);
+                strip.Select(c.Id, ModifierKeys.Shift);
+                void Edit(SegmentStripEditCommand command)
+                {
+                    Assert.True(session.ExecutePreservingWorkspaceSelection(command, editor).Changed);
+                    Assert.Same(editor, session.ActiveWorkspace);
+                    Assert.Equal(note, Assert.Single(editor.Selection.Ids));
+                    Assert.Equal(49, editor.EditorSettings.DefaultLengthTicks);
+                }
+                Edit(new(new SegmentDragPlan(strip.Editing!, grid), 15));
+                Assert.Equal(874, editor.RangeEndTick);
+                Assert.True(strip.Selection.IdSet.SetEquals([left, c.Id]));
+                await SegmentTrackCommandsTests.AssertCanonicalMatchesFull(session);
+                session.Undo();
+                Assert.Equal(864, editor.RangeEndTick);
+                var copy = SegmentDragPlan.ForStrip(strip.Editing!, grid, strip.Snapshot!, strip.SelectionSnapshot,
+                    left, TimelineItemEditKind.Move, true)!;
+                Edit(new(copy, 2304));
+                var copies = opened.Tracks[1].Segments.Where(s => s.ProjectStartTick is 3850 or 4608).ToArray();
+                Assert.Equal(2, copies.Length);
+                CheckStarts(768, 1546, 2304, 3264, 3850, 4608, 7680);
+                Assert.True(strip.Selection.IdSet.SetEquals(copies.Select(s => s.Id)));
+                Assert.Equal(80, copies[1].ParameterLanes.Single().Points.Single().Value);
+                await SegmentTrackCommandsTests.AssertCanonicalMatchesFull(session);
+                session.Undo();
+                Assert.True(strip.Selection.IdSet.SetEquals([left, c.Id]));
+                CheckStarts(768, 1546, 2304, 3264, 7680);
+                foreach (var (start, length) in new[] { (3072, 192), (3840, 384) })
+                {
+                    Edit(SegmentStripEditCommand.Create(strip.Editing!, strip.Snapshot!, strip.Selection.Revision,
+                        start, strip.ArrangementSettings!.DefaultLengthTicks)!);
+                    Assert.Equal(length, opened.Tracks[1].Segments.Single(s => s.ProjectStartTick == start).LengthTicks);
+                    session.Undo();
+                }
+                strip.Expanded = false;
+                await SegmentTrackCommandsTests.AssertCanonicalMatchesFull(session);
                 arrangement.SelectedArrangementTrackId = y.Id;
                 int Row(MidoraId id) => opened.ArrangementTracks.FindIndex(t => t.TrackId == id) + 1;
                 var drop = new TimelineLaneHeaderReorderEventArgs(Row(y.Id), Row(group.Id), true,
@@ -200,13 +254,17 @@ public sealed class TrackAcceptanceSampleTests(ITestOutputHelper output)
                 await CheckRebind(false);
                 await session.CloseProjectAsync();
             }
-            if (Environment.GetEnvironmentVariable("MIDORA_TRACK_UAT_DIRECTORY") is { Length: > 0 } folder)
+            WriteCopies("MIDORA_TRACK_UAT_DIRECTORY", "TRACK-b");
+            WriteCopies("MIDORA_TRACK_STRIP_UAT_DIRECTORY", "TRACK-d");
+
+            void WriteCopies(string variable, string name)
             {
+                if (Environment.GetEnvironmentVariable(variable) is not { Length: > 0 } folder) return;
                 if (!Path.IsPathFullyQualified(folder) || Directory.Exists(folder))
                     throw new IOException("Choose a fresh, absolute TRACK verification directory.");
                 Directory.CreateDirectory(folder);
-                File.Copy(file, Path.Combine(folder, "TRACK-b.midora"));
-                File.Copy(file, Path.Combine(folder, "TRACK-b-clean.midora"));
+                File.Copy(file, Path.Combine(folder, name + ".midora"));
+                File.Copy(file, Path.Combine(folder, name + "-clean.midora"));
             }
         }
         finally { dir.Delete(recursive: true); }

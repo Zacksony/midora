@@ -107,7 +107,7 @@ public sealed class SegmentTrackCommandsTests(ITestOutputHelper output)
         Assert.Equal(0, host.SelectionSnapshot.Count);
     }
 
-    private sealed class IndexedNotes(int count) : IIndexedImmutableTimelineValueSource<LogicalNoteSnapshotValue>
+    internal sealed class IndexedNotes(int count) : IIndexedImmutableTimelineValueSource<LogicalNoteSnapshotValue>
     {
         internal int Reads;
         private (int Page, LogicalNoteSnapshotValue[] Values) _cache = (-1, []);

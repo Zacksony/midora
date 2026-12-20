@@ -189,17 +189,22 @@ internal sealed class EditorWorkspaceStateBinding : IDisposable
         ++_applying;
         try
         {
-            if (_workspace is TimelineWorkspaceViewModel t) { t.StartTick = state.StartTick; t.FirstLane = state.FirstLane; }
+            if (_workspace is TimelineWorkspaceViewModel t)
+            {
+                t.StartTick = state.StartTick;
+                t.FirstLane = state.FirstLane;
+                t.Strip.Restore(state.Strip);
+            }
             else if (_workspace is InstrumentWorkspaceViewModel v) { v.TimelineStartTick = state.StartTick; v.TimelineFirstLane = state.FirstLane; }
             _workspace.ObjectList.FirstRow = state.FirstRow;
         }
         finally { --_applying; }
     }
-    private void CaptureLocal()
+    internal void CaptureLocal()
     {
         if (_applying != 0 || _disposed || _workspace.IsDisposed || _localOwner is not { } owner) return;
         var state = _workspace is TimelineWorkspaceViewModel t
-            ? new EditorLocalView(t.StartTick, t.FirstLane, _workspace.ObjectList.FirstRow)
+            ? new EditorLocalView(t.StartTick, t.FirstLane, _workspace.ObjectList.FirstRow, t.Strip.View)
             : new(((InstrumentWorkspaceViewModel)_workspace).TimelineStartTick,
                 ((InstrumentWorkspaceViewModel)_workspace).TimelineFirstLane, _workspace.ObjectList.FirstRow);
         _registry.SetView(owner, state);

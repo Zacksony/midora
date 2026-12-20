@@ -745,7 +745,9 @@ public partial class MainWindow : Window
     {
         if (HandledByEditor(sender, ApplicationCommands.SelectAll) || HeaderRegion) return;
         _session.ActiveWorkspace?.SelectionTools.EndTemporary();
-        if (CommandElement is InstrumentChangeLane inst) inst.SelectAll();
+        if (ActiveArea == EditorArea.SegmentStrip && _session.ActiveWorkspace is TimelineWorkspaceViewModel editor)
+            editor.Strip.SelectAll();
+        else if (CommandElement is InstrumentChangeLane inst) inst.SelectAll();
         else SelectAllInFocusedScope();
     }
 
@@ -3838,6 +3840,7 @@ public partial class MainWindow : Window
         if (_session.Project is not null)
         {
             _session.ArrangementEditorSettings.Reset(true, _session.Project.TicksPerQuarterNote);
+            _session.ArrangementEditorSettings.ConfigureProject(_session.Project, referenceTick: 0);
             _session.ResetPianoEditorPreferences();
         }
         _preferences = _preferences with
@@ -6558,7 +6561,8 @@ public partial class MainWindow : Window
 
         // Rebuilding a track may update the editor, but its result belongs to
         // the headers. Do not launch a second scan of the roll's selection.
-        if (completed && (!trackCommand || previousSelection != workspace.Selection.Revision))
+        if (completed && command is not SegmentStripEditCommand
+            && (!trackCommand || previousSelection != workspace.Selection.Revision))
             _session.RefreshWorkspaceSelection(workspace);
         RestoreModalCommandFocus(workspace, trackCommand ? null : sourceSurface);
         return completed;

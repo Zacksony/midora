@@ -95,7 +95,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
     private ProjectContext? _pendingModelRefreshContext;
     private bool _modelRefreshScheduled;
     private int _activeModelRefreshPasses;
-    private TaskCompletionSource<bool>? _modelRefreshIdleCompletion;
+    private volatile TaskCompletionSource<bool>? _modelRefreshIdleCompletion;
     private long? _pendingSelectionRestoreStateId;
     private long? _pendingSelectionHistoryCaptureStateId;
     private bool _workspaceSelectionHistoryPruneRequested;
@@ -177,7 +177,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         Workspaces.CollectionChanged += (_, _) => PublishOnionWorkspaceRoster();
     }
 
-    public bool HasProject => _context is not null;
+    public bool HasProject => _modelRefreshIdleCompletion is null && _context is not null;
     public string WelcomeHeadline { get; } =
         WelcomeHeadlines[Random.Shared.Next(WelcomeHeadlines.Length)];
     public bool IsForegroundTaskRunning => _foregroundTask?.IsRunning == true;
@@ -199,6 +199,9 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
     public bool CanNavigateBack => _backNavigation.Any(key => Workspaces.Any(item => item.Key == key));
     public bool CanNavigateForward => _forwardNavigation.Any(key => Workspaces.Any(item => item.Key == key));
     public ProjectDocumentSession? Document => _context?.Document;
+    // A foreground task normally owns the right to commit while editing is
+    // locked. It must not reuse a document retained solely for draining readers.
+    private ProjectDocumentSession? EditDocument => HasProject ? Document : null;
     public MidoraProject? Project => Document?.Project;
     public ProjectPersistenceCoordinator? Persistence => _context?.Persistence;
     internal Func<ProjectPersistenceCoordinator, CancellationToken, LocateStatus>? TryLocateProject { get; set; }
@@ -492,6 +495,8 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
             if (Set(ref _activeWorkspace, value))
             {
                 StopEventInstrumentKeyboardPreviewOnWorkspaceExit(previous, value);
+                if (value is TimelineWorkspaceViewModel { IsSegment: true } opened)
+                    opened.Strip.Publication = Document?.PublicationRevision ?? -1;
                 value?.ResumePresentation();
                 if (!_isNavigatingHistory
                     && previous is not null
@@ -1129,21 +1134,21 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         IProjectEditCommand command)
     {
         ArgumentNullException.ThrowIfNull(command);
-        if (Document is null)
+        if (EditDocument is not { } document)
         {
             throw new InvalidOperationException("No Project note-placement session is available.");
         }
 
         if (_context?.Tasks is null)
         {
-            Document.Execute(command);
+            document.Execute(command);
             RefreshProperties();
             return new SegmentNotePlacementPreviewCompletion(null, null);
         }
 
         SegmentNotePlacementPreviewCompletion result = _context.Tasks.CompleteSegmentNotePlacement(
             finalGateLengthTicks,
-            () => Document.Execute(command));
+            () => document.Execute(command));
         RefreshProperties();
         return result;
     }
@@ -1378,7 +1383,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         bool selectCommandResult = true)
     {
         ArgumentNullException.ThrowIfNull(command);
-        ProjectDocumentSession document = Document
+        ProjectDocumentSession document = EditDocument
             ?? throw new InvalidOperationException("No Project is open.");
         if (selectionWorkspace is not null && !Workspaces.Contains(selectionWorkspace))
         {
@@ -1436,11 +1441,12 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
                     staged,
                     new(selectionWorkspace?.Selection, projection, frozenSelectionRevision));
             }
-            else if (removals is not null)
+            else if (removals is not null || command is SegmentStripEditCommand)
             {
-                removals.Prepare(cancellationToken);
+                removals?.Prepare(cancellationToken);
                 _stagedWorkspaceSelectionProjections.Add(staged,
-                    new(selectionWorkspace!.Selection, null, removals.Revision, Removals: removals));
+                    new(selectionWorkspace?.Selection, null, removals?.Revision, Removals: removals,
+                        SegmentEdit: command as SegmentStripEditCommand));
             }
             cancellationToken.ThrowIfCancellationRequested();
             progress?.Report(new(TimelineEditPreparationPhase.Ready, 1, 1));
@@ -1518,7 +1524,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         ArgumentNullException.ThrowIfNull(staged);
         ArgumentNullException.ThrowIfNull(workspace);
         CompletePendingSelectionHistoryCaptureBeforeEdit();
-        ProjectDocumentSession document = Document
+        ProjectDocumentSession document = EditDocument
             ?? throw new InvalidOperationException("No Project is open.");
         if (!Workspaces.Contains(workspace))
         {
@@ -1535,6 +1541,12 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
             staged,
             out PreparedWorkspaceSelectionPublication? preparedSelectionPublication);
         _stagedWorkspaceSelectionProjections.Remove(staged);
+        if (preparedSelectionPublication?.SegmentEdit is { } edit
+            && (!ReferenceEquals(workspace, ActiveWorkspace) || !edit.IsCurrent(workspace, document.PublicationRevision)))
+        {
+            staged.Dispose();
+            throw new InvalidOperationException("The Segment editor or selection changed. No changes were applied.");
+        }
         if (resultSelectionCommand is not null && preparedSelectionPublication?.Projection is null)
         {
             staged.Dispose();
@@ -1597,6 +1609,8 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         if (preparedSelectionPublication?.Projection is not null)
             workspace.Selection.AdoptPrepared(preparedSelectionPublication.Projection);
         preparedSelectionPublication?.SelectRoot?.Invoke();
+        if (preparedSelectionPublication?.SegmentEdit is { } stripEdit && workspace is TimelineWorkspaceViewModel page)
+            stripEdit.PublishResult(document.Project, page.Strip);
 
         if (_uiDispatcher is null)
             StoreCurrentWorkspaceSelections(document.CurrentStateId, before);
@@ -1610,7 +1624,8 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         PreparedWorkspaceSelectionProjection? Projection,
         long? ExpectedRevision = null,
         Action? SelectRoot = null,
-        WorkspaceSelectionRemovals? Removals = null);
+        WorkspaceSelectionRemovals? Removals = null,
+        SegmentStripEditCommand? SegmentEdit = null);
 
     public void ApplyObjectProperties(
         WorkspaceViewModel workspace,
@@ -2059,7 +2074,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
 
     internal void PublishHistoryTransition(PreparedProjectHistoryTransition transition)
     {
-        if (Document is not ProjectDocumentSession document)
+        if (EditDocument is not ProjectDocumentSession document)
             throw new InvalidOperationException("The Project was closed while preparing history.");
         RequestWorkspaceSelectionRestore(transition.TargetStateId);
         try { document.PublishHistoryTransition(transition); }
@@ -2092,10 +2107,12 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         var header = arrangement?.SelectedArrangementTrackId;
         var conductor = arrangement?.IsConductorTrackSelected == true;
         var browser = arrangement?.SelectedBrowserInstrumentId;
+        var strip = (workspace as TimelineWorkspaceViewModel)?.Strip.Bookmark;
         if (_workspaceSelectionBookmarkCache.TryGetValue(
                 workspace.Key,
                 out CachedWorkspaceSelectionBookmark cached)
             && cached.SelectionRevision == selection.Revision && cached.Bookmark.Header == header
+            && ReferenceEquals(cached.Bookmark.Strip, strip)
             && cached.Bookmark.Conductor == conductor && cached.Bookmark.Browser == browser)
         {
             return cached.Bookmark;
@@ -2103,7 +2120,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         WorkspaceSelectionBookmark bookmark = new(
             selection.SharedIds,
             selection.Primary,
-            selection.Anchor, header, conductor, browser);
+            selection.Anchor, header, conductor, browser, strip);
         _workspaceSelectionBookmarkCache[workspace.Key] = new(
             selection.Revision,
             bookmark);
@@ -2146,7 +2163,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         lock (_modelRefreshGate)
         {
             ProjectContext? context = _context;
-            if (context is null) return;
+            if (context is null || _modelRefreshIdleCompletion is not null) return;
             _pendingModelRefreshContext = context;
             _pendingSelectionHistoryCaptureStateId = stateId;
             if (!_modelRefreshScheduled)
@@ -2181,6 +2198,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         || left.Primary == right.Primary
         && left.Header == right.Header && left.Conductor == right.Conductor && left.Browser == right.Browser
         && left.Anchor == right.Anchor
+        && ReferenceEquals(left.Strip, right.Strip)
         && (ReferenceEquals(left.Ids, right.Ids)
             || left.Ids.SetEquals(right.Ids));
 
@@ -2231,6 +2249,8 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         {
             WorkspaceViewModel? workspace = Workspaces.FirstOrDefault(value => value.Key == key);
             if (workspace is null) continue;
+            if (workspace is TimelineWorkspaceViewModel { IsSegment: true } segment)
+                segment.Strip.RestoreSelection(bookmark.Strip);
             if (_retainMusicRootSelection && workspace is TimelineWorkspaceViewModel { IsArrangement: true } arrangement)
             {
                 arrangement.SelectedArrangementTrackId = bookmark.Header;
@@ -2539,7 +2559,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
     public async Task CloseProjectAsync()
     {
         ProjectContext? previous = _context;
-        if (previous is null) return;
+        if (previous is null || _modelRefreshIdleCompletion is not null) return;
         if (previous.Persistence.IsOperationActive)
             throw new InvalidOperationException("Wait for the current project save to finish.");
         Task refreshesIdle = DetachProjectContextFromRefreshes(previous);
@@ -2824,6 +2844,11 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
                     rootIds,
                     pureTrackIds))
             {
+                // The strip and local ruler use the same immutable meter map.
+                // A meter-only edit must not invalidate note or selection data.
+                if (changes.AffectsConductor && workspace is TimelineWorkspaceViewModel { IsSegment: true } editor
+                    && !ReferenceEquals(editor.EditorSettings.TimeSignatureMap, ArrangementEditorSettings.TimeSignatureMap))
+                    editor.RefreshTimelineGrid(Project);
                 continue;
             }
             PrepareWorkspaceRuntimeState(workspace);
@@ -2921,7 +2946,14 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
     private void PrepareWorkspaceRuntimeState(WorkspaceViewModel workspace)
     {
         if (workspace is TimelineWorkspaceViewModel { Mode: TimelineWorkspaceMode.Segment or TimelineWorkspaceMode.Arrangement } view)
+        {
             view.TrackHeaders = _trackHeaders;
+            if (view.IsSegment)
+            {
+                view.Strip.Publication = Document?.PublicationRevision ?? -1;
+                view.Strip.Arrangement = Workspaces.FirstOrDefault() as TimelineWorkspaceViewModel;
+            }
+        }
         if (workspace is TimelineWorkspaceViewModel { Mode: TimelineWorkspaceMode.Arrangement } timeline)
         {
             timeline.SetTrackMonitoringStates(
@@ -3427,16 +3459,13 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         ProjectChangeSet? changes = null,
         ProjectContext? sourceContext = null)
     {
-        bool scheduleDispatcher = false;
-        bool runSynchronously = false;
+        ModelRefreshPass? inline = null;
         lock (_modelRefreshGate)
         {
             ProjectContext? current = _context;
-            if (current is null
+            if (current is null || _modelRefreshIdleCompletion is not null
                 || sourceContext is not null && !ReferenceEquals(current, sourceContext))
-            {
                 return;
-            }
             _pendingModelRefreshContext = current;
             _pendingModelRefreshKinds |= kind;
             if (changes is not null)
@@ -3445,70 +3474,75 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
                     ? CloneChanges(changes)
                     : MergeChanges(_pendingContentChanges, changes);
             }
-            if (!_modelRefreshScheduled)
+            if (_modelRefreshScheduled) return;
+            if (_uiDispatcher is null)
             {
-                _modelRefreshScheduled = true;
-                scheduleDispatcher = _uiDispatcher is not null;
-                runSynchronously = !scheduleDispatcher;
+                // With no UI queue the notifying thread owns its projection.
+                // A compile notification must not drain another thread's edit
+                // after that edit has already returned to its caller.
+                inline = TakeModelRefreshUnderLock();
             }
+            else _modelRefreshScheduled = true;
         }
 
-        if (scheduleDispatcher)
+        if (_uiDispatcher is null)
         {
-            // A document transaction emits Compilation/Content/History in one
-            // synchronous burst. A single render-priority callback projects the
-            // final state once and avoids layout/input re-entrancy.
-            _uiDispatcher!.BeginInvoke(
-                DispatcherPriority.Render,
-                new Action(DrainPendingModelRefresh));
+            if (inline is { } pass) RunModelRefresh(pass);
+            return;
         }
-        else if (runSynchronously)
-        {
-            DrainPendingModelRefresh();
-        }
+        // Coalesce a transaction's Compilation/Content/History burst on WPF.
+        _uiDispatcher.BeginInvoke(DispatcherPriority.Render, new Action(DrainPendingModelRefresh));
     }
+
+    private readonly record struct ModelRefreshPass(
+        ModelRefreshKind Kinds, ProjectChangeSet? Changes, ProjectContext Context,
+        long? RestoreStateId, long? CaptureStateId, bool PruneSelectionHistory);
 
     private void DrainPendingModelRefresh()
     {
-        ModelRefreshKind kinds;
-        ProjectChangeSet? changes;
-        ProjectContext? refreshContext;
-        long? restoreStateId;
-        long? selectionHistoryCaptureStateId;
-        bool pruneSelectionHistory;
-        lock (_modelRefreshGate)
+        ModelRefreshPass? pending;
+        lock (_modelRefreshGate) pending = TakeModelRefreshUnderLock();
+        if (pending is { } pass) RunModelRefresh(pass);
+    }
+
+    private ModelRefreshPass? TakeModelRefreshUnderLock()
+    {
+        var kinds = _pendingModelRefreshKinds;
+        var changes = _pendingContentChanges;
+        var refreshContext = _pendingModelRefreshContext;
+        // Compilation can notify while Undo/Redo has mutated the source but
+        // before the document commits its history state. Only the document's
+        // post-commit Content/History notification may consume the bookmark.
+        long? restoreStateId = (kinds & (ModelRefreshKind.Content | ModelRefreshKind.History)) != 0
+            ? _pendingSelectionRestoreStateId : null;
+        long? selectionHistoryCaptureStateId = _pendingSelectionHistoryCaptureStateId;
+        bool pruneSelectionHistory = (kinds & ModelRefreshKind.History) != 0
+            && _workspaceSelectionHistoryPruneRequested;
+        _pendingModelRefreshKinds = ModelRefreshKind.None;
+        _pendingContentChanges = null;
+        _pendingModelRefreshContext = null;
+        if (restoreStateId is not null) _pendingSelectionRestoreStateId = null;
+        _pendingSelectionHistoryCaptureStateId = null;
+        if (pruneSelectionHistory)
         {
-            kinds = _pendingModelRefreshKinds;
-            changes = _pendingContentChanges;
-            refreshContext = _pendingModelRefreshContext;
-            // Compilation can notify while Undo/Redo has mutated the source but
-            // before the document commits its history state. Only the document's
-            // post-commit Content/History notification may consume the bookmark.
-            restoreStateId = (kinds & (ModelRefreshKind.Content | ModelRefreshKind.History)) != 0
-                ? _pendingSelectionRestoreStateId : null;
-            selectionHistoryCaptureStateId = _pendingSelectionHistoryCaptureStateId;
-            pruneSelectionHistory = (kinds & ModelRefreshKind.History) != 0
-                && _workspaceSelectionHistoryPruneRequested;
-            _pendingModelRefreshKinds = ModelRefreshKind.None;
-            _pendingContentChanges = null;
-            _pendingModelRefreshContext = null;
-            if (restoreStateId is not null) _pendingSelectionRestoreStateId = null;
-            _pendingSelectionHistoryCaptureStateId = null;
-            if (pruneSelectionHistory)
-            {
-                _workspaceSelectionHistoryPruneRequested = false;
-            }
-            _modelRefreshScheduled = false;
-            if (kinds == ModelRefreshKind.None
-                && restoreStateId is null
-                && selectionHistoryCaptureStateId is null
-                || refreshContext is null
-                || !ReferenceEquals(_context, refreshContext))
-            {
-                return;
-            }
-            _activeModelRefreshPasses = checked(_activeModelRefreshPasses + 1);
+            _workspaceSelectionHistoryPruneRequested = false;
         }
+        _modelRefreshScheduled = false;
+        if (kinds == ModelRefreshKind.None
+            && restoreStateId is null
+            && selectionHistoryCaptureStateId is null
+            || refreshContext is null || _modelRefreshIdleCompletion is not null
+            || !ReferenceEquals(_context, refreshContext))
+        {
+            return null;
+        }
+        _activeModelRefreshPasses = checked(_activeModelRefreshPasses + 1);
+        return new(kinds, changes, refreshContext, restoreStateId, selectionHistoryCaptureStateId, pruneSelectionHistory);
+    }
+
+    private void RunModelRefresh(ModelRefreshPass pass)
+    {
+        var (kinds, changes, refreshContext, restoreStateId, selectionHistoryCaptureStateId, pruneSelectionHistory) = pass;
 
         try
         {
@@ -3525,6 +3559,12 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
                 _revision++;
                 rebuilt = RefreshChanged(changes ?? ProjectChangeSet.Everything);
                 ReconcileEditorStates();
+            }
+            if (ActiveWorkspace is TimelineWorkspaceViewModel { IsSegment: true } segment
+                && (restoreStateId is not null || (kinds & ModelRefreshKind.Content) != 0))
+            {
+                segment.Strip.Publication = Document?.PublicationRevision ?? -1;
+                segment.Strip.ReconcileAfterRefresh();
             }
             foreach (WorkspaceViewModel workspace in selectionChanged)
             {
@@ -3596,12 +3636,19 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         lock (_modelRefreshGate)
         {
             if (!ReferenceEquals(_context, context)) return Task.CompletedTask;
-            _context = null;
+            // Close admission first. Active passes still need this exact
+            // Project through the last workspace and playback cursor updates.
+            if (_modelRefreshIdleCompletion is not null)
+                throw new InvalidOperationException("The Project is already closing.");
             _pitchAuditionActive = false;
             ResetPendingModelRefreshCore();
-            if (_activeModelRefreshPasses == 0) return Task.CompletedTask;
-            return (_modelRefreshIdleCompletion ??= new(
-                TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+            if (_activeModelRefreshPasses == 0)
+            {
+                _context = null;
+                return Task.CompletedTask;
+            }
+            _modelRefreshIdleCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            return _modelRefreshIdleCompletion.Task;
         }
     }
 
@@ -3631,9 +3678,10 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
                 _activeModelRefreshPasses = 0;
                 throw new InvalidOperationException("The model refresh pass count became negative.");
             }
-            if (_activeModelRefreshPasses == 0)
+            if (_activeModelRefreshPasses == 0 && _modelRefreshIdleCompletion is not null)
             {
                 completion = _modelRefreshIdleCompletion;
+                _context = null;
                 _modelRefreshIdleCompletion = null;
             }
         }
@@ -3707,7 +3755,8 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         CompressedMidoraIdSet Ids,
         MidoraId? Primary,
         MidoraId? Anchor,
-        MidoraId? Header = null, bool Conductor = false, MidoraId? Browser = null);
+        MidoraId? Header = null, bool Conductor = false, MidoraId? Browser = null,
+        StripBookmark? Strip = null);
 
     private readonly record struct CachedWorkspaceSelectionBookmark(
         long SelectionRevision,

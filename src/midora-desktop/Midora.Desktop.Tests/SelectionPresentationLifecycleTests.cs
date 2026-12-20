@@ -560,6 +560,70 @@ public sealed class SelectionPresentationLifecycleTests
         });
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SegmentCopyAcrossDeferredRefreshKeepsOnlyNewRootsAndOriginalNotes(bool undoImmediately)
+    {
+        RunOnSta(() =>
+        {
+            SynchronizationContext.SetSynchronizationContext(
+                new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+            var session = new DesktopSessionController(ApplicationPreferences.Default);
+            try
+            {
+                PumpUntil(session.CreateProjectAsync(new NewProjectCreationRequest
+                {
+                    ProjectName = "Offscreen strip publication",
+                    PersistenceMode = NewProjectPersistenceMode.CreateUnsaved
+                }));
+                session.Execute(ProjectDomainEditCommands.CreatePureMidiTrackWithNewRoot("MIDI"));
+                var track = session.Project!.PureMidiTracks.Single();
+                session.Execute(ProjectDomainEditCommands.CreateMidiSegment(track.Id, 0, 100));
+                session.Execute(ProjectDomainEditCommands.CreateMidiSegment(track.Id, 100, 50));
+                var original = track.Segments.Select(s => s.Id).ToArray();
+                session.Execute(ProjectDomainEditCommands.CreateDirectMidiNote(original[0], 0, 100, 60, 90));
+                DrainDispatcher();
+                var view = session.OpenSegment(original[0]);
+                var note = track.Segments[0].Notes[0].Id;
+                session.SelectWorkspaceObject(view, note);
+                var strip = view.Strip;
+                strip.Expanded = true;
+                DrainDispatcher();
+                strip.SelectAll();
+                Check(original);
+
+                var plan = SegmentDragPlan.ForStrip(strip.Editing!, new(1, false, null), strip.Snapshot!,
+                    strip.SelectionSnapshot, original[0], TimelineItemEditKind.Move, true)!;
+                var prepare = Task.Run(() => session.PrepareProjectEdit(new SegmentStripEditCommand(plan, 300), view));
+                PumpUntil(prepare);
+                using var staged = prepare.GetAwaiter().GetResult();
+                session.ExecutePreparedPreservingWorkspaceSelection(staged, view);
+                var copies = track.Segments.Skip(2).Select(s => s.Id).ToArray();
+                Assert.Equal(2, copies.Length);
+                Assert.True(strip.Selection.IdSet.SetEquals(copies));
+                if (!undoImmediately) Check(copies);
+                session.Undo();
+                Check(original);
+                session.Redo();
+                Check(copies);
+
+                void Check(MidoraId[] expected)
+                {
+                    DrainDispatcher();
+                    Assert.Same(view, session.ActiveWorkspace);
+                    Assert.Equal(note, Assert.Single(view.Selection.Ids));
+                    Assert.True(strip.Selection.IdSet.SetEquals(expected));
+                    Assert.True(strip.SelectionSnapshot.IdSet.SetEquals(expected));
+                    Assert.True(strip.SelectionSnapshot.MetricsAreComplete);
+                    Assert.Equal(session.Document!.PublicationRevision, strip.Editing!.Publication);
+                    Assert.All(expected, id => Assert.True(strip.Snapshot!.TryGetItem(id, out _)));
+                }
+            }
+            finally { PumpUntil(session.DisposeAsync().AsTask()); }
+        });
+    }
+
     private static void DrainDispatcher()
     {
         DispatcherFrame frame = new();

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Windows;
+using System.Windows.Media;
 using System.Windows.Threading;
 using Midora.Desktop.Presentation.Controls;
 using Midora.Desktop.Presentation.Rendering;
@@ -299,6 +300,127 @@ public sealed class TimelineRasterSubscriptionTests(ITestOutputHelper output)
             }
             finally { release.Set(); cache.Clear(); }
         });
+    }
+
+    [Theory]
+    [InlineData(1d)]
+    [InlineData(1.25d)]
+    [InlineData(1.5d)]
+    public void StripUsesOnlyVisibleSharedPreviewsAndRevokesColdFrames(double scale)
+    {
+        RunOnSta(() =>
+        {
+            using var release = new ManualResetEventSlim();
+            int ui = Environment.CurrentManagedThreadId;
+            var stale = new PreviewProbe((ulong)(scale * 100), release);
+            var current = new PreviewProbe((ulong)(scale * 1000));
+            var hidden = new PreviewProbe(10000);
+            TimelineRenderSnapshot Project(PreviewProbe visible)
+            {
+                var source = new TimelineRenderSnapshot(1, "rows",
+                    [new(new(801), TimelineItemKind.Segment, 0, 192, 1, 0, 0, TimelineItemState.None),
+                     new(new(802), TimelineItemKind.Segment, 192, 384, 1, 0, 0, TimelineItemState.None),
+                     new(new(803), TimelineItemKind.Segment, 0, 192, 2, 0, 0, TimelineItemState.None)],
+                    segmentPreviews: new Dictionary<Midora.Domain.MidoraId, TimelineSegmentPreview>
+                    {
+                        [new(801)] = new(new(801), visible),
+                        [new(802)] = new(new(802), hidden),
+                        [new(803)] = new(new(803), hidden)
+                    },
+                    arrangementLanes: [default, new(1, ArrangementLaneKind.LogicalTrack, new(99), null, 0, true, false, true),
+                        new(2, ArrangementLaneKind.PureMidiTrack, new(88), null, 0, true, false, true)]);
+                return source.ProjectSegmentStrip(new(99), new(801))!;
+            }
+            var surface = new TimelineSurface
+            {
+                SurfaceMode = TimelineSurfaceMode.SegmentStrip, TickSpan = 192,
+                PreviewTicksPerQuarterNote = 192, Snapshot = Project(stale),
+                StripKeys = new(24, 72),
+                StripGuide = new(0, 192, 10, 93)
+            };
+            VisualTreeHelper.SetRootDpi(surface, new DpiScale(1, 1));
+            VisualTreeHelper.SetRootDpi(surface, new DpiScale(scale, scale));
+            object? Read(string name) => typeof(TimelineSurface).GetField(name,
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(surface);
+            int VisibleFrames() => ((System.Collections.IDictionary)Read("_visibleSegmentPreviewFallbackFrames")!).Count;
+            void Draw()
+            {
+                surface.InvalidateVisual();
+                surface.Measure(new Size(480, 96));
+                surface.Arrange(new Rect(0, 0, 480, 96));
+                surface.UpdateLayout();
+                new System.Windows.Media.Imaging.RenderTargetBitmap((int)(480 * scale),
+                    (int)(96 * scale), 96 * scale, 96 * scale, PixelFormats.Pbgra32).Render(surface);
+            }
+            surface.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+            try
+            {
+                Draw();
+                WaitUntil(() => Volatile.Read(ref stale.Notes) > 0, pump: true);
+                Assert.NotEqual(ui, stale.Reader);
+                Assert.Equal(0, VisibleFrames());
+                Assert.Null(Read("_segmentPreviewWarmupPlanCancellation"));
+                var generation = (CancellationTokenSource)Read("_rasterRequestCancellation")!;
+                var next = Project(current);
+                surface.Snapshot = next;
+                Assert.True(generation.IsCancellationRequested);
+                release.Set();
+                Draw();
+                WaitUntil(() => Volatile.Read(ref current.Events) > 0, pump: true);
+                WaitUntil(() => { Draw(); return VisibleFrames() == 1; }, pump: true);
+                Assert.NotEqual(ui, current.Reader);
+                Assert.Equal(0, stale.Events);
+                Assert.Equal(0, hidden.Notes);
+                Assert.Equal(0, hidden.Events);
+                Assert.Same(next, surface.Snapshot);
+                for (int i = 0; i < 100; i++)
+                {
+                    var active = (CancellationTokenSource)Read("_rasterRequestCancellation")!;
+                    surface.RaiseEvent(new RoutedEventArgs(FrameworkElement.UnloadedEvent));
+                    Assert.True(active.IsCancellationRequested);
+                    Assert.Equal(0, VisibleFrames());
+                    surface.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+                    if (i % 10 == 0)
+                    {
+                        Draw();
+                        Assert.Equal(1, VisibleFrames());
+                    }
+                }
+                Assert.Equal(0, hidden.Notes);
+                Assert.Equal(0, hidden.Events);
+            }
+            finally
+            {
+                release.Set();
+                surface.RaiseEvent(new RoutedEventArgs(FrameworkElement.UnloadedEvent));
+                surface.Snapshot = null;
+            }
+        });
+    }
+
+    private sealed class PreviewProbe(ulong fingerprint, ManualResetEventSlim? release = null) : ITimelineSegmentPreviewSource
+    {
+        internal int Reader;
+        internal int Notes;
+        internal int Events;
+        public bool HasNoteContent => true;
+        public bool HasEventContent => true;
+        public ulong NoteContentFingerprint => fingerprint + 0x13579591;
+        public ulong EventContentFingerprint => fingerprint + 0x2468ace0;
+
+        public void QueryNotes(double start, double end, List<TimelineSegmentPreviewNote> destination)
+        {
+            Reader = Environment.CurrentManagedThreadId;
+            Interlocked.Increment(ref Notes);
+            if (release?.Wait(TimeSpan.FromSeconds(10)) == false) throw new TimeoutException();
+            destination.Add(new(0, 1, 60));
+        }
+
+        public void QueryEvents(double start, double end, List<TimelineSegmentPreviewEvent> destination)
+        {
+            Interlocked.Increment(ref Events);
+            destination.Add(new(.25, .8));
+        }
     }
 
     [Fact]

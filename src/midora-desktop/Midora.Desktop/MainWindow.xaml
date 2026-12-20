@@ -21,6 +21,7 @@
 
   <Window.Resources>
     <local:TracksWidthLimit x:Key="TracksWidthLimit"/>
+    <local:StripHeightLimit x:Key="StripHeightLimit"/>
     <local:TrackSourceLabel x:Key="TrackSourceLabel"/>
     <local:ArrangementHeaderExtent x:Key="ArrangementHeaderExtent"/>
     <!-- One pair per template, never per track. A normal themed toggle supplies each face. -->
@@ -471,6 +472,66 @@
       </Border>
     </DataTemplate>
     <DataTemplate DataType="{x:Type local:AllTracksWorkspaceViewModel}"><local:AllTracksView PlaybackCursorRequested="OnTimelineRulerClicked"/></DataTemplate>
+    <DataTemplate x:Key="SegmentStripTemplate">
+      <Grid x:Name="StripPane" ClipToBounds="True" Background="{StaticResource Brush.Surface.1}">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="52"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+        <StackPanel VerticalAlignment="Center">
+          <Button Name="LocateStrip" Content="Locate" Padding="0" Height="22" Margin="2,0" Focusable="False"
+                  ToolTip="Locate the current Segment and piano viewport" Click="OnSegmentStripViewClick"/>
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,3,0,0">
+            <Button Width="22" Height="20" Margin="0,0,2,0" Padding="0" Focusable="False" Tag="StripOut"
+                    ToolTip="Zoom out on the track" Click="OnSegmentStripViewClick">
+              <ui:FluentIcon Width="13" Height="13" Data="{StaticResource Fluent.ZoomOut20Regular}"/>
+            </Button>
+            <Button Width="22" Height="20" Padding="0" Focusable="False" Tag="StripIn"
+                    ToolTip="Zoom in on the track" Click="OnSegmentStripViewClick">
+              <ui:FluentIcon Width="13" Height="13" Data="{StaticResource Fluent.ZoomIn20Regular}"/>
+            </Button>
+          </StackPanel>
+        </StackPanel>
+        <Grid Grid.Column="1">
+          <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+          <ui:TimelineSurface x:Name="SegmentStripTimeline" SurfaceMode="SegmentStrip" Tag="SegmentStrip"
+                      CanEdit="{Binding DataContext.CanEditProject, RelativeSource={RelativeSource AncestorType={x:Type Window}}}" IsTimeRangeSelectionEnabled="False" KeyboardNavigation.IsTabStop="False"
+                                            DefaultCreationLengthTicks="{Binding Strip.ArrangementSettings.DefaultLengthTicks}"
+                                            SegmentEditing="{Binding Strip.Editing}"
+                                            SegmentPreviewEnd="{Binding Strip.Editing.PreviewEnd}"
+                                            SegmentDragCompleted="OnSegmentDragCompleted"
+                                            SegmentPlacementCompleted="OnStripPlacementCompleted"
+                      Snapshot="{Binding Strip.Snapshot}" SelectionSnapshot="{Binding Strip.SelectionSnapshot}"
+                      StripGuide="{Binding Strip.Guide}"
+                      StripKeys="{Binding VisibleKeys, ElementName=Timeline}"
+                      EditCursorTick="{Binding Strip.EditCursorTick}"
+                      StartTick="{Binding Strip.StartTick, Mode=TwoWay}" TickSpan="{Binding Strip.TickSpan, Mode=TwoWay}"
+                      ToolMode="{Binding ToolMode}" GridVisible="{Binding GridVisible}"
+                      GridStepTicks="{Binding GridStepTicks}" OperationStepTicks="{Binding OperationStepTicks}"
+                      DisplayGridUsesBars="{Binding EditorSettings.DisplayGridUsesBars}"
+                      OperationUsesBars="{Binding EditorSettings.EffectiveOperationUsesBars}"
+                      TimeSignatureMap="{Binding EditorSettings.TimeSignatureMap}"
+                      PreviewTicksPerQuarterNote="{Binding EditorSettings.TicksPerQuarterNote}"
+                      RulerClicked="OnSegmentStripRuler" ItemInvoked="OnSegmentStripItem"
+                      BackgroundInvoked="OnSegmentStripBackground"
+                      SelectionReplacementStarted="OnSegmentStripSelectionStarted"
+                      MarqueeCompleted="OnSegmentStripMarquee"
+                      AutomationProperties.Name="Segments on this track">
+            <ui:TimelineSurface.ContextMenu>
+              <ContextMenu Opened="OnSegmentStripContextMenuOpened" Closed="OnSegmentStripContextMenuClosed"/>
+            </ui:TimelineSurface.ContextMenu>
+          </ui:TimelineSurface>
+          <ui:TimelinePlaybackCursorOverlay SurfaceMode="SegmentStrip" IsHitTestVisible="False"
+                      StartTick="{Binding Strip.StartTick}" TickSpan="{Binding Strip.TickSpan}"
+                      PlaybackCursorTick="{Binding Strip.PlaybackTick}"/>
+          <GroupBox Grid.Row="1" Style="{StaticResource RenderedSurfaceHost}"
+                    AutomationProperties.Name="Track segments overview and horizontal scroll">
+            <ui:TimelineOverviewSurface x:Name="SegmentStripOverview" KeyboardNavigation.IsTabStop="False"
+                      Snapshot="{Binding Strip.Snapshot}"
+                      StartTick="{Binding Strip.StartTick, Mode=TwoWay}" TickSpan="{Binding Strip.TickSpan}"
+                      ExtentEndTick="{Binding Strip.TimelineExtentEndTick}"
+                      PlaybackCursorTick="{Binding Strip.PlaybackTick}" EditCursorTick="{Binding Strip.EditCursorTick}"/>
+          </GroupBox>
+        </Grid>
+      </Grid>
+    </DataTemplate>
     <DataTemplate DataType="{x:Type local:TimelineWorkspaceViewModel}">
       <Grid x:Name="TimelineHost" Background="{StaticResource Brush.Surface.0}">
         <Grid.ColumnDefinitions>
@@ -499,8 +560,15 @@
           <RowDefinition Height="*" />
           <RowDefinition Height="5" />
           <RowDefinition Height="{Binding BottomEditorRowHeight, Mode=TwoWay}"
-                         MinHeight="{Binding BottomEditorMinimumHeight}"
-                         MaxHeight="{Binding BottomEditorMaximumHeight}" />
+                         MinHeight="{Binding BottomEditorMinimumHeight}">
+            <RowDefinition.MaxHeight>
+              <MultiBinding Converter="{StaticResource StripHeightLimit}">
+                <Binding Path="BottomEditorMaximumHeight"/>
+                <Binding ElementName="TimelineHost" Path="ActualHeight"/>
+                <Binding Path="Strip.Expanded"/>
+              </MultiBinding>
+            </RowDefinition.MaxHeight>
+          </RowDefinition>
         </Grid.RowDefinitions>
         <Border x:Name="EditorTools" Grid.ColumnSpan="5" Style="{StaticResource PanelHeader}">
           <Grid>
@@ -542,13 +610,15 @@
               <StackPanel Orientation="Horizontal">
                 <StackPanel.Style><Style TargetType="StackPanel"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding IsSegment}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></StackPanel.Style>
                 <ToggleButton Margin="0,0,4,0" Padding="7,0" Content="Tracks" ToolTip="Show track headers" IsChecked="{Binding ShowTracks, Mode=TwoWay}"/>
+                <ToggleButton x:Name="SegmentsToggle" Margin="0,0,4,0" Padding="7,0" Content="Segments" Focusable="False" Click="OnSegmentsToggleClick"
+                              ToolTip="Show Segments on this track" IsChecked="{Binding Strip.Expanded, Mode=TwoWay}"/>
                 <ToggleButton Margin="0,0,4,0" Padding="7,0" Content="List" ToolTip="Show object list" IsChecked="{Binding ObjectList.IsVisible, Mode=TwoWay}"/>
                 <ToggleButton Margin="0,0,4,0" Padding="7,0" Content="Lanes" IsChecked="{Binding IsLowerEditorVisible, Mode=TwoWay}"/>
                 <Border Width="1" Height="18" Margin="3,0,7,0" Background="{StaticResource Brush.Border}"/>
               </StackPanel>
               <ToggleButton Width="44" Margin="0,0,4,0" Padding="0" Content="Grid" IsChecked="{Binding EditorSettings.GridVisible, Mode=TwoWay}" ToolTip="Show subdivision grid"/>
               <Border Width="1" Height="18" Margin="3,0,7,0" Background="{StaticResource Brush.Border}"/>
-              <ToggleButton Margin="0,0,4,0" Content="Snap" ToolTip="Enable/Disable Snap (A)" IsChecked="{Binding EditorSettings.SnapEnabled, Mode=TwoWay}"/>
+              <ToggleButton x:Name="EditorSnap" Margin="0,0,4,0" Content="Snap" ToolTip="Enable/Disable Snap (A)" IsChecked="{Binding EditorSettings.SnapEnabled, Mode=TwoWay}"/>
               <ComboBox Width="92" Height="24" Margin="0,0,4,0" IsEditable="True"
                         ItemsSource="{Binding EditorSettings.SubdivisionPresets}"
                         Text="{Binding EditorSettings.OperationSubdivisionText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
@@ -610,7 +680,7 @@
               Value="{Binding ScrollPosition, ElementName=TrackRows, Mode=TwoWay}"/>
         </Grid>
         <GridSplitter x:Name="TracksSplitter" Grid.Row="1" Grid.RowSpan="3" Grid.Column="1" Width="5"
-                      DragStarted="OnTrackWidthDragStarted" DragCompleted="OnTrackWidthDragCompleted" Focusable="False"
+                      DragStarted="OnTrackSplitterDragStarted" DragCompleted="OnTrackSplitterDragCompleted" Focusable="False"
                       HorizontalAlignment="Stretch" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"
                       Visibility="{Binding ShowTracks, Converter={StaticResource BooleanToVisibility}}"/>
         <local:TimelineObjectListPane Grid.Column="2" Grid.Row="1" Grid.RowSpan="3" Source="{Binding ObjectList.Source}" Selection="{Binding SelectionSnapshot}" FirstRow="{Binding ObjectList.FirstRow, Mode=TwoWay}"
@@ -618,11 +688,17 @@
         <GridSplitter Grid.Row="1" Grid.RowSpan="3" Grid.Column="3" Width="5" HorizontalAlignment="Stretch" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" Visibility="{Binding ObjectList.IsVisible, Converter={StaticResource BooleanToVisibility}}"/>
         <Grid Grid.Row="1" Grid.Column="4">
           <Grid.Style><Style TargetType="Grid"><Style.Triggers><DataTrigger Binding="{Binding IsConductor}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers></Style></Grid.Style>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="{Binding Strip.RowHeight, Mode=TwoWay, UpdateSourceTrigger=Explicit}"
+                           MinHeight="{Binding Strip.MinimumHeight}" MaxHeight="{Binding RelativeSource={RelativeSource AncestorType=Grid}, Path=ActualHeight, Converter={StaticResource StripHeightLimit}}"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+          </Grid.RowDefinitions>
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="{Binding EventInstrumentPaneWidth}"/>
             <ColumnDefinition Width="*"/>
           </Grid.ColumnDefinitions>
-          <Border x:Name="BrowserRegion" Focusable="True" FocusVisualStyle="{x:Null}" KeyboardNavigation.IsTabStop="False" Margin="0,0,1,0" Background="{StaticResource Brush.Surface.1}" BorderBrush="{StaticResource Brush.Border}" BorderThickness="0,0,1,0">
+          <Border Grid.Row="2" x:Name="BrowserRegion" Focusable="True" FocusVisualStyle="{x:Null}" KeyboardNavigation.IsTabStop="False" Margin="0,0,1,0" Background="{StaticResource Brush.Surface.1}" BorderBrush="{StaticResource Brush.Border}" BorderThickness="0,0,1,0">
             <Border.Style><Style TargetType="Border"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><MultiDataTrigger><MultiDataTrigger.Conditions><Condition Binding="{Binding IsArrangement}" Value="True"/><Condition Binding="{Binding IsEventInstrumentPaneVisible}" Value="True"/></MultiDataTrigger.Conditions><Setter Property="Visibility" Value="Visible"/></MultiDataTrigger></Style.Triggers></Style></Border.Style>
             <Grid>
               <Grid.RowDefinitions><RowDefinition Height="32"/><RowDefinition Height="*"/></Grid.RowDefinitions>
@@ -646,7 +722,7 @@
               </ListBox>
             </Grid>
           </Border>
-        <GroupBox Grid.Column="1" ClipToBounds="True" Style="{StaticResource RenderedSurfaceHost}" AutomationProperties.Name="{Binding Header}" AutomationProperties.AutomationId="PrimaryTimelineSurface">
+        <GroupBox Grid.Row="2" Grid.Column="1" ClipToBounds="True" Style="{StaticResource RenderedSurfaceHost}" AutomationProperties.Name="{Binding Header}" AutomationProperties.AutomationId="PrimaryTimelineSurface">
         <Grid x:Name="TimelineGrid">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="{Binding TrackHeaders.ArrangementColumnWidth, Mode=TwoWay, UpdateSourceTrigger=Explicit}">
@@ -701,6 +777,9 @@
                              EditCursorTick="{Binding EditCursorTick}"
                              PlaybackCursorTick="{Binding PlaybackCursorTick}"
                             RangeStartTick="{Binding RangeStartTick}"
+                            SegmentEditing="{Binding Strip.Editing}"
+                            SegmentPreviewEnd="{Binding Strip.Editing.PreviewEnd}"
+                            SegmentDragCompleted="OnSegmentDragCompleted"
                             RangeEndTick="{Binding RangeEndTick}"
                             TimeRangeStartTick="{Binding TimeRangeStartTick}"
                             TimeRangeEndTick="{Binding TimeRangeEndTick}"
@@ -777,7 +856,7 @@
                             Content="{Binding}" ContentTemplate="{StaticResource TrackHeaderTools}"/>
           <GridSplitter x:Name="ArrangementSplitter" Grid.Column="1" Grid.RowSpan="2" Width="5" Panel.ZIndex="20"
                         Visibility="{Binding IsArrangement, Converter={StaticResource BooleanToVisibility}}"
-                        DragStarted="OnTrackWidthDragStarted" DragCompleted="OnTrackWidthDragCompleted" Focusable="False"
+                        DragStarted="OnTrackSplitterDragStarted" DragCompleted="OnTrackSplitterDragCompleted" Focusable="False"
                         HorizontalAlignment="Stretch" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"/>
           <ScrollBar Grid.Column="3" Margin="0,0,0,1" Width="12" Background="{StaticResource Brush.Surface.1}" Orientation="Vertical" IsEnabled="{Binding CanScrollLanes, ElementName=Timeline}" Maximum="{Binding MaximumFirstLane, ElementName=Timeline}" Value="{Binding FirstLane, ElementName=Timeline, Mode=TwoWay}" SmallChange="1" LargeChange="{Binding VisibleLaneCount, ElementName=Timeline}" ViewportSize="{Binding VisibleLaneCount, ElementName=Timeline}">
             <ScrollBar.Style><Style TargetType="ScrollBar" BasedOn="{StaticResource {x:Type ScrollBar}}"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding IsSegment}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger><DataTrigger Binding="{Binding IsArrangement}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></ScrollBar.Style>
@@ -807,6 +886,23 @@
           </GroupBox>
         </Grid>
         </GroupBox>
+          <GridSplitter x:Name="StripSplitter" Grid.Column="1" Grid.Row="1" Height="5" HorizontalAlignment="Stretch"
+                        ResizeDirection="Rows" ResizeBehavior="PreviousAndNext" Focusable="False"
+                        Visibility="{Binding Strip.IsPresented, Converter={StaticResource BooleanToVisibility}}"
+                        DragStarted="OnTrackSplitterDragStarted" DragCompleted="OnTrackSplitterDragCompleted"/>
+          <ContentControl x:Name="StripHost" Grid.Column="1" ClipToBounds="True" HorizontalContentAlignment="Stretch"
+                          VerticalContentAlignment="Stretch" Focusable="False" IsTabStop="False">
+            <ContentControl.Style>
+              <Style TargetType="ContentControl">
+                <Style.Triggers>
+                  <DataTrigger Binding="{Binding Strip.IsPresented}" Value="True">
+                    <Setter Property="ContentTemplate" Value="{StaticResource SegmentStripTemplate}"/>
+                    <Setter Property="Content" Value="{Binding}"/>
+                  </DataTrigger>
+                </Style.Triggers>
+              </Style>
+            </ContentControl.Style>
+          </ContentControl>
         </Grid>
         <GridSplitter Grid.Row="2" Grid.Column="4" Height="5" HorizontalAlignment="Stretch" ResizeDirection="Rows" ResizeBehavior="PreviousAndNext">
           <GridSplitter.Style><Style TargetType="GridSplitter" BasedOn="{StaticResource {x:Type GridSplitter}}"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><MultiDataTrigger><MultiDataTrigger.Conditions><Condition Binding="{Binding IsSegment}" Value="True"/><Condition Binding="{Binding IsLowerEditorVisible}" Value="True"/></MultiDataTrigger.Conditions><Setter Property="Visibility" Value="Visible"/></MultiDataTrigger><DataTrigger Binding="{Binding IsConductor}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></GridSplitter.Style>

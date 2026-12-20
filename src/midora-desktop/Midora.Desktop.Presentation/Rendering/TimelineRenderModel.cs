@@ -273,6 +273,7 @@ public sealed class TimelineSegmentPreview
     }
 
     public MidoraId SegmentId { get; }
+    internal long ContentOffsetTick { get; init; }
     public IReadOnlyList<TimelineSegmentPreviewNote> Notes { get; }
     public IReadOnlyList<TimelineSegmentPreviewEvent> Events { get; }
     public bool HasNoteContent { get; }
@@ -1467,7 +1468,7 @@ public readonly record struct TimelineViewport(
     }
 }
 
-public sealed class TimelineRenderSnapshot
+public sealed partial class TimelineRenderSnapshot
 {
     private const int MaximumMaterializedSelectionRenderItems = 16_384;
     private const int MaximumPianoFingerprintEntries = 16384;
@@ -1546,7 +1547,8 @@ public sealed class TimelineRenderSnapshot
                     .ThenBy(static value => value.Id)
                     .Select(static value => new SegmentPlacementInterval(
                         value.StartTick,
-                        value.EndTick))
+                        value.EndTick,
+                        value.Id))
                     .ToArray());
         Items = Array.AsReadOnly(materialized);
         LaneLabels = laneLabels is null
@@ -1641,9 +1643,7 @@ public sealed class TimelineRenderSnapshot
     {
         occupied = false;
         nextStartTick = long.MaxValue;
-        if (!_segmentIntervalsByLane.TryGetValue(
-                lane,
-                out SegmentPlacementInterval[]? intervals)
+        if (!TryGetSegmentIntervals(lane, out var intervals)
             || intervals.Length == 0)
         {
             return;
@@ -1674,10 +1674,20 @@ public sealed class TimelineRenderSnapshot
         foreach (TimelineRenderItem item in Items)
         {
             if ((visited++ & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
-            int x = Math.Clamp((int)(item.StartTick / (double)extent * destination.Length), 0, destination.Length - 1);
-            if (destination[x] < int.MaxValue) destination[x]++;
+            CountOverviewStart(item.StartTick, extent, destination);
         }
         _itemSource?.AccumulateOverviewDensity(extent, destination, cancellationToken);
+    }
+
+    private static void CountOverviewStart(long startTick, long extent, Span<int> destination)
+    {
+        // Multiplying first preserves starts exactly on a column boundary.
+        // Use the wide path only for ticks that can overflow tick * width.
+        int x = startTick >= extent ? destination.Length - 1
+            : startTick <= long.MaxValue / int.MaxValue
+                ? (int)(startTick * destination.Length / extent)
+                : (int)((Int128)startTick * destination.Length / extent);
+        if (destination[x] < int.MaxValue) destination[x]++;
     }
 
     public void AccumulateOverviewChannels(
@@ -1833,8 +1843,9 @@ public sealed class TimelineRenderSnapshot
 
         CompressedMidoraIdSet.Builder rangeBuilder =
             CompressedMidoraIdSet.CreateBuilder();
+        // The strip draws selected Segment rectangles directly from the visible intervals.
         TimelineSelectionRenderIndex.Builder? rangeRenderIndex =
-            TimelineSelectionRenderIndex.CreateBuilder();
+            _itemSource is StripSource ? null : TimelineSelectionRenderIndex.CreateBuilder();
         SelectionMetricsAccumulator rangeMetrics = new();
         SelectionMetricsAccumulator newlyAddedMetrics = new();
         MidoraId? first = null;
@@ -2646,7 +2657,8 @@ public sealed class TimelineRenderSnapshot
 
     private readonly record struct SegmentPlacementInterval(
         long StartTick,
-        long EndTick);
+        long EndTick,
+        MidoraId Id);
 }
 
 public static class TimelineContentFingerprint

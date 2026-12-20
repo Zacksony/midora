@@ -20,7 +20,7 @@ public sealed partial class TimelineSurface : ISelectionToolTarget
         TryGetSelectionFloatingToolMetrics(out _, out _);
 
     private bool CanPresentSelectionTool => IsSelectionFloatingToolEnabled &&
-        _selectionTools.ShouldShow(ToolMode, SelectionToolToken, _dragActivated);
+        _selectionTools.ShouldShow(ToolMode, SelectionToolToken, _dragActivated, SurfaceMode == TimelineSurfaceMode.SegmentStrip);
 
     private void BindSelectionTools()
     {
@@ -103,7 +103,8 @@ public sealed partial class TimelineSurface : ISelectionToolTarget
     }
 
     private bool SelectionActionEnabled(int index) => SelectionSnapshot is { Count: > 0 } selection
-        && (TimelineSelectionActions.All[index].Action == TimelineSelectionAction.DeselectAll || (SelectionActionAvailabilityProvider is not null
+        && (TimelineSelectionActions.All[index].Action == TimelineSelectionAction.DeselectAll
+            || SurfaceMode != TimelineSurfaceMode.SegmentStrip && (SelectionActionAvailabilityProvider is not null
             ? _actionAvailabilityKey == (Snapshot, SelectionSnapshot, CanEdit)
                 && _availableSelectionActions?.Contains(TimelineSelectionActions.All[index].Action) == true
             : TimelineSelectionActions.CanOffer(TimelineSelectionActions.All[index].Action, selection, CanEdit)));

@@ -66,7 +66,8 @@ internal readonly record struct TrackEditorProfile(
     };
 }
 
-internal readonly record struct EditorLocalView(long StartTick, int FirstLane, int FirstRow);
+internal readonly record struct EditorLocalView(long StartTick, int FirstLane, int FirstRow,
+    SegmentStripView? Strip = null);
 internal readonly record struct LaneTargetView(LaneTabKey Key, bool Hidden, double Minimum, double Maximum);
 internal sealed record LaneTabMemory(LaneTabKey Active, ImmutableArray<LaneTargetView> Targets)
 {
@@ -90,7 +91,10 @@ internal sealed class WorkspaceStateRegistry : IDisposable
     internal const long MaximumChargedBytes = 64L * 1024 * 1024;
     internal const int MaximumEntries = 131_072;
     internal const int MaximumLaneTargets = 65_536;
-    internal const int ProfileCharge = 768, ViewCharge = 192, LaneCharge = 192, TargetCharge = 128;
+    internal const int ProfileCharge = 768, ViewCharge = 192, StripCharge = 64, LaneCharge = 192, TargetCharge = 128;
+    // Charge only the optional record: old projects and SubVoices do not
+    // lose registry capacity just because the strip can now be opened.
+    private static int Cost(EditorLocalView view) => ViewCharge + (view.Strip is null ? 0 : StripCharge);
     private Dictionary<EditorStateOwner, VersionedEditorProfile> _profiles = [];
     private Dictionary<EditorStateOwner, EditorLocalView> _views = [];
     private Dictionary<EditorStateOwner, LaneTabMemory> _lanes = [];
@@ -161,7 +165,7 @@ internal sealed class WorkspaceStateRegistry : IDisposable
         if (IsDisposed) return false;
         bool exists = _views.TryGetValue(owner, out var previous);
         if (exists && previous == value) return true;
-        if (!Admit(exists ? 0 : ViewCharge, !exists)) return false;
+        if (!Admit(Cost(value) - (exists ? Cost(previous) : 0), !exists)) return false;
         _views[owner] = value; ++Revision;
         return true;
     }
@@ -326,6 +330,10 @@ internal sealed class WorkspaceStateRegistry : IDisposable
         foreach (var pair in snapshot.Views)
             if (pair.Key.Kind == EditorStateOwnerKind.Track || !ValidOwner(pair.Key)
                 || pair.Value.StartTick < 0 || pair.Value.FirstLane is < 0 or > 127 || pair.Value.FirstRow < 0
+                || pair.Value.Strip is { } strip && (pair.Key.Kind != EditorStateOwnerKind.Segment
+                    || !double.IsFinite(strip.Height) || strip.Height is < SegmentStrip.MinHeight or > SegmentStrip.MaxHeight
+                    || strip.TickSpan is < 16 or > (1L << 50) || strip.StartTick < 0
+                    || strip.StartTick > long.MaxValue - strip.TickSpan || strip.EditCursor < 0)
                 || candidate._views.ContainsKey(pair.Key) || !candidate.SetView(pair.Key, pair.Value)) return false;
         foreach (var pair in snapshot.Lanes)
         {
@@ -364,7 +372,7 @@ internal sealed class WorkspaceStateRegistry : IDisposable
         var target = new EditorStateOwner(EditorStateOwnerKind.Segment, targetId);
         if (_views.Remove(source, out var view))
         {
-            ChargedBytes -= ViewCharge;
+            ChargedBytes -= Cost(view);
             SetView(target, view);
         }
         if (_lanes.Remove(source, out var lanes))
@@ -401,7 +409,7 @@ internal sealed class WorkspaceStateRegistry : IDisposable
         foreach (var key in _profiles.Keys.Where(key => !exists(key)).ToArray())
         { _profiles.Remove(key); ChargedBytes -= ProfileCharge; ++Revision; }
         foreach (var key in _views.Keys.Where(key => !exists(key)).ToArray())
-        { _views.Remove(key); ChargedBytes -= ViewCharge; ++Revision; }
+        { ChargedBytes -= Cost(_views[key]); _views.Remove(key); ++Revision; }
         foreach (var key in _lanes.Keys.Where(key => !exists(key)).ToArray())
         { ChargedBytes -= LaneCharge + (long)_lanes[key].EntryCount * TargetCharge; _lanes.Remove(key); ++Revision; }
     }
