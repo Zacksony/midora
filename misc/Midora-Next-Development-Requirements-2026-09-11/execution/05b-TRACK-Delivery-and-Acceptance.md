@@ -238,4 +238,4 @@
 
 **TRACK-c｜2026-12-20 UTC。** [实现范围与工程验证](05e-TRACK-c-Implementation.md)。本步仅 T-TRACK-02i／j／k，新增段条与独立命令目标，不开整段编辑。下一步 [TRACK-d](#track-d)，完成后按 [UAT-TRACK-03.a～f](#uat-2) 联验。
 
-**TRACK-d｜2026-12-20 UTC。** 在 c 的工作区继续 T-TRACK-02l～n。同轨建段、擦除、选择与拖动、Ctrl 拖复制、左右调边和下方本段结束手柄已接通。见 [实现、验证、离屏测量和复测命令](05f-TRACK-d-Implementation.md)。[第二轮 03.a～f](#uat-2) 及 [03.g～i](#strip-polish) 用户确认全部通过；[03.j～k](#strip-viewport) 已通过；先处理[分页缓存并发问题](05f-TRACK-d-Implementation.md#shared-store-repro)，暂不进入 TRACK-e。
+**TRACK-d｜2026-12-20 UTC。** 在 c 的工作区继续 T-TRACK-02l～n。同轨建段、擦除、选择与拖动、Ctrl 拖复制、左右调边和下方本段结束手柄已接通。见 [实现、验证、离屏测量和复测命令](05f-TRACK-d-Implementation.md)。[第二轮 03.a～f](#uat-2) 及 [03.g～i](#strip-polish) 用户确认全部通过；[03.j～k](#strip-viewport) 已通过；另行完成[分页缓存并发修复](05f-TRACK-d-Implementation.md#shared-store-fix)，TRACK-e 暂停。

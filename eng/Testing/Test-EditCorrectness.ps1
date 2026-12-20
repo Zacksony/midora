@@ -42,7 +42,8 @@ $groups = @(
     }
     @{
         Name = 'Application'; Project = 'src/midora-core/Midora.Application.Tests'
-        Required = @('ExactTimelineCollisionPolicyTests','MixedTimelineSelectionCommandsTests')
+        Required = @('ExactTimelineCollisionPolicyTests','MixedTimelineSelectionCommandsTests',
+            'PagedTimelineCacheConcurrencyTests')
         Full = @(
             'BoundedDirectMidiNoteEditTests','BoundedDirectMidiEventEditTests','BoundedDirectMidiAppendTests',
             'BoundedDirectMidiSplitJoinTests','BoundedDirectMidiSegmentTransformTests','BoundedEditRoundTripTests',
@@ -66,6 +67,7 @@ $minimums = @{
     'MixedTimelineSelectionCommandsTests' = 22
     'ExactTimelineCollisionPolicyTests' = 14
     'SelectionPresentationLifecycleTests.CollisionSelectionSurvivesDeferredViewsAndRejectsOldMarquee' = 2
+    'PagedTimelineCacheConcurrencyTests' = 8
     'CompressedMidoraIdSetTests' = 13
 }
 function Test-Group($group, [string] $directory, [switch] $UseMidi) {

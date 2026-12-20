@@ -42,7 +42,10 @@ internal sealed partial class PagedTimelineObjectList<T, TValue> where T : class
         _publishedIdDelta, _spatialBaseDelta, _spatialValueOverlay,
         _spatialOverlayPages, _spatialIndex, _spatialOverlayIndex,
         _discoveryKeyPageCounts,
-        _sharedOrdinalDirectory ??= new OrdinalDirectory(_publishedSequence!, _getId));
+        GetOrdinalDirectoryLocked());
+
+    private ITimelineOrdinalLookup GetOrdinalDirectoryLocked() =>
+        _sharedOrdinalDirectory ??= new OrdinalDirectory(_publishedSequence!, _getId);
 
     internal void AdoptSnapshot(PagedTimelineValueSnapshot<TValue> snapshot, Func<TValue, T> materialize)
     {
@@ -484,7 +487,7 @@ internal sealed partial class PagedTimelineObjectList<T, TValue> where T : class
         }
         // Facades preserve reference identity while held by an editor. The root
         // owns only immutable values; a read does not retain the facade or page.
-        private Dictionary<MidoraId, FacadeReference> _facades = [];
+        private readonly Dictionary<MidoraId, FacadeReference> _facades = [];
         private readonly Dictionary<int, TValue> _pending = [];
         private readonly List<T> _appended = [];
         private readonly HashSet<MidoraId> _appendedIds = [];
@@ -493,39 +496,58 @@ internal sealed partial class PagedTimelineObjectList<T, TValue> where T : class
         private long _structuralRevision;
         private readonly record struct FacadeReference(WeakReference<T> Reference, int Ordinal, long StructuralRevision);
 
+        // Several readers can access one committed revision. They also publish
+        // pending tails and maintain the weak object cache. Use the same gate as
+        // CreateSnapshot; edits themselves still require an exclusive writer.
         public T Get(int index)
         {
-            if ((uint)index >= (uint)owner._count) throw new ArgumentOutOfRangeException(nameof(index));
-            if (index >= owner._publishedSequence!.Count)
-                return _appended[index - owner._publishedSequence.Count];
-            TValue value = _pending.TryGetValue(index, out TValue? pending)
-                ? pending : owner._publishedSequence![index];
-            return GetFacade(value, index);
+            PersistentTimelineSequence<TValue> sequence;
+            lock (owner._snapshotPublicationSync)
+            {
+                if ((uint)index >= (uint)owner._count) throw new ArgumentOutOfRangeException(nameof(index));
+                sequence = owner._publishedSequence!;
+                if (index >= sequence.Count) return _appended[index - sequence.Count];
+                if (_pending.TryGetValue(index, out TValue? pending))
+                    return GetFacadeLocked(pending, index);
+                if (!sequence.UsesExternalStorage) return GetFacadeLocked(sequence[index], index);
+            }
+
+            // Fetch an external page without blocking unrelated cache hits or
+            // snapshot capture. The sequence is immutable; recheck the cache
+            // under the gate after the read, before creating an editable object.
+            return GetFacade(sequence[index], index);
         }
 
         private T GetFacade(TValue value, int ordinal = -1)
         {
+            lock (owner._snapshotPublicationSync) return GetFacadeLocked(value, ordinal);
+        }
+
+        private T GetFacadeLocked(TValue value, int ordinal)
+        {
             MidoraId id = owner._getId(value);
             if (_facades.TryGetValue(id, out FacadeReference reference) && reference.Reference.TryGetTarget(out T? existing))
             {
-                if (ordinal >= 0) _facades[id] = reference with { Ordinal = ordinal, StructuralRevision = _structuralRevision };
+                if (ordinal >= 0 && (reference.Ordinal != ordinal || reference.StructuralRevision != _structuralRevision))
+                    _facades[id] = reference with { Ordinal = ordinal, StructuralRevision = _structuralRevision };
                 return existing;
             }
             T result = materialize(value);
-            Register(result, ordinal);
+            RegisterLocked(id, result, ordinal);
             return result;
         }
 
-        private void Register(T value, int ordinal = -1)
+        private void Register(T value, int ordinal)
         {
-            _facades[owner._getId(owner._toValue(value))] = new(new(value), ordinal, _structuralRevision);
+            MidoraId id = owner._getId(owner._toValue(value));
+            lock (owner._snapshotPublicationSync) RegisterLocked(id, value, ordinal);
+        }
+
+        private void RegisterLocked(MidoraId id, T value, int ordinal)
+        {
+            _facades[id] = new(new(value), ordinal, _structuralRevision);
             owner._setChangeSink(value, _changeSink);
-            if (_facades.Count < _nextPrune) return;
-            Dictionary<MidoraId, FacadeReference> retained = [];
-            foreach (var pair in _facades)
-                if (pair.Value.Reference.TryGetTarget(out _)) retained.Add(pair.Key, pair.Value);
-            _facades = retained;
-            _nextPrune = checked(Math.Max(retained.Count * 2, retained.Count + DefaultPageCapacity));
+            if (_facades.Count >= _nextPrune) PruneFacadesLocked();
         }
 
         public void RegisterExisting(T value, int ordinal) => Register(value, ordinal);
@@ -561,11 +583,21 @@ internal sealed partial class PagedTimelineObjectList<T, TValue> where T : class
 
         public void FlushAll()
         {
+            lock (owner._snapshotPublicationSync) FlushAllLocked();
+        }
+
+        private void FlushAllLocked()
+        {
             FlushAppended();
             Flush();
             int collection = GC.CollectionCount(0);
             if (collection == _lastFacadeCollection) return;
             _lastFacadeCollection = collection;
+            PruneFacadesLocked();
+        }
+
+        private void PruneFacadesLocked()
+        {
             // Removal while enumerating a Dictionary is supported on .NET.
             // No second live-facade dictionary is retained by a read-only
             // revision. A GC-triggered sweep also clears a final read burst
@@ -576,8 +608,13 @@ internal sealed partial class PagedTimelineObjectList<T, TValue> where T : class
             _nextPrune = checked(Math.Max(_facades.Count * 2, _facades.Count + DefaultPageCapacity));
         }
 
-        public int RetainedObjectCount => _appended.Count;
-        public int FacadeSlotCount => _facades.Count;
+        public (int RetainedObjects, int FacadeSlots) StorageCounts
+        {
+            get
+            {
+                lock (owner._snapshotPublicationSync) return (_appended.Count, _facades.Count);
+            }
+        }
 
         private bool TryGetValue(MidoraId id, out TValue value)
         {
@@ -601,20 +638,31 @@ internal sealed partial class PagedTimelineObjectList<T, TValue> where T : class
             return false;
         }
 
-        private int FindOrdinal(MidoraId id) =>
-            (owner._sharedOrdinalDirectory ??= new OrdinalDirectory(owner._publishedSequence!, owner._getId)).Find(id);
-
         public int IndexOf(T? value)
         {
             if (value is null) return -1;
             MidoraId id = owner._getId(owner._toValue(value));
-            if (!_facades.TryGetValue(id, out FacadeReference reference)
-                || !reference.Reference.TryGetTarget(out T? registered) || !ReferenceEquals(value, registered)) return -1;
-            if (reference.Ordinal >= 0 && reference.StructuralRevision == _structuralRevision)
-                return reference.Ordinal;
-            FlushAll();
-            int ordinal = FindOrdinal(id);
-            _facades[id] = reference with { Ordinal = ordinal, StructuralRevision = _structuralRevision };
+            ITimelineOrdinalLookup directory;
+            lock (owner._snapshotPublicationSync)
+            {
+                if (!_facades.TryGetValue(id, out FacadeReference reference)
+                    || !reference.Reference.TryGetTarget(out T? registered) || !ReferenceEquals(value, registered)) return -1;
+                if (reference.Ordinal >= 0 && reference.StructuralRevision == _structuralRevision)
+                    return reference.Ordinal;
+                FlushAllLocked();
+                directory = owner.GetOrdinalDirectoryLocked();
+            }
+
+            // The immutable directory can prepare or read an external index.
+            // Keep the live facade alive across the unlocked lookup.
+            int ordinal = directory.Find(id);
+            lock (owner._snapshotPublicationSync)
+            {
+                if (!_facades.TryGetValue(id, out FacadeReference current)
+                    || !current.Reference.TryGetTarget(out T? registered) || !ReferenceEquals(registered, value)
+                    || !ReferenceEquals(directory, owner._sharedOrdinalDirectory)) return -1;
+                _facades[id] = current with { Ordinal = ordinal, StructuralRevision = _structuralRevision };
+            }
             return ordinal;
         }
 
@@ -652,11 +700,22 @@ internal sealed partial class PagedTimelineObjectList<T, TValue> where T : class
         {
             ArgumentNullException.ThrowIfNull(ids);
             List<(int Index, T Value)> result = new(ids.Count);
+            if (ids.Count == 0) return result;
+            PersistentTimelineSequence<TValue> sequence;
+            ITimelineOrdinalLookup directory;
+            lock (owner._snapshotPublicationSync)
+            {
+                FlushAllLocked();
+                sequence = owner._publishedSequence!;
+                directory = owner.GetOrdinalDirectoryLocked();
+            }
+            // Resolve against a single publication. Do not flush and repeat
+            // the ID search via TryGetById + IndexOf for every selected item.
             foreach (MidoraId id in ids.Distinct())
             {
-                if (!TryGetById(id, out T? value)) continue;
-                int index = FindOrdinal(id);
-                if (index >= 0) result.Add((index, value!));
+                int index = directory.Find(id);
+                if (index < 0) continue;
+                result.Add((index, GetFacade(sequence[index], index)));
             }
             result.Sort(static (left, right) => left.Index.CompareTo(right.Index));
             return result;
@@ -710,9 +769,12 @@ internal sealed partial class PagedTimelineObjectList<T, TValue> where T : class
                 throw new InvalidOperationException("A paged timeline collection cannot contain duplicate Stable IDs.");
             Flush();
             owner.ApplyPublishedMutation(owner._publishedSequence!.ReplaceBatch(new Dictionary<int, TValue> { [index] = owner._toValue(value) }));
-            owner._setChangeSink(old, null);
-            _facades.Remove(oldId);
-            Register(value, index);
+            lock (owner._snapshotPublicationSync)
+            {
+                owner._setChangeSink(old, null);
+                _facades.Remove(oldId);
+                RegisterLocked(newId, value, index);
+            }
             if (oldId != newId) owner._sharedOrdinalDirectory = null;
             owner.Touch();
         }
@@ -754,7 +816,7 @@ internal sealed partial class PagedTimelineObjectList<T, TValue> where T : class
             {
                 if (IndexOf(value) < 0) continue;
                 owner._setChangeSink(value, null);
-                _facades.Remove(owner._getId(owner._toValue(value)));
+                lock (owner._snapshotPublicationSync) _facades.Remove(owner._getId(owner._toValue(value)));
             }
             owner.ApplyPublishedMutation(owner._publishedSequence!.RemoveIndices(indices));
             owner._count -= indices.Length;
@@ -780,9 +842,12 @@ internal sealed partial class PagedTimelineObjectList<T, TValue> where T : class
         public void Clear()
         {
             if (owner._count == 0) return;
-            foreach (FacadeReference reference in _facades.Values)
-                if (reference.Reference.TryGetTarget(out T? value)) owner._setChangeSink(value, null);
-            _facades.Clear();
+            lock (owner._snapshotPublicationSync)
+            {
+                foreach (FacadeReference reference in _facades.Values)
+                    if (reference.Reference.TryGetTarget(out T? value)) owner._setChangeSink(value, null);
+                _facades.Clear();
+            }
             _pending.Clear();
             _appended.Clear();
             _appendedIds.Clear();

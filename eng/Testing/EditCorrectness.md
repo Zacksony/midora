@@ -37,6 +37,7 @@ pwsh -NoProfile -File eng/Testing/Test-EditCorrectness.ps1 -Repeat 2
 | EC-07 | Full | 在 Quick 上增加有界编辑、跨页写入、变更集、属性与事件路由、生成、跨类型转换、剪贴板、历史、持久化往返、手势和视图选择等测试；分组以脚本为准，非整个解决方案的全量测试。 |
 | EC-08 | 可选 9KX2 / [独立探针](../EditCorrectnessProbe/Program.cs) | 复现实际 Release 命令、属性和后续操作，见下。不用性能探针中的结果选择包装来代替普通桌面移动。 |
 | EC-09 | Full 且显式指定 9KX2 / PagedViews | 固定运行 5 项离屏视图测试：WPF 源瓦片、原视口百万音符框选上色、翻转后的小选区、跨缓存的大框选、Arrangement 与编辑器分页对象。未指定样本的测试组排除 OptIn，避免缺少样本时提前返回被误计为成功。 |
+| EC-10 | Quick / [分页对象与编译快照并发](../../src/midora-core/Midora.Application.Tests/PagedTimelineCacheConcurrencyTests.cs) | 模拟 Undo 恢复共享根后首次读与 GC 清扫重叠；对比下标、ID、枚举及结构移位后的序号；检查不足一页的追加只发布一次、弱引用可回收、逻辑音符/SubVoice/曲线的编译镜像不被后续编辑改写。暂停枚举及外部页读取时，另一线程仍可取得快照；缓存未命中保持 Pending，不得读盘、返回伪空集合或登记对象。 |
 
 ### EC-08：固定样本与判据
 

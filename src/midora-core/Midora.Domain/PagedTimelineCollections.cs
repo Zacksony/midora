@@ -879,7 +879,8 @@ internal sealed partial class PagedTimelineObjectList<T, TValue> : IList<T>
     // immutable published value. UI and compilation readers may request the
     // same revision concurrently; serialize that publication so neither
     // reader can observe a partially replaced root or mutate HashSet state
-    // concurrently with the other.
+    // concurrently with the other. The shared store uses this same per-owner gate
+    // for the weak facade cache and any tail publication triggered by reads.
     private readonly object _snapshotPublicationSync = new();
     private PagedTimelineSpatialBlockIndex<TValue> _spatialIndex =
         PagedTimelineSpatialBlockIndex<TValue>.Empty;
@@ -939,8 +940,8 @@ internal sealed partial class PagedTimelineObjectList<T, TValue> : IList<T>
     public bool IsReadOnly => false;
     public long Generation => _generation;
     public int PageCount => _shared is null ? _pages.Count : (_count + DefaultPageCapacity - 1) / DefaultPageCapacity;
-    internal (int RetainedObjects, int FacadeSlots) StorageCounts => _shared is null
-        ? (_count, 0) : (_shared.RetainedObjectCount, _shared.FacadeSlotCount);
+    internal (int RetainedObjects, int FacadeSlots) StorageCounts =>
+        _shared?.StorageCounts ?? (_count, 0);
 
     public T this[int index]
     {

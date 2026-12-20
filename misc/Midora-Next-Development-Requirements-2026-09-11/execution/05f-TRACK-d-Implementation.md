@@ -145,8 +145,31 @@ dotnet test src/midora-desktop/Midora.Desktop.Tests -c Release --no-restore -e M
 
 <a id="shared-store-repro"></a>
 
-### 回归中发现的独立风险 · 逻辑音符分页缓存（本次未改领域代码）
+### 回归中发现的独立风险 · 逻辑音符分页缓存（TRACK-d 提交未改领域代码）
 
 - 首轮桌面全套 1,399 通过、1 失败、10 跳过。[OccupiedAndOutOfRangeInOneMove](../../../src/midora-desktop/Midora.Desktop.Tests/EditSelectionCorrectnessTests.cs) 的 LogicalNote、4096、immediate=false 在 Undo 后读取音符，异常为 [SharedStore.Register 第 521 行](../../../src/midora-core/Midora.Domain/PagedTimelineSharedRoots.cs) 的 IndexOutOfRangeException。同组 9 项单独重跑均通过；两轮全套之间未修改正式代码和测试。
 - 复现不需要界面或本次视图修改。临时控制台仅引用原有 Domain 及依赖。建 4,096 个逻辑音符（起点 2i、键 i % 128、长度 1），每轮新建段、Notes.AdoptSnapshot 复用同一初始快照。一个任务逐个下标读音符，读到索引 1024 + (轮次 % 5) × 400 时通知另一个任务；另一个任务最多连续 6 次 GC.Collect(0) 后 CreateQuerySnapshot。串行对照 40 轮通过；并发压力 120 轮，120 次在 FlushAll 第 573 行枚举时集合变化，其中 47 轮还在 Register 第 521 行复现相同越界。两个任务均可失败，次数不能相加；强制 GC 只模拟清理时机，比例不代表真实使用频率。
 - [编译快照](../../../src/midora-core/Midora.Domain/ProjectCompilationRevisionCapture.cs) 可走 [CreateQuerySnapshot → CreateSnapshot](../../../src/midora-core/Midora.Domain/PagedTimelineCollections.cs)，它在发布锁中调用 FlushAll，后者遇到 GC 会清理、缩容弱引用表；逐项读音符却能在该锁外登记对象。探针已证实这两条路径自身有竞争；首轮失败未采集另一线程堆栈，不能确定当时是否就是编译线程。建议 TRACK-e 前单独处理：隔离或同步登记和清扫，验证对象身份、Undo/Redo、并发快照正确性、弱引用回收和大选区吞吐，不宜靠重试或取消清理规避。
+
+<a id="shared-store-fix"></a>
+
+### 后续独立修复 · 分页读并发（不属于 TRACK-e）
+
+- [ADR-PAGED-007](../../Midora-Paged-Selection-and-Edit-Transaction-Architecture-Decisions.md#adr-paged-007同一已提交版本的对象读取与快照发布) 记录边界。对 `7708859` 复跑上述 120 轮，观察到集合变动 119 次、数组越界 59 次、缩容参数异常 1 次；新写的自动用例在修前同样于 `FlushAll` 失败。强制回收用于暴露竞争，不表示真实崩溃率。
+- 现在 [SharedStore](../../../src/midora-core/Midora.Domain/PagedTimelineSharedRoots.cs) 和 [快照发布](../../../src/midora-core/Midora.Domain/PagedTimelineCollections.cs) 复用集合级门。弱引用命中、物化、登记与 GC/容量触发的清理不再交错；清理在原字典执行，不再另造存活对象字典。批量按 ID 取同一不可变目录和序列，跳过缺失 ID、去重并按正式序号排序。外部页和冷目录查询在锁外，枚举交出对象时也不持锁。并发保证只适用于已提交版本的读者，不开放任意并发写。
+- 修后核心程序集与 Release 一致。原探针 10 个独立进程各 120 轮并发，另有 40 轮串行；逐项位置、数量和异常计数检查均通过。[EC-10](../../../eng/Testing/EditCorrectness.md) 将 GC 清理、并发身份、结构变动后尾页、弱引用回收、编译镜像、外部冷页和暂停枚举纳入长期静默门。
+- 静默复验：Release 定向 152 项通过，后台编译会话与缓存 19 项通过；编辑正确性 Full 带 9KX2 通过 1,077 项（含 5 项离屏分页视图），另有独立进程完成 17 项操作、84 个保留对象，进程树峰值工作集 418,877,440 B。随后补充仅缓存读取边界，EC-10 共 8 项单跑通过，并随 Quick 连跑两轮，每轮 99 项全过。桌面 Release 全套 1,400 通过、0 失败，10 项交互测试按静默规则跳过。各套件有重叠，不能相加作为唯一用例数。未启用实窗、系统剪贴板和实时音频。
+
+**局部性能复核**（本机 Release，非整次编辑延迟或发布阈值）。同一测试程序交替加载修复前后 Domain，各 4 个进程，每进程先预热 4 轮、保留 9 轮，取每组 36 次中位数。10 万条逻辑音符，起点 2i、键 i % 128、长度 2、力度 121。每轮新集合采用同一快照，初读后保留引用，热读取 5 遍平均值；按对象查序号、顺序枚举、逆序 ID 批量解析都校验位置或引用。
+
+| 每 10 万条 | 修前 | 修后 |
+|---|---:|---:|
+| 下标首次读取 | 55.00 ms | 47.07 ms |
+| 下标热读 | 7.17 ms | 8.69 ms |
+| IndexOf 热查 | 3.05 ms | 4.99 ms |
+| 顺序枚举 | 6.65 ms | 6.79 ms |
+| 逆序 ID 批量读取并恢复顺序 | 42.86 ms | 31.00 ms |
+| 初读线程分配 | 32,948,624 B | 21,281,736 B |
+| 热读线程分配 | 0 B | 0 B |
+
+读缓存的短临界区有固定成本；不能把批量收益外推到所有访问模式或用户操作。分配量不是常驻内存。
