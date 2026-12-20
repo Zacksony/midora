@@ -30,14 +30,14 @@ internal readonly record struct EditorSettingsValues(
 [Flags]
 internal enum EditorProfileFields
 {
-    None = 0, Piano = 1, Event = 2, Zoom = 4, Tool = 8, Shape = 16, Lanes = 32, List = 64,
-    All = Piano | Event | Zoom | Tool | Shape | Lanes | List
+    None = 0, Piano = 1, Event = 2, Zoom = 4, Tool = 8, Shape = 16, Lanes = 32, List = 64, Tracks = 128,
+    All = Piano | Event | Zoom | Tool | Shape | Lanes | List | Tracks
 }
 
 internal readonly record struct TrackEditorProfile(
     EditorSettingsValues Piano, EditorSettingsValues Event, long TickSpan, double KeyHeight,
     TimelineToolMode Tool, TimelineValueTraceShape Shape, bool LanesVisible, double LanesHeight,
-    bool ListVisible, double ListWidth)
+    bool ListVisible, double ListWidth, bool TracksVisible = true, double TracksWidth = TimelineSurface.ArrangementLaneHeaderWidth)
 {
     internal static TrackEditorProfile Default(int tpqn, bool subVoice)
     {
@@ -60,7 +60,9 @@ internal readonly record struct TrackEditorProfile(
         LanesVisible = (fields & EditorProfileFields.Lanes) != 0 ? other.LanesVisible : LanesVisible,
         LanesHeight = (fields & EditorProfileFields.Lanes) != 0 ? other.LanesHeight : LanesHeight,
         ListVisible = (fields & EditorProfileFields.List) != 0 ? other.ListVisible : ListVisible,
-        ListWidth = (fields & EditorProfileFields.List) != 0 ? other.ListWidth : ListWidth
+        ListWidth = (fields & EditorProfileFields.List) != 0 ? other.ListWidth : ListWidth,
+        TracksVisible = (fields & EditorProfileFields.Tracks) != 0 ? other.TracksVisible : TracksVisible,
+        TracksWidth = (fields & EditorProfileFields.Tracks) != 0 ? other.TracksWidth : TracksWidth
     };
 }
 

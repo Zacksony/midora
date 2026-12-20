@@ -233,13 +233,17 @@ D-VIS01.a/c 的读图设想属于技术问答，不是撤回上述语义。去�
 
 R10/11性能实验共同输出：相同镜头轨迹下cursor-only与连续滚屏 / 键色的p95/p99帧耗时、首次冷tile显示时间、后台队列 / 取消、内存 / 分配、underrun；稀疏、密集、长Gate、大量Onion来源全部覆盖。R10 另覆盖新增 Arrangement／Conductor 的大规模预览、Tempo／Meta 密集区及切换视图；R11 保持自身三类视图矩阵。未通过前不承诺可以上线；琴键染色的默认开启以性能通过为前提，Follow 总开关仍默认关闭。本轮未运行这些性能实验。
 
-### R30：Segment Tracks 左栏（P3）
+<a id="r30-tracks"></a>
 
-顶部 `Tracks` Toggle 位于List左侧；展开面板位于对象List更左。复用Arrangement的轨头presenter、命令、唯一排序、group brace、runtimeMuteSolo，不能复制业务处理器形成第三套顺序。
+### R30：Segment 视图的 Tracks 侧栏与可编辑同轨段条（P3）
 
-D-TRACK01.a～d 已确认：默认隐藏；复用 Properties／改名／颜色／绑定／路由／复制剪贴板／排序／共享组／MuteSolo 等适用轨道头操作，不加入 Segment 内容绘制。单击沿用 Arrangement 的轨道选择／取消选择，不立即跳 Tab；双击优先打开蓝色编辑指针所在 Segment，空隙取最近且等距取前，轨道完全没有 Segment 时什么也不做。删除当前 owner 沿用关闭相关 Tab，轨道操作不无故清除 Piano 的音符／事件选择。
+仍按 Logical／Pure MIDI Segment 开页。同轨可同时保留多个 Segment Tab；没有 Segment 就不打开空页。删除所属段时关闭失效页。双击已有段仍指向该段，Draw 空白不延迟，Split／Erase 不让位给双击。07.b：Arrangement 普通轨头与空隙不新增双击跳转；仅沿用已有段入口，不影响 Conductor 等专用操作。
 
-用户另要求高亮“当前 Segment 所在轨道”。该 owner 高亮与 Arrangement／侧栏共用的轨道操作选择分别表达，不能因为单击其他轨道就把当前 Segment owner 标识误改成选择目标。折叠即停止不必要订阅 / 查询；持久化只包含 D-STATE 批准白名单。
+`Tracks` 在 `List` 左侧，按 04.c **默认展开** ，侧栏跳转可临时展开目标已收起的侧栏，不覆盖显隐偏好。保留 Conductor 首行；单击操作选轨，不替换当前编辑轨。侧栏双击先按下方卷帘蓝线换算择段；命中才居中，择近保留视野，空轨不跳；这与 Arrangement 是不同入口。侧栏不提供两项跨页选段菜单；共用 Arrangement 顺序、轨头管理命令、组括号及 Mute/Solo，保留独立当前轨标记。List 默认仍隐藏。
+
+行开关增减当前页的手选洋葱皮来源，启用并切回手选。邻轨快捷显示及总开关不覆盖手选名单，来源标记不等于操作选轨或当前编辑轨。复用 §18.11 的只读投影。
+
+2026-12-19｜07～09 已归并。上层不是独立轨道页，默认隐藏，一键定位到下方编辑处。本轨多段可建、选、移动、复制、调边、执行 Arrangement 已有整段变换；工具和 Snap 跟卷帘，全曲蓝线独立。在此分割只切命中段，蓝线切割可切同轨未选段，均只选新右段、不开新页。卷帘、Lane、List 仍只编辑本段。上下单段右界同样限长，选区与命令分区。上层按 Segment 保存，左侧按 Track 共享。[05a §15 当前方案](execution/05a-Segment-Tracks-TRACK.md#track-final) · [04 §28 分割原答](04-Decisions-and-Preparation.md#track-final-questions) · [05b 实施与验收](execution/05b-TRACK-Delivery-and-Acceptance.md#sequence)。[TRACK-a](execution/05c-TRACK-a-Implementation.md) 已接入左侧 Tracks、定位、手选来源；[TRACK-b](execution/05d-TRACK-b-Implementation.md) 已接通轨头管理、整轨剪贴、分组和监听，第一轮联验已通过。c～g 尚未实施，未修订 SRS。
 
 ### R03：原生窗口效果（P3，建议发布前单轮）
 

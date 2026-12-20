@@ -159,7 +159,7 @@ public sealed class WorkspaceNavigationRoundTripTests
     private static WorkspaceViewModel Open(DesktopSessionController session, ProjectTreeNodeKind kind) =>
         session.OpenWorkspace(session.ProjectTree.Single(item => item.Kind == kind));
 
-    private static async Task<DesktopSessionController> CreateSession()
+    internal static async Task<DesktopSessionController> CreateSession()
     {
         var session = new DesktopSessionController();
         await session.CreateProjectAsync(new NewProjectCreationRequest

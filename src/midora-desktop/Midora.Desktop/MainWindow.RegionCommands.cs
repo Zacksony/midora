@@ -13,13 +13,14 @@ public partial class MainWindow
     private ListBox? BrowserListTarget => ActiveArea == EditorArea.Browser &&
         _session.ActiveWorkspace is TimelineWorkspaceViewModel ? CommandElement as ListBox : null;
 
-    private sealed record EditTarget(long Version, long Selection, long Publication, WeakReference<IInputElement>? Text);
+    private sealed record EditTarget(long Version, long Selection, long? HeaderSelection, long Publication, WeakReference<IInputElement>? Text);
 
     private void PrepareEditorMenu(DependencyObject? focus)
     {
         var workspace = _session.ActiveWorkspace;
         var text = IsTextClipboardTarget(focus) ? focus as IInputElement : null;
         var ticket = new EditTarget(_regionVersion, workspace?.Selection.Revision ?? -1,
+            HeaderHost?.TrackHeaders.SelectionVersion,
             _session.Document?.PublicationRevision ?? -1, text == null ? null : new(text));
         EditDuplicate.Tag = EditSelectAll.Tag = ticket;
         EditDuplicate.IsEnabled = false;
@@ -32,6 +33,7 @@ public partial class MainWindow
 
     private bool IsCurrent(EditTarget ticket) => ticket.Version == _regionVersion &&
         ticket.Selection == (_session.ActiveWorkspace?.Selection.Revision ?? -1)
+        && ticket.HeaderSelection == HeaderHost?.TrackHeaders.SelectionVersion
         && ticket.Publication == (_session.Document?.PublicationRevision ?? -1);
 
     private bool HandledByEditor(object sender, RoutedCommand command)
@@ -49,8 +51,8 @@ public partial class MainWindow
     {
         if (ActiveArea == EditorArea.Browser)
             return key is Key.X or Key.C or Key.Delete or Key.D && CommandElement is ListBox { SelectedItem: not null };
-        if (ActiveArea == EditorArea.Headers)
-            return key is Key.P or Key.C or Key.X or Key.Delete or Key.D && IsArrangementHeaderShortcutContext();
+        if (HeaderRegion)
+            return key is Key.P or Key.C or Key.X or Key.Delete or Key.D or Key.F2 && TrySelectedTrack(out _);
         if (workspace.Selection.Primary is not { } primary) return false;
         if (ActiveArea == EditorArea.Structure)
             return key is Key.P or Key.C or Key.X or Key.Delete && CommandElement is ListBox list
@@ -94,7 +96,8 @@ public partial class MainWindow
         if (CommandElement is InstrumentChangeLane inst &&
             (e.Key == Key.Escape || e.Key == Key.A || ctrl && e.Key == Key.V))
             return inst.HandleShortcut(e);
-        if (e.Key != Key.Delete && (!ctrl || e.Key is not (Key.P or Key.Q or Key.E or Key.T or Key.C or Key.X or Key.D)))
+        bool rename = HeaderRegion && e.Key == Key.F2 && Keyboard.Modifiers == ModifierKeys.None;
+        if (!rename && e.Key != Key.Delete && (!ctrl || e.Key is not (Key.P or Key.Q or Key.E or Key.T or Key.C or Key.X or Key.D)))
             return false;
         if (_session.ActiveWorkspace is not { } workspace || ProjectTree.IsKeyboardFocusWithin) return false;
         e.Handled = true;
@@ -128,6 +131,7 @@ public partial class MainWindow
             }
             switch (key)
             {
+                case Key.F2: OnArrangementHeaderRenameClick(this, new()); break;
                 case Key.X: OnCutClick(this, new()); break;
                 case Key.C: OnCopyClick(this, new()); break;
                 case Key.P: if (PrepareForModalSurface()) TryOpenActiveProperties(); break;
@@ -135,7 +139,7 @@ public partial class MainWindow
                 case Key.D: DuplicateFocusedSelection(); break;
                 case Key.Delete:
                     if (BrowserListTarget is { } list) OnEventInstrumentBrowserDeleteClick(list, new());
-                    else if (IsArrangementHeaderShortcutContext()) OnArrangementHeaderDeleteClick(this, new());
+                    else if (HeaderRegion) OnArrangementHeaderDeleteClick(this, new());
                     else DeleteWorkspaceSelection();
                     break;
             }

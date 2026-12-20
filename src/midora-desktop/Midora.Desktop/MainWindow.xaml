@@ -20,6 +20,24 @@
   </shell:WindowChrome.WindowChrome>
 
   <Window.Resources>
+    <local:TracksWidthLimit x:Key="TracksWidthLimit"/>
+    <local:TrackSourceLabel x:Key="TrackSourceLabel"/>
+    <local:ArrangementHeaderExtent x:Key="ArrangementHeaderExtent"/>
+    <!-- One pair per template, never per track. A normal themed toggle supplies each face. -->
+    <VisualBrush x:Key="TrackSourceOn" Stretch="None" ViewboxUnits="Absolute" Viewbox="0,0,24,22">
+      <VisualBrush.Visual>
+        <ToggleButton Style="{StaticResource Toggle.TrackState}" Width="24" IsChecked="True" Focusable="False">
+          <ui:FluentIcon Style="{StaticResource Icon.NativeCanvas16}" Data="{StaticResource Fluent.Eye16Regular}"/>
+        </ToggleButton>
+      </VisualBrush.Visual>
+    </VisualBrush>
+    <VisualBrush x:Key="TrackSourceOff" Stretch="None" ViewboxUnits="Absolute" Viewbox="0,0,24,22">
+      <VisualBrush.Visual>
+        <ToggleButton Style="{StaticResource Toggle.TrackState}" Width="24" IsChecked="False" Focusable="False">
+          <ui:FluentIcon Style="{StaticResource Icon.NativeCanvas16}" Data="{StaticResource Fluent.EyeOff16Regular}"/>
+        </ToggleButton>
+      </VisualBrush.Visual>
+    </VisualBrush>
     <Style x:Key="LaneTabs" TargetType="local:LaneTabHost">
       <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="local:LaneTabHost">
@@ -360,10 +378,122 @@
       </HierarchicalDataTemplate.Triggers>
     </HierarchicalDataTemplate>
 
+    <DataTemplate x:Key="TrackHeaderTools">
+      <Border Height="32" Background="{StaticResource Brush.Surface.1}"
+              BorderBrush="{StaticResource Brush.Border}" BorderThickness="0,0,0,1">
+        <Grid Margin="5,0">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+          </Grid.ColumnDefinitions>
+          <ToggleButton Visibility="{Binding IsArrangement, Converter={StaticResource BooleanToVisibility}}" Width="24" Height="22" Margin="0,0,4,0" Padding="0"
+                        ToolTip="Show or hide Event Instruments"
+                        IsChecked="{Binding IsEventInstrumentPaneVisible, Mode=TwoWay}">
+            <ToggleButton.Style>
+              <Style TargetType="ToggleButton" BasedOn="{StaticResource Toggle.Segment}">
+                <Setter Property="Background" Value="{StaticResource Brush.Surface.3}"/>
+                <Setter Property="BorderBrush" Value="{StaticResource Brush.Border.Strong}"/>
+                <Setter Property="Foreground" Value="{StaticResource Brush.Text.Primary}"/>
+                <Setter Property="Template">
+                  <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                      <Border x:Name="Chrome"
+                              Padding="{TemplateBinding Padding}"
+                              Background="{TemplateBinding Background}"
+                              BorderBrush="{TemplateBinding BorderBrush}"
+                              BorderThickness="{TemplateBinding BorderThickness}"
+                              CornerRadius="{StaticResource Radius.Small}"
+                              SnapsToDevicePixels="True">
+                        <ContentPresenter x:Name="Content" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                      </Border>
+                      <ControlTemplate.Triggers>
+                        <Trigger Property="IsChecked" Value="True">
+                          <Setter TargetName="Chrome" Property="Background" Value="{StaticResource Brush.Red.Subtle}"/>
+                          <Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource Brush.Red.Dark}"/>
+                          <Setter Property="Foreground" Value="{StaticResource Brush.Red.Hover}"/>
+                        </Trigger>
+                        <Trigger Property="IsMouseOver" Value="True">
+                          <Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource Brush.Text.Tertiary}"/>
+                        </Trigger>
+                        <MultiTrigger>
+                          <MultiTrigger.Conditions>
+                            <Condition Property="IsChecked" Value="True"/>
+                            <Condition Property="IsMouseOver" Value="True"/>
+                          </MultiTrigger.Conditions>
+                          <Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource Brush.Red}"/>
+                        </MultiTrigger>
+                        <Trigger Property="IsPressed" Value="True">
+                          <Setter TargetName="Chrome" Property="Background" Value="{StaticResource Brush.Black}"/>
+                          <Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource Brush.Red.Dark}"/>
+                          <Setter TargetName="Content" Property="Margin" Value="0,1,0,-1"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                          <Setter Property="Foreground" Value="{StaticResource Brush.Text.Disabled}"/>
+                          <Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource Brush.Border}"/>
+                        </Trigger>
+                      </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                  </Setter.Value>
+                </Setter>
+              </Style>
+            </ToggleButton.Style>
+            <ui:FluentIcon Width="13" Height="13" Data="{StaticResource Fluent.Guitar20Regular}"/>
+          </ToggleButton>
+          <Button x:Name="AddTrack" Grid.Column="1" Width="24" Height="22" Padding="0" ToolTip="Add Track"
+                  IsEnabled="{Binding DataContext.CanEditProject, RelativeSource={RelativeSource AncestorType={x:Type Window}}}"
+                  Click="OnArrangementAddClick">
+            <ui:FluentIcon Width="13" Height="13" Data="{StaticResource Fluent.Add20Regular}"/>
+          </Button>
+          <TextBlock Grid.Column="2" Margin="1,0" FontSize="10" FontWeight="SemiBold"
+                     Visibility="{Binding IsSegment, Converter={StaticResource BooleanToVisibility}}"
+                     ToolTip="{Binding TrackIndicators.Status}"
+                     HorizontalAlignment="Center" VerticalAlignment="Center" TextTrimming="CharacterEllipsis">
+            <TextBlock.Text>
+              <MultiBinding Converter="{StaticResource TrackSourceLabel}">
+                <Binding Path="TrackIndicators"/>
+                <Binding RelativeSource="{RelativeSource AncestorType={x:Type ContentPresenter}}" Path="ActualWidth"/>
+              </MultiBinding>
+            </TextBlock.Text>
+          </TextBlock>
+          <StackPanel Grid.Column="3" Orientation="Horizontal">
+            <Button Width="24" Height="22" Margin="0,0,2,0" Padding="0" ToolTip="Vertical zoom out" Tag="Out" Click="OnTrackHeaderZoomClick"><ui:FluentIcon Width="13" Height="13" Data="{StaticResource Fluent.ZoomOut20Regular}"/></Button>
+            <Button Width="24" Height="22" Margin="0,0,4,0" Padding="0" ToolTip="Vertical zoom in" Tag="In" Click="OnTrackHeaderZoomClick"><ui:FluentIcon Width="13" Height="13" Data="{StaticResource Fluent.ZoomIn20Regular}"/></Button>
+            <Button Width="24" Height="22" Padding="0"
+                    ToolTip="Reset all Track mute and solo states"
+                    IsEnabled="{Binding DataContext.HasProject, RelativeSource={RelativeSource AncestorType={x:Type Window}}}"
+                    Click="OnResetAllTrackMonitoringClick">
+              <ui:FluentIcon Width="13" Height="13" Data="{StaticResource Fluent.Speaker220Regular}"/>
+            </Button>
+          </StackPanel>
+        </Grid>
+      </Border>
+    </DataTemplate>
     <DataTemplate DataType="{x:Type local:AllTracksWorkspaceViewModel}"><local:AllTracksView PlaybackCursorRequested="OnTimelineRulerClicked"/></DataTemplate>
     <DataTemplate DataType="{x:Type local:TimelineWorkspaceViewModel}">
-      <Grid Background="{StaticResource Brush.Surface.0}">
-        <Grid.ColumnDefinitions><ColumnDefinition Width="{Binding ObjectList.ColumnWidth, Mode=TwoWay}"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+      <Grid x:Name="TimelineHost" Background="{StaticResource Brush.Surface.0}">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="{Binding TracksColumnWidth, Mode=TwoWay, UpdateSourceTrigger=Explicit}" MinWidth="{Binding TracksColumnMinimum}">
+            <ColumnDefinition.MaxWidth>
+              <MultiBinding Converter="{StaticResource TracksWidthLimit}">
+                <Binding Path="ActualWidth" ElementName="TimelineHost"/>
+                <Binding Path="ObjectList.ColumnWidth"/>
+              </MultiBinding>
+            </ColumnDefinition.MaxWidth>
+          </ColumnDefinition>
+          <ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="{Binding ObjectList.ColumnWidth, Mode=TwoWay}">
+            <ColumnDefinition.MaxWidth>
+              <MultiBinding Converter="{StaticResource TracksWidthLimit}">
+                <Binding Path="ActualWidth" ElementName="TimelineHost"/>
+                <Binding Path="ShowTracks"/>
+              </MultiBinding>
+            </ColumnDefinition.MaxWidth>
+          </ColumnDefinition>
+          <ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
         <Grid.RowDefinitions>
           <RowDefinition Height="38" />
           <RowDefinition Height="*" />
@@ -372,9 +502,10 @@
                          MinHeight="{Binding BottomEditorMinimumHeight}"
                          MaxHeight="{Binding BottomEditorMaximumHeight}" />
         </Grid.RowDefinitions>
-        <Border x:Name="EditorTools" Grid.ColumnSpan="3" Style="{StaticResource PanelHeader}">
+        <Border x:Name="EditorTools" Grid.ColumnSpan="5" Style="{StaticResource PanelHeader}">
           <Grid>
-            <StackPanel VerticalAlignment="Center" Orientation="Horizontal">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <StackPanel VerticalAlignment="Center" Orientation="Horizontal" ClipToBounds="True">
               <TextBlock VerticalAlignment="Center" FontWeight="SemiBold" Text="{Binding Header}">
                 <TextBlock.Style><Style TargetType="TextBlock"><Style.Triggers><DataTrigger Binding="{Binding IsArrangement}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger><DataTrigger Binding="{Binding IsSegment}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger><DataTrigger Binding="{Binding IsConductor}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
               </TextBlock>
@@ -391,7 +522,7 @@
                 </TextBlock.Style>
               </TextBlock>
             </StackPanel>
-            <StackPanel HorizontalAlignment="Right" VerticalAlignment="Center" Orientation="Horizontal">
+            <StackPanel Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" Orientation="Horizontal">
               <StackPanel Orientation="Horizontal">
                 <StackPanel.Style>
                   <Style TargetType="StackPanel">
@@ -410,6 +541,7 @@
               </StackPanel>
               <StackPanel Orientation="Horizontal">
                 <StackPanel.Style><Style TargetType="StackPanel"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding IsSegment}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></StackPanel.Style>
+                <ToggleButton Margin="0,0,4,0" Padding="7,0" Content="Tracks" ToolTip="Show track headers" IsChecked="{Binding ShowTracks, Mode=TwoWay}"/>
                 <ToggleButton Margin="0,0,4,0" Padding="7,0" Content="List" ToolTip="Show object list" IsChecked="{Binding ObjectList.IsVisible, Mode=TwoWay}"/>
                 <ToggleButton Margin="0,0,4,0" Padding="7,0" Content="Lanes" IsChecked="{Binding IsLowerEditorVisible, Mode=TwoWay}"/>
                 <Border Width="1" Height="18" Margin="3,0,7,0" Background="{StaticResource Brush.Border}"/>
@@ -456,20 +588,41 @@
             </StackPanel>
           </Grid>
         </Border>
-        <local:TimelineObjectListPane Grid.Row="1" Grid.RowSpan="3" Source="{Binding ObjectList.Source}" Selection="{Binding SelectionSnapshot}" FirstRow="{Binding ObjectList.FirstRow, Mode=TwoWay}"
+        <Grid x:Name="TracksPane" Grid.Row="1" Grid.RowSpan="3" ClipToBounds="True"
+              PreviewMouseWheel="OnTracksScrollWheel" Visibility="{Binding ShowTracks, Converter={StaticResource BooleanToVisibility}}">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+          </Grid.ColumnDefinitions>
+          <ui:SegmentTrackHeaders x:Name="TrackRows" Rows="{Binding TrackHeaders.Rows}"
+              SourceOnBrush="{StaticResource TrackSourceOn}" SourceOffBrush="{StaticResource TrackSourceOff}"
+              RowHeight="{Binding TrackHeaders.SidebarRowHeight, Mode=TwoWay}"
+              Monitoring="{Binding TrackHeaders.Monitoring}" ReorderCompleted="OnTimelineLaneHeaderReorderCompleted"
+              CanEdit="{Binding DataContext.CanEditProject, RelativeSource={RelativeSource AncestorType={x:Type Window}}}"
+              SelectedTrack="{Binding TrackHeaders.SelectedTrackId}" ConductorSelected="{Binding TrackHeaders.ConductorSelected}"
+              OwnerTrack="{Binding TracksOwnerId}" Sources="{Binding TrackIndicators}" Requested="OnSegmentTrackRequested"
+              KeyboardNavigation.IsTabStop="False" AutomationProperties.Name="Tracks"/>
+          <ContentPresenter x:Name="SidebarTools" Tag="{Binding ElementName=TrackRows}" Grid.ColumnSpan="2" VerticalAlignment="Top"
+                            Content="{Binding}" ContentTemplate="{StaticResource TrackHeaderTools}"/>
+          <ScrollBar Grid.Column="1" Margin="0,32,0,0" Width="12" MinWidth="0" Background="{StaticResource Brush.Surface.1}" Orientation="Vertical"
+              Maximum="{Binding Maximum, ElementName=TrackRows}" SmallChange="1"
+              LargeChange="{Binding Page, ElementName=TrackRows}" ViewportSize="{Binding Page, ElementName=TrackRows}"
+              Value="{Binding ScrollPosition, ElementName=TrackRows, Mode=TwoWay}"/>
+        </Grid>
+        <GridSplitter x:Name="TracksSplitter" Grid.Row="1" Grid.RowSpan="3" Grid.Column="1" Width="5"
+                      DragStarted="OnTrackWidthDragStarted" DragCompleted="OnTrackWidthDragCompleted" Focusable="False"
+                      HorizontalAlignment="Stretch" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"
+                      Visibility="{Binding ShowTracks, Converter={StaticResource BooleanToVisibility}}"/>
+        <local:TimelineObjectListPane Grid.Column="2" Grid.Row="1" Grid.RowSpan="3" Source="{Binding ObjectList.Source}" Selection="{Binding SelectionSnapshot}" FirstRow="{Binding ObjectList.FirstRow, Mode=TwoWay}"
             Visibility="{Binding ObjectList.IsVisible, Converter={StaticResource BooleanToVisibility}}" Loaded="OnTimelineObjectListLoaded" Unloaded="OnTimelineObjectListUnloaded" IsVisibleChanged="OnTimelineObjectListVisibilityChanged"/>
-        <GridSplitter Grid.Row="1" Grid.RowSpan="3" Grid.Column="1" Width="5" HorizontalAlignment="Stretch" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" Visibility="{Binding ObjectList.IsVisible, Converter={StaticResource BooleanToVisibility}}"/>
-        <Grid Grid.Row="1" Grid.Column="2">
+        <GridSplitter Grid.Row="1" Grid.RowSpan="3" Grid.Column="3" Width="5" HorizontalAlignment="Stretch" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" Visibility="{Binding ObjectList.IsVisible, Converter={StaticResource BooleanToVisibility}}"/>
+        <Grid Grid.Row="1" Grid.Column="4">
           <Grid.Style><Style TargetType="Grid"><Style.Triggers><DataTrigger Binding="{Binding IsConductor}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers></Style></Grid.Style>
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="{Binding EventInstrumentPaneWidth}"/>
             <ColumnDefinition Width="*"/>
           </Grid.ColumnDefinitions>
-          <Grid.RowDefinitions>
-            <RowDefinition Height="*" />
-            <RowDefinition Height="22" />
-          </Grid.RowDefinitions>
-          <Border x:Name="BrowserRegion" Focusable="True" FocusVisualStyle="{x:Null}" KeyboardNavigation.IsTabStop="False" Grid.RowSpan="2" Margin="0,0,1,0" Background="{StaticResource Brush.Surface.1}" BorderBrush="{StaticResource Brush.Border}" BorderThickness="0,0,1,0">
+          <Border x:Name="BrowserRegion" Focusable="True" FocusVisualStyle="{x:Null}" KeyboardNavigation.IsTabStop="False" Margin="0,0,1,0" Background="{StaticResource Brush.Surface.1}" BorderBrush="{StaticResource Brush.Border}" BorderThickness="0,0,1,0">
             <Border.Style><Style TargetType="Border"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><MultiDataTrigger><MultiDataTrigger.Conditions><Condition Binding="{Binding IsArrangement}" Value="True"/><Condition Binding="{Binding IsEventInstrumentPaneVisible}" Value="True"/></MultiDataTrigger.Conditions><Setter Property="Visibility" Value="Visible"/></MultiDataTrigger></Style.Triggers></Style></Border.Style>
             <Grid>
               <Grid.RowDefinitions><RowDefinition Height="32"/><RowDefinition Height="*"/></Grid.RowDefinitions>
@@ -493,14 +646,38 @@
               </ListBox>
             </Grid>
           </Border>
-        <GroupBox Grid.Column="1" Grid.Row="0" Margin="0,0,0,1" ClipToBounds="True" Style="{StaticResource RenderedSurfaceHost}" AutomationProperties.Name="{Binding Header}" AutomationProperties.AutomationId="PrimaryTimelineSurface">
-        <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-        <ui:TimelineSurface x:Name="Timeline" Tag="PrimaryTimeline"
+        <GroupBox Grid.Column="1" ClipToBounds="True" Style="{StaticResource RenderedSurfaceHost}" AutomationProperties.Name="{Binding Header}" AutomationProperties.AutomationId="PrimaryTimelineSurface">
+        <Grid x:Name="TimelineGrid">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="{Binding TrackHeaders.ArrangementColumnWidth, Mode=TwoWay, UpdateSourceTrigger=Explicit}">
+              <ColumnDefinition.Style>
+                <Style TargetType="ColumnDefinition">
+                  <Setter Property="MaxWidth" Value="0"/>
+                  <Style.Triggers>
+                    <DataTrigger Binding="{Binding IsArrangement}" Value="True">
+                      <Setter Property="MinWidth" Value="164"/>
+                      <Setter Property="MaxWidth" Value="{Binding ElementName=TimelineGrid, Path=ActualWidth, Converter={StaticResource TracksWidthLimit}}"/>
+                    </DataTrigger>
+                  </Style.Triggers>
+                </Style>
+              </ColumnDefinition.Style>
+            </ColumnDefinition>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+          </Grid.ColumnDefinitions>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="22"/>
+          </Grid.RowDefinitions>
+        <ui:TimelineSurface x:Name="Timeline" Tag="PrimaryTimeline" Grid.ColumnSpan="3"
                             Focusable="True"
+                            HeaderSeparatorWidth="{Binding ElementName=ArrangementSplitter, Path=ActualWidth}"
                             Snapshot="{Binding Snapshot}"
                             OnionSnapshot="{Binding OnionSnapshot}"
                             SelectionSnapshot="{Binding SelectionSnapshot}"
                             SelectedArrangementTrackId="{Binding SelectedArrangementTrackId}"
+                            Monitoring="{Binding TrackHeaders.Monitoring}"
                             IsConductorTrackSelected="{Binding IsConductorTrackSelected}"
                             RulerSnapshot="{Binding RulerSnapshot}"
                             CanEdit="{Binding DataContext.CanEditProject, RelativeSource={RelativeSource AncestorType={x:Type Window}}}"
@@ -556,13 +733,34 @@
                             MarqueeCompleted="OnTimelineMarqueeCompleted"
                             PreviewMouseDown="OnFollowViewportPreviewMouseDown"
                              PreviewMouseUp="OnFollowViewportPreviewMouseUp"
-                             LostMouseCapture="OnFollowViewportLostMouseCapture" />
-          <ui:TimelinePlaybackCursorOverlay Grid.Column="0"
+                             LostMouseCapture="OnFollowViewportLostMouseCapture">
+            <ui:TimelineSurface.Style>
+              <Style TargetType="ui:TimelineSurface">
+                <Setter Property="Margin" Value="0,0,0,1"/>
+                <Style.Triggers>
+                  <DataTrigger Binding="{Binding IsArrangement}" Value="True">
+                    <Setter Property="Grid.RowSpan" Value="2"/>
+                    <Setter Property="Margin" Value="0"/>
+                    <Setter Property="ArrangementBodyHeight" Value="{Binding ElementName=TimelinePlayhead, Path=ActualHeight}"/>
+                  </DataTrigger>
+                </Style.Triggers>
+              </Style>
+            </ui:TimelineSurface.Style>
+            <ui:TimelineSurface.LaneHeaderWidthOverride>
+              <MultiBinding Converter="{StaticResource ArrangementHeaderExtent}">
+                <Binding Path="IsArrangement"/>
+                <Binding ElementName="ArrangementHeader" Path="ActualWidth"/>
+                <Binding ElementName="ArrangementSplitter" Path="ActualWidth"/>
+              </MultiBinding>
+            </ui:TimelineSurface.LaneHeaderWidthOverride>
+          </ui:TimelineSurface>
+          <ui:TimelinePlaybackCursorOverlay x:Name="TimelinePlayhead" Grid.ColumnSpan="3" Margin="0,0,0,1"
+                                            LaneHeaderWidthOverride="{Binding LaneHeaderWidthOverride, ElementName=Timeline}"
                                             StartTick="{Binding StartTick, ElementName=Timeline}"
                                             TickSpan="{Binding TickSpan, ElementName=Timeline}"
                                             SurfaceMode="{Binding SurfaceMode, ElementName=Timeline}"
                                             PlaybackCursorTick="{Binding PlaybackCursorTick, ElementName=Timeline}"/>
-          <Grid Grid.Column="0" Width="52" Height="24"
+          <Grid Grid.Column="2" Width="52" Height="24"
                 HorizontalAlignment="Left" VerticalAlignment="Top" Panel.ZIndex="20"
                 Background="{StaticResource Brush.Surface.1}">
             <Grid.Style><Style TargetType="Grid"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding IsSegment}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></Grid.Style>
@@ -573,105 +771,29 @@
             <Border Grid.Column="4" Grid.RowSpan="3" Width="1" HorizontalAlignment="Right" Background="{StaticResource Brush.Border}" IsHitTestVisible="False"/>
             <Border Grid.Row="2" Grid.ColumnSpan="5" Height="1" VerticalAlignment="Bottom" Background="{StaticResource Brush.Border}" IsHitTestVisible="False"/>
           </Grid>
-          <Border Grid.Column="0" Width="{x:Static ui:TimelineSurface.ArrangementLaneHeaderWidth}" Height="32"
-                  HorizontalAlignment="Left" VerticalAlignment="Top" Panel.ZIndex="20"
-                  Background="{StaticResource Brush.Surface.1}" BorderBrush="{StaticResource Brush.Border}"
-                  BorderThickness="0,0,1,1">
-            <Border.Style>
-              <Style TargetType="Border">
-                <Setter Property="Visibility" Value="Collapsed"/>
+          <ContentPresenter x:Name="ArrangementHeader" Tag="{Binding ElementName=Timeline}" VerticalAlignment="Top"
+                            SizeChanged="OnArrangementHeaderSizeChanged" Panel.ZIndex="20"
+                            Visibility="{Binding IsArrangement, Converter={StaticResource BooleanToVisibility}}"
+                            Content="{Binding}" ContentTemplate="{StaticResource TrackHeaderTools}"/>
+          <GridSplitter x:Name="ArrangementSplitter" Grid.Column="1" Grid.RowSpan="2" Width="5" Panel.ZIndex="20"
+                        Visibility="{Binding IsArrangement, Converter={StaticResource BooleanToVisibility}}"
+                        DragStarted="OnTrackWidthDragStarted" DragCompleted="OnTrackWidthDragCompleted" Focusable="False"
+                        HorizontalAlignment="Stretch" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"/>
+          <ScrollBar Grid.Column="3" Margin="0,0,0,1" Width="12" Background="{StaticResource Brush.Surface.1}" Orientation="Vertical" IsEnabled="{Binding CanScrollLanes, ElementName=Timeline}" Maximum="{Binding MaximumFirstLane, ElementName=Timeline}" Value="{Binding FirstLane, ElementName=Timeline, Mode=TwoWay}" SmallChange="1" LargeChange="{Binding VisibleLaneCount, ElementName=Timeline}" ViewportSize="{Binding VisibleLaneCount, ElementName=Timeline}">
+            <ScrollBar.Style><Style TargetType="ScrollBar" BasedOn="{StaticResource {x:Type ScrollBar}}"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding IsSegment}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger><DataTrigger Binding="{Binding IsArrangement}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></ScrollBar.Style>
+          </ScrollBar>
+          <GroupBox Grid.Column="2" Grid.Row="1" AutomationProperties.Name="Timeline overview and horizontal scroll" AutomationProperties.AutomationId="PrimaryTimelineOverview">
+            <GroupBox.Style>
+              <Style TargetType="GroupBox" BasedOn="{StaticResource RenderedSurfaceHost}">
+                <Setter Property="Grid.ColumnSpan" Value="2"/>
                 <Style.Triggers>
                   <DataTrigger Binding="{Binding IsArrangement}" Value="True">
-                    <Setter Property="Visibility" Value="Visible"/>
+                    <Setter Property="Grid.ColumnSpan" Value="1"/>
                   </DataTrigger>
                 </Style.Triggers>
               </Style>
-            </Border.Style>
-            <Grid Margin="5,0">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-              </Grid.ColumnDefinitions>
-              <ToggleButton Width="24" Height="22" Margin="0,0,4,0" Padding="0"
-                            ToolTip="Show or hide Event Instruments"
-                            IsChecked="{Binding IsEventInstrumentPaneVisible, Mode=TwoWay}">
-                <ToggleButton.Style>
-                  <Style TargetType="ToggleButton" BasedOn="{StaticResource Toggle.Segment}">
-                    <Setter Property="Background" Value="{StaticResource Brush.Surface.3}"/>
-                    <Setter Property="BorderBrush" Value="{StaticResource Brush.Border.Strong}"/>
-                    <Setter Property="Foreground" Value="{StaticResource Brush.Text.Primary}"/>
-                    <Setter Property="Template">
-                      <Setter.Value>
-                        <ControlTemplate TargetType="ToggleButton">
-                          <Border x:Name="Chrome"
-                                  Padding="{TemplateBinding Padding}"
-                                  Background="{TemplateBinding Background}"
-                                  BorderBrush="{TemplateBinding BorderBrush}"
-                                  BorderThickness="{TemplateBinding BorderThickness}"
-                                  CornerRadius="{StaticResource Radius.Small}"
-                                  SnapsToDevicePixels="True">
-                            <ContentPresenter x:Name="Content" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                          </Border>
-                          <ControlTemplate.Triggers>
-                            <Trigger Property="IsChecked" Value="True">
-                              <Setter TargetName="Chrome" Property="Background" Value="{StaticResource Brush.Red.Subtle}"/>
-                              <Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource Brush.Red.Dark}"/>
-                              <Setter Property="Foreground" Value="{StaticResource Brush.Red.Hover}"/>
-                            </Trigger>
-                            <Trigger Property="IsMouseOver" Value="True">
-                              <Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource Brush.Text.Tertiary}"/>
-                            </Trigger>
-                            <MultiTrigger>
-                              <MultiTrigger.Conditions>
-                                <Condition Property="IsChecked" Value="True"/>
-                                <Condition Property="IsMouseOver" Value="True"/>
-                              </MultiTrigger.Conditions>
-                              <Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource Brush.Red}"/>
-                            </MultiTrigger>
-                            <Trigger Property="IsPressed" Value="True">
-                              <Setter TargetName="Chrome" Property="Background" Value="{StaticResource Brush.Black}"/>
-                              <Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource Brush.Red.Dark}"/>
-                              <Setter TargetName="Content" Property="Margin" Value="0,1,0,-1"/>
-                            </Trigger>
-                            <Trigger Property="IsEnabled" Value="False">
-                              <Setter Property="Foreground" Value="{StaticResource Brush.Text.Disabled}"/>
-                              <Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource Brush.Border}"/>
-                            </Trigger>
-                          </ControlTemplate.Triggers>
-                        </ControlTemplate>
-                      </Setter.Value>
-                    </Setter>
-                  </Style>
-                </ToggleButton.Style>
-                <ui:FluentIcon Width="13" Height="13" Data="{StaticResource Fluent.Guitar20Regular}"/>
-              </ToggleButton>
-              <Button Grid.Column="1" Width="24" Height="22" Padding="0" ToolTip="Add Track"
-                      IsEnabled="{Binding DataContext.CanEditProject, RelativeSource={RelativeSource AncestorType={x:Type Window}}}"
-                      Click="OnArrangementAddClick">
-                <Button.ContextMenu><ContextMenu><MenuItem Header="New Logical Track" Click="OnNewTrackClick"/><MenuItem Header="New Logical Track with Instrument…" Click="OnNewTrackWithInstrumentClick"/><Separator/><MenuItem Header="New MIDI Track…" Click="OnNewRawMidiTrackClick"/></ContextMenu></Button.ContextMenu>
-                <ui:FluentIcon Width="13" Height="13" Data="{StaticResource Fluent.Add20Regular}"/>
-              </Button>
-              <StackPanel Grid.Column="3" Orientation="Horizontal">
-                <Button Width="24" Height="22" Margin="0,0,2,0" Padding="0" ToolTip="Vertical zoom out" Tag="Out" Click="OnTimelineVerticalZoomClick"><ui:FluentIcon Width="13" Height="13" Data="{StaticResource Fluent.ZoomOut20Regular}"/></Button>
-                <Button Width="24" Height="22" Margin="0,0,4,0" Padding="0" ToolTip="Vertical zoom in" Tag="In" Click="OnTimelineVerticalZoomClick"><ui:FluentIcon Width="13" Height="13" Data="{StaticResource Fluent.ZoomIn20Regular}"/></Button>
-                <Button Width="24" Height="22" Padding="0"
-                        ToolTip="Reset all Track mute and solo states"
-                        IsEnabled="{Binding DataContext.HasProject, RelativeSource={RelativeSource AncestorType={x:Type Window}}}"
-                        Click="OnResetAllTrackMonitoringClick">
-                  <ui:FluentIcon Width="13" Height="13" Data="{StaticResource Fluent.Speaker220Regular}"/>
-                </Button>
-              </StackPanel>
-            </Grid>
-          </Border>
-          <ScrollBar Grid.Column="1" Width="12" Background="{StaticResource Brush.Surface.1}" Orientation="Vertical" IsEnabled="{Binding CanScrollLanes, ElementName=Timeline}" Maximum="{Binding MaximumFirstLane, ElementName=Timeline}" Value="{Binding FirstLane, ElementName=Timeline, Mode=TwoWay}" SmallChange="1" LargeChange="{Binding VisibleLaneCount, ElementName=Timeline}" ViewportSize="{Binding VisibleLaneCount, ElementName=Timeline}">
-            <ScrollBar.Style><Style TargetType="ScrollBar" BasedOn="{StaticResource {x:Type ScrollBar}}"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding IsSegment}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger><DataTrigger Binding="{Binding IsArrangement}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></ScrollBar.Style>
-          </ScrollBar>
-        </Grid>
-        </GroupBox>
-        <GroupBox Grid.Column="1" Grid.Row="1" Style="{StaticResource RenderedSurfaceHost}" AutomationProperties.Name="Timeline overview and horizontal scroll" AutomationProperties.AutomationId="PrimaryTimelineOverview">
-        <ui:TimelineOverviewSurface
+            </GroupBox.Style>
+            <ui:TimelineOverviewSurface
                                     Snapshot="{Binding Snapshot}"
                                     StartTick="{Binding StartTick, Mode=TwoWay}"
                                     TickSpan="{Binding TickSpan}"
@@ -682,12 +804,14 @@
                                     PreviewMouseUp="OnFollowViewportPreviewMouseUp"
                                     PreviewMouseWheel="OnFollowOverviewPreviewMouseWheel"
                                     LostMouseCapture="OnFollowViewportLostMouseCapture"/>
+          </GroupBox>
+        </Grid>
         </GroupBox>
         </Grid>
-        <GridSplitter Grid.Row="2" Grid.Column="2" Height="5" HorizontalAlignment="Stretch" ResizeDirection="Rows" ResizeBehavior="PreviousAndNext">
+        <GridSplitter Grid.Row="2" Grid.Column="4" Height="5" HorizontalAlignment="Stretch" ResizeDirection="Rows" ResizeBehavior="PreviousAndNext">
           <GridSplitter.Style><Style TargetType="GridSplitter" BasedOn="{StaticResource {x:Type GridSplitter}}"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><MultiDataTrigger><MultiDataTrigger.Conditions><Condition Binding="{Binding IsSegment}" Value="True"/><Condition Binding="{Binding IsLowerEditorVisible}" Value="True"/></MultiDataTrigger.Conditions><Setter Property="Visibility" Value="Visible"/></MultiDataTrigger><DataTrigger Binding="{Binding IsConductor}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></GridSplitter.Style>
         </GridSplitter>
-        <local:LaneTabHost Grid.Row="3" Grid.Column="2" SelectionChanged="OnSegmentLowerEditorSelectionChanged">
+        <local:LaneTabHost Grid.Row="3" Grid.Column="4" SelectionChanged="OnSegmentLowerEditorSelectionChanged">
           <local:LaneTabHost.Style><Style TargetType="local:LaneTabHost" BasedOn="{StaticResource LaneTabs}"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding IsSegment}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></local:LaneTabHost.Style>
           <TabItem Header="Vel.">
             <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -750,7 +874,7 @@
             </Grid>
           </TabItem>
         </local:LaneTabHost>
-        <local:ConductorWorkspaceView Grid.Row="1" Grid.RowSpan="3" Grid.ColumnSpan="3" Loaded="OnConductorWorkspaceLoaded">
+        <local:ConductorWorkspaceView Grid.Row="1" Grid.RowSpan="3" Grid.ColumnSpan="5" Loaded="OnConductorWorkspaceLoaded">
           <local:ConductorWorkspaceView.Style><Style TargetType="local:ConductorWorkspaceView"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding IsConductor}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></local:ConductorWorkspaceView.Style>
         </local:ConductorWorkspaceView>
       </Grid>

@@ -83,6 +83,21 @@ public readonly record struct ArrangementLaneDescriptor(
     public int SharedGroupMemberCount { get; init; }
 }
 
+// Track rows do not retain the Arrangement snapshot, segment sources or tiles.
+public sealed class TrackHeaderRows(
+    IReadOnlyList<string> laneLabels,
+    IReadOnlyList<string> secondaryLabels,
+    IReadOnlyList<TimelineLaneState> states,
+    IReadOnlyList<uint> colors,
+    IReadOnlyList<ArrangementLaneDescriptor> lanes)
+{
+    public IReadOnlyList<string> LaneLabels { get; } = laneLabels;
+    public IReadOnlyList<string> LaneSecondaryLabels { get; } = secondaryLabels;
+    public IReadOnlyList<TimelineLaneState> LaneStates { get; } = states;
+    public IReadOnlyList<uint> LaneColors { get; } = colors;
+    public IReadOnlyList<ArrangementLaneDescriptor> ArrangementLanes { get; } = lanes;
+}
+
 public readonly record struct TimelineRenderItem(
     MidoraId Id,
     TimelineItemKind Kind,
@@ -1552,6 +1567,7 @@ public sealed class TimelineRenderSnapshot
         ArrangementLanes = arrangementLanes is null
             ? Array.Empty<ArrangementLaneDescriptor>()
             : Array.AsReadOnly(arrangementLanes.ToArray());
+        HeaderRows = new(LaneLabels, LaneSecondaryLabels, LaneStates, LaneColors, ArrangementLanes);
         Index = new TimelineIntervalIndex(materialized);
         ItemsById = materialized
             .GroupBy(static item => item.Id)
@@ -1582,6 +1598,7 @@ public sealed class TimelineRenderSnapshot
     public IReadOnlyList<uint> LaneColors { get; }
     public IReadOnlyDictionary<MidoraId, TimelineSegmentPreview> SegmentPreviews { get; }
     public IReadOnlyList<ArrangementLaneDescriptor> ArrangementLanes { get; }
+    public TrackHeaderRows HeaderRows { get; }
     public TimelineIntervalIndex Index { get; }
     public IReadOnlyDictionary<MidoraId, TimelineRenderItem> ItemsById { get; }
     public ulong ContentFingerprint { get; }

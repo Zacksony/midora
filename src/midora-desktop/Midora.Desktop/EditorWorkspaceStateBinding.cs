@@ -110,6 +110,7 @@ internal sealed class EditorWorkspaceStateBinding : IDisposable
             nameof(TimelineWorkspaceViewModel.ToolMode) => EditorProfileFields.Tool,
             nameof(WorkspaceViewModel.ValueTraceShape) => EditorProfileFields.Shape,
             nameof(TimelineWorkspaceViewModel.IsLowerEditorVisible) or nameof(TimelineWorkspaceViewModel.BottomEditorRowHeight) => EditorProfileFields.Lanes,
+            nameof(TimelineWorkspaceViewModel.TracksPreferred) or nameof(TimelineWorkspaceViewModel.TracksWidth) => EditorProfileFields.Tracks,
             _ => EditorProfileFields.None
         };
         if (fields != EditorProfileFields.None) PublishProfile(fields);
@@ -128,7 +129,7 @@ internal sealed class EditorWorkspaceStateBinding : IDisposable
         var list = _workspace.ObjectList;
         if (_workspace is TimelineWorkspaceViewModel t)
             return new(piano, events, t.TickSpan, t.LaneHeight, t.ToolMode, t.ValueTraceShape,
-                t.IsLowerEditorVisible, t.LastLowerEditorHeight, list.IsVisible, list.LayoutWidth);
+                t.IsLowerEditorVisible, t.LastLowerEditorHeight, list.IsVisible, list.LayoutWidth, t.TracksPreferred, t.TracksWidth);
         var v = (InstrumentWorkspaceViewModel)_workspace;
         return new(piano, events, v.TimelineTickSpan, v.TimelineLaneHeight, v.ToolMode, v.ValueTraceShape,
             v.IsLowerEditorVisible, v.LastLowerEditorHeight, list.IsVisible, list.LayoutWidth);
@@ -170,6 +171,7 @@ internal sealed class EditorWorkspaceStateBinding : IDisposable
                 if ((fields & EditorProfileFields.Zoom) != 0) { t.TickSpan = state.TickSpan; t.LaneHeight = state.KeyHeight; }
                 if ((fields & EditorProfileFields.Tool) != 0) t.ToolMode = state.Tool;
                 if ((fields & EditorProfileFields.Lanes) != 0) { t.IsLowerEditorVisible = state.LanesVisible; t.RestoreLowerEditorHeight(state.LanesHeight); }
+                if ((fields & EditorProfileFields.Tracks) != 0) t.RestoreTracks(state.TracksVisible, state.TracksWidth);
             }
             else if (_workspace is InstrumentWorkspaceViewModel v)
             {

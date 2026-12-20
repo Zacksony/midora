@@ -209,6 +209,7 @@ public sealed class TimelineLaneHeaderReorderEventArgs(
     bool insertsAfterTarget,
     bool detachesFromSourceGroup) : RoutedEventArgs
 {
+    public TrackHeaderRows? Rows { get; init; }
     public int SourceLane { get; } = sourceLane;
     public int TargetLane { get; } = targetLane;
     public bool JoinsTargetGroup { get; } = joinsTargetGroup;
@@ -244,15 +245,10 @@ public sealed class TimelineItemEditEventArgs(
 
 public sealed partial class TimelineSurface : Control
 {
-    private const int MaximumFormattedTextCacheEntries = 2048;
     public const double MinimumPianoLaneHeight = 3;
     public const double MaximumPianoLaneHeight = 128;
     public const double ArrangementLaneHeaderWidth = 232;
     public const double ConductorEditorLaneHeaderWidth = 150;
-    private const double MinimumArrangementLaneHeight = 28;
-    private const double MaximumArrangementLaneHeight = 112;
-    private const double ArrangementParentLaneHeightRatio = 0.62;
-    private const double MinimumArrangementParentLaneHeight = 22;
     private const int MaximumImmediateVectorNotePreviewCount = 512;
 
     public static readonly RoutedEvent AltGestureConsumedEvent = EventManager.RegisterRoutedEvent(
@@ -335,6 +331,48 @@ public sealed partial class TimelineSurface : Control
             FrameworkPropertyMetadataOptions.AffectsRender | FrameworkPropertyMetadataOptions.BindsTwoWayByDefault,
             OnViewportMetricsChanged,
             CoerceLaneHeight));
+
+    public static readonly DependencyProperty HeaderSeparatorWidthProperty = DependencyProperty.Register(
+        nameof(HeaderSeparatorWidth), typeof(double), typeof(TimelineSurface),
+        new FrameworkPropertyMetadata(0d, FrameworkPropertyMetadataOptions.AffectsRender),
+        value => double.IsFinite((double)value) && (double)value >= 0);
+    public double HeaderSeparatorWidth
+    {
+        get => (double)GetValue(HeaderSeparatorWidthProperty);
+        set => SetValue(HeaderSeparatorWidthProperty, value);
+    }
+    private double HeaderDrawingWidth => SurfaceMode == TimelineSurfaceMode.Arrangement
+        ? Math.Max(0, GetLaneHeaderWidth() - HeaderSeparatorWidth) : GetLaneHeaderWidth();
+
+    // The Arrangement header spans the overview row. The time-based viewport
+    // still ends at the bottom of the first grid row; it governs vertical scroll.
+    public static readonly DependencyProperty ArrangementBodyHeightProperty = DependencyProperty.Register(
+        nameof(ArrangementBodyHeight), typeof(double), typeof(TimelineSurface),
+        new FrameworkPropertyMetadata(double.NaN, FrameworkPropertyMetadataOptions.AffectsRender, OnViewportMetricsChanged),
+        value => double.IsNaN((double)value) || double.IsFinite((double)value) && (double)value >= 0);
+
+    public double ArrangementBodyHeight
+    {
+        get => (double)GetValue(ArrangementBodyHeightProperty);
+        set => SetValue(ArrangementBodyHeightProperty, value);
+    }
+
+    public double TimelineBodyBottom => SurfaceMode == TimelineSurfaceMode.Arrangement && !double.IsNaN(ArrangementBodyHeight)
+        ? Math.Min(ActualHeight, ArrangementBodyHeight)
+        : ActualHeight;
+
+    private RectangleGeometry? _bodyClip;
+
+    private RectangleGeometry? GetBodyClip()
+    {
+        double bottom = TimelineBodyBottom;
+        if (bottom >= ActualHeight) return null;
+        var bounds = new Rect(0, 0, ActualWidth, bottom);
+        if (_bodyClip?.Rect == bounds) return _bodyClip;
+        _bodyClip = new RectangleGeometry(bounds);
+        _bodyClip.Freeze();
+        return _bodyClip;
+    }
 
     public static readonly DependencyProperty LaneHeaderWidthOverrideProperty = DependencyProperty.Register(
         nameof(LaneHeaderWidthOverride),
@@ -478,12 +516,27 @@ public sealed partial class TimelineSurface : Control
             FrameworkPropertyMetadataOptions.AffectsRender,
             OnViewportMetricsChanged));
 
+    public static readonly DependencyProperty MonitoringProperty = DependencyProperty.Register(
+        nameof(Monitoring), typeof(IReadOnlyList<TimelineLaneState>), typeof(TimelineSurface),
+        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
+
+    public IReadOnlyList<TimelineLaneState>? Monitoring
+    {
+        get => (IReadOnlyList<TimelineLaneState>?)GetValue(MonitoringProperty);
+        set => SetValue(MonitoringProperty, value);
+    }
+
     public static readonly DependencyProperty CanEditProperty = DependencyProperty.Register(
         nameof(CanEdit),
         typeof(bool),
         typeof(TimelineSurface),
         new FrameworkPropertyMetadata(true, FrameworkPropertyMetadataOptions.AffectsRender,
-            static (owner, _) => ((TimelineSurface)owner).CancelInvalidItemGesture()));
+            static (owner, _) =>
+            {
+                var surface = (TimelineSurface)owner;
+                surface.CancelInvalidItemGesture();
+                if (!surface.CanEdit) surface.CancelTrackHeaderGesture();
+            }));
 
     public static readonly DependencyProperty IsSelectionFloatingToolEnabledProperty =
         DependencyProperty.Register(
@@ -610,28 +663,18 @@ public sealed partial class TimelineSurface : Control
     private Pen? _successPen;
     private Pen? _selectionPen;
     private Pen? _segmentSelectionPen;
-    private Pen? _trackSelectionPen;
     private Pen? _beatGridPen;
     private Pen? _editCursorPen;
     private Pen? _marqueePen;
     private Pen? _dragPreviewPen;
-    private Pen? _warningDashPen;
-    private Pen? _groupDetachBoundaryPen;
-    private readonly Dictionary<(string Value, double Size, int Weight, Brush Brush), FormattedText>
-        _textCache = [];
-    private readonly Queue<(string Value, double Size, int Weight, Brush Brush)>
-        _textCacheOrder = [];
-    private readonly Dictionary<string, SolidColorBrush> _fallbackBrushes =
-        new(StringComparer.Ordinal);
+    private TrackHeaderPainter? _headerPainter;
+    private TrackHeaderPainter HeaderPainter => _headerPainter ??= new(this);
     private PianoKeyboardDrawingKey? _pianoKeyboardDrawingKey;
     private DrawingGroup? _pianoKeyboardDrawing;
     internal int PianoKeyboardDrawingBuildCount { get; private set; }
     private readonly Dictionary<uint, SegmentAccentResources> _segmentAccentResources = [];
-    private readonly Dictionary<uint, SolidColorBrush> _rawAccentBrushes = [];
-    private double _cachedPixelsPerDip;
-    private TimelineRenderSnapshot? _arrangementRowLayoutSnapshot;
-    private double _arrangementRowLayoutLaneHeight = double.NaN;
-    private double[] _arrangementRowOffsets = [];
+    private readonly TrackHeaderLayout _rowLayout = new();
+    private double[] _arrangementRowOffsets => _rowLayout.Offsets;
     private Point? _panOrigin;
     private long _panStartTick;
     private int _panFirstLane;
@@ -751,17 +794,7 @@ public sealed partial class TimelineSurface : Control
     private int? _pressedLaneHeader;
     private bool _pressedLaneHeaderTargetsSharedGroup;
     private MidoraId? _pressedSharedGroupId;
-    private int _laneHeaderDragTarget;
-    private Point _laneHeaderDragOrigin;
-    private bool _laneHeaderDragActivated;
-    private bool _laneHeaderDragJoinsTargetGroup;
-    private bool _laneHeaderDragMovesWholeGroup;
-    private bool _laneHeaderDragInsertsAfterTarget;
-    private bool _laneHeaderDragDetachesFromSourceGroup;
-    private MidoraId? _laneHeaderDragExteriorBoundaryGroupId;
-    private ArrangementSharedGroupDropZone _laneHeaderDragExteriorBoundaryZone;
-    private bool _laneHeaderDragJoinUsesChip;
-    private bool _laneHeaderDragRequiresRebind;
+    private TrackHeaderDrag? _headerDrag;
     private int? _externalArrangementInsertionIndex;
     private readonly HashSet<TimelineRasterCacheKey> _requestedRasterKeys = [];
     private readonly long _rasterConsumerId = TimelineRasterCache.CreateConsumerId();
@@ -857,6 +890,7 @@ public sealed partial class TimelineSurface : Control
     private void OnSurfaceUnloaded(object sender, RoutedEventArgs args)
     {
         _selectionToolIcons?.Clear();
+        _headerPainter?.ClearIcons();
         _templateMarkerCaps?.Clear();
         CancelSelectionActionAvailability();
         StopEditAutoScroll();
@@ -1119,11 +1153,7 @@ public sealed partial class TimelineSurface : Control
     {
         if (SurfaceMode == TimelineSurfaceMode.Arrangement)
         {
-            double factor = zoomIn ? 1.15 : 1 / 1.15;
-            LaneHeight = Math.Clamp(
-                LaneHeight * factor,
-                MinimumArrangementLaneHeight,
-                MaximumArrangementLaneHeight);
+            SetCurrentValue(LaneHeightProperty, TrackHeaderLayout.Zoom(LaneHeight, zoomIn));
             UpdateVerticalViewportMetrics();
             ViewportChanged?.Invoke(this, EventArgs.Empty);
             return;
@@ -1237,33 +1267,33 @@ public sealed partial class TimelineSurface : Control
     public bool TryGetArrangementLaneHeader(Point point, out int lane)
     {
         lane = -1;
-        if (SurfaceMode != TimelineSurfaceMode.Arrangement
-            || point.X < 0
-            || point.X >= GetLaneHeaderWidth()
-            || point.Y < GetRulerHeight()
-            || !TryCreateViewport(out TimelineViewport viewport))
-        {
-            return false;
-        }
-        double relativeY = point.Y - GetRulerHeight();
-        if (relativeY < 0 || relativeY >= GetLaneContentHeight(viewport)) return false;
-        int candidate = YToLane(viewport, relativeY);
-        if ((uint)candidate >= (uint)(Snapshot?.LaneLabels.Count ?? 0)) return false;
-        lane = candidate;
-        return true;
+        return point.X < HeaderDrawingWidth && TryGetArrangementLaneAt(point, out lane);
     }
+
+    private TimelineViewport HeaderViewport(TimelineViewport viewport)
+    {
+        if (SurfaceMode != TimelineSurfaceMode.Arrangement || TimelineBodyBottom >= ActualHeight) return viewport;
+        double headerHeight = Math.Max(0, ActualHeight - GetRulerHeight());
+        return viewport with
+        {
+            Height = headerHeight,
+            LaneCount = CountArrangementRowsThatFit(viewport.FirstLane, headerHeight, includePartial: true)
+        };
+    }
+
+    private bool IsArrangementPoint(Point point) =>
+        SurfaceMode == TimelineSurfaceMode.Arrangement && point.X >= 0 && point.X < ActualWidth
+        && point.Y >= GetRulerHeight() && point.Y < (point.X < HeaderDrawingWidth ? ActualHeight : TimelineBodyBottom)
+        && (point.X < HeaderDrawingWidth || point.X >= GetLaneHeaderWidth());
 
     public bool TryGetArrangementLaneAt(Point point, out int lane)
     {
         lane = -1;
-        if (SurfaceMode != TimelineSurfaceMode.Arrangement
-            || point.X < 0
-            || point.X >= ActualWidth
-            || point.Y < GetRulerHeight()
-            || !TryCreateViewport(out TimelineViewport viewport))
+        if (!IsArrangementPoint(point) || !TryCreateViewport(out TimelineViewport viewport))
         {
             return false;
         }
+        if (point.X < HeaderDrawingWidth) viewport = HeaderViewport(viewport);
         double relativeY = point.Y - GetRulerHeight();
         if (relativeY < 0 || relativeY >= GetLaneContentHeight(viewport)) return false;
         int candidate = YToLane(viewport, relativeY);
@@ -1275,11 +1305,7 @@ public sealed partial class TimelineSurface : Control
     public bool TryGetArrangementTrackInsertionIndex(Point point, out int insertionIndex)
     {
         insertionIndex = -1;
-        if (SurfaceMode != TimelineSurfaceMode.Arrangement
-            || point.X < 0
-            || point.X >= ActualWidth
-            || point.Y < GetRulerHeight()
-            || point.Y >= ActualHeight
+        if (!IsArrangementPoint(point)
             || Snapshot is not TimelineRenderSnapshot snapshot
             || snapshot.ArrangementLanes.Count == 0
             || !TryCreateViewport(out TimelineViewport viewport))
@@ -1287,6 +1313,7 @@ public sealed partial class TimelineSurface : Control
             return false;
         }
 
+        if (point.X < HeaderDrawingWidth) viewport = HeaderViewport(viewport);
         int laneCount = snapshot.ArrangementLanes.Count;
         double rulerHeight = GetRulerHeight();
         double contentBottom = rulerHeight + GetLaneContentHeight(viewport);
@@ -1389,13 +1416,7 @@ public sealed partial class TimelineSurface : Control
 
     public bool IsArrangementEmptyBackground(Point point)
     {
-        if (SurfaceMode != TimelineSurfaceMode.Arrangement
-            || point.Y < GetRulerHeight()
-            || point.X < 0
-            || point.X >= ActualWidth)
-        {
-            return false;
-        }
+        if (!IsArrangementPoint(point)) return false;
         if (TryGetArrangementLaneHeader(point, out _)) return false;
         if (!TryGetArrangementLaneAt(point, out _)) return true;
         if (!TryCreateViewport(out TimelineViewport viewport)) return false;
@@ -1423,6 +1444,7 @@ public sealed partial class TimelineSurface : Control
         {
             if (args.Property == SnapshotProperty)
             {
+                surface.CancelTrackHeaderGesture();
                 surface.CancelInvalidItemGesture();
                 surface.CancelDelayedContextMenu();
                 surface.CancelConductorHit();
@@ -1436,6 +1458,10 @@ public sealed partial class TimelineSurface : Control
                 surface.CoerceValue(LaneHeightProperty);
             }
             surface.UpdateVerticalViewportMetrics();
+            if (surface._headerDrag is { Activated: true } drag && surface.Snapshot is { } headerSnapshot
+                && surface.TryCreateViewport(out var headerViewport))
+                drag.Move(surface.HeaderView(headerViewport, headerSnapshot.HeaderRows),
+                    drag.Pointer, surface.ActualHeight, surface.IsMouseCaptured);
             surface.RefreshPointerPositionText();
             bool hardReset = args.Property == SnapshotProperty
                 || args.Property == SurfaceModeProperty;
@@ -1900,7 +1926,7 @@ public sealed partial class TimelineSurface : Control
 
     private int ComputeFullyVisibleLaneCount()
     {
-        double contentHeight = Math.Max(0, ActualHeight - GetRulerHeight());
+        double contentHeight = Math.Max(0, TimelineBodyBottom - GetRulerHeight());
         if (SurfaceMode == TimelineSurfaceMode.Arrangement)
         {
             return CountArrangementRowsThatFit(FirstLane, contentHeight, includePartial: false);
@@ -1926,7 +1952,7 @@ public sealed partial class TimelineSurface : Control
 
     private int ComputeVisibleLaneCount()
     {
-        double contentHeight = Math.Max(0, ActualHeight - GetRulerHeight());
+        double contentHeight = Math.Max(0, TimelineBodyBottom - GetRulerHeight());
         if (SurfaceMode == TimelineSurfaceMode.Arrangement)
         {
             return CountArrangementRowsThatFit(FirstLane, contentHeight, includePartial: true);
@@ -2009,7 +2035,11 @@ public sealed partial class TimelineSurface : Control
         Brush pianoKeyLabel = Brush("Brush.PianoKey.Label", Color.FromRgb(37, 43, 51));
         EnsurePens(border, info, text, red, redSubtle, success, successSubtle, segmentSelection);
 
-        drawingContext.DrawRectangle(surface, null, new Rect(0, 0, ActualWidth, ActualHeight));
+        // Keep time-based layers in the body. The header chrome below draws
+        // independently so its last partial row can extend beside the overview.
+        var bodyClip = GetBodyClip();
+        if (bodyClip != null) drawingContext.PushClip(bodyClip);
+        drawingContext.DrawRectangle(surface, null, new Rect(0, 0, ActualWidth, TimelineBodyBottom));
         double laneHeaderWidth = GetLaneHeaderWidth();
         double rulerHeight = GetRulerHeight();
         if (SurfaceMode is not (TimelineSurfaceMode.Velocity or TimelineSurfaceMode.EventLanes))
@@ -2044,7 +2074,7 @@ public sealed partial class TimelineSurface : Control
             int finalLane = arrangementRows.ArrangementLanes.Count - 1;
             double finalBottom = GetLaneTop(viewport, finalLane, rulerHeight)
                 + GetLaneVisualHeight(finalLane);
-            if (finalBottom >= rulerHeight && finalBottom <= ActualHeight)
+            if (finalBottom >= rulerHeight && finalBottom <= TimelineBodyBottom)
             {
                 drawingContext.DrawLine(
                     _borderPen,
@@ -2223,6 +2253,7 @@ public sealed partial class TimelineSurface : Control
         DrawNotePlacementPreview(drawingContext, viewport, red, laneHeaderWidth, rulerHeight);
         DrawEventPointTrace(drawingContext, laneHeaderWidth, rulerHeight);
         DrawCursor(drawingContext, viewport, EditCursorTick, _editCursorPen!, laneHeaderWidth, rulerHeight);
+        if (bodyClip != null) drawingContext.Pop();
         DrawTimelineChrome(
             drawingContext,
             viewport,
@@ -2234,6 +2265,7 @@ public sealed partial class TimelineSurface : Control
             pianoKeyLabel,
             laneHeaderWidth,
             rulerHeight);
+        if (bodyClip != null) drawingContext.PushClip(bodyClip);
         if (SurfaceMode is TimelineSurfaceMode.Velocity or TimelineSurfaceMode.EventLanes)
         {
             DrawValueGrid(drawingContext, text, laneHeaderWidth, rulerHeight, drawLabels: true);
@@ -2246,6 +2278,7 @@ public sealed partial class TimelineSurface : Control
             viewport,
             laneHeaderWidth,
             rulerHeight);
+        if (bodyClip != null) drawingContext.Pop();
         if (captureTimings)
         {
             LastRenderPhaseTiming = TimelineSurfaceRenderPhaseTiming.FromTimestamps(
@@ -2342,7 +2375,7 @@ public sealed partial class TimelineSurface : Control
 
         if (e.ChangedButton == MouseButton.Right
             && point.X >= GetLaneHeaderWidth() && point.X <= ActualWidth
-            && point.Y >= GetRulerHeight() && point.Y <= ActualHeight)
+            && point.Y >= GetRulerHeight() && point.Y <= TimelineBodyBottom)
         {
             // Outside actual rows/keys, retain the native background menu and
             // the current selection. Do not start a content-edit gesture here.
@@ -2559,17 +2592,10 @@ public sealed partial class TimelineSurface : Control
             _pressedLaneHeader = lane;
             _pressedLaneHeaderTargetsSharedGroup = targetsSharedGroup;
             _pressedSharedGroupId = targetsSharedGroup ? pressedGroupId : null;
-            _laneHeaderDragTarget = lane;
-            _laneHeaderDragOrigin = point;
-            _laneHeaderDragActivated = false;
-            _laneHeaderDragJoinsTargetGroup = false;
-            _laneHeaderDragInsertsAfterTarget = false;
-            _laneHeaderDragDetachesFromSourceGroup = false;
-            _laneHeaderDragExteriorBoundaryGroupId = null;
-            _laneHeaderDragJoinUsesChip = false;
-            _laneHeaderDragRequiresRebind = false;
-            _laneHeaderDragMovesWholeGroup = targetsSharedGroup;
-            CaptureMouse();
+            if (CanEdit && Snapshot is { } source &&
+                source.ArrangementLanes[lane].CanContainSegments)
+                _headerDrag = new(source.HeaderRows, lane, targetsSharedGroup, point, HeaderPainter, ScrollTrackHeaders);
+            if (!CaptureMouse()) ClearHeaderPress();
             InvalidateVisual();
             e.Handled = true;
             return;
@@ -2894,7 +2920,7 @@ public sealed partial class TimelineSurface : Control
         return point.X >= laneHeaderWidth
             && point.X <= ActualWidth
             && point.Y >= rulerHeight
-            && point.Y <= ActualHeight
+            && point.Y <= TimelineBodyBottom
             && IsInsideLaneContent(viewport, point.Y, rulerHeight);
     }
 
@@ -3340,112 +3366,18 @@ public sealed partial class TimelineSurface : Control
             && TryGetArrangementLaneHeader(point, out int hoverLane)
                 ? hoverLane
                 : null;
-        if (_pressedLaneHeader is int pressedLane
-            && e.LeftButton == MouseButtonState.Pressed
-            && TryCreateViewport(out TimelineViewport headerViewport))
+        if (_pressedLaneHeader.HasValue && e.LeftButton == MouseButtonState.Pressed)
         {
-            bool wasJoiningTargetGroup = _laneHeaderDragJoinsTargetGroup;
-            MidoraId? previousTargetGroupId = Snapshot is TimelineRenderSnapshot previousSnapshot
-                && (uint)_laneHeaderDragTarget < (uint)previousSnapshot.ArrangementLanes.Count
-                    ? previousSnapshot.ArrangementLanes[_laneHeaderDragTarget].SharedGroupId
-                    : null;
-            int nextTarget = YToLane(headerViewport, point.Y - GetRulerHeight());
-            int laneCount = Snapshot?.LaneLabels.Count ?? 0;
-            _laneHeaderDragTarget = laneCount == 0 ? 0 : Math.Clamp(nextTarget, 0, laneCount - 1);
-            _laneHeaderDragJoinsTargetGroup = false;
-            _laneHeaderDragInsertsAfterTarget = _laneHeaderDragTarget > pressedLane;
-            _laneHeaderDragDetachesFromSourceGroup = false;
-            _laneHeaderDragExteriorBoundaryGroupId = null;
-            _laneHeaderDragJoinUsesChip = false;
-            _laneHeaderDragRequiresRebind = false;
-            if (Snapshot is TimelineRenderSnapshot arrangementSnapshot
-                && (uint)pressedLane < (uint)arrangementSnapshot.ArrangementLanes.Count
-                && (uint)_laneHeaderDragTarget < (uint)arrangementSnapshot.ArrangementLanes.Count)
+            if (_headerDrag is { } drag && Snapshot is { } current && TryCreateViewport(out var headerViewport))
             {
-                ArrangementLaneDescriptor sourceDescriptor = arrangementSnapshot.ArrangementLanes[pressedLane];
-                ArrangementLaneDescriptor targetDescriptor = arrangementSnapshot.ArrangementLanes[_laneHeaderDragTarget];
-                bool sameTrackKind = sourceDescriptor.Kind == targetDescriptor.Kind
-                    && sourceDescriptor.Kind is ArrangementLaneKind.LogicalTrack
-                        or ArrangementLaneKind.PureMidiTrack;
-                bool differentGroup = sourceDescriptor.SharedGroupId != targetDescriptor.SharedGroupId;
-                if (!_laneHeaderDragMovesWholeGroup
-                    && sameTrackKind
-                    && point.X < GetLaneHeaderWidth()
-                    && targetDescriptor is { IsSharedGroup: true, SharedGroupId: MidoraId targetGroupId })
+                drag.Move(HeaderView(headerViewport, current.HeaderRows), point, ActualHeight, IsMouseCaptured);
+                if (drag.Activated)
                 {
-                    int firstGroupLane = arrangementSnapshot.ArrangementLanes
-                        .First(value => value.SharedGroupId == targetGroupId).Lane;
-                    int lastGroupLane = arrangementSnapshot.ArrangementLanes
-                        .Last(value => value.SharedGroupId == targetGroupId).Lane;
-                    double groupTop = GetLaneTop(headerViewport, firstGroupLane, GetRulerHeight());
-                    double groupBottom = GetLaneTop(
-                        headerViewport,
-                        lastGroupLane,
-                        GetRulerHeight()) + GetLaneVisualHeight(lastGroupLane);
-                    bool retainedJoin = differentGroup
-                        && wasJoiningTargetGroup
-                        && previousTargetGroupId == targetGroupId;
-                    ArrangementSharedGroupDropZone dropZone =
-                        TimelineToolPolicy.ResolveArrangementSharedGroupDropZone(
-                            point.Y,
-                            groupTop,
-                            groupBottom,
-                            differentGroup,
-                            retainedJoin);
-                    if (dropZone == ArrangementSharedGroupDropZone.Before)
-                    {
-                        _laneHeaderDragTarget = firstGroupLane;
-                        _laneHeaderDragInsertsAfterTarget = false;
-                        _laneHeaderDragDetachesFromSourceGroup = !differentGroup;
-                        _laneHeaderDragExteriorBoundaryGroupId = targetGroupId;
-                        _laneHeaderDragExteriorBoundaryZone = dropZone;
-                    }
-                    else if (dropZone == ArrangementSharedGroupDropZone.After)
-                    {
-                        _laneHeaderDragTarget = lastGroupLane;
-                        _laneHeaderDragInsertsAfterTarget = true;
-                        _laneHeaderDragDetachesFromSourceGroup = !differentGroup;
-                        _laneHeaderDragExteriorBoundaryGroupId = targetGroupId;
-                        _laneHeaderDragExteriorBoundaryZone = dropZone;
-                    }
-                    else if (differentGroup)
-                    {
-                        _laneHeaderDragJoinsTargetGroup = true;
-                        _laneHeaderDragRequiresRebind = sourceDescriptor.Kind == ArrangementLaneKind.LogicalTrack
-                            && sourceDescriptor.ParentId != targetDescriptor.ParentId;
-                    }
-                }
-                else if (!_laneHeaderDragMovesWholeGroup
-                    && sameTrackKind
-                    && differentGroup
-                    && targetDescriptor.SharedGroupId.HasValue
-                    && point.X < GetLaneHeaderWidth()
-                    && TryGetArrangementJoinChipBounds(
-                        headerViewport,
-                        _laneHeaderDragTarget,
-                        out Rect chipBounds)
-                    && chipBounds.Contains(point))
-                {
-                    _laneHeaderDragJoinsTargetGroup = true;
-                    _laneHeaderDragJoinUsesChip = true;
-                    _laneHeaderDragRequiresRebind = sourceDescriptor.Kind == ArrangementLaneKind.LogicalTrack
-                        && sourceDescriptor.ParentId != targetDescriptor.ParentId;
+                    _hoverLaneHeader = null;
+                    _hoverSharedGroupId = null;
+                    Cursor = Cursors.SizeNS;
                 }
             }
-            double reorderDeltaX = point.X - _laneHeaderDragOrigin.X;
-            double reorderDeltaY = point.Y - _laneHeaderDragOrigin.Y;
-            _laneHeaderDragActivated |= reorderDeltaX * reorderDeltaX
-                + reorderDeltaY * reorderDeltaY >= 100;
-            if (_laneHeaderDragJoinsTargetGroup
-                || _laneHeaderDragExteriorBoundaryGroupId.HasValue)
-            {
-                // A group body or exterior-boundary drop does not target the
-                // member Track currently under the pointer. Keep the semantic
-                // group preview as the only hover target during this gesture.
-                _hoverLaneHeader = null;
-                _hoverSharedGroupId = null;
-            }
-            Cursor = _laneHeaderDragActivated ? Cursors.SizeNS : Cursors.Arrow;
             InvalidateVisual();
             return;
         }
@@ -3687,7 +3619,7 @@ public sealed partial class TimelineSurface : Control
             FirstLane--;
             changed = true;
         }
-        else if (point.Y > ActualHeight - edge)
+        else if (point.Y > TimelineBodyBottom - edge)
         {
             if (FirstLane < MaximumFirstLane)
             {
@@ -3769,45 +3701,19 @@ public sealed partial class TimelineSurface : Control
         }
         if (e.ChangedButton == MouseButton.Left && _pressedLaneHeader is int pressedLane)
         {
-            bool reordered = _laneHeaderDragActivated
-                && (_laneHeaderDragTarget != pressedLane
-                    || _laneHeaderDragJoinsTargetGroup
-                    || _laneHeaderDragDetachesFromSourceGroup);
-            int targetLane = _laneHeaderDragTarget;
-            bool joinsTargetGroup = _laneHeaderDragJoinsTargetGroup;
-            bool movesWholeGroup = _laneHeaderDragMovesWholeGroup;
-            bool insertsAfterTarget = _laneHeaderDragInsertsAfterTarget;
-            bool detachesFromSourceGroup = _laneHeaderDragDetachesFromSourceGroup;
-            bool targetsSharedGroup = _pressedLaneHeaderTargetsSharedGroup;
-            _pressedLaneHeader = null;
-            _pressedLaneHeaderTargetsSharedGroup = false;
-            _pressedSharedGroupId = null;
-            _laneHeaderDragActivated = false;
-            _laneHeaderDragJoinsTargetGroup = false;
-            _laneHeaderDragMovesWholeGroup = false;
-            _laneHeaderDragInsertsAfterTarget = false;
-            _laneHeaderDragDetachesFromSourceGroup = false;
-            _laneHeaderDragExteriorBoundaryGroupId = null;
-            _laneHeaderDragJoinUsesChip = false;
-            _laneHeaderDragRequiresRebind = false;
-            Cursor = Cursors.Arrow;
+            bool group = _pressedLaneHeaderTargetsSharedGroup;
+            Point point = e.GetPosition(this);
+            if (_headerDrag is { } drag && Snapshot is { } latest && TryCreateViewport(out var upView))
+                drag.Move(HeaderView(upView, latest.HeaderRows), point, ActualHeight, false);
+            bool dragged = _headerDrag?.Activated == true;
+            var drop = _headerDrag?.Complete(Snapshot?.HeaderRows);
+            ClearHeaderPress();
+            if (dragged) Cursor = Cursors.Arrow;
             ReleaseMouseCapture();
-            if (reordered)
-            {
-                LaneHeaderReorderCompleted?.Invoke(
-                    this,
-                    new(
-                        pressedLane,
-                        targetLane,
-                        joinsTargetGroup,
-                        movesWholeGroup,
-                        insertsAfterTarget,
-                        detachesFromSourceGroup));
-            }
-            else
-            {
-                LaneHeaderInvoked?.Invoke(this, new(pressedLane, targetsSharedGroup));
-            }
+            if (drop is not null && CanEdit && ReferenceEquals(drop.Rows, Snapshot?.HeaderRows))
+                LaneHeaderReorderCompleted?.Invoke(this, drop);
+            else if (!dragged && TryGetArrangementLaneHeader(point, out var upLane) && upLane == pressedLane)
+                LaneHeaderInvoked?.Invoke(this, new(pressedLane, group));
             InvalidateVisual();
             e.Handled = true;
             return;
@@ -4081,17 +3987,7 @@ public sealed partial class TimelineSurface : Control
         bool lostPendingRightGesture = _pendingRightGestureOrigin is not null;
         CancelPendingRightGesture(cancelDelayedMenu: lostPendingRightGesture);
         _selectionToolGripOrigin = null;
-        _pressedLaneHeader = null;
-        _pressedLaneHeaderTargetsSharedGroup = false;
-        _pressedSharedGroupId = null;
-        _laneHeaderDragActivated = false;
-        _laneHeaderDragJoinsTargetGroup = false;
-        _laneHeaderDragMovesWholeGroup = false;
-        _laneHeaderDragInsertsAfterTarget = false;
-        _laneHeaderDragDetachesFromSourceGroup = false;
-        _laneHeaderDragExteriorBoundaryGroupId = null;
-        _laneHeaderDragJoinUsesChip = false;
-        _laneHeaderDragRequiresRebind = false;
+        ClearHeaderPress();
         if (IsMouseOver)
         {
             RefreshPointerPositionText();
@@ -4153,13 +4049,7 @@ public sealed partial class TimelineSurface : Control
             if (SurfaceMode == TimelineSurfaceMode.Arrangement
                 && pointer.X < GetLaneHeaderWidth())
             {
-                double arrangementFactor = e.Delta > 0 ? 1.15 : 1 / 1.15;
-                LaneHeight = Math.Clamp(
-                    LaneHeight * arrangementFactor,
-                    MinimumArrangementLaneHeight,
-                    MaximumArrangementLaneHeight);
-                UpdateVerticalViewportMetrics();
-                ViewportChanged?.Invoke(this, EventArgs.Empty);
+                AdjustVerticalZoom(e.Delta > 0);
                 e.Handled = true;
                 return;
             }
@@ -4213,7 +4103,7 @@ public sealed partial class TimelineSurface : Control
             }
             else
             {
-                int lanes = Math.Max(1, (int)Math.Ceiling(ActualHeight / LaneHeight) / 4);
+                int lanes = Math.Max(1, (int)Math.Ceiling(TimelineBodyBottom / LaneHeight) / 4);
                 FirstLane += e.Delta > 0 ? -lanes : lanes;
             }
         }
@@ -4277,20 +4167,7 @@ public sealed partial class TimelineSurface : Control
         }
         if (e.Key == Key.Escape && _pressedLaneHeader is not null)
         {
-            _pressedLaneHeader = null;
-            _pressedLaneHeaderTargetsSharedGroup = false;
-            _pressedSharedGroupId = null;
-            _laneHeaderDragActivated = false;
-            _laneHeaderDragJoinsTargetGroup = false;
-            _laneHeaderDragMovesWholeGroup = false;
-            _laneHeaderDragInsertsAfterTarget = false;
-            _laneHeaderDragDetachesFromSourceGroup = false;
-            _laneHeaderDragExteriorBoundaryGroupId = null;
-            _laneHeaderDragJoinUsesChip = false;
-            _laneHeaderDragRequiresRebind = false;
-            Cursor = Cursors.Arrow;
-            ReleaseMouseCapture();
-            InvalidateVisual();
+            CancelTrackHeaderGesture();
             e.Handled = true;
         }
         else if (e.Key == Key.Escape && (_panOrigin is not null || _marqueeOrigin is not null || _rulerDragOrigin is not null))
@@ -4349,7 +4226,7 @@ public sealed partial class TimelineSurface : Control
     private bool TryCreateViewport(out TimelineViewport viewport)
     {
         double contentWidth = Math.Max(0, ActualWidth - GetLaneHeaderWidth());
-        double contentHeight = Math.Max(0, ActualHeight - GetRulerHeight());
+        double contentHeight = Math.Max(0, TimelineBodyBottom - GetRulerHeight());
         int firstLane = SurfaceMode == TimelineSurfaceMode.PianoRoll
             ? Math.Clamp(FirstLane, 0, 127)
             : Math.Max(0, FirstLane);
@@ -5407,7 +5284,7 @@ public sealed partial class TimelineSurface : Control
         double height = fillsArrangementLane
             ? itemLaneHeight
             : Math.Max(3, itemLaneHeight - 6);
-        if (right <= left || top >= ActualHeight || top + height <= 0)
+        if (right <= left || top >= TimelineBodyBottom || top + height <= 0)
         {
             return;
         }
@@ -5515,19 +5392,6 @@ public sealed partial class TimelineSurface : Control
         selectionPen.Freeze();
         SegmentAccentResources created = new(segment, selected, preview, selectionPen);
         _segmentAccentResources.Add(color, created);
-        return created;
-    }
-
-    private SolidColorBrush GetRawAccentBrush(uint color)
-    {
-        if (_rawAccentBrushes.TryGetValue(color, out SolidColorBrush? existing)) return existing;
-        if (_rawAccentBrushes.Count >= 256) _rawAccentBrushes.Clear();
-        SolidColorBrush created = FreezeBrush(Color.FromArgb(
-            (byte)(color >> 24),
-            (byte)(color >> 16),
-            (byte)(color >> 8),
-            (byte)color));
-        _rawAccentBrushes.Add(color, created);
         return created;
     }
 
@@ -8657,7 +8521,7 @@ public sealed partial class TimelineSurface : Control
         return bounds.Right >= laneHeaderWidth
             && bounds.Left <= ActualWidth
             && bounds.Bottom >= rulerHeight
-            && bounds.Top <= ActualHeight;
+            && bounds.Top <= TimelineBodyBottom;
     }
 
     private DragPreviewTransform GetDragPreviewTransform(TimelineRenderItem anchor)
@@ -8972,20 +8836,8 @@ public sealed partial class TimelineSurface : Control
         }
         else if (SurfaceMode is not (TimelineSurfaceMode.EventLanes or TimelineSurfaceMode.Velocity))
         {
-            IReadOnlyList<string> labels = Snapshot?.LaneLabels ?? Array.Empty<string>();
-            IReadOnlyList<string> secondaryLabels = Snapshot?.LaneSecondaryLabels ?? Array.Empty<string>();
-            IReadOnlyList<TimelineLaneState> states = Snapshot?.LaneStates ?? Array.Empty<TimelineLaneState>();
-            IReadOnlyList<uint> laneColors = Snapshot?.LaneColors ?? Array.Empty<uint>();
-            Brush secondaryText = Brush("Brush.Text.Tertiary", Color.FromRgb(103, 113, 128));
-            Brush hoverBackground = Brush("Brush.Surface.2", Color.FromRgb(20, 24, 30));
-            Brush pressedBackground = Brush("Brush.Surface.0", Color.FromRgb(9, 11, 14));
-            Brush parentBackground = Brush("Brush.Surface.2", Color.FromRgb(20, 24, 30));
-            Brush selectedTrackBackground = Brush("Brush.Red.Subtle", Color.FromRgb(44, 17, 20));
-            Brush selectedTrackHoverBackground = Brush(
-                "Brush.Red.Subtle.Hover",
-                Color.FromRgb(58, 28, 32));
             int? hoveredSecondaryLinkLane = null;
-            if (_hoverPoint is Point secondaryPointer
+            if (_headerDrag?.Activated != true && _hoverPoint is Point secondaryPointer
                 && TryGetArrangementSecondaryLink(
                     secondaryPointer,
                     viewport,
@@ -8995,259 +8847,14 @@ public sealed partial class TimelineSurface : Control
                 hoveredSecondaryLinkLane = hoveredLinkDescriptor.Lane;
             }
             context.PushClip(new RectangleGeometry(new Rect(0, rulerHeight, laneHeaderWidth, Math.Max(0, ActualHeight - rulerHeight))));
-            for (int relativeLane = 0; relativeLane < viewport.LaneCount; relativeLane++)
+            if (Snapshot is { } snapshot)
             {
-                int lane = viewport.FirstLane + relativeLane;
-                if ((uint)lane >= (uint)labels.Count || string.IsNullOrWhiteSpace(labels[lane]))
-                {
-                    continue;
-                }
-                double laneTop = GetLaneTop(viewport, lane, rulerHeight);
-                ArrangementLaneDescriptor? arrangementLane = SurfaceMode == TimelineSurfaceMode.Arrangement
-                    && (uint)lane < (uint)(Snapshot?.ArrangementLanes.Count ?? 0)
-                        ? Snapshot!.ArrangementLanes[lane]
-                        : null;
-                double headerVisualHeight = GetLaneVisualHeight(lane);
-                if (SurfaceMode == TimelineSurfaceMode.Arrangement
-                    && arrangementLane is ArrangementLaneDescriptor parentDescriptor
-                    && IsArrangementParentLane(parentDescriptor.Kind))
-                {
-                    context.DrawRectangle(
-                        parentBackground,
-                        null,
-                        new Rect(0, laneTop, laneHeaderWidth, headerVisualHeight));
-                }
-                bool selectedArrangementTrack = SurfaceMode == TimelineSurfaceMode.Arrangement
-                    && arrangementLane is ArrangementLaneDescriptor selectedDescriptor
-                    && IsSelectedArrangementTrackLane(selectedDescriptor);
-                Rect selectedBounds = new(
-                    0.5,
-                    laneTop + 0.5,
-                    Math.Max(0, laneHeaderWidth - 1),
-                    Math.Max(0, headerVisualHeight - 1));
-                if (selectedArrangementTrack)
-                {
-                    context.DrawRectangle(selectedTrackBackground, null, selectedBounds);
-                }
-                if (SurfaceMode == TimelineSurfaceMode.Arrangement
-                    && (_hoverLaneHeader == lane
-                        || _pressedLaneHeader == lane && !_pressedLaneHeaderTargetsSharedGroup))
-                {
-                    context.DrawRectangle(
-                        _pressedLaneHeader == lane
-                            ? pressedBackground
-                            : selectedArrangementTrack
-                                ? selectedTrackHoverBackground
-                                : hoverBackground,
-                        null,
-                        new Rect(0, laneTop, laneHeaderWidth, headerVisualHeight));
-                }
-                if (selectedArrangementTrack)
-                {
-                    context.DrawRectangle(null, _trackSelectionPen, selectedBounds);
-                }
-                if (SurfaceMode == TimelineSurfaceMode.Arrangement
-                    && (uint)lane < (uint)laneColors.Count
-                    && laneColors[lane] != 0)
-                {
-                    context.DrawRectangle(
-                        GetRawAccentBrush(laneColors[lane]),
-                        null,
-                        new Rect(0, laneTop, 3, headerVisualHeight));
-                }
-                double contentIndent = arrangementLane?.Depth == 1 ? 23 : 0;
-                if (arrangementLane is
-                    { Kind: ArrangementLaneKind.EventInstrument or ArrangementLaneKind.MidiChannelRoot })
-                {
-                    DrawArrangementDisclosure(
-                        context,
-                        laneTop,
-                        arrangementLane.Value.IsExpanded,
-                        arrangementLane.Value.HasChildren,
-                        headerVisualHeight,
-                        text);
-                    contentIndent = 13;
-                }
-                else if (arrangementLane?.Kind is ArrangementLaneKind.PureMidiTrack
-                    or ArrangementLaneKind.DamagedPureMidiTrack)
-                {
-                    double iconLeft = arrangementLane?.IsSharedGroup == true ? 15 : 5;
-                    DrawMidiTrackIcon(context, laneTop, headerVisualHeight, secondaryText, iconLeft);
-                    contentIndent = arrangementLane?.IsSharedGroup == true ? 33 : 23;
-                }
-                else if (arrangementLane?.Kind is ArrangementLaneKind.LogicalTrack
-                    or ArrangementLaneKind.DamagedLogicalTrack)
-                {
-                    double iconLeft = arrangementLane?.IsSharedGroup == true ? 15 : 5;
-                    DrawLogicalTrackIcon(context, laneTop, headerVisualHeight, secondaryText, iconLeft);
-                    contentIndent = arrangementLane?.IsSharedGroup == true ? 33 : 23;
-                }
-                else if (arrangementLane?.Kind == ArrangementLaneKind.Conductor)
-                {
-                    DrawConductorTrackIcon(context, laneTop, headerVisualHeight, secondaryText);
-                    contentIndent = 23;
-                }
-                FormattedText formatted = GetFormattedText(labels[lane], text, 11,
-                    arrangementLane is ArrangementLaneDescriptor labelDescriptor
-                        && IsArrangementParentLane(labelDescriptor.Kind)
-                        ? FontWeights.SemiBold
-                        : FontWeights.Normal);
-                string secondaryLabel = (uint)lane < (uint)secondaryLabels.Count
-                    ? secondaryLabels[lane]
-                    : string.Empty;
-                bool secondaryLinkHovered = hoveredSecondaryLinkLane == lane;
-                FormattedText? secondaryFormatted = secondaryLabel.Length == 0
-                    ? null
-                    : GetFormattedText(
-                        secondaryLabel,
-                        secondaryLinkHovered
-                            ? Brush("Brush.Red.Hover", Color.FromRgb(237, 72, 84))
-                            : secondaryText,
-                        9,
-                        FontWeights.Normal);
-                double combinedHeight = formatted.Height + (secondaryFormatted?.Height ?? 0) + (secondaryFormatted is null ? 0 : 1);
-                if (secondaryFormatted is not null && combinedHeight > headerVisualHeight - 2)
-                {
-                    secondaryFormatted = null;
-                    combinedHeight = formatted.Height;
-                }
-                double y = laneTop + Math.Max(0, (headerVisualHeight - combinedHeight) / 2);
-                if (arrangementLane is ArrangementLaneDescriptor
-                    && TryGetArrangementSecondaryChipBounds(
-                        viewport,
-                        lane,
-                        out _,
-                        out Rect chipBounds))
-                {
-                    context.DrawRoundedRectangle(
-                        secondaryLinkHovered ? hoverBackground : null,
-                        secondaryLinkHovered ? _redPen : _borderPen,
-                        chipBounds,
-                        2,
-                        2);
-                }
-                double labelRightInset = SurfaceMode == TimelineSurfaceMode.Conductor ? 14 : 52;
-                context.PushClip(new RectangleGeometry(new Rect(6 + contentIndent, laneTop, Math.Max(0, laneHeaderWidth - labelRightInset - contentIndent), headerVisualHeight)));
-                context.DrawText(formatted, new Point(8 + contentIndent, y));
-                if (secondaryFormatted is not null)
-                {
-                    Point secondaryOrigin = new(8 + contentIndent, y + formatted.Height + 2);
-                    context.DrawText(secondaryFormatted, secondaryOrigin);
-                }
-                context.Pop();
-                if (SurfaceMode == TimelineSurfaceMode.Arrangement
-                    && arrangementLane is ArrangementLaneDescriptor commandDescriptor
-                    && IsMonitorableArrangementLane(commandDescriptor.Kind))
-                {
-                    TimelineLaneState state = (uint)lane < (uint)states.Count
-                        ? states[lane]
-                        : TimelineLaneState.None;
-                    double commandY = laneTop + Math.Max(0, (headerVisualHeight - 16) / 2) + 1;
-                    DrawArrangementLaneCommand(
-                        context,
-                        "M",
-                        laneHeaderWidth - 39,
-                        commandY,
-                        state.HasFlag(TimelineLaneState.Muted),
-                        text);
-                    DrawArrangementLaneCommand(
-                        context,
-                        "S",
-                        laneHeaderWidth - 20,
-                        commandY,
-                        state.HasFlag(TimelineLaneState.Solo),
-                        text);
-                }
-            }
-            if (SurfaceMode == TimelineSurfaceMode.Arrangement)
-            {
-                // Braces are a group-level affordance and must remain visible
-                // above per-Track hover/pressed fills and accent strips.
-                DrawArrangementSharedGroupBraces(
-                    context,
-                    viewport,
-                    rulerHeight);
-            }
-            if (_pressedLaneHeader is int sourceLane && _laneHeaderDragActivated)
-            {
-                DrawArrangementSharedGroupDropZones(
-                    context,
-                    viewport,
-                    secondaryText,
-                    rulerHeight,
-                    sourceLane);
-                if (_laneHeaderDragJoinsTargetGroup
-                    && Snapshot is TimelineRenderSnapshot dragSnapshot
-                    && (uint)_laneHeaderDragTarget < (uint)dragSnapshot.ArrangementLanes.Count
-                    && dragSnapshot.ArrangementLanes[_laneHeaderDragTarget].SharedGroupId is MidoraId groupId)
-                {
-                    Pen? outline = _laneHeaderDragRequiresRebind
-                        ? _warningDashPen
-                        : _marqueePen;
-                    if (_laneHeaderDragJoinUsesChip
-                        && TryGetArrangementJoinChipBounds(
-                            viewport,
-                            _laneHeaderDragTarget,
-                            out Rect chipBounds))
-                    {
-                        context.DrawRoundedRectangle(
-                            null,
-                            outline,
-                            chipBounds,
-                            2,
-                            2);
-                    }
-                    else
-                    {
-                        if (TryGetArrangementSharedGroupBounds(
-                                dragSnapshot,
-                                viewport,
-                                groupId,
-                                rulerHeight,
-                                out double top,
-                                out double bottom))
-                        {
-                            context.DrawRectangle(
-                                null,
-                                outline,
-                                new Rect(0.5, top + 0.5, laneHeaderWidth - 1, Math.Max(1, bottom - top - 1)));
-                        }
-                    }
-                }
-                else if (_laneHeaderDragExteriorBoundaryGroupId is MidoraId boundaryGroupId
-                    && Snapshot is TimelineRenderSnapshot boundarySnapshot
-                    && TryGetArrangementSharedGroupBounds(
-                        boundarySnapshot,
-                        viewport,
-                        boundaryGroupId,
-                        rulerHeight,
-                        out double groupTop,
-                        out double groupBottom))
-                {
-                    double boundaryY = TimelineToolPolicy.ResolveArrangementSharedGroupBoundaryY(
-                        groupTop,
-                        groupBottom,
-                        _laneHeaderDragExteriorBoundaryZone);
-                    double alignedBoundaryY = _laneHeaderDragExteriorBoundaryZone
-                        == ArrangementSharedGroupDropZone.After
-                            ? boundaryY - 0.5
-                            : boundaryY + 0.5;
-                    context.DrawLine(
-                        _laneHeaderDragDetachesFromSourceGroup
-                            ? _groupDetachBoundaryPen
-                            : _infoPen,
-                        new Point(0, alignedBoundaryY),
-                        new Point(laneHeaderWidth, alignedBoundaryY));
-                }
-                else
-                {
-                    double insertionY = GetArrangementReorderInsertionY(
-                        viewport,
-                        sourceLane,
-                        _laneHeaderDragTarget,
-                        rulerHeight);
-                    context.DrawLine(_infoPen, new Point(0, insertionY + 0.5), new Point(laneHeaderWidth, insertionY + 0.5));
-                }
+                HeaderPainter.Draw(context, HeaderView(viewport, snapshot.HeaderRows),
+                    new(SelectedArrangementTrackId, IsConductorTrackSelected, _hoverLaneHeader,
+                        _pressedLaneHeader, hoveredSecondaryLinkLane, _hoverSharedGroupId,
+                        _pressedSharedGroupId, _contextSharedGroupId),
+                    text, border, _penRedBrush!, _penSuccessBrush!, _penRedSubtleBrush!, _penSuccessSubtleBrush!, Monitoring);
+                _headerDrag?.Draw(context, HeaderView(viewport, snapshot.HeaderRows));
             }
             context.Pop();
             if (SurfaceMode == TimelineSurfaceMode.Arrangement
@@ -9264,7 +8871,7 @@ public sealed partial class TimelineSurface : Control
                     context.DrawLine(
                         _infoPen,
                         new Point(0, insertionY + 0.5),
-                        new Point(ActualWidth, insertionY + 0.5));
+                        new Point(insertionY < TimelineBodyBottom ? ActualWidth : HeaderDrawingWidth, insertionY + 0.5));
                 }
             }
         }
@@ -9575,60 +9182,15 @@ public sealed partial class TimelineSurface : Control
         context.Pop();
     }
 
-    private void DrawArrangementLaneCommand(
-        DrawingContext context,
-        string label,
-        double x,
-        double textY,
-        bool active,
-        Brush text)
-    {
-        Rect bounds = new(x, Math.Floor(textY - 1), 16, 16);
-        bool solo = label == "S";
-        context.DrawRectangle(
-            active ? solo ? _penSuccessSubtleBrush : _penRedSubtleBrush : null,
-            active ? solo ? _successPen : _redPen : _borderPen,
-            bounds);
-        FormattedText formatted = GetFormattedText(label, text, 9, FontWeights.SemiBold);
-        context.DrawText(
-            formatted,
-            new Point(
-                bounds.X + (bounds.Width - formatted.Width) / 2,
-                bounds.Y + (bounds.Height - formatted.Height) / 2));
-    }
+    private bool TryGetArrangementLaneCommand(double x, int lane, out TimelineLaneHeaderCommand command) =>
+        TrackHeaderPainter.TryGetArrangementLaneCommand(Snapshot?.HeaderRows, HeaderDrawingWidth, x, lane, out command);
 
-    private bool TryGetArrangementLaneCommand(
-        double x,
-        int lane,
-        out TimelineLaneHeaderCommand command)
+    private TrackHeaderView HeaderView(TimelineViewport viewport, TrackHeaderRows rows)
     {
-        ArrangementLaneDescriptor? descriptor = Snapshot is not null
-            && (uint)lane < (uint)Snapshot.ArrangementLanes.Count
-                ? Snapshot.ArrangementLanes[lane]
-                : null;
-        if (x >= 0 && x < 20
-            && descriptor is
-            { Kind: ArrangementLaneKind.EventInstrument or ArrangementLaneKind.MidiChannelRoot })
-        {
-            command = TimelineLaneHeaderCommand.ToggleExpanded;
-            return true;
-        }
-        if (descriptor is not null
-            && IsMonitorableArrangementLane(descriptor.Value.Kind)
-            && x >= GetLaneHeaderWidth() - 41 && x < GetLaneHeaderWidth() - 21)
-        {
-            command = TimelineLaneHeaderCommand.ToggleMute;
-            return true;
-        }
-        if (descriptor is not null
-            && IsMonitorableArrangementLane(descriptor.Value.Kind)
-            && x >= GetLaneHeaderWidth() - 21 && x < GetLaneHeaderWidth())
-        {
-            command = TimelineLaneHeaderCommand.ToggleSolo;
-            return true;
-        }
-        command = default;
-        return false;
+        EnsureArrangementRowLayout();
+        viewport = HeaderViewport(viewport);
+        return new(rows, _rowLayout, HeaderDrawingWidth, GetRulerHeight(), viewport.FirstLane,
+            viewport.LaneCount, LaneHeight, SurfaceMode);
     }
 
     private bool TryGetArrangementJoinChipBounds(
@@ -9653,363 +9215,44 @@ public sealed partial class TimelineSurface : Control
         out ArrangementLaneDescriptor descriptor,
         out Rect bounds)
     {
-        descriptor = default;
-        bounds = Rect.Empty;
-        if (Snapshot is not TimelineRenderSnapshot snapshot
-            || (uint)lane >= (uint)snapshot.ArrangementLanes.Count
-            || (uint)lane >= (uint)snapshot.LaneLabels.Count
-            || (uint)lane >= (uint)snapshot.LaneSecondaryLabels.Count)
+        if (Snapshot is not { } snapshot)
         {
+            descriptor = default;
+            bounds = Rect.Empty;
             return false;
         }
-        descriptor = snapshot.ArrangementLanes[lane];
-        if (descriptor.ParentId is null
-            || descriptor.Kind is not (ArrangementLaneKind.LogicalTrack
-                or ArrangementLaneKind.PureMidiTrack)
-            || string.IsNullOrWhiteSpace(snapshot.LaneSecondaryLabels[lane]))
-        {
-            return false;
-        }
-
-        double laneTop = GetLaneTop(viewport, lane, GetRulerHeight());
-        double headerHeight = GetLaneVisualHeight(lane);
-        FormattedText primary = GetFormattedText(
-            snapshot.LaneLabels[lane],
-            _penTextBrush ?? Brushes.White,
-            11,
-            FontWeights.Normal);
-        FormattedText secondary = GetFormattedText(
-            snapshot.LaneSecondaryLabels[lane],
-            Brush("Brush.Text.Tertiary", Color.FromRgb(103, 113, 128)),
-            9,
-            FontWeights.Normal);
-        double combinedHeight = primary.Height + secondary.Height + 1;
-        if (combinedHeight > headerHeight - 2) return false;
-
-        double contentIndent = descriptor.IsSharedGroup ? 33 : 23;
-        double textX = 8 + contentIndent;
-        double maximumRight = GetLaneHeaderWidth() - 46;
-        double width = Math.Min(secondary.Width + 6, maximumRight - textX + 3);
-        if (width <= 4) return false;
-        double primaryY = laneTop + Math.Max(0, (headerHeight - combinedHeight) / 2);
-        bounds = new(
-            textX - 3,
-            primaryY + primary.Height,
-            width,
-            secondary.Height + 3);
-        return true;
+        return HeaderPainter.TryGetArrangementSecondaryChipBounds(
+            HeaderView(viewport, snapshot.HeaderRows), lane, out descriptor, out bounds);
     }
 
-    private static bool IsArrangementParentLane(ArrangementLaneKind kind) =>
-        kind is ArrangementLaneKind.EventInstrument
-            or ArrangementLaneKind.MidiChannelRoot
-            or ArrangementLaneKind.DamagedEventInstrument
-            or ArrangementLaneKind.DamagedMidiChannelRoot;
+    private static bool IsArrangementParentLane(ArrangementLaneKind kind) => TrackHeaderLayout.IsArrangementParentLane(kind);
 
-    private int NormalizeArrangementReorderTarget(int sourceLane, int targetLane)
+    private bool ScrollTrackHeaders(int direction)
     {
-        if (SurfaceMode != TimelineSurfaceMode.Arrangement
-            || Snapshot is not TimelineRenderSnapshot snapshot
-            || (uint)sourceLane >= (uint)snapshot.ArrangementLanes.Count
-            || (uint)targetLane >= (uint)snapshot.ArrangementLanes.Count
-            || snapshot.ArrangementLanes[sourceLane].Kind == ArrangementLaneKind.Conductor)
-        {
-            return targetLane;
-        }
-        return snapshot.ArrangementLanes[targetLane].Kind == ArrangementLaneKind.Conductor
-            ? Math.Min(1, snapshot.ArrangementLanes.Count - 1)
-            : targetLane;
+        if (!CanEdit || !IsMouseCaptured || !IsVisible || _headerDrag is not { } drag) return false;
+        int next = Math.Clamp(FirstLane + direction, 0, MaximumFirstLane);
+        if (next == FirstLane) return false;
+        SetCurrentValue(FirstLaneProperty, next);
+        ViewportChanged?.Invoke(this, EventArgs.Empty);
+        return _headerDrag == drag;
     }
 
-    private static bool IsMonitorableArrangementLane(ArrangementLaneKind kind) =>
-        kind is ArrangementLaneKind.EventInstrument
-            or ArrangementLaneKind.MidiChannelRoot
-            or ArrangementLaneKind.LogicalTrack
-            or ArrangementLaneKind.PureMidiTrack;
-
-    private static bool IsSelectableArrangementTrackLane(ArrangementLaneKind kind) =>
-        kind is ArrangementLaneKind.LogicalTrack
-            or ArrangementLaneKind.PureMidiTrack
-            or ArrangementLaneKind.DamagedLogicalTrack
-            or ArrangementLaneKind.DamagedPureMidiTrack;
-
-    private bool IsSelectedArrangementTrackLane(ArrangementLaneDescriptor descriptor) =>
-        descriptor.Kind == ArrangementLaneKind.Conductor
-            ? IsConductorTrackSelected
-            : SelectedArrangementTrackId is MidoraId selectedTrackId
-                && descriptor.ObjectId == selectedTrackId
-                && IsSelectableArrangementTrackLane(descriptor.Kind);
-
-    private void DrawArrangementDisclosure(
-        DrawingContext context,
-        double laneTop,
-        bool expanded,
-        bool hasChildren,
-        double visualHeight,
-        Brush brush)
+    private void ClearHeaderPress()
     {
-        if (!hasChildren) return;
-        double centerY = laneTop + visualHeight / 2;
-        StreamGeometry geometry = new();
-        using (StreamGeometryContext value = geometry.Open())
-        {
-            if (expanded)
-            {
-                value.BeginFigure(new Point(7, centerY - 2), false, false);
-                value.LineTo(new Point(11, centerY + 2), true, false);
-                value.LineTo(new Point(15, centerY - 2), true, false);
-            }
-            else
-            {
-                value.BeginFigure(new Point(9, centerY - 4), false, false);
-                value.LineTo(new Point(13, centerY), true, false);
-                value.LineTo(new Point(9, centerY + 4), true, false);
-            }
-        }
-        geometry.Freeze();
-        Pen pen = new(brush, 1.2);
-        if (pen.CanFreeze) pen.Freeze();
-        context.DrawGeometry(null, pen, geometry);
+        _headerDrag?.Stop();
+        _headerDrag = null;
+        _pressedLaneHeader = null;
+        _pressedLaneHeaderTargetsSharedGroup = false;
+        _pressedSharedGroupId = null;
     }
 
-    private void DrawArrangementSharedGroupBraces(
-        DrawingContext context,
-        TimelineViewport viewport,
-        double rulerHeight)
+    public void CancelTrackHeaderGesture()
     {
-        if (Snapshot is not TimelineRenderSnapshot snapshot) return;
-        for (int index = 0; index < snapshot.ArrangementLanes.Count; index++)
-        {
-            ArrangementLaneDescriptor first = snapshot.ArrangementLanes[index];
-            if (!first.IsSharedGroupStart || first.SharedGroupId is not MidoraId groupId)
-                continue;
-            ArrangementLaneDescriptor last = first;
-            for (int member = index + 1; member < snapshot.ArrangementLanes.Count; member++)
-            {
-                ArrangementLaneDescriptor candidate = snapshot.ArrangementLanes[member];
-                if (candidate.SharedGroupId != groupId) break;
-                last = candidate;
-                if (candidate.IsSharedGroupEnd) break;
-            }
-            if (last.Lane < viewport.FirstLane || first.Lane >= viewport.LastLaneExclusive)
-                continue;
-            double top = GetLaneTop(viewport, first.Lane, rulerHeight) + 3;
-            double bottom = GetLaneTop(viewport, last.Lane, rulerHeight)
-                + GetLaneVisualHeight(last.Lane) - 3;
-            if (bottom <= top) continue;
-            double middle = (top + bottom) / 2;
-            StreamGeometry geometry = new();
-            using (StreamGeometryContext value = geometry.Open())
-            {
-                value.BeginFigure(new Point(11, top), false, false);
-                value.BezierTo(
-                    new Point(7, top),
-                    new Point(7, middle - 5),
-                    new Point(4, middle - 3),
-                    true,
-                    false);
-                value.BezierTo(
-                    new Point(2, middle - 1),
-                    new Point(2, middle + 1),
-                    new Point(4, middle + 3),
-                    true,
-                    false);
-                value.BezierTo(
-                    new Point(7, middle + 5),
-                    new Point(7, bottom),
-                    new Point(11, bottom),
-                    true,
-                    false);
-            }
-            geometry.Freeze();
-            bool highlighted = _hoverSharedGroupId == groupId
-                || _pressedSharedGroupId == groupId
-                || _contextSharedGroupId == groupId;
-            if (highlighted)
-            {
-                context.DrawRectangle(
-                    Brush("Brush.Red.Subtle", Color.FromRgb(44, 17, 20)),
-                    null,
-                    new Rect(0, top - 3, 13, bottom - top + 6));
-            }
-            context.DrawGeometry(null, highlighted ? _redPen : _borderPen, geometry);
-        }
-    }
-
-    private void DrawArrangementSharedGroupDropZones(
-        DrawingContext context,
-        TimelineViewport viewport,
-        Brush brush,
-        double rulerHeight,
-        int sourceLane)
-    {
-        if (Snapshot is not TimelineRenderSnapshot snapshot
-            || (uint)sourceLane >= (uint)snapshot.ArrangementLanes.Count)
-        {
-            return;
-        }
-        ArrangementLaneKind sourceKind = snapshot.ArrangementLanes[sourceLane].Kind;
-        for (int index = 0; index < snapshot.ArrangementLanes.Count; index++)
-        {
-            ArrangementLaneDescriptor first = snapshot.ArrangementLanes[index];
-            if (!first.IsSharedGroupStart
-                || first.Kind != sourceKind
-                || first.SharedGroupId is not MidoraId groupId)
-            {
-                continue;
-            }
-            ArrangementLaneDescriptor last = first;
-            for (int member = index + 1; member < snapshot.ArrangementLanes.Count; member++)
-            {
-                ArrangementLaneDescriptor candidate = snapshot.ArrangementLanes[member];
-                if (candidate.SharedGroupId != groupId) break;
-                last = candidate;
-                if (candidate.IsSharedGroupEnd) break;
-            }
-            if (last.Lane < viewport.FirstLane || first.Lane >= viewport.LastLaneExclusive)
-                continue;
-            double top = GetLaneTop(viewport, first.Lane, rulerHeight);
-            double bottom = GetLaneTop(viewport, last.Lane, rulerHeight)
-                + GetLaneVisualHeight(last.Lane);
-            double width = Math.Max(0, GetLaneHeaderWidth() - 13);
-            context.DrawRectangle(brush, null, new Rect(13, top, width, 3));
-            context.DrawRectangle(brush, null, new Rect(13, Math.Max(top, bottom - 3), width, 3));
-        }
-
-        if (!_laneHeaderDragDetachesFromSourceGroup
-            || snapshot.ArrangementLanes[sourceLane].SharedGroupId is not MidoraId sourceGroupId)
-        {
-            return;
-        }
-
-        if (!TryGetArrangementSharedGroupBounds(
-                snapshot,
-                viewport,
-                sourceGroupId,
-                rulerHeight,
-                out double sourceTop,
-                out double sourceBottom))
-        {
-            return;
-        }
-        double activeY = _laneHeaderDragInsertsAfterTarget
-            ? Math.Max(sourceTop, sourceBottom - 5)
-            : sourceTop;
-        double activeWidth = Math.Max(0, GetLaneHeaderWidth() - 13);
-        context.DrawRectangle(
-            Brush("Brush.Info.Subtle", Color.FromRgb(20, 46, 70)),
-            null,
-            new Rect(13, activeY, activeWidth, 5));
-    }
-
-    private bool TryGetArrangementSharedGroupBounds(
-        TimelineRenderSnapshot snapshot,
-        TimelineViewport viewport,
-        MidoraId groupId,
-        double rulerHeight,
-        out double top,
-        out double bottom)
-    {
-        int firstLane = -1;
-        int lastLane = -1;
-        for (int index = 0; index < snapshot.ArrangementLanes.Count; index++)
-        {
-            if (snapshot.ArrangementLanes[index].SharedGroupId != groupId) continue;
-            firstLane = firstLane < 0 ? snapshot.ArrangementLanes[index].Lane : firstLane;
-            lastLane = snapshot.ArrangementLanes[index].Lane;
-        }
-        if (firstLane < 0)
-        {
-            top = 0;
-            bottom = 0;
-            return false;
-        }
-
-        top = GetLaneTop(viewport, firstLane, rulerHeight);
-        bottom = GetLaneTop(viewport, lastLane, rulerHeight)
-            + GetLaneVisualHeight(lastLane);
-        return true;
-    }
-
-    private void DrawMidiTrackIcon(
-        DrawingContext context,
-        double laneTop,
-        double laneHeight,
-        Brush brush,
-        double iconLeft = 5)
-    {
-        DrawFluentTrackIcon(
-            context,
-            "Fluent.Midi20Regular",
-            laneTop,
-            laneHeight,
-            brush,
-            iconLeft);
-    }
-
-    private void DrawLogicalTrackIcon(
-        DrawingContext context,
-        double laneTop,
-        double laneHeight,
-        Brush brush,
-        double iconLeft = 5)
-    {
-        DrawFluentTrackIcon(
-            context,
-            "Fluent.MusicNote220Regular",
-            laneTop,
-            laneHeight,
-            brush,
-            iconLeft);
-    }
-
-    private void DrawConductorTrackIcon(
-        DrawingContext context,
-        double laneTop,
-        double laneHeight,
-        Brush brush)
-    {
-        DrawFluentTrackIcon(
-            context,
-            "Fluent.Wrench20Regular",
-            laneTop,
-            laneHeight,
-            brush,
-            5);
-    }
-
-    private void DrawFluentTrackIcon(
-        DrawingContext context,
-        string resourceKey,
-        double laneTop,
-        double laneHeight,
-        Brush brush,
-        double iconLeft)
-    {
-        if (TryFindResource(resourceKey) is not Geometry geometry || geometry.Bounds.IsEmpty) return;
-        const double iconSize = 20;
-        double translateY = Math.Round(laneTop + (laneHeight - iconSize) / 2);
-        context.PushTransform(new TranslateTransform(iconLeft, translateY));
-        context.DrawGeometry(brush, null, geometry);
-        context.Pop();
-    }
-
-    private double GetArrangementReorderInsertionY(
-        TimelineViewport viewport,
-        int sourceLane,
-        int targetLane,
-        double rulerHeight)
-    {
-        if (Snapshot is not TimelineRenderSnapshot snapshot
-            || (uint)targetLane >= (uint)snapshot.ArrangementLanes.Count)
-        {
-            return GetLaneTop(viewport, targetLane, rulerHeight);
-        }
-        int normalizedTarget = NormalizeArrangementReorderTarget(sourceLane, targetLane);
-        if (normalizedTarget <= sourceLane)
-            return GetLaneTop(viewport, normalizedTarget, rulerHeight);
-        return GetLaneTop(viewport, normalizedTarget, rulerHeight)
-            + GetLaneVisualHeight(normalizedTarget);
+        if (!_pressedLaneHeader.HasValue) return;
+        ClearHeaderPress();
+        Cursor = Cursors.Arrow;
+        if (IsMouseCaptured) ReleaseMouseCapture();
+        InvalidateVisual();
     }
 
     private void DrawMarquee(
@@ -10152,7 +9395,7 @@ public sealed partial class TimelineSurface : Control
         double height = TimelineSelectionActions.HeaderHeight + TimelineSelectionActions.BodyHeight(columns, primaryButtons);
         _selectionToolContentHeight = height;
         height = Math.Min(height, TimelineSelectionActions.HeaderHeight + TimelineSelectionActions.MaximumBodyHeight);
-        height = Math.Min(height, Math.Max(TimelineSelectionActions.HeaderHeight + buttonWidth, ActualHeight - GetRulerHeight() - 4));
+        height = Math.Min(height, Math.Max(TimelineSelectionActions.HeaderHeight + buttonWidth, TimelineBodyBottom - GetRulerHeight() - 4));
         _selectionToolScrollOffset = Math.Clamp(_selectionToolScrollOffset, 0, _selectionToolContentHeight - height);
         double header = GetLaneHeaderWidth();
         double ruler = GetRulerHeight();
@@ -10187,7 +9430,7 @@ public sealed partial class TimelineSurface : Control
             x = natural.X + _selectionToolFollowOffset.X;
             y = natural.Y + _selectionToolFollowOffset.Y;
             x = Math.Clamp(x, header + 2, Math.Max(header + 2, ActualWidth - width - 2));
-            y = Math.Clamp(y, ruler + 2, Math.Max(ruler + 2, ActualHeight - height - 2));
+            y = Math.Clamp(y, ruler + 2, Math.Max(ruler + 2, TimelineBodyBottom - height - 2));
         }
 
         bounds = new(x, y, width, height);
@@ -10233,7 +9476,7 @@ public sealed partial class TimelineSurface : Control
                 out _,
                 out _,
                 out Rect bounds)
-            || !bounds.IntersectsWith(new(0, 0, ActualWidth, ActualHeight)))
+            || !bounds.IntersectsWith(new(0, 0, ActualWidth, TimelineBodyBottom)))
         {
             return;
         }
@@ -10390,7 +9633,7 @@ public sealed partial class TimelineSurface : Control
         Rect selection = new(new Point(header + viewport.TickToX(metrics.MinimumStartTick), top),
             new Point(header + viewport.TickToX(metrics.MaximumEndTick), bottom));
         return _selectionPlacement.Follow(
-            new Rect(header + 2, ruler + 2, Math.Max(0, ActualWidth - header - 4), Math.Max(0, ActualHeight - ruler - 4)),
+            new Rect(header + 2, ruler + 2, Math.Max(0, ActualWidth - header - 4), Math.Max(0, TimelineBodyBottom - ruler - 4)),
             new Size(width, height), selection);
     }
 
@@ -10496,7 +9739,7 @@ public sealed partial class TimelineSurface : Control
         double y = Math.Clamp(
             pointer.Y + 12,
             2,
-            Math.Max(2, ActualHeight - height - 2));
+            Math.Max(2, TimelineBodyBottom - height - 2));
         Rect background = new(
             x,
             y,
@@ -11186,7 +10429,7 @@ public sealed partial class TimelineSurface : Control
         bool inTimelineContent = point.X >= laneHeaderWidth
             && point.X < ActualWidth
             && point.Y >= rulerHeight
-            && point.Y < ActualHeight;
+            && point.Y < TimelineBodyBottom;
 
         if (SurfaceMode == TimelineSurfaceMode.Arrangement)
         {
@@ -11341,16 +10584,13 @@ public sealed partial class TimelineSurface : Control
         out ArrangementLaneDescriptor descriptor,
         out Rect bounds)
     {
-        if (SurfaceMode != TimelineSurfaceMode.Arrangement
-            || point.X < 0
-            || point.X >= GetLaneHeaderWidth()
-            || point.Y < GetRulerHeight())
+        if (!IsArrangementPoint(point) || point.X >= HeaderDrawingWidth)
         {
             descriptor = default;
             bounds = Rect.Empty;
             return false;
         }
-        int lane = YToLane(viewport, point.Y - GetRulerHeight());
+        int lane = YToLane(HeaderViewport(viewport), point.Y - GetRulerHeight());
         return TryGetArrangementSecondaryChipBounds(viewport, lane, out descriptor, out bounds)
             && bounds.Contains(point);
     }
@@ -11385,85 +10625,15 @@ public sealed partial class TimelineSurface : Control
         return value + increment;
     }
 
-    private Brush Brush(string key, Color fallback)
-    {
-        if (TryFindResource(key) is SolidColorBrush resource)
-        {
-            return resource;
-        }
-        if (_fallbackBrushes.TryGetValue(key, out SolidColorBrush? cached))
-        {
-            return cached;
-        }
-        SolidColorBrush brush = new(fallback);
-        brush.Freeze();
-        _fallbackBrushes.Add(key, brush);
-        return brush;
-    }
+    private Brush Brush(string key, Color fallback) => HeaderPainter.Brush(key, fallback);
 
-    private FormattedText GetFormattedText(string value, Brush brush, double size, FontWeight weight)
-    {
-        double pixelsPerDip = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-        if (_cachedPixelsPerDip != pixelsPerDip)
-        {
-            _cachedPixelsPerDip = pixelsPerDip;
-            _textCache.Clear();
-            _textCacheOrder.Clear();
-        }
-        var key = (value, size, weight.ToOpenTypeWeight(), brush);
-        if (_textCache.TryGetValue(key, out FormattedText? cached))
-        {
-            return cached;
-        }
-        FormattedText created = new(
-            value,
-            CultureInfo.InvariantCulture,
-            FlowDirection.LeftToRight,
-            new Typeface(EmbeddedFontFamilies.Ui, FontStyles.Normal, weight, FontStretches.Normal),
-            size,
-            brush,
-            pixelsPerDip);
-        _textCache.Add(key, created);
-        _textCacheOrder.Enqueue(key);
-        while (_textCache.Count > MaximumFormattedTextCacheEntries
-            && _textCacheOrder.TryDequeue(out var oldest))
-        {
-            _textCache.Remove(oldest);
-        }
-        return created;
-    }
+    private FormattedText GetFormattedText(string value, Brush brush, double size, FontWeight weight) =>
+        HeaderPainter.GetFormattedText(value, brush, size, weight);
 
     private void EnsureArrangementRowLayout()
     {
-        if (SurfaceMode != TimelineSurfaceMode.Arrangement)
-        {
-            return;
-        }
-        TimelineRenderSnapshot? snapshot = Snapshot;
-        if (ReferenceEquals(snapshot, _arrangementRowLayoutSnapshot)
-            && _arrangementRowLayoutLaneHeight.Equals(LaneHeight))
-        {
-            return;
-        }
-
-        int count = snapshot?.LaneLabels.Count ?? 0;
-        double[] offsets = new double[count + 1];
-        for (int lane = 0; lane < count; lane++)
-        {
-            double height = LaneHeight;
-            if ((uint)lane < (uint)(snapshot?.ArrangementLanes.Count ?? 0)
-                && IsArrangementParentLane(snapshot!.ArrangementLanes[lane].Kind))
-            {
-                height = Math.Clamp(
-                    LaneHeight * ArrangementParentLaneHeightRatio,
-                    MinimumArrangementParentLaneHeight,
-                    LaneHeight);
-            }
-            offsets[lane + 1] = offsets[lane] + height;
-        }
-        _arrangementRowLayoutSnapshot = snapshot;
-        _arrangementRowLayoutLaneHeight = LaneHeight;
-        _arrangementRowOffsets = offsets;
+        if (SurfaceMode == TimelineSurfaceMode.Arrangement)
+            _rowLayout.Update(Snapshot?.HeaderRows, LaneHeight);
     }
 
     private double GetLaneVisualHeight(int lane)
@@ -11490,67 +10660,19 @@ public sealed partial class TimelineSurface : Control
     {
         if (SurfaceMode != TimelineSurfaceMode.Arrangement) return viewport.YToLane(relativeY);
         EnsureArrangementRowLayout();
-        int count = Math.Max(0, _arrangementRowOffsets.Length - 1);
-        if (count == 0) return viewport.FirstLane;
-        int first = Math.Clamp(viewport.FirstLane, 0, count - 1);
-        int lastExclusive = Math.Clamp(viewport.LastLaneExclusive, first + 1, count);
-        double maximumY = Math.Max(0, GetLaneContentHeight(viewport) - double.Epsilon);
-        double worldY = _arrangementRowOffsets[first] + Math.Clamp(relativeY, 0, maximumY);
-        int low = first;
-        int high = lastExclusive;
-        while (low + 1 < high)
-        {
-            int middle = low + (high - low) / 2;
-            if (_arrangementRowOffsets[middle] <= worldY) low = middle;
-            else high = middle;
-        }
-        return Math.Clamp(low, first, lastExclusive - 1);
+        return _rowLayout.FindLane(viewport.FirstLane, viewport.LastLaneExclusive, relativeY);
     }
 
     private int CountArrangementRowsThatFit(int firstLane, double contentHeight, bool includePartial)
     {
         EnsureArrangementRowLayout();
-        int total = Math.Max(0, _arrangementRowOffsets.Length - 1);
-        if (total == 0) return 1;
-        int first = Math.Clamp(firstLane, 0, total - 1);
-        double limit = _arrangementRowOffsets[first] + Math.Max(0, contentHeight);
-        int count = 0;
-        for (int lane = first; lane < total; lane++)
-        {
-            double rowBottom = _arrangementRowOffsets[lane + 1];
-            if (includePartial)
-            {
-                if (_arrangementRowOffsets[lane] >= limit && count != 0) break;
-                count++;
-                if (rowBottom >= limit) break;
-            }
-            else
-            {
-                if (rowBottom > limit) break;
-                count++;
-            }
-        }
-        return Math.Max(1, count);
+        return _rowLayout.CountVisible(firstLane, contentHeight, includePartial);
     }
 
     private int ComputeArrangementMaximumFirstLane()
     {
         EnsureArrangementRowLayout();
-        int total = Math.Max(0, _arrangementRowOffsets.Length - 1);
-        if (total <= 1) return 0;
-        double contentHeight = Math.Max(0, ActualHeight - GetRulerHeight());
-        int first = total - 1;
-        while (first > 0
-            && _arrangementRowOffsets[total] - _arrangementRowOffsets[first] < contentHeight)
-        {
-            first--;
-        }
-        if (first < total - 1
-            && _arrangementRowOffsets[total] - _arrangementRowOffsets[first] > contentHeight)
-        {
-            first++;
-        }
-        return first;
+        return _rowLayout.MaximumFirstLane(Math.Max(0, TimelineBodyBottom - GetRulerHeight()));
     }
 
     private double GetLaneHeaderWidth() => !double.IsNaN(LaneHeaderWidthOverride) ? LaneHeaderWidthOverride : SurfaceMode switch
@@ -11607,10 +10729,6 @@ public sealed partial class TimelineSurface : Control
         _successPen = FrozenPen(success, 1);
         Brush selection = Brush("Brush.Red.Hover", Color.FromRgb(255, 96, 101));
         _selectionPen = FrozenPen(selection, 2);
-        Brush trackSelectionOutline = red.Clone();
-        trackSelectionOutline.Opacity *= 0.6;
-        trackSelectionOutline.Freeze();
-        _trackSelectionPen = FrozenPen(trackSelectionOutline, 1);
         Brush segmentSelectionOutline = segmentSelection.Clone();
         segmentSelectionOutline.Opacity *= 0.6;
         segmentSelectionOutline.Freeze();
@@ -11621,11 +10739,6 @@ public sealed partial class TimelineSurface : Control
         _beatGridPen = FrozenPen(beatGrid, 1);
         _editCursorPen = FrozenPen(info, 1, DashStyles.Dash);
         _marqueePen = FrozenPen(info, 1, DashStyles.Dash);
-        _warningDashPen = FrozenPen(
-            Brush("Brush.Warning", Color.FromRgb(232, 179, 75)),
-            1,
-            DashStyles.Dash);
-        _groupDetachBoundaryPen = FrozenPen(info, 3);
         Brush dragPreview = info.Clone();
         dragPreview.Opacity *= 0.88;
         dragPreview.Freeze();

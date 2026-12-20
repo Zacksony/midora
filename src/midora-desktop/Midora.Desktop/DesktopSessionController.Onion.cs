@@ -158,7 +158,7 @@ public sealed partial class DesktopSessionController
                 all.SetMode(state.AllTracksMode);
                 all.UpdateCompilation(context.Compilation.LastSuccessfulResult, context.Compilation.IsCompilationCurrent);
             }
-            else if (changed && workspace is TimelineWorkspaceViewModel { IsSegment: true }
+            else if (changed && workspace is TimelineWorkspaceViewModel { IsSegment: true } segmentView
                 && OnionPresentation.Target(project, workspace.ObjectId) is { } target)
             {
                 var preset = state.TrackOnionPresets.FirstOrDefault(p => p.TargetTrackId == target.Track);
@@ -171,6 +171,15 @@ public sealed partial class DesktopSessionController
                         project.TracksInArrangementOrder().Select(t => t.TrackId))
                         .Where(id => id != target.Track).ToHashSet() : [];
                 var tracks = sources.Count > 0 ? OnionPresentation.CaptureTracks(project, sources, target.Offset) : [];
+                if (workspace.IsDisposed || workspace.IsPresentationSuspended || workspace.LastOnionRevision != stamp
+                    || !ReferenceEquals(context, _context)) continue;
+                segmentView.TrackIndicators = new(preset?.SourceTrackIds ?? [], sources,
+                    preset?.Enabled == true, preset?.SourceMode switch
+                    {
+                        OnionSourceMode.Previous => "Previous",
+                        OnionSourceMode.Next => "Next",
+                        _ => "Manual"
+                    });
                 if (workspace.IsDisposed || workspace.IsPresentationSuspended || workspace.LastOnionRevision != stamp
                     || !ReferenceEquals(context, _context)) continue;
                 workspace.OnionSnapshot = tracks.Count > 0

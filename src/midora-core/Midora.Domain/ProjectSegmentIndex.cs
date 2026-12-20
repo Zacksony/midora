@@ -45,6 +45,7 @@ public static class ProjectSegmentIndex
         private readonly Dictionary<MidoraId, MidiSegmentIndexEntry> _midi = [];
         private List<LogicalTrack> _logicalCatalog;
         private List<PureMidiTrack> _midiCatalog;
+        private readonly Dictionary<MidoraId, int> _owners = [];
 
         public Index(MidoraProject project)
         {
@@ -58,7 +59,7 @@ public static class ProjectSegmentIndex
         {
             lock (_gate)
             {
-                RefreshCatalogRoots();
+                RefreshCatalogRoots(id);
                 if (_midi.ContainsKey(id)) return null;
                 if (_logical.TryGetValue(id, out LogicalSegmentIndexEntry cached)
                     && TryRefresh(cached, out LogicalSegmentIndexEntry refreshed))
@@ -78,7 +79,7 @@ public static class ProjectSegmentIndex
         {
             lock (_gate)
             {
-                RefreshCatalogRoots();
+                RefreshCatalogRoots(id);
                 if (_logical.ContainsKey(id)) return null;
                 if (_midi.TryGetValue(id, out MidiSegmentIndexEntry cached)
                     && TryRefresh(cached, out MidiSegmentIndexEntry refreshed))
@@ -94,27 +95,36 @@ public static class ProjectSegmentIndex
             }
         }
 
-        private void RefreshCatalogRoots()
+        private void RefreshCatalogRoots(MidoraId id)
         {
-            // A detached transaction may replace an entire Track catalog. The
-            // old Track still owns its old Segments, so validating its child
-            // list alone cannot establish that it remains in this Project.
-            if (!ReferenceEquals(_logicalCatalog, _project.Tracks))
-            {
-                _logicalCatalog = _project.Tracks;
-                _logical.Clear();
-            }
-            if (!ReferenceEquals(_midiCatalog, _project.PureMidiTracks))
-            {
-                _midiCatalog = _project.PureMidiTracks;
-                _midi.Clear();
-            }
+            // Undo keeps removed tracks (and their children) alive. Checking a
+            // child list alone, or even the track count, cannot prove membership.
+            // Validate by reference at a cached slot on the normal O(1) path.
+            if (ReferenceEquals(_logicalCatalog, _project.Tracks)
+                && ReferenceEquals(_midiCatalog, _project.PureMidiTracks)
+                && _owners.Count == _logicalCatalog.Count + _midiCatalog.Count
+                && (!_logical.TryGetValue(id, out var logical) || Owns(_logicalCatalog, logical.Track.Id, logical.Track))
+                && (!_midi.TryGetValue(id, out var midi) || Owns(_midiCatalog, midi.Track.Id, midi.Track)))
+                return;
+
+            _logicalCatalog = _project.Tracks;
+            _midiCatalog = _project.PureMidiTracks;
+            _logical.Clear();
+            _midi.Clear();
+            _owners.Clear();
+            Rebuild();
         }
+
+        private bool Owns<T>(List<T> catalog, MidoraId id, T track) where T : class =>
+            _owners.TryGetValue(id, out int slot) && (uint)slot < (uint)catalog.Count &&
+            ReferenceEquals(catalog[slot], track);
 
         private void Rebuild()
         {
+            int slot = 0;
             foreach (LogicalTrack track in _project.Tracks)
             {
+                _owners.Add(track.Id, slot++);
                 for (int index = 0; index < track.Segments.Count; index++)
                 {
                     Segment segment = track.Segments[index];
@@ -122,8 +132,10 @@ public static class ProjectSegmentIndex
                         throw new InvalidOperationException("The Segment stable ID is duplicated.");
                 }
             }
+            slot = 0;
             foreach (PureMidiTrack track in _project.PureMidiTracks)
             {
+                _owners.Add(track.Id, slot++);
                 for (int index = 0; index < track.Segments.Count; index++)
                 {
                     MidiSegment segment = track.Segments[index];

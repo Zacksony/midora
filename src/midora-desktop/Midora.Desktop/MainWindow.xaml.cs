@@ -65,10 +65,6 @@ public partial class MainWindow : Window
     private MidoraId? _instrumentListDragId;
     private ListBoxItem? _instrumentBrowserDropContainer;
     private bool _instrumentBrowserDropAfter;
-    private int? _trackHeaderContextLane;
-    private MidoraId? _arrangementSharedGroupContextId;
-    private MidoraId? _logicalTrackShortcutTrackId;
-    private (ArrangementLaneKind Kind, MidoraId Id)? _arrangementHeaderShortcut;
     private readonly TimelineCommandTarget _pendingTimelineAltTarget = new();
     private TimelineSurface? _pendingTimelineAltReleaseFocus
     {
@@ -747,7 +743,7 @@ public partial class MainWindow : Window
 
     private void OnSelectAllClick(object sender, RoutedEventArgs e)
     {
-        if (HandledByEditor(sender, ApplicationCommands.SelectAll)) return;
+        if (HandledByEditor(sender, ApplicationCommands.SelectAll) || HeaderRegion) return;
         _session.ActiveWorkspace?.SelectionTools.EndTemporary();
         if (CommandElement is InstrumentChangeLane inst) inst.SelectAll();
         else SelectAllInFocusedScope();
@@ -937,22 +933,9 @@ public partial class MainWindow : Window
         QueueCreateLogicalTrack(sender, insertionIndex: null);
     }
 
-    private void OnTrackHeaderNewTrackClick(object sender, RoutedEventArgs e)
-    {
-        int? insertionIndex = null;
-        if (_session.Project is MidoraProject project
-            && _session.ActiveWorkspace is TimelineWorkspaceViewModel arrangement
-            && _trackHeaderContextLane is int lane
-            && arrangement.GetArrangementLane(lane) is { ObjectId: MidoraId trackId })
-        {
-            int currentIndex = project.ArrangementTracks.FindIndex(value => value.TrackId == trackId);
-            if (currentIndex >= 0) insertionIndex = currentIndex + 1;
-        }
-        QueueCreateLogicalTrack(sender, insertionIndex);
-    }
-
     private void QueueCreateLogicalTrack(object sender, int? insertionIndex)
     {
+        bool stay = _executingHeader.HasValue && HeaderHost?.IsSegment == true;
         RunAfterMenuClosed(sender, () =>
         {
             if (!_session.HasProject) return;
@@ -960,13 +943,14 @@ public partial class MainWindow : Window
             {
                 _session.Execute(ProjectDomainEditCommands.CreateLogicalTrack(
                     insertionIndex: insertionIndex));
-                _session.OpenArrangement();
+                if (!stay) _session.OpenArrangement();
             });
         });
     }
 
     private void OnNewTrackWithInstrumentClick(object sender, RoutedEventArgs e)
     {
+        bool stay = _executingHeader.HasValue && HeaderHost?.IsSegment == true;
         RunAfterMenuClosed(sender, () =>
         {
             if (_session.Project is not MidoraProject project) return;
@@ -992,12 +976,13 @@ public partial class MainWindow : Window
                     _session.Execute(ProjectDomainEditCommands.CreateLogicalTrack(
                         eventInstrumentId: instrumentId)));
             }
-            _session.OpenArrangement();
+            if (!stay) _session.OpenArrangement();
         });
     }
 
     private void OnNewRawMidiTrackClick(object sender, RoutedEventArgs e)
     {
+        bool stay = _executingHeader.HasValue && HeaderHost?.IsSegment == true;
         RunAfterMenuClosed(sender, () =>
         {
             if (_session.Project is not MidoraProject project) return;
@@ -1010,7 +995,7 @@ public partial class MainWindow : Window
                     dialog.OneBasedPort,
                     dialog.OneBasedChannel,
                     dialog.ChannelMode)));
-            _session.OpenArrangement();
+            if (!stay) _session.OpenArrangement();
         });
     }
 
@@ -1039,7 +1024,8 @@ public partial class MainWindow : Window
         // can leave mouse capture and layout processing in a re-entrant state.
         NewProjectItemPopup.IsOpen = false;
         NewProjectItemButton.IsChecked = false;
-        _ = Dispatcher.BeginInvoke(action, DispatcherPriority.Normal);
+        Action next = _executingHeader is { } ticket ? () => InvokeHeader(ticket, action) : action;
+        _ = Dispatcher.BeginInvoke(next, DispatcherPriority.Normal);
     }
 
     private void OnProjectTreeDoubleClick(object sender, MouseButtonEventArgs e)
@@ -1475,8 +1461,6 @@ public partial class MainWindow : Window
     private void OnWorkspaceTabsSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!ReferenceEquals(e.OriginalSource, WorkspaceTabs)) return;
-        _logicalTrackShortcutTrackId = null;
-        _arrangementHeaderShortcut = null;
         SnapMenuItem.IsChecked = GetActiveEditorSettings().SnapEnabled;
         Dispatcher.BeginInvoke(() =>
         {
@@ -1635,160 +1619,21 @@ public partial class MainWindow : Window
             {
                 ClearArrangementTrackSelection(arrangementWorkspace);
             }
-            _trackHeaderContextLane = surface.TryGetArrangementLaneHeader(contextPoint, out int contextLane)
-                ? contextLane
-                : null;
-            _arrangementSharedGroupContextId = surface.TryGetArrangementSharedGroupHeaderTarget(
-                    contextPoint,
-                    out MidoraId sharedGroupId)
-                ? sharedGroupId
-                : null;
-            surface.SetArrangementSharedGroupContextHighlight(
-                _arrangementSharedGroupContextId);
         }
         if (isLaneHeader)
         {
             switch (surface.SurfaceMode)
             {
                 case TimelineSurfaceMode.Arrangement:
-                    if (!TryGetArrangementHeaderContext(out ArrangementLaneDescriptor header))
-                    {
-                        Add("New Logical Track", OnNewTrackClick, enabled: _session.CanEditProject);
-                        Add("New Logical Track with Instrument…", OnNewTrackWithInstrumentClick,
-                            enabled: _session.CanEditProject);
-                        Add("New MIDI Track…", OnNewRawMidiTrackClick, enabled: _session.CanEditProject);
-                        BindMusicMenu(null, null, Add("Paste", OnPasteClick, "Ctrl+V"), surface,
-                            captured: MusicCommandContext.For(_session.Document, _session.ActiveWorkspace, MusicCommandContext.Site.Header), explicitOnly: true);
-                        return;
-                    }
-                    if (header.Kind is ArrangementLaneKind.DamagedEventInstrument
-                        or ArrangementLaneKind.DamagedMidiChannelRoot
-                        or ArrangementLaneKind.DamagedLogicalTrack
-                        or ArrangementLaneKind.DamagedPureMidiTrack)
-                    {
-                        Add(
-                            "Delete damaged placeholder…",
-                            OnArrangementHeaderDeleteClick,
-                            enabled: _session.CanEditProject);
-                        return;
-                    }
-                    bool editable = _session.CanEditProject && header.Kind != ArrangementLaneKind.Conductor;
-                    if (_arrangementSharedGroupContextId is MidoraId groupId)
-                    {
-                        if (header.SharedGroupMemberCount > 1)
-                        {
-                            MenuItem muteGroup = Add(
-                                "Mute Shared Group",
-                                OnArrangementSharedGroupMuteClick,
-                                enabled: true);
-                            muteGroup.IsCheckable = true;
-                            muteGroup.IsChecked = _session.IsSharedGroupMuted(groupId);
-                            MenuItem soloGroup = Add(
-                                "Solo Shared Group",
-                                OnArrangementSharedGroupSoloClick,
-                                enabled: true);
-                            soloGroup.IsCheckable = true;
-                            soloGroup.IsChecked = _session.IsSharedGroupSolo(groupId);
-                        }
-                        if (header.Kind == ArrangementLaneKind.LogicalTrack)
-                        {
-                            Add(
-                                "Change Event Instrument for Shared Group…",
-                                OnArrangementSharedGroupInstrumentClick,
-                                enabled: editable && _session.Project?.EventInstruments.Count > 0);
-                        }
-                        else if (header.Kind == ArrangementLaneKind.PureMidiTrack)
-                        {
-                            Add("MIDI Channel Settings…", OnArrangementSharedRootSettingsClick, enabled: editable);
-                        }
-                        if (header.IsSharedGroup)
-                        {
-                            (bool groupUp, bool groupDown) = ArrangementSharedGroupMoveAvailability(groupId);
-                            Add("Move Shared Group Up", OnArrangementSharedGroupMoveUpClick,
-                                enabled: editable && groupUp);
-                            Add("Move Shared Group Down", OnArrangementSharedGroupMoveDownClick,
-                                enabled: editable && groupDown);
-                            Add(
-                                "Make All Tracks Independent",
-                                OnArrangementSharedGroupMakeIndependentClick,
-                                enabled: editable);
-                        }
-                        Separator();
-                        if (header.IsSharedGroup) return;
-                    }
-                    if (header.Kind == ArrangementLaneKind.Conductor)
-                        Add("Open", OnArrangementHeaderOpenClick);
-                    if (header.Kind != ArrangementLaneKind.Conductor)
-                        Add("Rename…", OnArrangementHeaderRenameClick, "F2", editable);
-                    if (header.Kind is ArrangementLaneKind.LogicalTrack
-                        or ArrangementLaneKind.PureMidiTrack)
-                    {
-                        Add(
-                            "Properties…",
-                            OnArrangementTrackPropertiesClick,
-                            "Ctrl+P",
-                            editable);
-                    }
-                    if (header.Kind == ArrangementLaneKind.LogicalTrack)
-                    {
-                        Add("Edit Event Instrument…", OnArrangementHeaderEditEventInstrumentClick,
-                            enabled: header.ParentId.HasValue);
-                        Add("Change Event Instrument…", OnTrackHeaderBindClick,
-                            enabled: editable && _session.Project?.EventInstruments.Count > 0);
-                        Add("Share Instrument State With…", OnLogicalTrackShareStateClick,
-                            enabled: editable && _session.Project?.Tracks.Count > 1);
-                        Add("Make Independent", OnLogicalTrackMakeIndependentClick,
-                            enabled: editable && header.IsSharedGroup);
-                    }
-                    if (header.Kind == ArrangementLaneKind.PureMidiTrack)
-                    {
-                        Add("MIDI Route Settings…", OnArrangementTrackRouteSettingsClick, enabled: editable);
-                        Add("Share MIDI Channel With…", OnMidiTrackShareChannelClick,
-                            enabled: editable && _session.Project?.PureMidiTracks.Count > 1);
-                        Add("Make Independent", OnMidiTrackMakeIndependentClick,
-                            enabled: editable && header.IsSharedGroup);
-                    }
-                    if (header.Kind != ArrangementLaneKind.Conductor) Separator();
-                    if (header.Kind != ArrangementLaneKind.Conductor)
-                    {
-                        var cut = Add("Cut", OnCutClick, "Ctrl+X", editable);
-                        var copy = Add("Copy", OnCopyClick, "Ctrl+C", header.ObjectId is not null);
-                        var paste = Add("Paste", OnPasteClick, "Ctrl+V", enabled: false);
-                        BindMusicMenu(cut, copy, paste, surface,
-                            captured: MusicCommandContext.For(_session.Document, _session.ActiveWorkspace,
-                                MusicCommandContext.Site.Header, header.ObjectId), explicitOnly: true);
-                        Add("Duplicate", OnArrangementHeaderDuplicateClick, "Ctrl+D", editable);
-                        if (header.Kind == ArrangementLaneKind.LogicalTrack)
-                        {
-                            Add("Duplicate and Share State",
-                                OnArrangementHeaderDuplicateAndShareStateClick,
-                                enabled: editable && header.ParentId.HasValue);
-                        }
-                        Separator();
-                    }
-                    if (header.Kind is ArrangementLaneKind.LogicalTrack or ArrangementLaneKind.PureMidiTrack)
-                    {
-                        bool hasSegments = ArrangementHeaderSegmentCount(header) > 0;
-                        Add("Select All Segments on Track", OnTrackHeaderSelectSegmentsClick, enabled: hasSegments);
-                        Add("Add Track Segments to Selection", OnTrackHeaderAddSegmentsToSelectionClick, enabled: hasSegments);
-                        Separator();
-                    }
-                    if (header.Kind != ArrangementLaneKind.Conductor)
-                    {
-                        (bool canMoveUp, bool canMoveDown) = ArrangementHeaderMoveAvailability(header);
-                        Add("Move Up", OnArrangementHeaderMoveUpClick, enabled: editable && canMoveUp);
-                        Add("Move Down", OnArrangementHeaderMoveDownClick, enabled: editable && canMoveDown);
-                        Separator();
-                        Add("Delete…", OnArrangementHeaderDeleteClick, enabled: editable);
-                        Separator();
-                    }
-                    if (header.Kind == ArrangementLaneKind.Conductor)
-                    {
-                        Add("New Logical Track", OnNewTrackClick, enabled: _session.CanEditProject);
-                        Add("New Logical Track with Instrument…", OnNewTrackWithInstrumentClick,
-                            enabled: _session.CanEditProject);
-                        Add("New MIDI Track…", OnNewRawMidiTrackClick, enabled: _session.CanEditProject);
-                    }
+                    if (HeaderHost is not { IsArrangement: true } arrangement) return;
+                    var hit = surface.TryGetArrangementLaneHeader(contextPoint, out int lane)
+                        ? arrangement.GetArrangementLane(lane) : null;
+                    MidoraId? group = surface.TryGetArrangementSharedGroupHeaderTarget(contextPoint, out var id) ? id : null;
+                    _braceTarget = group.HasValue && hit is { IsSharedGroup: true };
+                    if (hit is not { } row) ClearArrangementTrackSelection(arrangement);
+                    else if (!_braceTarget) SelectArrangementTrack(arrangement, row);
+                    surface.SetArrangementSharedGroupContextHighlight(group);
+                    PopulateTrackHeaderMenu(menu, hit, group);
                     return;
                 case TimelineSurfaceMode.EventLanes
                     when _session.ActiveWorkspace is TimelineWorkspaceViewModel
@@ -2726,13 +2571,6 @@ public partial class MainWindow : Window
             && ProjectTree.IsKeyboardFocusWithin)
         {
             index = project.Tracks.FindIndex(value => value.Id == trackId);
-        }
-        else if (_logicalTrackShortcutTrackId is MidoraId shortcutTrackId
-            && ActiveArea == EditorArea.Headers && CommandSurface is { SurfaceMode: TimelineSurfaceMode.Arrangement }
-            && _session.ActiveWorkspace is TimelineWorkspaceViewModel
-            { Mode: TimelineWorkspaceMode.Arrangement })
-        {
-            index = project.Tracks.FindIndex(value => value.Id == shortcutTrackId);
         }
         if ((uint)index >= (uint)project.Tracks.Count)
         {
@@ -4369,35 +4207,17 @@ public partial class MainWindow : Window
         object? sender,
         TimelineLaneHeaderCommandEventArgs e)
     {
-        if (_session.Project is not MidoraProject project
-            || _session.ActiveWorkspace is not TimelineWorkspaceViewModel
-            {
-                Mode: TimelineWorkspaceMode.Arrangement
-            } workspace)
-        {
-            return;
-        }
-        ArrangementLaneDescriptor? lane = workspace.GetArrangementLane(e.Lane);
-        if (lane is null) return;
-        if (e.Command == TimelineLaneHeaderCommand.ToggleExpanded) return;
-        if (lane.Value.ObjectId is not MidoraId objectId
-            || lane.Value.Kind == ArrangementLaneKind.Conductor)
-        {
-            return;
-        }
-        RunSynchronous(
-            e.Command == TimelineLaneHeaderCommand.ToggleMute ? "Toggle Mute" : "Toggle Solo",
-            () =>
-            {
-                if (e.Command == TimelineLaneHeaderCommand.ToggleMute)
-                {
-                    _session.SetTrackMuted(objectId, !_session.IsTrackMuted(objectId));
-                }
-                else
-                {
-                    _session.SetTrackSolo(objectId, !_session.IsTrackSolo(objectId));
-                }
-            });
+        if (_session.ActiveWorkspace is TimelineWorkspaceViewModel { IsArrangement: true } view &&
+            view.GetArrangementLane(e.Lane) is { } row) ToggleMonitoring(row, e.Command);
+    }
+
+    private void ToggleMonitoring(ArrangementLaneDescriptor row, TimelineLaneHeaderCommand command)
+    {
+        if (_session.IsMainWindowTaskLocked || row.ObjectId is not { } id || !row.CanContainSegments) return;
+        if (command == TimelineLaneHeaderCommand.ToggleMute)
+            RunSynchronous("Toggle Mute", () => _session.SetTrackMuted(id, !_session.IsTrackMuted(id)));
+        else if (command == TimelineLaneHeaderCommand.ToggleSolo)
+            RunSynchronous("Toggle Solo", () => _session.SetTrackSolo(id, !_session.IsTrackSolo(id)));
     }
 
     private void OnTimelineLaneHeaderInvoked(object? sender, TimelineLaneHeaderEventArgs e)
@@ -4410,8 +4230,8 @@ public partial class MainWindow : Window
         if (workspace is TimelineWorkspaceViewModel { Mode: TimelineWorkspaceMode.Arrangement } arrangement
             && arrangement.GetArrangementLane(e.Lane) is ArrangementLaneDescriptor arrangementLane)
         {
-            if (e.IsSharedGroupTarget) return;
-            _trackHeaderContextLane = e.Lane;
+            _braceTarget = e.IsSharedGroupTarget;
+            if (_braceTarget) return;
             bool alreadySelected = arrangementLane.Kind == ArrangementLaneKind.Conductor
                 ? arrangement.IsConductorTrackSelected
                 : arrangementLane.ObjectId is MidoraId trackId
@@ -4427,7 +4247,6 @@ public partial class MainWindow : Window
         }
         else
         {
-            _trackHeaderContextLane = e.Lane;
             workspace.ActiveLane = e.Lane;
         }
         if (sender is TimelineSurface { Tag: "ParameterLanes" }
@@ -4456,12 +4275,9 @@ public partial class MainWindow : Window
 
     private void OnArrangementAddClick(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { ContextMenu: ContextMenu menu } button)
-        {
-            menu.PlacementTarget = button;
-            menu.IsOpen = true;
-            e.Handled = true;
-        }
+        if (sender is not Button button || BuildAddTrackMenu(button) is not { } menu) return;
+        menu.IsOpen = true;
+        e.Handled = true;
     }
 
     private void OnArrangementInstrumentInvoked(
@@ -4752,13 +4568,13 @@ public partial class MainWindow : Window
 
     private void OnTimelineLaneHeaderContextRequested(object? sender, TimelineLaneHeaderEventArgs e)
     {
-        _trackHeaderContextLane = e.Lane;
         if (_session.ActiveWorkspace is WorkspaceViewModel workspace)
         {
             if (workspace is TimelineWorkspaceViewModel { Mode: TimelineWorkspaceMode.Arrangement } arrangement
                 && arrangement.GetArrangementLane(e.Lane) is ArrangementLaneDescriptor arrangementLane)
             {
-                if (!e.IsSharedGroupTarget)
+                _braceTarget = e.IsSharedGroupTarget;
+                if (!_braceTarget)
                 {
                     SelectArrangementTrack(arrangement, arrangementLane);
                 }
@@ -4774,98 +4590,13 @@ public partial class MainWindow : Window
         object? sender,
         TimelineLaneHeaderReorderEventArgs e)
     {
-        if (_session.Project is not MidoraProject project
-            || _session.ActiveWorkspace is not TimelineWorkspaceViewModel
-            {
-                Mode: TimelineWorkspaceMode.Arrangement
-            } workspace
-            || workspace.GetArrangementLane(e.SourceLane) is not ArrangementLaneDescriptor source
-            || workspace.GetArrangementLane(e.TargetLane) is not ArrangementLaneDescriptor target
-            || source.Kind == ArrangementLaneKind.Conductor)
-        {
-            return;
-        }
-        if (source.ObjectId is not MidoraId sourceTrackId
-            || source.Kind is not (ArrangementLaneKind.LogicalTrack
-                or ArrangementLaneKind.PureMidiTrack))
-        {
-            return;
-        }
-
-        ArrangementTrackReference sourceReference = project.ArrangementTracks
-            .Single(value => value.TrackId == sourceTrackId);
-        if (e.MovesWholeGroup && source is { IsSharedGroup: true, SharedGroupId: MidoraId groupId })
-        {
-            ArrangementTrackReference? targetReference = target.ObjectId is MidoraId wholeGroupTargetTrackId
-                ? project.ArrangementTracks.FirstOrDefault(value => value.TrackId == wholeGroupTargetTrackId)
-                : project.ArrangementTracks.FirstOrDefault(value => value.TrackId != sourceTrackId
-                    && (value.Kind != sourceReference.Kind
-                        || ResolveDescriptorSharedGroup(workspace, value.TrackId) != groupId));
-            if (targetReference is not ArrangementTrackReference targetValue || targetValue == default) return;
-            StartDetachedWorkspaceEdit(ProjectDomainEditCommands.MoveArrangementSharedGroup(
-                    groupId,
-                    sourceReference.Kind,
-                    targetValue.TrackId,
-                    target.Kind == ArrangementLaneKind.Conductor ? false : e.InsertsAfterTarget));
-            return;
-        }
-
-        if (e.JoinsTargetGroup && target.ObjectId is MidoraId groupTargetTrackId)
-        {
-            if (source.Kind == ArrangementLaneKind.LogicalTrack
-                && source.ParentId != target.ParentId)
-            {
-                LogicalTrack movingTrack = project.Tracks.Single(value => value.Id == sourceTrackId);
-                EventInstrument targetInstrument = project.EventInstruments.Single(
-                    value => value.Id == target.ParentId);
-                if (MessageDialog.Show(
-                        this,
-                        $"Move Logical Track '{TimelineWorkspaceViewModel.TrackDisplayName(project, movingTrack)}' into the shared state group using Event Instrument '{targetInstrument.Name}' and change its binding?",
-                        "Change Event Instrument",
-                        MessageBoxButton.YesNo,
-                        MessageBoxImage.Question) != MessageBoxResult.Yes)
-                {
-                    return;
-                }
-            }
-            StartDetachedWorkspaceEdit(ProjectDomainEditCommands.MoveArrangementTrackIntoSharedGroup(
-                    sourceTrackId,
-                    groupTargetTrackId), () => _logicalTrackShortcutTrackId =
-                        source.Kind == ArrangementLaneKind.LogicalTrack ? sourceTrackId : null);
-            return;
-        }
-
-        int sourceIndex = project.ArrangementTracks.IndexOf(sourceReference);
-        int finalIndex;
-        if (target.Kind == ArrangementLaneKind.Conductor || target.ObjectId is not MidoraId targetTrackId)
-        {
-            finalIndex = 0;
-        }
-        else
-        {
-            int targetIndex = project.ArrangementTracks.FindIndex(value => value.TrackId == targetTrackId);
-            if (targetIndex < 0) return;
-            int targetAfterRemoval = targetIndex - (sourceIndex < targetIndex ? 1 : 0);
-            finalIndex = targetAfterRemoval + (e.InsertsAfterTarget ? 1 : 0);
-            finalIndex = Math.Clamp(finalIndex, 0, project.ArrangementTracks.Count - 1);
-        }
-
-        bool remainsInSameSharedGroup = !e.DetachesFromSourceGroup
-            && source.IsSharedGroup
-            && target.SharedGroupId == source.SharedGroupId;
-        IProjectEditCommand command = remainsInSameSharedGroup
-            || (!source.IsSharedGroup && !e.DetachesFromSourceGroup)
-            ? ProjectDomainEditCommands.MoveArrangementTrack(sourceTrackId, finalIndex)
-            : ProjectDomainEditCommands.MoveArrangementTrackOutsideSharedGroup(sourceTrackId, finalIndex);
-        StartDetachedWorkspaceEdit(command, () => _logicalTrackShortcutTrackId =
-            source.Kind == ArrangementLaneKind.LogicalTrack ? sourceTrackId : null);
+        if (sender is not FrameworkElement { DataContext: TimelineWorkspaceViewModel host } element ||
+            !ReferenceEquals(CommandElement, element) || HeaderHost != host) return;
+        var command = _session.PlanTrackDrop(host, e, prompt =>
+            MessageDialog.Show(this, prompt, "Change Event Instrument", MessageBoxButton.YesNo,
+                MessageBoxImage.Question) == MessageBoxResult.Yes);
+        if (command != null && HeaderHost == host) StartDetachedWorkspaceEdit(command);
     }
-
-    private static MidoraId? ResolveDescriptorSharedGroup(
-        TimelineWorkspaceViewModel workspace,
-        MidoraId trackId) => workspace.Snapshot?.ArrangementLanes
-        .FirstOrDefault(value => value.ObjectId == trackId)
-        .SharedGroupId;
 
     private bool TryGetTrackHeaderContext(out LogicalTrack track, out int index)
     {
@@ -4883,21 +4614,6 @@ public partial class MainWindow : Window
             value.Kind == ArrangementTrackKind.LogicalTrack
             && value.TrackId == trackId);
         return track is not null && index >= 0;
-    }
-
-    private bool TryGetArrangementHeaderContext(out ArrangementLaneDescriptor descriptor)
-    {
-        descriptor = default;
-        if (_session.ActiveWorkspace is not TimelineWorkspaceViewModel
-            { Mode: TimelineWorkspaceMode.Arrangement } workspace)
-        {
-            return false;
-        }
-        int? lane = _trackHeaderContextLane;
-        if (lane is not int laneIndex || workspace.GetArrangementLane(laneIndex) is not { } value)
-            return false;
-        descriptor = value;
-        return true;
     }
 
     private int ArrangementHeaderSegmentCount(ArrangementLaneDescriptor descriptor)
@@ -4926,28 +4642,6 @@ public partial class MainWindow : Window
             : -1;
         return (index > 0, index >= 0 && index < project.ArrangementTracks.Count - 1);
     }
-
-    private (bool Up, bool Down) ArrangementSharedGroupMoveAvailability(MidoraId groupId)
-    {
-        if (_session.Project is not MidoraProject project) return (false, false);
-        int first = project.ArrangementTracks.FindIndex(value =>
-            ArrangementTrackBelongsToSharedGroup(project, value, groupId));
-        int last = project.ArrangementTracks.FindLastIndex(value =>
-            ArrangementTrackBelongsToSharedGroup(project, value, groupId));
-        return (first > 0, last >= 0 && last < project.ArrangementTracks.Count - 1);
-    }
-
-    private static bool ArrangementTrackBelongsToSharedGroup(
-        MidoraProject project,
-        ArrangementTrackReference reference,
-        MidoraId groupId) => reference.Kind switch
-        {
-            ArrangementTrackKind.LogicalTrack => project.Tracks.Single(
-                value => value.Id == reference.TrackId).EventInstrumentUsageId == groupId,
-            ArrangementTrackKind.PureMidiTrack => project.PureMidiTracks.Single(
-                value => value.Id == reference.TrackId).MidiChannelRootId == groupId,
-            _ => false
-        };
 
     private void OnArrangementHeaderOpenClick(object sender, RoutedEventArgs e)
     {
@@ -5100,12 +4794,9 @@ public partial class MainWindow : Window
 
     private void ShowMidiRouteSettings(MidoraId trackId, MidoraId rootId)
     {
-        if (_session.Project is not MidoraProject project
-            || project.PureMidiTracks.All(value => value.Id != trackId))
-        {
-            return;
-        }
-        MidiChannelRoot root = project.MidiChannelRoots.Single(value => value.Id == rootId);
+        if (!_session.CanEditProject || _session.Project is not { } project
+            || !project.PureMidiTracks.Any(value => value.Id == trackId && value.MidiChannelRootId == rootId)
+            || project.MidiChannelRoots.Find(value => value.Id == rootId) is not { } root) return;
         MidiChannelRootSettingsDialog dialog = new(root) { Owner = this };
         if (ShowModalDialog(dialog) != true) return;
         int memberCount = project.PureMidiTracks.Count(
@@ -5231,17 +4922,12 @@ public partial class MainWindow : Window
             ArrangementLaneKind.PureMidiTrack => ArrangementTrackKind.PureMidiTrack,
             _ => throw new InvalidOperationException("The selected row has no movable shared group.")
         };
-        int first = project.ArrangementTracks.FindIndex(value =>
-            value.Kind == kind && ArrangementTrackBelongsToSharedGroup(project, value, groupId));
-        int last = project.ArrangementTracks.FindLastIndex(value =>
-            value.Kind == kind && ArrangementTrackBelongsToSharedGroup(project, value, groupId));
-        int targetIndex = direction < 0 ? first - 1 : last + 1;
-        if (first < 0 || (uint)targetIndex >= (uint)project.ArrangementTracks.Count) return;
-        ArrangementTrackReference target = project.ArrangementTracks[targetIndex];
+        var neighbors = SharedGroupNeighbors(groupId);
+        if ((direction < 0 ? neighbors.Above : neighbors.Below) is not { } target) return;
         StartDetachedWorkspaceEdit(ProjectDomainEditCommands.MoveArrangementSharedGroup(
                 groupId,
                 kind,
-                target.TrackId,
+                target,
                 insertAfter: direction > 0));
     }
 
@@ -5436,11 +5122,17 @@ public partial class MainWindow : Window
         int targetIndex = index + direction;
         if (index < 0 || targetIndex < 0 || targetIndex >= project.ArrangementTracks.Count) return;
         ArrangementTrackReference target = project.ArrangementTracks[targetIndex];
-        MidoraId? sourceGroup = descriptor.SharedGroupId;
-        MidoraId? targetGroup = _session.ActiveWorkspace is TimelineWorkspaceViewModel workspace
-            ? ResolveDescriptorSharedGroup(workspace, target.TrackId)
-            : null;
-        IProjectEditCommand command = descriptor.IsSharedGroup && sourceGroup != targetGroup
+        if (HeaderHost?.TrackHeaders.Rows?.ArrangementLanes is not { } rows) return;
+        var next = rows.FirstOrDefault(row => row.ObjectId == target.TrackId);
+        bool within = descriptor.SharedGroupId == next.SharedGroupId;
+        if (!within && next.IsSharedGroup)
+        {
+            var edge = rows.FirstOrDefault(r => r.SharedGroupId == next.SharedGroupId &&
+                (direction < 0 ? r.IsSharedGroupStart : r.IsSharedGroupEnd));
+            targetIndex = project.ArrangementTracks.FindIndex(t => t.TrackId == edge.ObjectId);
+            if (targetIndex < 0) return;
+        }
+        IProjectEditCommand command = descriptor.IsSharedGroup && !within
             ? ProjectDomainEditCommands.MoveArrangementTrackOutsideSharedGroup(id, targetIndex)
             : ProjectDomainEditCommands.MoveArrangementTrack(id, targetIndex);
         StartDetachedWorkspaceEdit(command);
@@ -6823,6 +6515,9 @@ public partial class MainWindow : Window
         CompressedMidoraIdSet? retainedSelectionIds = null)
     {
         using IDisposable? commandLifetime = command as IDisposable;
+        bool trackCommand = HeaderRegion && workspace is TimelineWorkspaceViewModel { IsSegment: true } &&
+            command is not ITimelineSelectionResultEditCommand;
+        long previousSelection = workspace.Selection.Revision;
         bool completed = await RunOperationAsync(
             title,
             async cancellationToken =>
@@ -6861,9 +6556,11 @@ public partial class MainWindow : Window
             },
             canCancel: true);
 
-        if (completed)
+        // Rebuilding a track may update the editor, but its result belongs to
+        // the headers. Do not launch a second scan of the roll's selection.
+        if (completed && (!trackCommand || previousSelection != workspace.Selection.Revision))
             _session.RefreshWorkspaceSelection(workspace);
-        RestoreModalCommandFocus(workspace, sourceSurface);
+        RestoreModalCommandFocus(workspace, trackCommand ? null : sourceSurface);
         return completed;
     }
 
@@ -9488,6 +9185,7 @@ public partial class MainWindow : Window
     private void OnWindowDeactivated(object? sender, EventArgs e)
     {
         InvalidateFileDrop();
+        if (CommandElement is { } target) CancelTrackHeaderGesture(target);
         _pendingTimelineAltReleaseFocus = null;
         UpdateOutline();
     }
@@ -9631,17 +9329,13 @@ public partial class MainWindow : Window
             InvokeObjectListShortcut(Key.P, workspace);
             return true;
         }
-        if (GetCachedObjectListSelection(workspace) is { IsMixed: true }) return true;
-        if (workspace is TimelineWorkspaceViewModel
-            {
-                Mode: TimelineWorkspaceMode.Arrangement
-            }
-            && IsArrangementHeaderShortcutContext() && _arrangementHeaderShortcut is { } trackShortcut
-            && ArrangementShortcutTargetExists(trackShortcut))
+        if (HeaderRegion)
         {
-            _ = OpenArrangementTrackProperties(trackShortcut.Kind, trackShortcut.Id);
+            if (TrySelectedTrack(out var track) && track.ObjectId is { } id)
+                _ = OpenArrangementTrackProperties(track.Kind, id);
             return true;
         }
+        if (GetCachedObjectListSelection(workspace) is { IsMixed: true }) return true;
         if (workspace is InstrumentWorkspaceViewModel instrumentWorkspace
             && _session.Project?.EventInstruments.FirstOrDefault(
                 value => value.Id == instrumentWorkspace.ObjectId) is EventInstrument instrument
@@ -9716,7 +9410,7 @@ public partial class MainWindow : Window
 
     private bool TryActivateTimelineTool(Key key)
     {
-        if (ActiveArea is EditorArea.Browser or EditorArea.Structure or EditorArea.None or EditorArea.AllTracks)
+        if (ActiveArea is EditorArea.Browser or EditorArea.Structure or EditorArea.None or EditorArea.AllTracks or EditorArea.SegmentTracks)
             return false;
         if (key == Key.A)
         {
@@ -10012,12 +9706,12 @@ public partial class MainWindow : Window
     private async void DuplicateFocusedSelection()
     {
         if (BrowserListTarget is { } browser) { OnEventInstrumentBrowserDuplicateClick(browser, new()); return; }
-        if (_session.ActiveWorkspace is { } active && GetCachedObjectListSelection(active) is { IsMixed: true }) return;
-        if (_session.CanEditProject && IsArrangementHeaderShortcutContext())
+        if (HeaderRegion)
         {
-            DuplicateArrangementHeader(shareInstrumentState: false);
+            if (_session.CanEditProject && TrySelectedTrack(out _)) DuplicateArrangementHeader(shareInstrumentState: false);
             return;
         }
+        if (_session.ActiveWorkspace is { } active && GetCachedObjectListSelection(active) is { IsMixed: true }) return;
         if (_session.CanEditProject
             && TryGetSelectedLogicalTrack(out LogicalTrack logicalTrack, out _))
         {
@@ -10553,31 +10247,6 @@ public partial class MainWindow : Window
             || FindVisualAncestor<MenuItem>(source) is not null;
     }
 
-    private bool IsArrangementHeaderShortcutContext()
-    {
-        // A context menu uses its hit row. Keyboard commands must resolve the
-        // selected identity again after reordering or right-clicking a brace.
-        if (ActiveArea != EditorArea.Headers ||
-            _session.ActiveWorkspace is not TimelineWorkspaceViewModel
-                { IsArrangement: true, IsConductorTrackSelected: false, SelectedArrangementTrackId: { } id } workspace ||
-            workspace.Snapshot?.ArrangementLanes.FirstOrDefault(item => item.ObjectId == id) is not
-                { Kind: ArrangementLaneKind.LogicalTrack or ArrangementLaneKind.PureMidiTrack } row ||
-            !ArrangementShortcutTargetExists((row.Kind, id))) return false;
-        _trackHeaderContextLane = row.Lane;
-        _arrangementHeaderShortcut = (row.Kind, id);
-        _logicalTrackShortcutTrackId = row.Kind == ArrangementLaneKind.LogicalTrack ? id : null;
-        return true;
-    }
-
-    private bool ArrangementShortcutTargetExists((ArrangementLaneKind Kind, MidoraId Id) shortcut) =>
-        _session.Project is MidoraProject project
-        && (shortcut.Kind switch
-        {
-            ArrangementLaneKind.LogicalTrack => project.Tracks.Any(value => value.Id == shortcut.Id),
-            ArrangementLaneKind.PureMidiTrack => project.PureMidiTracks.Any(value => value.Id == shortcut.Id),
-            _ => false
-        });
-
     private void SelectArrangementTrack(
         TimelineWorkspaceViewModel workspace,
         ArrangementLaneDescriptor descriptor)
@@ -10589,22 +10258,10 @@ public partial class MainWindow : Window
             or ArrangementLaneKind.DamagedPureMidiTrack;
         if (!conductor && (!selectableObject || descriptor.ObjectId is not MidoraId)) return;
 
+        _braceTarget = false;
         workspace.ActiveLane = descriptor.Lane;
         workspace.IsConductorTrackSelected = conductor;
         workspace.SelectedArrangementTrackId = conductor ? null : descriptor.ObjectId;
-        if (descriptor.ObjectId is MidoraId objectId
-            && descriptor.Kind is ArrangementLaneKind.LogicalTrack or ArrangementLaneKind.PureMidiTrack)
-        {
-            _arrangementHeaderShortcut = (descriptor.Kind, objectId);
-            _logicalTrackShortcutTrackId = descriptor.Kind == ArrangementLaneKind.LogicalTrack
-                ? objectId
-                : null;
-        }
-        else
-        {
-            _arrangementHeaderShortcut = null;
-            _logicalTrackShortcutTrackId = null;
-        }
     }
 
     private void ClearArrangementTrackSelection(TimelineWorkspaceViewModel workspace)
@@ -10612,10 +10269,7 @@ public partial class MainWindow : Window
         workspace.SelectedArrangementTrackId = null;
         workspace.IsConductorTrackSelected = false;
         workspace.ActiveLane = null;
-        _trackHeaderContextLane = null;
-        _arrangementSharedGroupContextId = null;
-        _logicalTrackShortcutTrackId = null;
-        _arrangementHeaderShortcut = null;
+        _braceTarget = false;
     }
 
     private static TimelineSurface? GetFocusedTimelineSurface() =>

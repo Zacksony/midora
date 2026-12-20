@@ -59,7 +59,7 @@ public sealed partial class TimelineSurface
 
     private bool IsAtEditScrollEdge(Point point) =>
         (!_dragTimeLocked && (point.X < GetLaneHeaderWidth() + 24 || point.X > ActualWidth - 24))
-        || point.Y < GetRulerHeight() + 24 || point.Y > ActualHeight - 24;
+        || point.Y < GetRulerHeight() + 24 || point.Y > TimelineBodyBottom - 24;
 
     private void OnEditAutoScrollTick(object? sender, EventArgs args)
     {

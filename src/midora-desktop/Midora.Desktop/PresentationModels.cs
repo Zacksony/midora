@@ -1104,8 +1104,7 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
     private bool _isLowerEditorVisible = true;
     private double _lowerEditorHeight = TimelineLowerEditorLayout.DefaultHeight;
     private bool _isEventInstrumentPaneVisible;
-    private MidoraId? _selectedArrangementTrackId;
-    private bool _isConductorTrackSelected;
+    public TrackHeaderState TrackHeaders { get; internal set; } = new();
     private ConductorEventRow? _selectedConductorEvent;
     private GridLength _conductorBottomEditorRowHeight = new(1, GridUnitType.Star);
     private CancellationTokenSource _midiTargetDiscoveryCancellation = new();
@@ -1151,6 +1150,8 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
 
     protected override void OnPresentationSuspended()
     {
+        ClearTemporaryTracks();
+        TrackIndicators = TrackOnionIndicators.Empty;
         SuspendConductorPresentation();
         base.OnPresentationSuspended();
     }
@@ -1172,6 +1173,8 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
         _segmentPreviewCache.Clear();
         _directMidiEventTargetCache.Clear();
         Snapshot = null;
+        _logicalContent = null;
+        _directContent = null;
         RulerSnapshot = null;
         ParameterSnapshot = null;
         VelocitySnapshot = null;
@@ -1270,8 +1273,25 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
             Raise();
         }
     }
+    // A detached track edit can publish new Track/Segment wrappers that share every
+    // value page with the old workspace. These are the current render roots only.
+    private LogicalSegmentOverviewSource? _logicalContent;
+    private DirectMidiNoteQuerySnapshot? _directContent;
+    private bool _noteGeometryInvalid = true;
+
+    private bool CanRetainNoteSelection()
+    {
+        if (_noteGeometryInvalid || !IsSegment || !SelectionSnapshot.MetricsAreComplete ||
+            SelectionSnapshot.NeedsRenderIndex || SelectionSnapshot.Count == 0 ||
+            SelectionSnapshot.Revision != Selection.Revision) return false;
+        var kind = _directContent is null ? TimelineItemKind.LogicalNote : TimelineItemKind.DirectMidiNote;
+        return SelectionSnapshot.TryGetMetrics(kind, out var notes) && notes.Count == SelectionSnapshot.Count;
+    }
+
     public override void RefreshSelectionPresentation()
     {
+        if (CanRetainNoteSelection()) return;
+        _noteGeometryInvalid = false;
         TryRefreshSelectionPresentation(
             // Note snapshots also produce the Velocity metrics/render alias.
             // Resolving the same million selected note IDs through the
@@ -1287,6 +1307,7 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
         bool metricsAreComplete,
         TimelineSelectionRenderIndex? renderIndex = null)
     {
+        _noteGeometryInvalid = false;
         base.PublishMaterializedSelection(metrics, metricsAreComplete, renderIndex);
         if (IsConductor)
         {
@@ -1320,20 +1341,27 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
         : new GridLength(0);
     public MidoraId? SelectedArrangementTrackId
     {
-        get => IsArrangement ? _selectedArrangementTrackId : null;
+        get => IsArrangement ? TrackHeaders.SelectedTrackId : null;
         set
         {
-            if (!IsArrangement) return;
-            Set(ref _selectedArrangementTrackId, value);
+            if (!IsArrangement || value == TrackHeaders.SelectedTrackId) return;
+            TrackHeaders.SelectedTrackId = value;
+            ActiveLane = value is { } id
+                ? TrackHeaders.Rows?.ArrangementLanes.FirstOrDefault(row => row.ObjectId == id) is { ObjectId: not null } hit
+                    ? hit.Lane : null
+                : IsConductorTrackSelected ? 0 : null;
+            Raise();
         }
     }
     public bool IsConductorTrackSelected
     {
-        get => IsArrangement && _isConductorTrackSelected;
+        get => IsArrangement && TrackHeaders.ConductorSelected;
         set
         {
-            if (!IsArrangement) return;
-            Set(ref _isConductorTrackSelected, value);
+            if (!IsArrangement || value == TrackHeaders.ConductorSelected) return;
+            TrackHeaders.ConductorSelected = value;
+            if (value || SelectedArrangementTrackId is null) ActiveLane = value ? 0 : null;
+            Raise();
         }
     }
     public TimelineSurfaceMode SurfaceMode => Mode switch
@@ -1736,6 +1764,7 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
         if (IsSegment)
         {
             MidoraId? trackId = FindSegment(project, ObjectId)?.Track.Id ?? FindMidiSegment(project, ObjectId)?.Track.Id;
+            TracksOwnerId = trackId;
             if (trackId is { } owner) EditorState?.PrepareSegment(project, owner);
         }
         long referenceTick = ProjectTickOffset > 0 && StartTick > long.MaxValue - ProjectTickOffset
@@ -1774,16 +1803,11 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
         Raise(nameof(GridLabel));
     }
 
-    private void RebuildArrangement(MidoraProject project, long revision)
+    // Building the header catalogue must never require a segment or a preview.
+    // Only the Arrangement consumer asks for the content owners during this pass.
+    internal TrackHeaderRows BuildTrackHeaders(MidoraProject project,
+        List<(LogicalTrack? Logical, EventInstrument? Instrument, PureMidiTrack? Midi, int Lane)>? content = null)
     {
-        PruneSelection(id =>
-            ProjectSegmentIndex.FindLogical(project, id) is not null
-            || ProjectSegmentIndex.FindMidi(project, id) is not null);
-        RangeStartTick = null;
-        RangeEndTick = null;
-        List<TimelineRenderItem> items = [];
-        Dictionary<MidoraId, TimelineSegmentPreview> previews = [];
-        HashSet<MidoraId> liveSegmentIds = [];
         List<string> labels = [];
         List<string> secondaryLabels = [];
         List<TimelineLaneState> laneStates = [];
@@ -1837,12 +1861,6 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
             0,
             TimelineLaneState.None,
             false);
-        ConductorTimelineProjection conductor = new(project.Conductor, revision, 0, 240);
-        if (project.Conductor.EndMarker is { } conductorEnd)
-            items.Add(new(conductorEnd.Id, TimelineItemKind.ProjectEndMarker, conductorEnd.Tick,
-                conductorEnd.Tick == long.MaxValue ? long.MaxValue : conductorEnd.Tick + 1,
-                0, 0, 4, TimelineItemState.HitTestDisabled) { Label = "END" });
-
         Dictionary<MidoraId, EventInstrument> instruments = project.EventInstruments
             .GroupBy(value => value.Id)
             .ToDictionary(group => group.Key, group => group.First());
@@ -1856,12 +1874,6 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
             .GroupBy(value => value.Id)
             .ToDictionary(group => group.Key, group => group.First());
         Dictionary<MidoraId, PureMidiTrack> midiTracks = project.PureMidiTracks
-            .GroupBy(value => value.Id)
-            .ToDictionary(group => group.Key, group => group.First());
-        Dictionary<MidoraId, DamagedProjectObject> damagedInstruments = project.DamagedEventInstruments
-            .GroupBy(value => value.Id)
-            .ToDictionary(group => group.Key, group => group.First());
-        Dictionary<MidoraId, DamagedProjectObject> damagedRoots = project.DamagedMidiChannelRoots
             .GroupBy(value => value.Id)
             .ToDictionary(group => group.Key, group => group.First());
         Dictionary<MidoraId, DamagedProjectObject> damagedLogicalTracks = project.DamagedLogicalTracks
@@ -1942,19 +1954,7 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
                     groupStart,
                     groupEnd,
                     groupCount);
-                foreach (Segment segment in track.Segments)
-                {
-                    liveSegmentIds.Add(segment.Id);
-                    items.Add(Item(
-                        segment.Id,
-                        TimelineItemKind.Segment,
-                        segment.ProjectStartTick,
-                        checked(segment.ProjectStartTick + segment.LengthTicks),
-                        lane,
-                        z: 0) with
-                    { AccentColor = accentColor });
-                    previews[segment.Id] = GetOrCreateSegmentPreview(segment, instrument);
-                }
+                content?.Add((track, instrument, null, lane));
                 continue;
             }
 
@@ -1985,19 +1985,7 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
                     groupStart,
                     groupEnd,
                     groupCount);
-                foreach (MidiSegment segment in midiTrack.Segments)
-                {
-                    liveSegmentIds.Add(segment.Id);
-                    items.Add(Item(
-                        segment.Id,
-                        TimelineItemKind.Segment,
-                        segment.ProjectStartTick,
-                        checked(segment.ProjectStartTick + segment.LengthTicks),
-                        lane,
-                        z: 0) with
-                    { AccentColor = accentColor });
-                    previews[segment.Id] = GetOrCreateSegmentPreview(segment);
-                }
+                content?.Add((null, null, midiTrack, lane));
                 continue;
             }
 
@@ -2019,38 +2007,95 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
                     false);
             }
         }
+        return new(labels, secondaryLabels, laneStates, laneColors, lanes);
+
+        TimelineLaneState TrackMonitoringState(MidoraId trackId) =>
+            (_mutedTrackIds.Contains(trackId) ? TimelineLaneState.Muted : TimelineLaneState.None)
+            | (_soloTrackIds.Contains(trackId) ? TimelineLaneState.Solo : TimelineLaneState.None);
+    }
+
+    private void RebuildArrangement(MidoraProject project, long revision)
+    {
+        PruneSelection(id =>
+            ProjectSegmentIndex.FindLogical(project, id) is not null
+            || ProjectSegmentIndex.FindMidi(project, id) is not null);
+        RangeStartTick = null;
+        RangeEndTick = null;
+        List<TimelineRenderItem> items = [];
+        Dictionary<MidoraId, TimelineSegmentPreview> previews = [];
+        HashSet<MidoraId> liveSegmentIds = [];
+        ConductorTimelineProjection conductor = new(project.Conductor, revision, 0, 240);
+        if (project.Conductor.EndMarker is { } conductorEnd)
+            items.Add(new(conductorEnd.Id, TimelineItemKind.ProjectEndMarker, conductorEnd.Tick,
+                conductorEnd.Tick == long.MaxValue ? long.MaxValue : conductorEnd.Tick + 1,
+                0, 0, 4, TimelineItemState.HitTestDisabled) { Label = "END" });
+        List<(LogicalTrack? Logical, EventInstrument? Instrument, PureMidiTrack? Midi, int Lane)> content = [];
+        var headers = BuildTrackHeaders(project, content);
+        var lanes = headers.ArrangementLanes;
+        foreach (var (track, instrument, midiTrack, lane) in content)
+        {
+            uint accentColor = headers.LaneColors[lane];
+            if (track is not null)
+            {
+                foreach (Segment segment in track.Segments)
+                {
+                    liveSegmentIds.Add(segment.Id);
+                    items.Add(Item(
+                        segment.Id,
+                        TimelineItemKind.Segment,
+                        segment.ProjectStartTick,
+                        checked(segment.ProjectStartTick + segment.LengthTicks),
+                        lane,
+                        z: 0) with
+                    { AccentColor = accentColor });
+                    previews[segment.Id] = GetOrCreateSegmentPreview(segment, instrument);
+                }
+            }
+            else if (midiTrack is not null)
+            {
+                foreach (MidiSegment segment in midiTrack.Segments)
+                {
+                    liveSegmentIds.Add(segment.Id);
+                    items.Add(Item(
+                        segment.Id,
+                        TimelineItemKind.Segment,
+                        segment.ProjectStartTick,
+                        checked(segment.ProjectStartTick + segment.LengthTicks),
+                        lane,
+                        z: 0) with
+                    { AccentColor = accentColor });
+                    previews[segment.Id] = GetOrCreateSegmentPreview(segment);
+                }
+            }
+        }
 
         SynchronizeEventInstrumentBrowser(project);
         foreach (MidoraId staleId in _segmentPreviewCache.Keys.Where(id => !liveSegmentIds.Contains(id)).ToArray())
         {
             _segmentPreviewCache.Remove(staleId);
         }
-        if (SelectedArrangementTrackId is MidoraId selectedTrackId
-            && !lanes.Any(value => value.ObjectId == selectedTrackId
-                && value.Kind is ArrangementLaneKind.LogicalTrack
-                    or ArrangementLaneKind.PureMidiTrack
-                    or ArrangementLaneKind.DamagedLogicalTrack
-                    or ArrangementLaneKind.DamagedPureMidiTrack))
+        if (SelectedArrangementTrackId is MidoraId selectedTrackId)
         {
-            SelectedArrangementTrackId = null;
+            var selected = lanes.FirstOrDefault(value => value.ObjectId == selectedTrackId &&
+                value.Kind is ArrangementLaneKind.LogicalTrack or ArrangementLaneKind.PureMidiTrack
+                    or ArrangementLaneKind.DamagedLogicalTrack or ArrangementLaneKind.DamagedPureMidiTrack);
+            if (!selected.ObjectId.HasValue) SelectedArrangementTrackId = null;
+            else ActiveLane = selected.Lane;
         }
-        Context = $"{order.Length} tracks · {items.Count(item => item.Kind == TimelineItemKind.Segment)} segments";
+        Context = $"{lanes.Count - 1} tracks · {items.Count(item => item.Kind == TimelineItemKind.Segment)} segments";
         Snapshot = new(
             revision,
             "arrangement",
             items,
-            labels,
-            laneStates,
+            headers.LaneLabels,
+            headers.LaneStates,
             previews,
-            secondaryLabels,
-            laneColors,
+            headers.LaneSecondaryLabels,
+            headers.LaneColors,
             lanes,
             conductorPreviewSource: conductor.ArrangementSource);
+        TrackHeaders.Rows = Snapshot.HeaderRows;
         RulerSnapshot = conductor.RulerSnapshot;
-
-        TimelineLaneState TrackMonitoringState(MidoraId trackId) =>
-            (_mutedTrackIds.Contains(trackId) ? TimelineLaneState.Muted : TimelineLaneState.None)
-            | (_soloTrackIds.Contains(trackId) ? TimelineLaneState.Solo : TimelineLaneState.None);
     }
 
     private TimelineSegmentPreview GetOrCreateSegmentPreview(
@@ -2277,22 +2322,28 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
                 RebuildMidiSegment(project, revision, midi.Track, midi.Segment);
                 return;
             }
+            _noteGeometryInvalid = true;
+            _logicalContent = null;
+            _directContent = null;
             SetMissingSegmentSnapshots(revision);
             return;
         }
         LogicalTrack track = located.Value.Track;
         Segment segment = located.Value.Segment;
         TabIconKind = WorkspaceTabIconKind.LogicalTrack;
-        PruneSelection(id =>
-            segment.Notes.TryGetById(id, out _)
-            || segment.ParameterLanes.Any(lane =>
-                lane.Id == id || lane.Points.TryGetById(id, out _)));
+        var noteSnapshot = segment.Notes.CreateQuerySnapshot();
+        var content = new LogicalSegmentOverviewSource(noteSnapshot, segment.ParameterLanes);
+        bool sameNotes = content.SameNotes(_logicalContent);
+        _noteGeometryInvalid |= !sameNotes || RangeStartTick != segment.ContentOffsetTick || RangeEndTick != segment.ContentEndTick;
+        if (!sameNotes || !content.SameLanes(_logicalContent!))
+            PruneSelection(content.ContainsId);
+        _logicalContent = content;
+        _directContent = null;
         RangeStartTick = segment.ContentOffsetTick;
         RangeEndTick = segment.ContentEndTick;
         Header = SegmentHeader(project, track, segment);
         Context = $"Segment local ticks · Project start {segment.ProjectStartTick} · active {segment.ContentOffsetTick}–{segment.ContentEndTick}";
         IReadOnlySet<MidoraId> selectedIds = Selection.IdSet;
-        LogicalNoteQuerySnapshot noteSnapshot = segment.Notes.CreateQuerySnapshot();
         PagedLogicalNoteTimelineItemSource noteSource = new(
             segment,
             LogicalNoteTimelineProjection.Notes,
@@ -2315,9 +2366,7 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
             noteItems,
             Enumerable.Range(0, 128).Select(lane => MidiNoteName(127 - lane)).ToArray(),
             itemSource: retainedNoteSource,
-            overviewSource: new LogicalSegmentOverviewSource(
-                noteSnapshot,
-                segment.ParameterLanes.Select(static lane => lane.Points.CreateQuerySnapshot())));
+            overviewSource: content);
         VelocitySnapshot = new(
             revision,
             $"segment-velocities:{segment.Id.Value}",
@@ -2454,13 +2503,17 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
         MidiSegment segment)
     {
         RulerSnapshot = null;
+        DirectMidiNoteQuerySnapshot noteSnapshot = segment.Notes.CreateQuerySnapshot();
+        _noteGeometryInvalid |= !ReferenceEquals(_directContent, noteSnapshot) ||
+            RangeStartTick != segment.ContentOffsetTick || RangeEndTick != segment.ContentEndTick;
+        _logicalContent = null;
+        _directContent = noteSnapshot;
         RangeStartTick = segment.ContentOffsetTick;
         RangeEndTick = segment.ContentEndTick;
         TabIconKind = WorkspaceTabIconKind.PureMidiTrack;
         Header = SegmentHeader(track, segment);
         Context = $"Direct MIDI · Project start {segment.ProjectStartTick} · active {segment.ContentOffsetTick}–{segment.ContentEndTick}";
         IReadOnlySet<MidoraId> selectedIds = Selection.IdSet;
-        DirectMidiNoteQuerySnapshot noteSnapshot = segment.Notes.CreateQuerySnapshot();
         DirectMidiChannelEventQuerySnapshot channelEventSnapshot =
             segment.ChannelEvents.CreateQuerySnapshot();
         OpaqueMidiEventQuerySnapshot opaqueEventSnapshot =
@@ -2822,8 +2875,12 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
     private void PruneSelection(Func<MidoraId, bool> isValid)
     {
         ArgumentNullException.ThrowIfNull(isValid);
-        HashSet<MidoraId> retained = Selection.Ids.Where(isValid).ToHashSet();
-        Selection.RetainOnly(retained);
+        var selected = Selection.SharedIds;
+        CompressedMidoraIdSet.RemovalBuilder? removed = null;
+        foreach (var id in selected)
+            if (!isValid(id)) (removed ??= new(selected)).Remove(id);
+        if (removed is not null)
+            Selection.AdoptPrepared(Selection.PrepareRetained(removed.Build(default)));
     }
 
     internal static MidoraId[] FindCreatedSegmentObjectIds(

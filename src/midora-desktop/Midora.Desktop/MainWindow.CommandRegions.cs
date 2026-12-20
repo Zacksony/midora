@@ -16,7 +16,7 @@ namespace Midora.Desktop;
 internal enum EditorArea
 {
     None, Browser, Headers, Arrangement, Piano, Velocity, Events, InstrumentChanges,
-    Objects, Structure, Tempo, Meta, ConductorList, AllTracks
+    Objects, Structure, Tempo, Meta, ConductorList, AllTracks, SegmentTracks
 }
 
 internal readonly record struct CommandRegion(EditorArea Area, Kind? Structure = null)
@@ -26,6 +26,7 @@ internal readonly record struct CommandRegion(EditorArea Area, Kind? Structure =
         if (element.DataContext is AllTracksWorkspaceViewModel) return new(EditorArea.AllTracks);
         return element switch
         {
+            SegmentTrackHeaders => new(EditorArea.SegmentTracks),
             TimelineSurface { SurfaceMode: TimelineSurfaceMode.Arrangement } =>
                 new(headers ? EditorArea.Headers : EditorArea.Arrangement),
             TimelineSurface { Tag: "ConductorTempo" } => new(EditorArea.Tempo),
@@ -78,8 +79,12 @@ internal sealed class CommandRegionOutline(FrameworkElement target, EditorArea a
 
     protected override void OnRender(DrawingContext drawingContext)
     {
-        var rect = Bounds(AdornedElement.RenderSize, area,
-            (AdornedElement as TimelineSurface)?.LaneHeaderWidth ?? 0);
+        var surface = AdornedElement as TimelineSurface;
+        double split = surface?.LaneHeaderWidth ?? 0;
+        if (area == EditorArea.Headers && surface != null) split -= surface.HeaderSeparatorWidth;
+        var size = AdornedElement.RenderSize;
+        if (area == EditorArea.Arrangement && surface != null) size.Height = surface.TimelineBodyBottom;
+        var rect = Bounds(size, area, split);
         DrawCorners(drawingContext, rect, VisualTreeHelper.GetDpi(this));
     }
 
@@ -141,6 +146,13 @@ public partial class MainWindow
         UpdateOutline();
     }
 
+    // Changing the split doesn't change the size of the adorned TimelineSurface.
+    private void OnArrangementHeaderSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (e.WidthChanged && ActiveArea is EditorArea.Headers or EditorArea.Arrangement)
+            _regionOutline?.InvalidateVisual();
+    }
+
     private void UpdateOutline()
     {
         if (_regionOutline is not null)
@@ -149,12 +161,20 @@ public partial class MainWindow
                 ? 0 : IsActive ? .9 : .35;
     }
 
+    private static void CancelTrackHeaderGesture(FrameworkElement target)
+    {
+        if (target is SegmentTrackHeaders pane) pane.CancelTrackHeaderGesture();
+        else if (target is TimelineSurface surface) surface.CancelTrackHeaderGesture();
+    }
+
     private void ResetRegion()
     {
+        _braceTarget = false;
         _regionVersion++;
         _pendingRecovery = null;
         if (_regionElement?.TryGetTarget(out var element) == true)
         {
+            CancelTrackHeaderGesture(element);
             element.IsVisibleChanged -= OnRegionVisibilityChanged;
             element.Unloaded -= OnRegionUnloaded;
             if (element.DataContext is WorkspaceViewModel workspace)
@@ -197,8 +217,14 @@ public partial class MainWindow
             workspace.SelectionTools.Activate(tools.SelectionToolToken, tools.HasSelectionToolTarget);
         else
             workspace.SelectionTools.Activate(null, false);
-        FrameworkElement framed = region.Area == EditorArea.Browser && FindVisualAncestor<Border>(GetUiParent(target))
-            is { Name: "BrowserRegion" } border ? border : target;
+        // Focus and shortcuts belong to the editor. Outline the complete pane,
+        // including its command strip and scroll bar but not its resize grip.
+        FrameworkElement framed = region.Area switch
+        {
+            EditorArea.Browser when FindVisualAncestor<Border>(GetUiParent(target)) is { Name: "BrowserRegion" } browser => browser,
+            EditorArea.SegmentTracks when target.Parent is Grid { Name: "TracksPane" } tracks => tracks,
+            _ => target
+        };
         if (AdornerLayer.GetAdornerLayer(framed) is { } layer)
         {
             _regionOutline = new(framed, region.Area)
@@ -251,7 +277,12 @@ public partial class MainWindow
             // The strip's ListBox is a navigation control, not an editor. Continue to
             // its host instead of swallowing clicks after the last visible tab.
             if (element is ListBox { Name: "Tabs" } && FindVisualAncestor<LaneTabHeader>(element) != null) continue;
-            if (element is TimelineSurface or InstrumentChangeLane or TimelineObjectListPane or ConductorEventList or ListBox)
+            if (element is Grid { Name: "TracksPane" } panel)
+            {
+                if (FindDescendant<SegmentTrackHeaders>(panel, _ => true) is { } tracks) EnterRegion(tracks);
+                return;
+            }
+            if (element is SegmentTrackHeaders or TimelineSurface or InstrumentChangeLane or TimelineObjectListPane or ConductorEventList or ListBox)
             {
                 var headers = element is TimelineSurface { SurfaceMode: TimelineSurfaceMode.Arrangement } surface
                     && (mouse == null ? ActiveArea == EditorArea.Headers : mouse.GetPosition(surface).X < surface.LaneHeaderWidth);
@@ -309,7 +340,7 @@ public partial class MainWindow
             FrameworkElement? fallback = null;
             var target = FindDescendant<FrameworkElement>(WorkspaceTabs, candidate =>
             {
-                if (candidate is not (TimelineSurface or InstrumentChangeLane or TimelineObjectListPane
+                if (candidate is not (TimelineSurface or SegmentTrackHeaders or InstrumentChangeLane or TimelineObjectListPane
                     or ConductorEventList or ListBox) || !candidate.IsVisible
                     || !ReferenceEquals(candidate.DataContext, workspace)) return false;
                 var region = CommandRegion.Identify(candidate, hint.Area == EditorArea.Headers);

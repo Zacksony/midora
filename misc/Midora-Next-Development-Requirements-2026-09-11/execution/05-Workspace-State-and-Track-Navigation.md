@@ -1,8 +1,8 @@
 # 工作区恢复、同轨道共享与 Tracks 导航：B1 详细计划及 B2/B3 边界
 
-初稿：2026-09-14；B1/B2 实施：2026-09-18；B2 人工验收归档：2026-09-20；B3 任务细化：2026-09-20。实施前源码基线：`caf8cec81e8d5b019df870fa871a46e464522d01`。状态：**B1、B2 已实施并通过用户验收；B3 已完成计划细化但未实施；TRACK 未实施** 。B2 的独立任务、UAT-B2-01～06 及证据见 [06-B2 执行文档](06-Workspace-State-Persistence-B2.md)；B3 的任务、决策项、自动门和 UAT 见 [06b-B3 执行文档](06b-Workspace-State-Restore-B3.md)。详见 [B1 实施记录](../../Midora-B1-Workspace-State-Implementation-2026-09-18.md)。
+初稿：2026-09-14；B1/B2 实施：2026-09-18；B2 人工验收归档：2026-09-20；B3 任务细化：2026-09-20。实施前源码基线：`caf8cec81e8d5b019df870fa871a46e464522d01`。状态：**B1、B2 已实施并通过用户验收；B3 已实施；TRACK-a 与 [TRACK-b](05d-TRACK-b-Implementation.md) 已实施，第一轮联验已通过，左侧显隐和宽度在会话中按轨共享，段条及新持久化待做** 。B2 的独立任务、UAT-B2-01～06 及证据见 [06-B2 执行文档](06-Workspace-State-Persistence-B2.md)；B3 的任务、决策项、自动门和 UAT 见 [06b-B3 执行文档](06b-Workspace-State-Restore-B3.md)。详见 [B1 实施记录](../../Midora-B1-Workspace-State-Implementation-2026-09-18.md)。 R30 见 [05a 行为决策](05a-Segment-Tracks-TRACK.md#track-final) 和 [05b 实施验收](05b-TRACK-Delivery-and-Acceptance.md#sequence)（2026-12-19）；以下 B1 预留说明为当时的阶段边界。
 
-入口：[执行总计划](00-Execution-Plan.md)。需求／源码依据：[03](../03-Multi-Instance-and-Workspace-State.md)、[01 的 R30](../01-Interaction-and-Display.md)；唯一决定与原答：[04](../04-Decisions-and-Preparation.md) D-STATE01～03、D-TRACK01，包含 Q2 D-STATE03.d/e。本文件不重复问答，不改变已经批准的白名单。
+入口：[执行总计划](00-Execution-Plan.md)。需求／源码依据：[03](../03-Multi-Instance-and-Workspace-State.md)、[01 的 R30](../01-Interaction-and-Display.md)；唯一决定与原答：[04](../04-Decisions-and-Preparation.md) D-STATE01～03、D-TRACK01～09，包含 Q2 D-STATE03.d/e。本文件不重复问答，不改变已经批准的白名单。
 
 ## 1. 追踪、范围与依赖
 
@@ -39,8 +39,10 @@ B1→B2→B3 是本专题依赖。C 多实例、TRACK 侧栏不作为 B1 前置�
 | T-STATE-06 | T-STATE-05；D-STATE01.b/c | section 隔离读取、B1 registry 导入、静止指针边界、Track/group Mute/Solo 初值；子项 06a～06e 见 [06 §4.3](06-Workspace-State-Persistence-B2.md#43-t-state-06读取隔离恢复与监听初值) | 首次播放过滤正确、两级 Mute/Solo 独立；canonical 与 SMF/WAV 不受 presentation 污染 | B2c Read/Monitor |
 | T-STATE-07 | T-STATE-02～06 | Tabs顺序、活动子页／owner、局部viewport、面板状态懒恢复；显式Arrangement打开保留定位编辑指针优先级 | 隐藏Tab不提前扫描／编译；活动Compiled正常后台准备；关闭/切换不串状态 | B3；细分 07a～07g 见 [06b §3](06b-Workspace-State-Restore-B3.md#3-b3-子任务分解) |
 | T-STATE-08 | T-STATE-07 | 长会话、批量打开关闭及音乐编辑后的状态回归 | 订阅数、managed/native/WPF及任务持有释放证据；同音乐Full/Incremental与成品等价 | B3；细分 08a～08c 见 [06b §3](06b-Workspace-State-Restore-B3.md#3-b3-子任务分解) |
-| T-TRACK-01 | R30、D-TRACK01.a～d | 两类Segment左侧Tracks默认隐藏，复用Arrangement头及命令，不创建第二套轨道顺序 | 当前owner与操作选中态可区分；各命令路由及音符选择不被误清 | TRACK |
-| T-TRACK-02 | T-TRACK-01 | 双击含编辑指针的Segment，否则最近者等距取前；无Segment不创建；接入轻量状态 | 转轨／删除当前owner／共享组／MuteSolo／关闭面板的自动回归；B已交付时补profile扩展 | TRACK |
+| T-TRACK-01 | R30、01、03.e、04.c～e、07.b、08.a | 保留 Segment Tab，空轨不开页；Tracks 默认展开，复用轨头与操作选择，行按钮管理手选洋葱皮 | 侧栏选轨、所属轨标识与跨页导航独立 | [TRACK-a～b](05b-TRACK-Delivery-and-Acceptance.md#track-a) |
+| T-TRACK-02 | T-TRACK-01、04.e～g、05.a、06.a、07.a、08.b～j、09.a／b | 同轨段条与整段变换，定位下方当前段，卷帘右界限长 | 选段与段内选择独立；上下层命令、落点和视图恢复分别验证 | [TRACK-a～g](05b-TRACK-Delivery-and-Acceptance.md#sequence) |
+
+2026-12-19｜[05a §15](05a-Segment-Tracks-TRACK.md#track-final)：左侧 Tracks 沿用按轨共享；新增上层显隐、高度、水平缩放、位置和蓝线按 Segment 记忆。新版读 presentation 1～5，Save／Save Copy 统一写 5，外层 Format 4 不变。[04 §28](../04-Decisions-and-Preparation.md#track-final-questions) 已定：切割成功只选实际新右段，该选择仅属会话，不写入视图文件。 具体分工见 [05b](05b-TRACK-Delivery-and-Acceptance.md#sequence)：02a～c 在 a／b，02i～t 在 c～f，02d～h 在 g。
 
 ## 3. 实施前源码复核：不是从旧调查行号直接实施
 
@@ -242,7 +244,7 @@ Tracks 面板开关/尺寸已获后续批准，但 R30 尚未实现：只预留�
 - UAT-B2-01：只改已接入视图/两级 Mute/Solo，不加音乐星，显式 Save 后手动打开可恢复、始终 Stopped；未保存的纯视图变化关闭不提示。
 - UAT-B2-02：提供损坏 presentation 的测试副本，合法分区和音乐仍可用，坏区有提示并回退；加上 Save Copy/保存失败/迁移副本的代表性场景。
 - UAT-B3-01～06：多个 Tabs/顺序/活动子页/侧栏/位置自动恢复，后台页懒加载；切页焦点正确；失效 owner、损坏 section、兼容、长会话和性能由自动证据与人工批次共同覆盖，具体步骤见 [06b §7](06b-Workspace-State-Restore-B3.md#7-人工验收批次)。
-- UAT-TRACK-01/02：R30 Tracks 侧栏仍独立，不为了状态专题提前实施；沿用原单击/双击导航与轨头命令范围。
+- TRACK：[第一轮，侧栏与导航](05b-TRACK-Delivery-and-Acceptance.md#uat-1)、[第二轮，段条与手柄](05b-TRACK-Delivery-and-Acceptance.md#uat-2)、[第三轮，命令与重开](05b-TRACK-Delivery-and-Acceptance.md#uat-3)。原 02.d 在第三轮验，不重复验收。均未执行。
 
 ## 10. 进入门与前序文档验证（历史记录）
 

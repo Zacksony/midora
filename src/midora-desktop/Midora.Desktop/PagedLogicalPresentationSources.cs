@@ -662,15 +662,21 @@ internal sealed class PagedLogicalParameterTimelineItemSource :
 internal sealed class LogicalSegmentOverviewSource : ITimelineOverviewSource
 {
     private readonly LogicalNoteQuerySnapshot _notes;
+    private readonly MidoraId[] _laneIds;
     private readonly CurvePointQuerySnapshot[] _eventSources;
 
     public LogicalSegmentOverviewSource(
         LogicalNoteQuerySnapshot notes,
-        IEnumerable<CurvePointQuerySnapshot> eventSources)
+        IReadOnlyList<LogicalParameterLane> lanes)
     {
         _notes = notes ?? throw new ArgumentNullException(nameof(notes));
-        ArgumentNullException.ThrowIfNull(eventSources);
-        _eventSources = eventSources.ToArray();
+        _eventSources = new CurvePointQuerySnapshot[lanes.Count];
+        _laneIds = new MidoraId[lanes.Count];
+        for (int i = 0; i < lanes.Count; i++)
+        {
+            _eventSources[i] = lanes[i].Points.CreateQuerySnapshot();
+            _laneIds[i] = lanes[i].Id;
+        }
         long maximumEventEndTick = 0;
         foreach (CurvePointQuerySnapshot source in _eventSources)
         {
@@ -684,6 +690,25 @@ internal sealed class LogicalSegmentOverviewSource : ITimelineOverviewSource
         foreach (CurvePointQuerySnapshot source in _eventSources)
             fingerprint = TimelineContentFingerprint.Combine(fingerprint, source.ContentFingerprint);
         ContentFingerprint = fingerprint;
+    }
+
+    internal bool SameNotes(LogicalSegmentOverviewSource? previous) => _notes.SharesStorageWith(previous?._notes);
+
+    internal bool SameLanes(LogicalSegmentOverviewSource previous)
+    {
+        if (_laneIds.Length != previous._laneIds.Length) return false;
+        for (int i = 0; i < _laneIds.Length; i++)
+            if (_laneIds[i] != previous._laneIds[i] || !_eventSources[i].SharesStorageWith(previous._eventSources[i]))
+                return false;
+        return true;
+    }
+
+    internal bool ContainsId(MidoraId id)
+    {
+        if (_notes.ContainsId(id)) return true;
+        for (int i = 0; i < _laneIds.Length; i++)
+            if (_laneIds[i] == id || _eventSources[i].ContainsId(id)) return true;
+        return false;
     }
 
     public ulong ContentFingerprint { get; }

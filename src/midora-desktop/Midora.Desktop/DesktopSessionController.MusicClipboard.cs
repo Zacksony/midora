@@ -29,9 +29,11 @@ public sealed partial class DesktopSessionController
     internal async Task<MusicPublication> CopyMusicAsync(MusicSlot slot, WorkspaceViewModel workspace,
         MusicEndpoint source, bool cut, TimelineObjectSelection? partition = null,
         IProgress<TimelineEditPreparationProgress>? progress = null, MidoraId? single = null,
-        bool deletionConfirmed = false, Func<bool>? validate = null)
+        bool deletionConfirmed = false, Func<bool>? validate = null, MusicCommandContext? origin = null)
     {
-        var owner = new MusicEditor(this, workspace, source, validate);
+        var owner = new MusicEditor(this, workspace, source, validate, origin);
+        if (origin is { Place: MusicCommandContext.Site.Header } && single != source.Owner)
+            throw new InvalidOperationException(MusicCommandContext.Changed);
         bool notes = source.Family is Kind.DirectMidiNotes or Kind.LogicalNotes
             || source.Lane is { Shape: MusicShape.TemplateNote };
         bool groups = source.Family == Kind.InstrumentChanges;
@@ -70,7 +72,7 @@ public sealed partial class DesktopSessionController
             });
         }, token);
         MusicPublication outcome = receipt.Complete(Document, owner.Execute);
-        if (outcome.Outcome == MusicOutcome.Cut)
+        if (outcome.Outcome == MusicOutcome.Cut && !owner.IsTrack)
         {
             try { RefreshWorkspaceSelection(workspace); }
             catch (Exception ex) { return outcome with { Reason = ex }; }
@@ -82,9 +84,9 @@ public sealed partial class DesktopSessionController
         MusicEndpoint target, MusicCurrent observed, long? pasteHereTick = null,
         MidiValueTarget? templateLane = null, IProgress<TimelineEditPreparationProgress>? progress = null,
         Func<int, bool>? confirmLoss = null, MusicTimingMode mode = MusicTimingMode.PreserveBeats,
-        MusicPrompts? prompts = null, Func<bool>? validate = null)
+        MusicPrompts? prompts = null, Func<bool>? validate = null, MusicCommandContext? origin = null)
     {
-        var owner = new MusicEditor(this, workspace, target, validate);
+        var owner = new MusicEditor(this, workspace, target, validate, origin);
         var request = new MusicPasteRequest(owner.Document, target, observed,
             MusicPasteTick(workspace, pasteHereTick), IsPlaybackActive, templateLane, mode);
         var token = owner.Task.CancellationToken;
@@ -127,7 +129,7 @@ public sealed partial class DesktopSessionController
             owner.Task.Report("Committing music…", 0.98);
             var result = paste.Commit(Document, owner.Execute);
             owner.Task.Report("Refreshing editor…", 0.99);
-            RefreshWorkspaceSelection(workspace);
+            if (!owner.IsTrack) RefreshWorkspaceSelection(workspace);
             return result;
         }
         catch (Exception ex) when (owner.Committed)
@@ -148,8 +150,12 @@ public sealed partial class DesktopSessionController
         internal bool Committed { get; private set; }
 
         private readonly Func<bool>? _validate;
-        internal MusicEditor(DesktopSessionController session, WorkspaceViewModel workspace, MusicEndpoint endpoint, Func<bool>? validate)
+        private readonly MusicCommandContext? _origin;
+        internal bool IsTrack => _endpoint.Family is Kind.LogicalTrack or Kind.PureMidiTrack;
+        internal MusicEditor(DesktopSessionController session, WorkspaceViewModel workspace, MusicEndpoint endpoint,
+            Func<bool>? validate, MusicCommandContext? origin)
         {
+            _origin = origin;
             _validate = validate;
             _session = session;
             _session._retainMusicRootSelection = true;
@@ -166,6 +172,9 @@ public sealed partial class DesktopSessionController
         {
             bool validOwner = _workspace switch
             {
+                TimelineWorkspaceViewModel { IsSegment: true, ShowTracks: true } when IsTrack =>
+                    _validate != null && _origin is { Place: MusicCommandContext.Site.Header } header &&
+                    header.Fixed == _endpoint && header.Matches(Document, _workspace),
                 TimelineWorkspaceViewModel { IsArrangement: true } =>
                     _endpoint.Family is Kind.Segments or Kind.MidiSegments or Kind.ArrangementSegments
                         or Kind.LogicalTrack or Kind.PureMidiTrack or Kind.EventInstrument,
@@ -215,8 +224,9 @@ public sealed partial class DesktopSessionController
                 {
                     if (header)
                     {
-                        arrangement.SelectedArrangementTrackId = id;
-                        arrangement.IsConductorTrackSelected = false;
+                        var editor = _session.Workspaces.OfType<TimelineWorkspaceViewModel>().First(w => w.IsArrangement);
+                        editor.SelectedArrangementTrackId = id;
+                        editor.IsConductorTrackSelected = false;
                     }
                     else arrangement.SelectedBrowserInstrumentId = id;
                 }

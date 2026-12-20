@@ -990,12 +990,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         _soloTrackIds.Clear();
         _mutedSharedGroupIds.Clear();
         _soloSharedGroupIds.Clear();
-        foreach (TimelineWorkspaceViewModel workspace in Workspaces
-                     .OfType<TimelineWorkspaceViewModel>()
-                     .Where(item => item.Mode == TimelineWorkspaceMode.Arrangement))
-        {
-            RefreshWorkspace(workspace);
-        }
+        _trackHeaders.RefreshMonitoring(_mutedTrackIds, _soloTrackIds);
     }
 
     private void SetTrackMonitoringState(MidoraId trackId, bool enabled, bool isSolo)
@@ -1022,12 +1017,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
             else states.Remove(trackId);
             throw;
         }
-        foreach (TimelineWorkspaceViewModel workspace in Workspaces
-                     .OfType<TimelineWorkspaceViewModel>()
-                     .Where(item => item.Mode == TimelineWorkspaceMode.Arrangement))
-        {
-            RefreshWorkspace(workspace);
-        }
+        _trackHeaders.RefreshMonitoring(_mutedTrackIds, _soloTrackIds);
     }
 
     private void SetSharedGroupMonitoringState(
@@ -1059,12 +1049,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
             else states.Remove(sharedGroupId);
             throw;
         }
-        foreach (TimelineWorkspaceViewModel workspace in Workspaces
-                     .OfType<TimelineWorkspaceViewModel>()
-                     .Where(item => item.Mode == TimelineWorkspaceMode.Arrangement))
-        {
-            RefreshWorkspace(workspace);
-        }
+        // Group flags are read by the group commands. They never overwrite member switches.
     }
 
     public void StartHeldEventInstrumentPreview(EventInstrumentPreviewRequest request)
@@ -2116,7 +2101,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
             return cached.Bookmark;
         }
         WorkspaceSelectionBookmark bookmark = new(
-            CompressedMidoraIdSet.Create(selection.IdSet),
+            selection.SharedIds,
             selection.Primary,
             selection.Anchor, header, conductor, browser);
         _workspaceSelectionBookmarkCache[workspace.Key] = new(
@@ -2338,14 +2323,17 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         return workspace;
     }
 
-    public TimelineWorkspaceViewModel OpenSegment(MidoraId segmentId)
-    {
-        TimelineWorkspaceViewModel workspace = (TimelineWorkspaceViewModel)GetOrCreate(
+    private TimelineWorkspaceViewModel GetSegmentEditor(MidoraId segmentId) =>
+        (TimelineWorkspaceViewModel)GetOrCreate(
             WorkspaceKey.ForObject(WorkspaceKind.SegmentEditor, segmentId),
             () => new TimelineWorkspaceViewModel(
                 WorkspaceKey.ForObject(WorkspaceKind.SegmentEditor, segmentId),
                 "Segment",
                 TimelineWorkspaceMode.Segment));
+
+    public TimelineWorkspaceViewModel OpenSegment(MidoraId segmentId)
+    {
+        var workspace = GetSegmentEditor(segmentId);
         CenterSegmentEditorOnArrangementCursor(workspace, segmentId);
         ActiveWorkspace = workspace;
         return workspace;
@@ -2570,6 +2558,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         foreach (WorkspaceViewModel workspace in Workspaces.ToArray())
             Cleanup(workspace.Dispose);
         Cleanup(EditorStates.Dispose);
+        _trackHeaders = new();
         Cleanup(Workspaces.Clear);
         _backNavigation.Clear();
         _forwardNavigation.Clear();
@@ -2658,6 +2647,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
                 _soloSharedGroupIds.Clear();
                 ProjectSegmentIndex.Warm(next.Compilation.Project);
                 _displayCurrentTick = next.Playback?.CurrentTick ?? 0;
+                _trackHeaders = new();
                 StartEditorStateSession(next);
                 RestoreWorkspacePresentation(next);
                 Subscribe(next);
@@ -2746,6 +2736,17 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         return created;
     }
 
+    // Close the active editor last. Otherwise the tab strip could activate
+    // (and materialize) a neighbor deleted by the very same track command.
+    private void PruneDeletedEditors()
+    {
+        var active = ActiveWorkspace;
+        foreach (var editor in Workspaces.ToArray())
+            if (!ReferenceEquals(editor, active) && !ObjectStillExists(editor))
+                CloseWorkspace(editor);
+        if (active != null && !ObjectStillExists(active)) CloseWorkspace(active);
+    }
+
     private void RefreshAll()
     {
         CapturePlaybackTick();
@@ -2759,12 +2760,12 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         RefreshProjectTree();
         if (Project is not null)
         {
+            PruneDeletedEditors();
             foreach (WorkspaceViewModel workspace in Workspaces.ToArray())
             {
-                if (workspace is LazyWorkspaceViewModel) continue;
-                if (!ObjectStillExists(workspace))
+                if (workspace is LazyWorkspaceViewModel lazy)
                 {
-                    CloseWorkspace(workspace);
+                    lazy.RefreshTitle(Project);
                     continue;
                 }
                 PrepareWorkspaceRuntimeState(workspace);
@@ -2800,12 +2801,14 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         HashSet<MidoraId> usageIds = changes.EventInstrumentUsageIds;
         HashSet<MidoraId> rootIds = changes.MidiChannelRootIds;
         HashSet<MidoraId> pureTrackIds = changes.PureMidiTrackIds;
+        PruneDeletedEditors();
         foreach (WorkspaceViewModel workspace in Workspaces.ToArray())
         {
-            if (workspace is LazyWorkspaceViewModel) continue;
-            if (!ObjectStillExists(workspace))
+            if (workspace is LazyWorkspaceViewModel lazy)
             {
-                CloseWorkspace(workspace);
+                if (changes.AffectsEverything || changes.PresentationTrackIds.Count > 0 ||
+                    changes.PresentationEventInstrumentIds.Count > 0 || trackIds.Count > 0 || pureTrackIds.Count > 0)
+                    lazy.RefreshTitle(Project);
                 continue;
             }
             if (workspace is DiagnosticsWorkspaceViewModel)
@@ -2917,6 +2920,8 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
 
     private void PrepareWorkspaceRuntimeState(WorkspaceViewModel workspace)
     {
+        if (workspace is TimelineWorkspaceViewModel { Mode: TimelineWorkspaceMode.Segment or TimelineWorkspaceMode.Arrangement } view)
+            view.TrackHeaders = _trackHeaders;
         if (workspace is TimelineWorkspaceViewModel { Mode: TimelineWorkspaceMode.Arrangement } timeline)
         {
             timeline.SetTrackMonitoringStates(

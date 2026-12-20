@@ -13,7 +13,7 @@ public partial class TimelineSurface
         tick = 0;
         if (!double.IsFinite(point.X) || !double.IsFinite(point.Y)
             || point.X < GetLaneHeaderWidth() || point.X >= ActualWidth
-            || point.Y < 0 || point.Y >= ActualHeight || !TryCreateViewport(out var viewport)) return false;
+            || point.Y < 0 || point.Y >= TimelineBodyBottom || !TryCreateViewport(out var viewport)) return false;
         // Keep the large absolute start out of floating-point addition.
         decimal offset = decimal.Round((decimal)((point.X - GetLaneHeaderWidth()) / viewport.Width)
             * viewport.TickLength, 0, MidpointRounding.AwayFromZero);

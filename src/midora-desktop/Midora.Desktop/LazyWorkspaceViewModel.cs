@@ -30,11 +30,24 @@ internal sealed class LazyWorkspaceViewModel : WorkspaceViewModel
         })
     {
         NavigationView = navigationView;
+        RefreshTitle(project);
+    }
+
+    internal void RefreshTitle(MidoraProject project)
+    {
         // Resolve only owner metadata. Never build an editor or query its notes for a tab label.
-        if (key.Kind != WorkspaceKind.SegmentEditor) return;
-        if (TimelineWorkspaceViewModel.FindSegment(project, key.ObjectId) is { } logical)
+        if (Kind == WorkspaceKind.EventInstrumentEditor)
+        {
+            Header = project.EventInstruments.Find(i => i.Id == ObjectId)?.Name ?? "Event Instrument";
+            return;
+        }
+        if (Kind != WorkspaceKind.SegmentEditor) return;
+        if (TimelineWorkspaceViewModel.FindSegment(project, ObjectId) is { } logical)
+        {
             Header = TimelineWorkspaceViewModel.SegmentHeader(project, logical.Track, logical.Segment);
-        else if (TimelineWorkspaceViewModel.FindMidiSegment(project, key.ObjectId) is { } midi)
+            TabIconKind = WorkspaceTabIconKind.LogicalTrack;
+        }
+        else if (TimelineWorkspaceViewModel.FindMidiSegment(project, ObjectId) is { } midi)
         {
             Header = TimelineWorkspaceViewModel.SegmentHeader(midi.Track, midi.Segment);
             TabIconKind = WorkspaceTabIconKind.PureMidiTrack;

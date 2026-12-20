@@ -262,6 +262,9 @@ public sealed class LogicalNoteQuerySnapshot : ITimelineObjectSource<LogicalNote
         _values = values;
 
     public int Count => _values.Count;
+    /// <summary>True only for the very same immutable publication, including its detached clones.</summary>
+    public bool SharesStorageWith(LogicalNoteQuerySnapshot? other) => ReferenceEquals(_values, other?._values);
+    public bool ContainsId(MidoraId id) => _values.ContainsId(id);
     public bool UsesExternalStorage => _values.UsesExternalStorage;
     public long Generation => _values.Generation;
     public long MaximumEndTick => _values.MaximumEndTick;
@@ -539,6 +542,9 @@ public sealed class CurvePointQuerySnapshot : ITimelineObjectSource<CurvePointSn
         _values = values;
 
     public int Count => _values.Count;
+    /// <summary>True only for the very same immutable publication, including its detached clones.</summary>
+    public bool SharesStorageWith(CurvePointQuerySnapshot? other) => ReferenceEquals(_values, other?._values);
+    public bool ContainsId(MidoraId id) => _values.ContainsId(id);
     public bool UsesExternalStorage => _values.UsesExternalStorage;
     public long Generation => _values.Generation;
     public long MaximumTick => Math.Max(0, _values.MaximumEndTick - 1);
@@ -3372,6 +3378,9 @@ internal sealed partial class PagedTimelineValueSnapshot<TValue>
             : _sequence.FindIndex(value => _getId(value) == id);
         return ordinal >= 0;
     }
+
+    public bool ContainsId(MidoraId id) =>
+        _idDelta.TryGetValue(id, out var delta) ? delta.Exists : _baseById.ContainsKey(id);
 
     public IReadOnlyList<TValue> ResolveByIds(IReadOnlyCollection<MidoraId> ids)
     {

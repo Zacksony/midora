@@ -58,6 +58,7 @@ internal readonly record struct MusicCommandContext(Guid Session, long Publicati
     internal enum Site { Roll, Arrangement, Header, Browser, Structure, Instrument, Conductor, Inst, Opaque, Curve, WholeLane }
     internal Site Place { get; init; }
     internal WorkspaceKey Key { get; init; }
+    internal long HeaderSelection { get; init; }
     internal MidoraId? Single { get; init; }
     internal MusicEndpoint Fixed { get; init; }
     internal int ActiveIndex { get; init; }
@@ -80,8 +81,15 @@ internal readonly record struct MusicCommandContext(Guid Session, long Publicati
                     : MainWindow.ResolveArrangementSegmentPasteTrack(doc.Project, arrangement);
                 endpoint = new(Kind.ArrangementSegments, track);
                 break;
-            case Site.Header when view is TimelineWorkspaceViewModel { IsArrangement: true }:
-                endpoint = new(doc.Project.PureMidiTracks.Any(t => t.Id == id) ? Kind.PureMidiTrack : Kind.LogicalTrack, id);
+            case Site.Header when view is TimelineWorkspaceViewModel headers && (headers.IsArrangement || headers.ShowTracks):
+                if (headers.TrackHeaders.ConductorSelected || headers.TrackHeaders.SelectedTrackId != single ||
+                    headers.TrackHeaders.Rows is not { } rows) return null;
+                // A damaged track retains its place in the order. That alone does
+                // not make it a valid track endpoint (or the blank append target).
+                if (single.HasValue && (!rows.ArrangementLanes.Any(r => r.ObjectId == id && r.CanContainSegments)
+                    || !doc.Project.ArrangementTracks.Any(t => t.TrackId == id))) return null;
+                endpoint = new(single.HasValue && doc.Project.PureMidiTracks.Any(t => t.Id == id)
+                    ? Kind.PureMidiTrack : Kind.LogicalTrack, id);
                 break;
             case Site.Browser when view is TimelineWorkspaceViewModel { IsArrangement: true } or LibraryWorkspaceViewModel:
                 endpoint = new(Kind.EventInstrument, default, InsertionIndex: single.HasValue
@@ -120,7 +128,11 @@ internal readonly record struct MusicCommandContext(Guid Session, long Publicati
         }
         return new MusicCommandContext(doc.MusicSessionId, doc.PublicationRevision, view.Selection.Revision,
             owner, DesktopSessionController.MusicPasteTick(view))
-            { Place = place, Key = view.Key, Single = single, Fixed = endpoint, ActiveIndex = Index(view) };
+            {
+                Place = place, Key = view.Key, Single = single, Fixed = endpoint, ActiveIndex = Index(view),
+                HeaderSelection = place == Site.Header && view is TimelineWorkspaceViewModel headerView
+                    ? headerView.TrackHeaders.SelectionVersion : 0
+            };
     }
 
     private static int Index(WorkspaceViewModel view) => view switch
@@ -165,8 +177,10 @@ internal readonly record struct MusicCommandContext(Guid Session, long Publicati
         if (Place is Site.Roll or Site.Curve) return Capture(doc, workspace, Lane, Tick) == this;
         if (Place is Site.Inst or Site.Opaque or Site.WholeLane or Site.Arrangement
             && ActiveIndex != Index(workspace)) return false;
-        if (Place == Site.Header && workspace is TimelineWorkspaceViewModel arrangement
-            && arrangement.SelectedArrangementTrackId != Single) return false;
+        if (Place == Site.Header)
+            return workspace is TimelineWorkspaceViewModel host && (host.IsArrangement || host.ShowTracks) &&
+                !host.TrackHeaders.ConductorSelected && host.TrackHeaders.SelectedTrackId == Single &&
+                host.TrackHeaders.SelectionVersion == HeaderSelection;
         if (Place == Site.Browser && (workspace is TimelineWorkspaceViewModel browser
             ? browser.SelectedBrowserInstrumentId : (workspace as LibraryWorkspaceViewModel)?.SelectedInstrument?.Id) != Single) return false;
         if (Place is Site.Inst or Site.Opaque or Site.WholeLane &&

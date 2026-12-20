@@ -15,7 +15,7 @@ using Xunit.Abstractions;
 
 namespace Midora.Desktop.Presentation.Tests;
 
-public sealed class TimelineRenderingTests(ITestOutputHelper output)
+public sealed partial class TimelineRenderingTests(ITestOutputHelper output)
 {
     [Fact]
     public void UnloadingTimelineSurfaceClearsBusyMarqueeCursor()

@@ -72,6 +72,7 @@ public static partial class TimelineObjectListIntegrationTests
             {
                 VerifyClosedMenus(window, session, fixture.Logical, fixture.Midi, fixture.Instrument);
                 VerifyCommandRegions(window, session, fixture.Instrument);
+                VerifyTracks(window, session, fixture.Logical, fixture.Midi);
                 Assert.Null(PresentationSource.FromVisual(window));
                 return;
             }

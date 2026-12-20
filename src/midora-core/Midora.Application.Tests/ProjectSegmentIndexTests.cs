@@ -39,6 +39,41 @@ public sealed class ProjectSegmentIndexTests
     }
 
     [Fact]
+    public void WholeTrackRemovalInvalidatesCachedChildrenEvenWithTheSameListAndCount()
+    {
+        using MidoraProject project = new(192);
+        LogicalTrack first = new(project) { Name = "First" };
+        Segment noteHost = new(project);
+        first.Segments.Add(noteHost);
+        PureMidiTrack second = new(project) { Name = "Second" };
+        MidiSegment direct = new(project);
+        second.Segments.Add(direct);
+        project.Tracks.Add(first);
+        project.PureMidiTracks.Add(second);
+        ProjectSegmentIndex.Warm(project);
+        project.Tracks.RemoveAt(0);
+        project.PureMidiTracks.RemoveAt(0);
+        project.Tracks.Add(new(project) { Name = "Replacement" });
+        project.PureMidiTracks.Add(new(project) { Name = "Replacement" });
+
+        // Deletion history still owns both intact subtrees.
+        Assert.Null(ProjectSegmentIndex.FindLogical(project, noteHost.Id));
+        Assert.Null(ProjectSegmentIndex.FindMidi(project, direct.Id));
+        project.Tracks.Insert(0, first);
+        project.PureMidiTracks.Insert(0, second);
+        Assert.Same(first, ProjectSegmentIndex.FindLogical(project, noteHost.Id)?.Track);
+        Assert.Same(second, ProjectSegmentIndex.FindMidi(project, direct.Id)?.Track);
+        project.Tracks.Reverse();
+        project.PureMidiTracks.Reverse();
+        Assert.Same(first, ProjectSegmentIndex.FindLogical(project, noteHost.Id)?.Track);
+        Assert.Same(second, ProjectSegmentIndex.FindMidi(project, direct.Id)?.Track);
+        project.Tracks.Remove(first);
+        project.PureMidiTracks.Remove(second);
+        Assert.Null(ProjectSegmentIndex.FindLogical(project, noteHost.Id));
+        Assert.Null(ProjectSegmentIndex.FindMidi(project, direct.Id));
+    }
+
+    [Fact]
     public void WarmedStableIdLookupDoesNotRescanTenThousandTracks()
     {
         const int trackCount = 10_000;

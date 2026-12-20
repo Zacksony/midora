@@ -26,23 +26,7 @@ public partial class MainWindow
     private int _recentRead;
     private void RefreshMusicSelectionTargets()
     {
-        if (_session.ActiveWorkspace is TimelineWorkspaceViewModel { IsArrangement: true } arrangement)
-        {
-            var track = arrangement.SelectedArrangementTrackId;
-            if (track.HasValue && arrangement.Snapshot?.ArrangementLanes.FirstOrDefault(l => l.ObjectId == track)
-                is { CanContainSegments: true } header)
-            {
-                _trackHeaderContextLane = header.Lane;
-                SelectArrangementTrack(arrangement, header);
-            }
-            else if (!track.HasValue && !arrangement.IsConductorTrackSelected)
-            {
-                _trackHeaderContextLane = null;
-                _arrangementHeaderShortcut = null;
-                _logicalTrackShortcutTrackId = null;
-            }
-        }
-        else if (_session.ActiveWorkspace is InstrumentWorkspaceViewModel instrument
+        if (_session.ActiveWorkspace is InstrumentWorkspaceViewModel instrument
             && instrument.Selection.Primary is { } id && MusicCommandContext.StructureKind(instrument, id) != null)
             SetInstrumentStructureVisualSelection(instrument, id);
     }
@@ -215,8 +199,8 @@ public partial class MainWindow
         return ActiveArea switch
         {
             EditorArea.Browser or EditorArea.Structure when CommandElement is ListBox list => StructureContext(list),
-            EditorArea.Headers when view is TimelineWorkspaceViewModel a && !a.IsConductorTrackSelected =>
-                MusicCommandContext.For(doc, view, Site.Header, a.SelectedArrangementTrackId),
+            EditorArea.Headers or EditorArea.SegmentTracks when !_braceTarget && HeaderHost is { } host =>
+                MusicCommandContext.For(doc, host, Site.Header, host.TrackHeaders.SelectedTrackId),
             EditorArea.InstrumentChanges => MusicCommandContext.For(doc, view, Site.Inst),
             EditorArea.Objects => MusicContext(null, true),
             EditorArea.ConductorList => MusicCommandContext.For(doc, view, Site.Conductor),
@@ -563,6 +547,7 @@ public partial class MainWindow
                 throw new InvalidOperationException(MusicCommandContext.Changed);
             if (!PrepareForModalSurface()) return;
             bool Valid() => version == _regionVersion && request.Matches(_session.Document, _session.ActiveWorkspace)
+                && (request.Place != Site.Header || !_braceTarget && ReferenceEquals(HeaderHost, workspace))
                 && (bound?.Target == null || bound.Target.TryGetTarget(out var original) && MusicContext(original)?.Lane == request.Lane);
             bool confirmCut = action == MusicAction.Cut && request.Place is Site.Structure or Site.Header or Site.Browser or Site.WholeLane;
             if (confirmCut && MessageDialog.Show(this, $"Copy and then delete this {MusicCapability.Query(request.Fixed.Family).Scope} from the project?",
@@ -588,7 +573,7 @@ public partial class MainWindow
                         seen, request.Tick, request.Lane?.MidiTarget, progress, lost =>
                             MessageDialog.Show(this, $"Logical notes cannot keep {lost:N0} nonzero NoteOff velocities. Paste without them?",
                                 "Paste Music", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes,
-                        mode, MusicQuestions(value => summary = value), Valid);
+                        mode, MusicQuestions(value => summary = value), Valid, request);
                     changed = result.Changed;
                 }
                 else
@@ -600,7 +585,7 @@ public partial class MainWindow
                     request.Copy(document, workspace, cut, _session.IsPlaybackActive, out var endpoint, resolved, subset).Require();
                     publication = await _session.CopyMusicAsync(SharedMusic, workspace, endpoint, cut,
                         subset.HasValue || request.Place == Site.Inst ? resolved : null, progress,
-                        request.Single, confirmCut, Valid);
+                        request.Single, confirmCut, Valid, request);
                 }
             }, canCancel: true, handledException: MusicFailure);
             if (success)

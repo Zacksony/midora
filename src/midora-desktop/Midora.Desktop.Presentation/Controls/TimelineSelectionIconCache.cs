@@ -10,6 +10,11 @@ namespace Midora.Desktop.Presentation.Controls;
 /// geometry renderer. One current DPI/theme entry per tool, never per note/tile.
 /// </summary>
 internal sealed class TimelineSelectionIconCache(Action invalidate)
+    : TimelineGlyphCache(invalidate, TimelineSelectionActions.IconSize, fitInk: true);
+
+// Tool glyphs fit their ink into the cell. Track icons instead use the
+// original Fluent canvas, including its internal margins.
+internal class TimelineGlyphCache(Action invalidate, double size, bool fitInk)
 {
     internal const int MaximumEntries = 18;
     private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
@@ -31,12 +36,12 @@ internal sealed class TimelineSelectionIconCache(Action invalidate)
             entry = new(geometry, brush, dpi, invalidate);
             _entries.Add(key, entry);
         }
-        return entry.GetImage();
+        return entry.GetImage(size, fitInk);
     }
 
-    internal static Rect Destination(BitmapSource image, Rect cell, DpiScale dpi)
+    internal static Rect Destination(BitmapSource image, Rect cell, DpiScale dpi,
+        double size = TimelineSelectionActions.IconSize)
     {
-        double size = TimelineSelectionActions.IconSize;
         // One transparent device pixel surrounds the geometry. Snap the bitmap,
         // not its curved paths, so moving the toolbar does not resample its ink.
         return new((Math.Round((cell.X + (cell.Width - size) / 2) * dpi.DpiScaleX) - 1) / dpi.DpiScaleX,
@@ -71,14 +76,22 @@ internal sealed class TimelineSelectionIconCache(Action invalidate)
             _invalidate();
         }
 
-        internal BitmapSource GetImage()
+        internal BitmapSource GetImage(double size, bool fitInk)
         {
             if (Image is { } cached) return cached;
-            double size = TimelineSelectionActions.IconSize;
-            var visual = new DrawingVisual(); // Independent, normal WPF antialiasing, like menu icons.
+            var visual = new DrawingVisual();
             using (var context = visual.RenderOpen())
-                TimelineSurface.DrawSelectionToolGeometry(context, Geometry,
-                    new Rect(1 / Dpi.DpiScaleX, 1 / Dpi.DpiScaleY, size, size), Brush);
+            {
+                var bounds = new Rect(1 / Dpi.DpiScaleX, 1 / Dpi.DpiScaleY, size, size);
+                if (fitInk)
+                    TimelineSurface.DrawSelectionToolGeometry(context, Geometry, bounds, Brush);
+                else
+                {
+                    context.PushTransform(new TranslateTransform(bounds.X, bounds.Y));
+                    context.DrawGeometry(Brush, null, Geometry);
+                    context.Pop();
+                }
+            }
             var image = new RenderTargetBitmap((int)Math.Ceiling(size * Dpi.DpiScaleX) + 2,
                 (int)Math.Ceiling(size * Dpi.DpiScaleY) + 2,
                 96 * Dpi.DpiScaleX, 96 * Dpi.DpiScaleY, PixelFormats.Pbgra32);
