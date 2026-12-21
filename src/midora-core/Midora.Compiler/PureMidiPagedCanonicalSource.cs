@@ -126,7 +126,14 @@ public sealed partial class MidoraCompiler
             PureMidiRootInterval interval)
         {
             using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            AppendText(PureMidiAudioFragmentFingerprintAbi);
+            // Paged descriptors hash source values, not the synthesized Reset messages.
+            // Preserve every unaffected V4 cache entry, but never reuse audio that
+            // implicitly initialized cutoff to 0. Targets are already sorted per Root.
+            bool implicitCutoff = !_resetDefaults.Controllers.ContainsKey(74)
+                && Array.BinarySearch(_analysis[(rootPlan.Root.Id, interval.GroupId)].UsedTargets,
+                    ControlTargetKey(74)) >= 0;
+            AppendText(implicitCutoff ? "MIDORA_PURE_MIDI_AUDIO_FRAGMENT_V5_CC74" : PureMidiAudioFragmentFingerprintAbi);
+            if (implicitCutoff) AppendLong(BuiltInControllerReset(74));
             AppendLong(rootPlan.Root.Id.Value);
             AppendLong((int)rootPlan.Root.ChannelMode);
             AppendLong(interval.GroupId.Value);

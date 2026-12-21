@@ -10,6 +10,24 @@ namespace Midora.Application.Tests;
 public sealed class ProjectLogicalParameterEventBindingEditCommandsTests
 {
     [Fact]
+    public void NewCutoffOverrideUsesRawCenterWithoutReinterpretingTheSourceRange()
+    {
+        var (project, instrument) = CreateFixture(1);
+        var request = new LogicalParameterEventBindingRequest
+        {
+            Name = "Cutoff",
+            Target = MidiValueTarget.ControlChange(74),
+            Operation = LogicalParameterEventBindingOperation.Override,
+            SubVoiceScope = LogicalParameterEventBindingSubVoiceScope.All,
+            SourceMinimum = 0,
+            SourceMaximum = 127
+        };
+        var command = ProjectDomainEditCommands.CreateLogicalParameterEventBinding(instrument.Id, request);
+        command.Prepare(project).Apply(project);
+        Assert.Equal(64, Assert.Single(instrument.LogicalParameters).DefaultValue);
+    }
+
+    [Fact]
     public void AllScopeFreezesCurrentSubVoicesAndCreatesEmptyOwnersWithoutEvents()
     {
         (MidoraProject project, EventInstrument instrument) = CreateFixture(2);

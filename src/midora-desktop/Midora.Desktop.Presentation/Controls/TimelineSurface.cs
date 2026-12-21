@@ -10201,6 +10201,13 @@ public sealed partial class TimelineSurface : Control
         }
         if (SurfaceMode == TimelineSurfaceMode.Velocity)
         {
+            // Includes the hover refresh after a previous Draw lookup completes.
+            // Select uses the marquee, never a single bar's value drag.
+            if (ToolMode == TimelineToolMode.Select)
+            {
+                Cursor = Cursors.Arrow;
+                return;
+            }
             _velocitySelectionRestricted = SelectionSnapshot is { Count: > 0 };
             if (TimelineToolPolicy.ForcesValueTrace(
                     ToolMode,

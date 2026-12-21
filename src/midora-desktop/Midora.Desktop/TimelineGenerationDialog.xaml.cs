@@ -132,7 +132,11 @@ public partial class TimelineGenerationDialog : Window
             ApplyPreset(preset);
             SetStatus($"Preset '{preset.Name}' loaded. Base Tick and the target are unchanged.", "Brush.Text.Tertiary");
         }
-        catch (Exception exception) when (TimelineGenerationPresetStore.IsPresetFailure(exception)) { SetStatus(exception.Message, "Brush.Red.Hover"); }
+        catch (Exception exception) when (TimelineGenerationPresetStore.IsPresetFailure(exception))
+        {
+            SetStatus(exception.Message, "Brush.Red.Hover");
+            MessageDialog.ReportFailure(this, "Load Generation Preset", exception.Message);
+        }
     }
 
     private void OnSavePresetClick(object sender, RoutedEventArgs e)
@@ -147,7 +151,11 @@ public partial class TimelineGenerationDialog : Window
             TimelineGenerationPresetInfo saved = _presetStore.Save(captured with { Name = nameDialog.Value });
             SetStatus($"Preset '{saved.Name}' saved.", "Brush.Text.Tertiary");
         }
-        catch (Exception exception) when (TimelineGenerationPresetStore.IsPresetFailure(exception)) { SetStatus(exception.Message, "Brush.Red.Hover"); }
+        catch (Exception exception) when (TimelineGenerationPresetStore.IsPresetFailure(exception))
+        {
+            SetStatus(exception.Message, "Brush.Red.Hover");
+            MessageDialog.ReportFailure(this, "Save Generation Preset", exception.Message);
+        }
     }
 
     internal void ApplyPreset(TimelineGenerationPreset preset)

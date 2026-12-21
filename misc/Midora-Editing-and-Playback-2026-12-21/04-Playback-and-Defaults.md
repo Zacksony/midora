@@ -1,6 +1,6 @@
 # 04｜播放状态、默认值和性能专项
 
-[工作台](README.md) · [首轮答复](05-Decisions.md#play) · **本次仅静态调查和只读核对，没有播放、运行真实 Worker 或测量实时延迟。** 对照 [SRS 13](../Midora-SRS-Initial-Release-v0.1/13-Playback-and-Preview.md) 与 [SRS 18](../Midora-SRS-Initial-Release-v0.1/18-Editing-Workspaces-and-Editors.md)。
+[工作台](README.md) · [首轮答复](05-Decisions.md#play) · [W0 人工验收通过（UAT-EP-01.a）](09-Batch-I-Implementation.md#uat)；下文保留实施前调查。W8、W9 尚未启动。对照 [SRS 13](../Midora-SRS-Initial-Release-v0.1/13-Playback-and-Preview.md) 与 [SRS 18](../Midora-SRS-Initial-Release-v0.1/18-Editing-Workspaces-and-Editors.md)。
 
 <a id="w0"></a>
 
@@ -8,7 +8,7 @@
 
 ### W0a · EP-16　无有效循环范围时不能显示已开启
 
-**已核对的链路：**
+**实施前核对的链路：**
 
 1. [XAML](../../src/midora-desktop/Midora.Desktop/MainWindow.xaml) 约 1577 行 OneWay 绑定 IsLoopEnabled，按钮可用性看 HasProject。[会话](../../src/midora-desktop/Midora.Desktop/DesktopSessionController.cs) 从当前 Playback.LoopRange 取值，SetLoopRange 调 RefreshProperties，但对 IsLoopEnabled 的明确通知在 UpdatePlaybackCore；[主窗口](../../src/midora-desktop/Midora.Desktop/MainWindow.xaml.cs) 约 846 行非播放时会提前返回。项目换成新会话并不等价于 UI 收到这一属性的变更。
 2. `OnLoopClick` 无范围时还会直接写 `toggle.IsChecked = false`，要验证后续绑定是否仍在。标尺拖选会更新启用中的循环，而 `OnSetTimeRangeFromObjectsClick` 和 `OnClearTimeRangeClick` 只直接改工作区范围，并非同一条更新链路。
@@ -23,7 +23,7 @@
 
 ### W0b · EP-19　只改需要内置 CC74 缺省的分支
 
-- [目录](../../src/midora-core/Midora.Domain/MidiControlChangeCatalog.cs) 把 CC74 标为 Filter Cutoff Frequency，并非新增一种独立 MIDI 事件。[MidiValueTargetDefaults](../../src/midora-core/Midora.Domain/MidiValueTargetDefaults.cs) 仅对 7、10、11 设例外，其他返回 0。只读调用现有 Release 的 `GetControllerDefaultValue(74)` 返回 **raw 0** 。按 §18.2.9 和 INV-121，当前默认分支相当于界面 −64；目标中值 raw 64 在界面恰好是 **0** 。用户工程内已显式输入的显示 0 不能被加第二遍 64。
+- [目录](../../src/midora-core/Midora.Domain/MidiControlChangeCatalog.cs) 把 CC74 标为 Filter Cutoff Frequency，并非新增一种独立 MIDI 事件。[MidiValueTargetDefaults](../../src/midora-core/Midora.Domain/MidiValueTargetDefaults.cs) 实施前仅对 7、10、11 设例外，其他返回 0。只读调用现有 Release 的 `GetControllerDefaultValue(74)` 返回 **raw 0** 。按 §18.2.9 和 INV-121，原默认分支相当于界面 −64；目标中值 raw 64 在界面恰好是 **0** 。用户工程内已显式输入的显示 0 不能被加第二遍 64。
 - [MidoraCompiler](../../src/midora-core/Midora.Compiler/MidoraCompiler.cs) 的 `BuiltInControllerReset` 委托到该函数（约 2841 行），有缺省回退；[快捷绑定](../../src/midora-core/Midora.Application/ProjectLogicalParameterEventBindingEditCommands.cs) 与 [绑定对话框](../../src/midora-desktop/Midora.Desktop/LogicalParameterEventBindingDialog.xaml.cs) 也需核对。这个结果证明**内置缺省** 的问题，不证明每条 Pure MIDI 轨都发过 0，更不能在音频端无条件补一条 CC74。
 - [Q-CUT01](05-Decisions.md#q-cut01) 已定：新旧工程统一用 raw 64（显示 0），只改 CC74 实际需要缺省的地方，显式 0、64、127、项目全局/乐器/SubVoice 已设值、模板事件和已保存点均不动；旧快照内已物化的 0 不能凭数值推断是默认。原先依赖隐式缺省的旧曲可能听感改变，已接受此影响。实施前须检查语义版本、增量依赖、可复用音频缓存。不要顺带改 CC71～73/75～78、NRPN 或 SF2。
 - 回归：无 target 不额外发消息；使用该 target 且未设置、显式值、Lane 首次初始化与非重叠复用、共享状态、跨段、冷启动、Loop、Mapping/Envelope 输入、预览、完整/增量编译、MIDI 导出和音频投影一致；纯 MIDI 原始 0 必须原样保留。不仅看界面。

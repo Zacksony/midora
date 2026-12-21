@@ -109,7 +109,7 @@ public partial class MainWindow
             await ExecuteWorkspaceEditAsync(ProjectDomainEditCommands.EditInstrumentChanges(owner, ids, edit));
         }
         catch (OperationCanceledException) { }
-        catch (Exception exception) { ReportInstrumentLaneFailure(exception); }
+        catch (Exception exception) { ShowError(action + " Instrument Changes", exception.Message); }
         finally { completed?.Invoke(); }
     }
 

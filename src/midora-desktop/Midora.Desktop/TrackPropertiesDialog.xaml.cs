@@ -88,6 +88,7 @@ public partial class TrackPropertiesDialog : Window
         if (submitError is not null)
         {
             ErrorTextBlock.Text = submitError;
+            MessageDialog.ReportFailure(this, Title, submitError);
             return;
         }
         TrackName = name;

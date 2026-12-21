@@ -41,7 +41,7 @@ public partial class MainWindow
         }
         catch (Exception exception)
         {
-            _session.SetStatusMessage($"Batch Create: {exception.Message}", isError: true);
+            ShowError("Batch Create", exception.Message);
         }
         finally { RestoreModalCommandFocus(workspace, surface); }
     }

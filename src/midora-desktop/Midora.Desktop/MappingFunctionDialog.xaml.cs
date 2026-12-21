@@ -73,6 +73,7 @@ public partial class MappingFunctionDialog : Window
         if (!string.IsNullOrWhiteSpace(error))
         {
             SetValidation(error, "Brush.Red.Hover");
+            MessageDialog.ReportFailure(this, Title, error);
             return;
         }
 

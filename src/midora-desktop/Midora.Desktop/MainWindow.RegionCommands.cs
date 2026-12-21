@@ -43,7 +43,11 @@ public partial class MainWindow
     private bool HandledByEditor(object sender, RoutedCommand command)
     {
         if (sender is not MenuItem { Tag: EditTarget ticket }) return false;
-        if (!IsCurrent(ticket)) return true;
+        if (!IsCurrent(ticket))
+        {
+            if (ticket.Text is null) ShowError("Select All", MusicCommandContext.Changed);
+            return true;
+        }
         if (ticket.Text is null) return false;
         if (ticket.Text.TryGetTarget(out var text) && command.CanExecute(null, text)) command.Execute(null, text);
         return true;
@@ -118,6 +122,14 @@ public partial class MainWindow
         {
             if (key != Key.C && !_session.CanEditProject) return;
             var allowed = AllowsRegionSelection(workspace, key);
+            if (!allowed.HasValue && key is Key.C or Key.X)
+            {
+                // Classification may read many pages. It must be protected by
+                // the same reservation and timer as the eventual copy/cut.
+                await InvokeMusicAsync(this, key == Key.C ? MusicAction.Copy : MusicAction.Cut,
+                    classifyShortcut: true);
+                return;
+            }
             if (!allowed.HasValue)
             {
                 long version = _regionVersion, input = InputVersion;
@@ -159,6 +171,6 @@ public partial class MainWindow
             }
         }
         catch (OperationCanceledException) { }
-        catch (Exception ex) { _session.SetStatusMessage($"Selection: {ex.Message}", isError: true); }
+        catch (Exception ex) { ShowError("Selection", ex.Message); }
     }
 }

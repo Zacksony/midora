@@ -105,7 +105,7 @@ public partial class MainWindow
             _session.RefreshWorkspaceSelection(workspace);
         }
         catch (OperationCanceledException) { }
-        catch (Exception ex) { _session.SetStatusMessage($"Select Conductor events: {ex.Message}", isError: true); }
+        catch (Exception ex) { ShowError("Select Conductor events", ex.Message); }
     }
 
     private async void OnConductorTempoPointsCompleted(object? sender, TimelineEventPointTraceEventArgs e)

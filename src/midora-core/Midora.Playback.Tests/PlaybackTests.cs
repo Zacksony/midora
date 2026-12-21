@@ -678,6 +678,30 @@ public sealed class PlaybackTests
         }
     }
 
+    [Theory]
+    [InlineData(50, 50)]
+    [InlineData(300, 300)]
+    [InlineData(400, 240)]
+    [InlineData(450, 240)]
+    public void OnlyReachingOrPassingTheNewLoopEndRestartsAtLoopStart(int current, int expected)
+    {
+        string soundFont = CreateTemporarySoundFont();
+        try
+        {
+            FakeBackend backend = new();
+            using PlaybackController controller = new(new(CreateProject(), soundFont), backend);
+            controller.SetLoop(new TickRange(0, 480));
+            controller.Start();
+            backend.PositionFrames = current * 50;
+            controller.SetLoop(new TickRange(240, 400));
+            Assert.Equal(expected, controller.CurrentTick);
+            Assert.Equal(2, backend.StartCount);
+            Assert.Equal(1, backend.StopCount);
+            controller.Stop();
+        }
+        finally { File.Delete(soundFont); }
+    }
+
     [Fact]
     public void DisablingLoopColdRestartsFromCurrentTickToOriginalRangeEnd()
     {

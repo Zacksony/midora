@@ -129,12 +129,7 @@ public partial class BatchEditDialog : Window
         catch (Exception exception)
         {
             SetValidationStatus(exception.Message, ValidationStatus.Error);
-            _ = MessageDialog.Show(
-                this,
-                exception.Message,
-                "Batch Edit Selection",
-                MessageBoxButton.OK,
-                MessageBoxImage.Error);
+            MessageDialog.ReportFailure(this, "Batch Edit Selection", exception.Message);
         }
     }
 
@@ -179,12 +174,7 @@ public partial class BatchEditDialog : Window
         }
         catch (Exception exception)
         {
-            _ = MessageDialog.Show(
-                this,
-                exception.Message,
-                "Save Batch Edit Preset",
-                MessageBoxButton.OK,
-                MessageBoxImage.Error);
+            MessageDialog.ReportFailure(this, "Save Batch Edit Preset", exception.Message);
         }
     }
 

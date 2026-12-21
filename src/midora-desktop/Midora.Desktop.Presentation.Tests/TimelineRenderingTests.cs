@@ -3823,6 +3823,37 @@ public sealed partial class TimelineRenderingTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void VelocitySelectHoverIgnoresBarsAndLateValueLookupsButDrawStillEdits()
+    {
+        RunOnSta(() =>
+        {
+            var surface = new TimelineSurface
+            {
+                SurfaceMode = TimelineSurfaceMode.Velocity,
+                ToolMode = TimelineToolMode.Draw, CanEdit = true, TickSpan = 960,
+                Snapshot = new(1, "velocity:hover", [Item(1, 480, 500, 0, kind: TimelineItemKind.Velocity)
+                    with { Value = 1 }], ["Velocity"])
+            };
+            surface.Measure(new Size(800, 200));
+            surface.Arrange(new Rect(0, 0, 800, 200));
+            object?[] args = [default(TimelineViewport)];
+            Assert.Equal(true, InvokePrivate(surface, "TryCreateViewport", args));
+            var viewport = Assert.IsType<TimelineViewport>(args[0]);
+            var pointer = new Point(surface.LaneHeaderWidth + viewport.TickToX(480), 100);
+            SetPrivateField(surface, "_hoverPoint", pointer);
+            InvokePrivate(surface, "UpdateHoverCursor", pointer, viewport);
+            Assert.Same(Cursors.SizeNS, surface.Cursor);
+            SetPrivateField(surface, "_exactQueryPending", true);
+            surface.ToolMode = TimelineToolMode.Select;
+            Assert.Same(Cursors.Arrow, surface.Cursor);
+            InvokePrivate(surface, "RefreshHoverIntent");
+            Assert.Same(Cursors.Arrow, surface.Cursor);
+            surface.ToolMode = TimelineToolMode.Draw;
+            Assert.Same(Cursors.SizeNS, surface.Cursor);
+        });
+    }
+
+    [Fact]
     public void VelocityTileBatchesSelectionIntoTheRaster()
     {
         TimelineRenderItem velocity = Item(1, 10, 20, 0, kind: TimelineItemKind.Velocity)

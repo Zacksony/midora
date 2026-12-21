@@ -446,6 +446,7 @@ public partial class LogicalParameterEventBindingDialog : Window
             if (submitError is not null)
             {
                 ShowValidation(submitError);
+                MessageDialog.ReportFailure(this, "Add Event Binding", submitError);
                 return;
             }
             Request = request;

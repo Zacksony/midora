@@ -57,31 +57,27 @@ public partial class MainWindow
     private async Task ExecuteSegmentConversionAsync(TimelineWorkspaceViewModel workspace,
         Func<CancellationToken, IProgress<TimelineEditPreparationProgress>, SegmentConversionPlan> analyze)
     {
-        SegmentConversionPlan? plan = null;
         var surface = _lastTimelineCommandSurface;
-        try
+        await RunTimelineEditAsync("Transfer Segments", async steps =>
         {
-            bool reviewed = await RunOperationAsync("Review Segment Transfer", async token =>
+            using var progress = new DispatcherCoalescingProgress<TimelineEditPreparationProgress>(
+                Dispatcher, TimeSpan.FromMilliseconds(100), value => _session.ActiveForegroundTask?.Report(
+                    FormatTimelineEditPreparationProgress(value), value.IsIndeterminate ? null : value.OverallFraction));
+            using var plan = await Task.Run(() => analyze(steps.Token, progress), steps.Token);
+            steps.Token.ThrowIfCancellationRequested();
+            progress.Flush();
+            if (plan.RequiresConfirmation)
             {
-                using var progress = new DispatcherCoalescingProgress<TimelineEditPreparationProgress>(
-                    Dispatcher, TimeSpan.FromMilliseconds(100), value => _session.ActiveForegroundTask?.Report(
-                        FormatTimelineEditPreparationProgress(value), value.IsIndeterminate ? null : value.OverallFraction));
-                plan = await Task.Run(() => analyze(token, progress), token);
-                token.ThrowIfCancellationRequested();
-                progress.Flush();
-            }, canCancel: true);
-            if (!reviewed || plan is null) return;
-            if (plan.RequiresConfirmation && MessageDialog.Show(this,
-                    FormatSegmentConversionLosses(plan.Losses), "Convert Segments",
-                    MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
-            IProjectEditCommand command = plan.CreateCommand(confirmDataLoss: plan.RequiresConfirmation);
-            await ExecuteStagedProjectOperationAsync(command.Name, command, workspace, surface);
-        }
-        finally
-        {
-            plan?.Dispose();
-            RestoreModalCommandFocus(workspace, surface);
-        }
+                var task = _session.ActiveForegroundTask!;
+                using var suspended = task.SuspendForConfirmation();
+                if (MessageDialog.Show(this, FormatSegmentConversionLosses(plan.Losses), "Convert Segments",
+                    MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                    task.RequestCancel();
+                steps.Token.ThrowIfCancellationRequested();
+            }
+            await steps.PublishAsync(plan.CreateCommand(confirmDataLoss: plan.RequiresConfirmation));
+        }, workspace);
+        RestoreModalCommandFocus(workspace, surface);
     }
 
     internal static string FormatSegmentConversionLosses(SegmentConversionLossSummary losses)

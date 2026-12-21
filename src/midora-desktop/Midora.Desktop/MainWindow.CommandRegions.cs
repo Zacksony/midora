@@ -19,6 +19,27 @@ internal enum EditorArea
     Objects, Structure, Tempo, Meta, ConductorList, AllTracks, SegmentTracks, SegmentStrip
 }
 
+// Non-editor chrome (including a ScrollBar that is a sibling of its surface)
+// explicitly names its default editor in the same template namescope.
+internal static class CommandAnchor
+{
+    public static readonly DependencyProperty EditorProperty = DependencyProperty.RegisterAttached(
+        "Editor", typeof(FrameworkElement), typeof(CommandAnchor));
+    public static FrameworkElement? GetEditor(DependencyObject target) => (FrameworkElement?)target.GetValue(EditorProperty);
+    public static void SetEditor(DependencyObject target, FrameworkElement? value) => target.SetValue(EditorProperty, value);
+
+    internal static EditorArea Resolve(EditorArea primary, EditorArea previous, bool horizontal, bool vertical)
+    {
+        if (vertical && primary == EditorArea.Arrangement && previous == EditorArea.Headers)
+            return EditorArea.Headers;
+        if (horizontal && (primary == EditorArea.Piano &&
+                previous is EditorArea.Velocity or EditorArea.Events or EditorArea.InstrumentChanges
+            || primary == EditorArea.Tempo && previous == EditorArea.Meta))
+            return previous;
+        return primary;
+    }
+}
+
 internal readonly record struct CommandRegion(EditorArea Area, Kind? Structure = null)
 {
     public static CommandRegion Identify(FrameworkElement element, bool headers = false)
@@ -121,6 +142,7 @@ public partial class MainWindow
     private long _regionVersion;
     private long _inputVersion;
     private (long Version, long Input)? _pendingRecovery;
+    private (long Version, long Input, MouseButton Button)? _chromeInput;
     internal long InputVersion => _inputVersion;
 
     internal void ActivateCommandLane(FrameworkElement target, long input)
@@ -170,6 +192,7 @@ public partial class MainWindow
 
     private void ResetRegion()
     {
+        _chromeInput = null;
         _braceTarget = false;
         _regionVersion++;
         _pendingRecovery = null;
@@ -253,6 +276,29 @@ public partial class MainWindow
         FocusCommandElement(list);
     }
 
+    private void EnterChrome(FrameworkElement target, MouseButtonEventArgs? mouse, bool headers = false)
+    {
+        EnterRegion(target, headers);
+        if (mouse != null && ReferenceEquals(CommandElement, target))
+            _chromeInput = (_regionVersion, InputVersion, mouse.ChangedButton);
+    }
+
+    private void FinishChromeInput(object sender, MouseEventArgs e)
+    {
+        // A Thumb, RepeatButton or overview can capture/focus itself *after*
+        // PreviewMouseDown. Never interrupt scrolling or replay a canvas click.
+        if (_chromeInput is not { } pending ||
+            e is MouseButtonEventArgs up && up.ChangedButton != pending.Button) return;
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
+        {
+            if (_chromeInput != pending || Mouse.Captured != null) return;
+            _chromeInput = null;
+            if (pending.Version == _regionVersion && pending.Input == InputVersion && !ComponentDispatcher.IsThreadModal
+                && !IsTransientInputSurfaceOpen() && CommandElement is { } target)
+                FocusCommandElement(target);
+        }));
+    }
+
     private void TrackCommandInput(DependencyObject? source, MouseButtonEventArgs? mouse = null)
     {
         if (_session.ActiveWorkspace is not { } workspace || _session.IsMainWindowTaskLocked) return;
@@ -261,8 +307,25 @@ public partial class MainWindow
         if (mouse == null && _pendingRecovery == (_regionVersion, InputVersion)) return;
         bool insideLaneHeader = false;
         bool interactiveChild = false;
+        bool scroll = false;
         for (var node = source; node != null; node = GetUiParent(node))
         {
+            if (node is GridSplitter or ComboBox or TextBoxBase or PasswordBox or MappingFunctionCodeEditor) return;
+            if (node is ScrollBar or TimelineOverviewSurface)
+            {
+                if (node is not FrameworkElement { IsEnabled: true, Visibility: Visibility.Visible, IsHitTestVisible: true }) return;
+                scroll = true;
+            }
+            if (node is FrameworkElement chrome && CommandAnchor.GetEditor(chrome) is { } owner)
+            {
+                if (interactiveChild && !scroll || !ReferenceEquals(owner.DataContext, workspace)) return;
+                var primary = CommandRegion.Identify(owner).Area;
+                var area = chrome.Name == "ArrangementHeader" ? EditorArea.Headers
+                    : CommandAnchor.Resolve(primary, ActiveArea, node is TimelineOverviewSurface, node is ScrollBar);
+                EnterChrome(area != primary && area != EditorArea.Headers ? CommandElement ?? owner : owner,
+                    mouse, area == EditorArea.Headers);
+                return;
+            }
             // These buttons either address the current surface or zoom the shared
             // time axis. The enclosing EditorTools strip must not select the piano.
             if (node is Button { Name: "SelectionToolsButton" } or Button { Tag: "In" or "Out" }) return;
@@ -290,19 +353,23 @@ public partial class MainWindow
             if (element is ListBox { Name: "Tabs" } && FindVisualAncestor<LaneTabHeader>(element) != null) continue;
             if (element is Grid { Name: "StripPane" } stripPane)
             {
-                if (FindDescendant<TimelineSurface>(stripPane, _ => true) is { } strip) EnterRegion(strip);
+                if (FindDescendant<TimelineSurface>(stripPane, _ => true) is { } strip)
+                    EnterChrome(strip, interactiveChild ? null : mouse);
                 return;
             }
             if (element is Grid { Name: "TracksPane" } panel)
             {
-                if (FindDescendant<SegmentTrackHeaders>(panel, _ => true) is { } tracks) EnterRegion(tracks);
+                if (FindDescendant<SegmentTrackHeaders>(panel, _ => true) is { } tracks)
+                    EnterChrome(tracks, interactiveChild && !scroll ? null : mouse);
                 return;
             }
             if (element is SegmentTrackHeaders or TimelineSurface or InstrumentChangeLane or TimelineObjectListPane or ConductorEventList or ListBox)
             {
                 var headers = element is TimelineSurface { SurfaceMode: TimelineSurfaceMode.Arrangement } surface
                     && (mouse == null ? ActiveArea == EditorArea.Headers : mouse.GetPosition(surface).X < surface.LaneHeaderWidth);
-                EnterRegion(element, headers);
+                if (scroll || !interactiveChild && element is ListBox or TimelineObjectListPane or ConductorEventList)
+                    EnterChrome(element, mouse, headers);
+                else EnterRegion(element, headers);
                 return;
             }
             if (element is LaneTabHost lanes)
@@ -310,7 +377,8 @@ public partial class MainWindow
                 if (lanes.ActiveEditor is { } editor)
                 {
                     EnterRegion(editor);
-                    if (insideLaneHeader && !interactiveChild && mouse is { ChangedButton: MouseButton.Left })
+                    if (scroll) EnterChrome(editor, mouse);
+                    else if (insideLaneHeader && !interactiveChild && mouse is { ChangedButton: MouseButton.Left })
                     {
                         FocusCommandElement(editor);
                         mouse.Handled = true;
@@ -333,7 +401,7 @@ public partial class MainWindow
             {
                 if (FindDescendant<TimelineSurface>(WorkspaceTabs, t => t.IsVisible && ReferenceEquals(t.DataContext, workspace)
                     && t.SurfaceMode is TimelineSurfaceMode.PianoRoll or TimelineSurfaceMode.Arrangement) is { } main)
-                    EnterRegion(main);
+                    EnterChrome(main, interactiveChild ? null : mouse);
                 return;
             }
         }

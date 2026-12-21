@@ -126,8 +126,7 @@ public partial class MainWindow
         ToolTipService.SetShowOnDisabled(control, true);
     }
 
-    private void RejectStructureClipboard() =>
-        _session.SetStatusMessage(MusicCommandContext.Unsupported, isError: true);
+    private void RejectStructureClipboard() => ShowError("Music Clipboard", MusicCommandContext.Unsupported);
 
     private static void SetMusicItem(MenuItem? item, MusicBinding? binding, string? problem, string? tip = null)
     {
@@ -508,11 +507,11 @@ public partial class MainWindow
                 "You will need to copy again. Projects and system text will not change.",
                 "Reset Damaged Music Clipboard", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
                 return;
-            if (await RunOperationAsync("Reset Music Clipboard", _ => Task.Run(() => SharedMusic.ResetDamage(damage)),
-                canCancel: false, handledException: MusicFailure))
+            if (await RunEditOperationAsync("Reset Music Clipboard", _ => Task.Run(() => SharedMusic.ResetDamage(damage)),
+                canCancel: false, failureDetail: MusicFailure))
                 _session.SetStatusMessage("Music clipboard reset. Damaged files were preserved. You can copy again.");
         }
-        catch (Exception ex) { _session.SetStatusMessage(MusicFailure(ex), isError: true); }
+        catch (Exception ex) { ShowError("Reset Music Clipboard", MusicFailure(ex)); }
         finally { RefreshMusicState(); }
     }
 
@@ -520,13 +519,14 @@ public partial class MainWindow
         await InvokeMusicAsync(sender, MusicAction.Clear);
 
     private async Task InvokeMusicAsync(object sender, MusicAction action, TimelineObjectSelection? partition = null, bool? subset = null,
-        MusicCommandContext? direct = null)
+        MusicCommandContext? direct = null, bool classifyShortcut = false)
     {
         var workspace = _session.ActiveWorkspace;
         var document = _session.Document;
         var focus = MusicFocus();
         var surface = CommandSurface;
         var item = sender as MenuItem;
+        string title = action == MusicAction.Clear ? "Clear Music Clipboard" : action + " Music";
         long version = _regionVersion;
         bool textCommand = item?.Tag is WeakReference<IInputElement>;
         using var restoreList = textCommand ? null : PreserveObjectListCommandFocus();
@@ -549,17 +549,21 @@ public partial class MainWindow
             if (action == MusicAction.Clear)
             {
                 if (bound?.Observed is not { Empty: false } before) return;
-                bool cleared = await RunOperationAsync("Clear Music Clipboard", async _ =>
+                bool cleared = await RunEditOperationAsync(title, async _ =>
                 {
                     if (!await Task.Run(() => SharedMusic.Clear(before)))
                         throw new InvalidOperationException(MusicCommandContext.Stale);
-                }, canCancel: false, handledException: MusicFailure);
+                }, canCancel: false, failureDetail: MusicFailure);
                 if (cleared) _session.SetStatusMessage("Music clipboard cleared. System text was not changed.");
                 return;
             }
             var context = bound is null ? direct ?? FocusedMusicContext(focus, surface) : bound.Context;
             if (context is not { } request || workspace == null || document == null)
-            { RejectStructureClipboard(); return; }
+            {
+                // A disabled shortcut (e.g. no project) isn't a rejected request.
+                if (item is not null || direct.HasValue) RejectStructureClipboard();
+                return;
+            }
             if (bound?.RegionVersion is { } ticket && ticket != version || !request.Matches(document, workspace) ||
                 bound is not null && (bound.Editor is null || !bound.Editor.TryGetTarget(out var editor) ||
                     !ReferenceEquals(editor, workspace)) ||
@@ -576,8 +580,9 @@ public partial class MainWindow
             MusicTimingReview? summary = null;
             MusicPublication? publication = null;
             bool changed = false;
-            string title = action + " Music";
-            bool success = await RunOperationAsync(title, async token =>
+            bool empty = false;
+            bool unavailable = false;
+            bool success = await RunEditOperationAsync(title, async token =>
             {
                 if (!Valid())
                     throw new InvalidOperationException(MusicCommandContext.Changed);
@@ -586,10 +591,14 @@ public partial class MainWindow
                         FormatTimelineEditPreparationProgress(value), value.IsIndeterminate ? null : value.OverallFraction));
                 if (action == MusicAction.Paste)
                 {
-                    var seen = bound?.Observed ?? await ReadMusicAsync();
+                    var task = _session.ActiveForegroundTask!;
+                    var seen = bound?.Observed ?? await ReadMusicAsync().WaitAsync(token);
                     token.ThrowIfCancellationRequested();
+                    if (!Valid()) throw new InvalidOperationException(MusicCommandContext.Changed);
+                    if (seen.Empty) { empty = true; return; }
                     var mode = bound?.Mode ?? MusicTimingMode.PreserveBeats;
                     request.Paste(document, seen, _session.IsPlaybackActive, out var endpoint, mode).Require();
+                    task.BeginNonemptyPaste();
                     var result = await _session.PasteMusicAsync(SharedMusic, workspace, endpoint,
                         seen, request.Tick, request.Lane?.MidiTarget, progress, lost =>
                             MessageDialog.Show(this, $"Logical notes cannot keep {lost:N0} nonzero NoteOff velocities. Paste without them?",
@@ -603,30 +612,38 @@ public partial class MainWindow
                     var resolved = request.RequiresClassification ? partition ?? GetCachedObjectListSelection(workspace) : null;
                     if (request.RequiresClassification && resolved is null && workspace.Selection.HomogeneousTimelineSource is null && workspace.Selection.SharedIds.Count > 0)
                         resolved = await ReadObjectListSelectionAsync(workspace, token);
+                    if (!Valid()) throw new InvalidOperationException(MusicCommandContext.Changed);
+                    if (classifyShortcut && AllowsRegionSelection(workspace, cut ? Key.X : Key.C) != true)
+                    {
+                        unavailable = true;
+                        return; // Mixed selections and inactive scopes have no copy shortcut.
+                    }
                     request.Copy(document, workspace, cut, _session.IsPlaybackActive, out var endpoint, resolved, subset).Require();
                     publication = await _session.CopyMusicAsync(SharedMusic, workspace, endpoint, cut,
                         subset.HasValue || request.Place == Site.Inst ? resolved : null, progress,
                         request.Single, confirmCut, Valid, request);
                 }
-            }, canCancel: true, handledException: MusicFailure);
-            if (success)
+            }, canCancel: true, failureDetail: MusicFailure,
+                observePaste: action == MusicAction.Paste && bound == null);
+            if (success && !unavailable)
             {
-                var message = publication switch
+                if (empty)
                 {
-                    { Outcome: MusicOutcome.CopiedNotCut } => "Copied, but the source was not cut. Check the original selection.",
-                    { Outcome: MusicOutcome.PublicationUncertain } => "Copy could not be confirmed. The source was not cut. Check the clipboard before retrying.",
-                    { Outcome: MusicOutcome.Cut, Reason: not null } => "Cut succeeded, but the editor could not refresh. Check the source before retrying.",
-                    { Outcome: MusicOutcome.Cut } => "Cut to the music clipboard.",
-                    { Outcome: MusicOutcome.Copied } => "Copied to the music clipboard.",
-                    _ => changed ? "Pasted music." : "No objects were added."
-                };
+                    _session.SetStatusMessage("The music clipboard is empty.");
+                    return;
+                }
+                var (message, error) = MusicCompletion(publication, changed);
                 if (summary != null) message += " " + DescribeTiming(summary);
-                if (changed && request.Place is Site.Header or Site.Structure) RefreshMusicSelectionTargets();
-                _session.SetStatusMessage(message, isError: publication is { Reason: not null }
-                    or { Outcome: MusicOutcome.CopiedNotCut or MusicOutcome.PublicationUncertain });
+                if (error) ShowError(title, message);
+                else _session.SetStatusMessage(message);
+                if (changed && request.Place is Site.Header or Site.Structure)
+                {
+                    try { RefreshMusicSelectionTargets(); }
+                    catch (Exception ex) { ShowError(title, $"The music was pasted, but the editor could not refresh. Check the project before retrying.\n\n{ex.Message}"); }
+                }
             }
         }
-        catch (Exception ex) { _session.SetStatusMessage(MusicFailure(ex), isError: true); }
+        catch (Exception ex) { ShowError(title, MusicFailure(ex)); }
         finally
         {
             RefreshMusicState();
@@ -634,5 +651,29 @@ public partial class MainWindow
                 && !IsTextClipboardTarget(focus) && ReferenceEquals(workspace, _session.ActiveWorkspace))
                 RestoreRegionLater();
         }
+    }
+
+    internal static (string Message, bool Error) MusicCompletion(MusicPublication? result, bool changed)
+    {
+        var problem = result switch
+        {
+            { Outcome: MusicOutcome.CopiedNotCut } =>
+                "Music was copied, but the source was not cut. Check the original selection before deleting it.",
+            { Outcome: MusicOutcome.PublicationUncertain } =>
+                "The clipboard update could not be confirmed. The source was not removed. Check the clipboard before retrying.",
+            { Outcome: MusicOutcome.Cut, Reason: not null } =>
+                "Cut succeeded, but the editor could not refresh. Check the project before retrying.",
+            { Outcome: MusicOutcome.Copied, Reason: not null } =>
+                "Music was copied, but a follow-up step failed. Check the clipboard before retrying.",
+            _ => null
+        };
+        if (problem != null)
+            return (result?.Reason is { } cause ? problem + "\n\n" + MusicFailure(cause) : problem, true);
+        return (result?.Outcome switch
+        {
+            MusicOutcome.Cut => "Cut to the music clipboard.",
+            MusicOutcome.Copied => "Copied to the music clipboard.",
+            _ => changed ? "Pasted music." : "No objects were added."
+        }, false);
     }
 }

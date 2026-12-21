@@ -26,7 +26,9 @@ public static partial class TimelineObjectListIntegrationTests
         MidoraProgramData.EnsureReadyAndProbe(paths);
         MusicSlot slot = new(paths);
         slot.EnsureStorageReady();
-        MainWindow window = new(slot);
+        List<(string Title, string Message, bool Locked)> errors = [];
+        MainWindow window = new(slot, (owner, title, message) =>
+            errors.Add((title, message, ((DesktopSessionController)owner.DataContext).IsMainWindowTaskLocked)));
         Set(window, "_preferenceStore", new ApplicationPreferencesStore(preferences.FilePath));
         var session = (DesktopSessionController)Field(window, "_session")!;
         ((DispatcherTimer)Field(window, "_playbackTimer")!).Stop();
@@ -36,6 +38,16 @@ public static partial class TimelineObjectListIntegrationTests
         {
             ActivateWithoutAudio(session, fixture.Project);
             activated = true;
+            VerifyEditProgressOnDispatcher(window, session);
+            Assert.Empty(errors);
+            Action failAudition = () => throw new InvalidOperationException("Preview failed.");
+            Invoke(window, "EndAudition", "Edit Gesture", failAudition, true);
+            Assert.Empty(errors);
+            Assert.True(session.StatusMessageIsError);
+            Invoke(window, "EndAudition", "Stop Preview", failAudition, false);
+            Assert.Equal(("Stop Preview", "Preview failed.", false), Assert.Single(errors));
+            errors.Clear();
+            session.SetStatusMessage(null);
             window.Content = null;
             Assert.Equal(Visibility.Visible, window.NewWindowMenuItem.Visibility);
             Assert.Equal(Visibility.Visible, window.RecentMusicProjects.Visibility);
@@ -54,6 +66,13 @@ public static partial class TimelineObjectListIntegrationTests
             var copy = Get(menu, "Copy");
             Assert.True(copy.IsEnabled);
             Assert.False(Get(menu, "Paste").IsEnabled);
+            Invoke(window, "EnterRegion", piano, false);
+            Invoke(window, "OnPasteClick", window, new RoutedEventArgs());
+            Settle();
+            Assert.Empty(errors);
+            Assert.False(session.StatusMessageIsError);
+            Assert.Contains("empty", session.StatusMessage);
+            Assert.Empty(session.Document!.History);
             Click(copy);
             var original = slot.Query();
             Assert.True(original.Timeline.HasValue, $"Music copy: {session.StatusMessage} (empty={original.Empty}, type={original.Objects?.Family})");
@@ -110,12 +129,21 @@ public static partial class TimelineObjectListIntegrationTests
             Invoke(window, "RefreshMusicState");
             Settle();
             Click(clear);
+            Assert.Equal("Clear Music Clipboard", Assert.Single(errors).Title);
+            Assert.False(errors[0].Locked);
+            Assert.True(session.StatusMessageIsError);
             Assert.Equal(next.Change, slot.Query().Change);
             Click(paste);
+            Assert.Equal(2, errors.Count);
+            Assert.Equal("Paste Music", errors[1].Title);
+            Assert.False(errors[1].Locked);
+            Assert.True(session.StatusMessageIsError);
             Assert.Empty(session.Document!.History);
             Assert.Same(ids, workspace.Selection.SharedIds);
             CurrentTestStage = "C2d successful paste, clear, undo, redo";
             Click(Get(Build(), "Paste"));
+            Assert.False(session.StatusMessageIsError);
+            Assert.Equal(2, errors.Count);
             Assert.Single(session.Document.History);
             var notes = session.Project!.PureMidiTracks.Single().Segments.Single().Notes;
             Assert.Equal(302, notes.Count);
@@ -142,6 +170,64 @@ public static partial class TimelineObjectListIntegrationTests
             Assert.Equal(300, session.Project!.PureMidiTracks.Single().Segments.Single().Notes.Count);
             session.Redo();
             Assert.Equal(302, session.Project!.PureMidiTracks.Single().Segments.Single().Notes.Count);
+            Pump();
+            CurrentTestStage = "EP-W1 one progress lifetime for selection read and duplicate";
+            MidiSegment ActiveMidi() => session.Project!.PureMidiTracks.Single().Segments.Single();
+            workspace.Selection.ApplyRange(ActiveMidi().Notes.Take(2).Select(n => n.Id).ToArray(),
+                WorkspaceSelectionRangeMode.Replace, new(WorkspaceTimelineSelectionKind.DirectMidiNote, fixture.Midi.Id));
+            workspace.EditCursorTick = 3400;
+            HashSet<DesktopTaskViewModel> tasks = [];
+            void RecordTask(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+            {
+                if (args.PropertyName == nameof(session.ActiveForegroundTask) && session.ActiveForegroundTask is { } task)
+                    tasks.Add(task);
+            }
+            session.PropertyChanged += RecordTask;
+            try
+            {
+                Invoke(window, "DuplicateFocusedSelection");
+                Settle();
+            }
+            finally { session.PropertyChanged -= RecordTask; }
+            var duplicate = Assert.Single(tasks);
+            Assert.Equal("Duplicate Selection", duplicate.Name);
+            Assert.True(duplicate.Status == "Succeeded", duplicate.Detail);
+            Assert.False(duplicate.IsProgressVisible);
+            Assert.Equal(304, ActiveMidi().Notes.Count);
+            Assert.Equal([3400L, 3408L], ActiveMidi().Notes.Where(n => workspace.Selection.IdSet.Contains(n.Id)).Select(n => n.StartTick));
+            session.Undo();
+            // Undo restores the selection at Render priority, before the next
+            // input. Do not open the next context menu in the same dispatch.
+            Pump();
+            Assert.Equal(302, ActiveMidi().Notes.Count);
+            CurrentTestStage = "EP-W1 stale preparation cannot delete a new selection";
+            var frozen = workspace.Selection.SharedIds;
+            var beforeRead = session.Document.PublicationRevision;
+            var newTarget = ActiveMidi().Notes.First(note => !frozen.Contains(note.Id)).Id;
+            var segmentId = ActiveMidi().Id;
+            using (var proceed = new ManualResetEventSlim())
+            {
+                IProjectEditCommand Read(MidoraProject project, CancellationToken token)
+                {
+                    if (!proceed.Wait(TimeSpan.FromSeconds(5), token)) throw new TimeoutException();
+                    return ProjectDomainEditCommands.DeleteDirectMidiNotes(segmentId, frozen);
+                }
+                var run = (Task<bool>)Invoke(window, "ExecuteDeleteSelectionAsync",
+                    (Func<MidoraProject, CancellationToken, IProjectEditCommand>)Read)!;
+                try
+                {
+                    workspace.Selection.ApplyRange([newTarget], WorkspaceSelectionRangeMode.Replace,
+                        new(WorkspaceTimelineSelectionKind.DirectMidiNote, segmentId));
+                }
+                finally { proceed.Set(); }
+                Assert.False(Complete(run));
+            }
+            Assert.Equal(beforeRead, session.Document.PublicationRevision);
+            Assert.Equal(newTarget, Assert.Single(workspace.Selection.Ids));
+            Assert.Equal(302, ActiveMidi().Notes.Count);
+            Assert.Equal(3, errors.Count);
+            Assert.Contains("selection changed", errors[^1].Message);
+            Assert.False(errors[^1].Locked);
             CurrentTestStage = "C3f cross-TPQN menu variants";
             using (var other = new MidoraProject(384))
             {
@@ -278,6 +364,7 @@ public static partial class TimelineObjectListIntegrationTests
             Assert.Null(PresentationSource.FromVisual(window));
 
             CurrentTestStage = "C4b detached recovery menu; no dialog";
+            errors.Clear();
             using var storage = new MusicSlotFiles(paths);
             var index = File.ReadAllBytes(storage.Index);
             var unknown = (byte[])index.Clone();
@@ -287,11 +374,24 @@ public static partial class TimelineObjectListIntegrationTests
             Assert.Equal(Visibility.Collapsed, window.ResetMusicMenu.Visibility);
             Assert.False(window.ClearMusicMenu.IsEnabled);
             Assert.Contains("compatible version", window.ClearMusicMenu.ToolTip as string);
+            Assert.Empty(errors);
+            Invoke(window, "OnPasteClick", window, new RoutedEventArgs());
+            Settle();
+            Assert.Contains("compatible version", Assert.Single(errors).Message);
+            Assert.True(session.StatusMessageIsError);
+            Assert.False(errors[0].Locked);
+            errors.Clear();
             File.WriteAllBytes(storage.Index, index);
             File.Delete(Assert.Single(Directory.GetFiles(storage.Data, "*.music")));
             InspectEdit();
             Assert.False(window.ClearMusicMenu.IsEnabled);
             Assert.True(window.ResetMusicMenu.IsEnabled);
+            Assert.Empty(errors);
+            Invoke(window, "OnPasteClick", window, new RoutedEventArgs());
+            Settle();
+            Assert.False(Assert.Single(errors).Locked);
+            Assert.True(session.StatusMessageIsError);
+            Assert.DoesNotContain("is empty", session.StatusMessage);
             Assert.Equal(Visibility.Visible, window.ResetMusicMenu.Visibility);
             var damage = Assert.IsType<MusicDamage>(window.ResetMusicMenu.Tag);
             Assert.Equal(index, File.ReadAllBytes(storage.Index));
@@ -341,5 +441,56 @@ public static partial class TimelineObjectListIntegrationTests
             if (!activated) fixture.Project.Dispose();
             Pump();
         }
+    }
+
+    // Real dispatcher + compiled bindings, no presentation source or native input.
+    private static void VerifyEditProgressOnDispatcher(MainWindow window, DesktopSessionController session)
+    {
+        CurrentTestStage = "EP-W1 delayed progress and cancellation";
+        Task<bool> Run(Func<CancellationToken, Task> work) =>
+            (Task<bool>)Invoke(window, "RunEditOperationAsync", "Editing", work, true, null, false)!;
+        Assert.True(Complete(Run(token =>
+        {
+            Assert.True(session.IsMainWindowTaskLocked);
+            Assert.False(session.ActiveForegroundTask!.IsProgressVisible);
+            return Task.CompletedTask;
+        })));
+        Pump();
+        Assert.Equal(Visibility.Collapsed, window.TaskLockOverlay.Visibility);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<bool> pending = Run(token => gate.Task.WaitAsync(token));
+        try
+        {
+            var active = Assert.IsType<DesktopTaskViewModel>(session.ActiveForegroundTask);
+            active.Report("Preparing edit", 0.4);
+            Assert.False(Complete(Run(_ => throw new InvalidOperationException("Should not reenter"))));
+            Assert.Same(active, session.ActiveForegroundTask);
+            PumpUntil(() => window.TaskLockPanel.Visibility == Visibility.Visible);
+            Assert.True(active.IsMainProgressVisible);
+            Assert.Equal(Visibility.Visible, window.TaskLockOverlay.Visibility);
+            Assert.True(window.TaskLockCancelButton.IsEnabled);
+            Assert.Same(active, window.TaskLockCancelButton.Tag);
+            using (active.SuspendForConfirmation())
+            {
+                Pump();
+                Assert.Equal(Visibility.Collapsed, window.TaskLockPanel.Visibility);
+                Assert.True(session.IsMainWindowTaskLocked);
+            }
+            Pump();
+            Assert.Equal(Visibility.Visible, window.TaskLockPanel.Visibility);
+            active.RequestCancel();
+            Assert.False(Complete(pending));
+            Assert.Equal("Cancelled", active.Status);
+            Assert.False(session.StatusMessageIsError);
+            Assert.False(session.IsMainWindowTaskLocked);
+            Pump();
+            Assert.Equal(Visibility.Collapsed, window.TaskLockOverlay.Visibility);
+        }
+        finally
+        {
+            gate.TrySetResult();
+            if (!pending.IsCompleted) Complete(pending);
+        }
+        CurrentTestStage = "C4e detached desktop music commands";
     }
 }

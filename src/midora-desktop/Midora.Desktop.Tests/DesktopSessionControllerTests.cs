@@ -1900,6 +1900,55 @@ public sealed class DesktopSessionControllerTests
     }
 
     [Fact]
+    public async Task LogicalDirectoryFollowsCreatedLanesNotAvailableDefinitions()
+    {
+        await using DesktopSessionController session = new();
+        await session.CreateProjectAsync(new NewProjectCreationRequest
+        {
+            ProjectName = "Lane availability",
+            PersistenceMode = NewProjectPersistenceMode.CreateUnsaved
+        });
+        session.Execute(ProjectDomainEditCommands.CreateEventInstrument("Instrument"));
+        var instrument = Assert.Single(session.Project!.EventInstruments);
+        session.Execute(ProjectDomainEditCommands.CreateLogicalParameter(
+            instrument.Id, "Pressure", LogicalParameterType.Integer, 0, 127, 0, 127, 0));
+        var parameter = Assert.Single(instrument.LogicalParameters);
+        session.Execute(ProjectDomainEditCommands.CreateLogicalTrack("Track", instrument.Id));
+        var track = Assert.Single(session.Project.Tracks);
+        session.Execute(ProjectDomainEditCommands.CreateSegment(track.Id, 0, 480));
+        session.Execute(ProjectDomainEditCommands.CreateSegment(track.Id, 480, 480));
+        var segment = track.Segments[0];
+        var workspace = session.OpenSegment(segment.Id);
+        var key = LaneTabKey.From(Assert.Single(workspace.ParameterLaneOptions));
+        LaneTabSession tabs = new();
+        void Sync() => tabs.Sync([new(LaneTabKey.Velocity, "Vel.", 0), ..MainWindow.LogicalLaneDescriptors(workspace, segment)]);
+        Sync();
+        tabs.Show(key);
+        Assert.Equal(LaneTabKey.Velocity, tabs.Active);
+        Assert.Single(tabs.Descriptors);
+        session.Execute(ProjectDomainEditCommands.CreateLogicalParameterLane(segment.Id, parameter.Id));
+        var lane = Assert.Single(segment.ParameterLanes);
+        Assert.Empty(lane.Points);
+        Sync();
+        tabs.Show(key);
+        Assert.Equal(key, tabs.Active);
+        Assert.Equal(0, Assert.Single(tabs.Descriptors, d => d.Key == key).Count);
+        var memory = tabs.Capture();
+        session.Undo();
+        Sync();
+        Assert.Equal(LaneTabKey.Velocity, tabs.Active);
+        tabs = new(memory);
+        Sync();
+        Assert.Equal(LaneTabKey.Velocity, tabs.Active);
+        Assert.Single(tabs.Descriptors);
+        session.Redo();
+        Assert.Equal(key, Assert.Single(MainWindow.LogicalLaneDescriptors(workspace, segment)).Key);
+        var other = session.OpenSegment(track.Segments[1].Id);
+        Assert.Empty(MainWindow.LogicalLaneDescriptors(other, track.Segments[1]));
+        Assert.Equal(key, Assert.Single(MainWindow.LogicalLaneDescriptors(session.OpenSegment(segment.Id), segment)).Key);
+    }
+
+    [Fact]
     public async Task SegmentLogicalParameterLaneProjectsOnlyEditablePointSet()
     {
         await using DesktopSessionController session = new();
@@ -2304,6 +2353,16 @@ public sealed class DesktopSessionControllerTests
             ProjectName = "Previous",
             PersistenceMode = NewProjectPersistenceMode.CreateUnsaved
         });
+        var previous = session.OpenArrangement();
+        previous.SetTimeRange(5, 10);
+        session.SetLoopEnabled(true);
+        Assert.True(session.IsLoopEnabled);
+        bool notified = false;
+        session.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(session.IsLoopEnabled) && !session.IsLoopEnabled)
+                notified = true;
+        };
         StandardMidiFileTrack source = new(
             240,
             [
@@ -2323,6 +2382,12 @@ public sealed class DesktopSessionControllerTests
         IReadOnlyList<MidiProjectImportDiagnostic> diagnostics =
             await session.ImportMidiBytesAsNewProjectAsync(file, "Imported Project");
 
+        Assert.True(notified);
+        Assert.Null(session.ProjectLoopRange);
+        Assert.False(session.IsLoopEnabled);
+        Assert.False(session.CanToggleLoop);
+        previous.SetTimeRange(20, 30);
+        Assert.False(session.IsLoopEnabled);
         Assert.DoesNotContain(diagnostics, value => value.Severity == DiagnosticSeverity.Warning);
         Assert.Equal("Imported Project", session.Project!.Metadata.ProjectName);
         Assert.Equal(192, session.Project.TicksPerQuarterNote);

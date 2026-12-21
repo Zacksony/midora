@@ -1,8 +1,8 @@
 # 编辑体验、批量操作与播放可靠性｜新批次工作台
 
-2026-12-21 · 独立编号 EP · 对照源码 `ec01c75` · **五轮共 57/57 项已答（30 + 14 + 7 + 5 + 1）。未实施、未验收。**
+2026-12-21 · 独立编号 EP · 初查源码 `ec01c75` · **五轮共 57/57 项已答（30 + 14 + 7 + 5 + 1）。** [批次 I（W0、W1）人工验收通过](09-Batch-I-Implementation.md#uat)。II～VI 未实施。
 
-这批工作优先于阶段 D 的后续开发。它不是阶段 D 的改版，也不重排或关闭 [既有任务](../Midora-Next-Development-Requirements-2026-09-11/execution/00-Execution-Plan.md)。已有 OPEN / TRACK 行为是回归基线。这里不排入 FOLLOW、KEYCOLOR、WINDOW、MENU、HOTKEY、FX，也不重开已延期的逻辑参数数据模型问题。以下批次、实现建议、验收门均是提案，不是新 SRS。
+这批工作优先于阶段 D 的后续开发。它不是阶段 D 的改版，也不重排或关闭 [既有任务](../Midora-Next-Development-Requirements-2026-09-11/execution/00-Execution-Plan.md)。已有 OPEN / TRACK 行为是回归基线。这里不排入 FOLLOW、KEYCOLOR、WINDOW、MENU、HOTKEY、FX，也不重开已延期的逻辑参数数据模型问题。本组是计划和逐批实施记录，不替代 SRS。
 
 **目前没有需要继续回答的问题。** [Q-TR26 选 A](08-Track-Properties-Decisions.md#q-tr26)，已并入批次 V 的 [旧项目监听恢复](03-Paste-List-and-Tracks.md#saved-monitoring) 与 [UAT-EP-08.i](03-Paste-List-and-Tracks.md#uat-ep-08)。各轮原题、建议与原答分别保留。决策已确认，不代表已授权实施、实验或修改 SRS。
 
@@ -57,7 +57,7 @@
 
 | 批次 | 工作包与内部顺序 | 人工验收入口 | 主要风险 | 决策进度（修订 5） |
 |---|---|---|---|---|
-| I | W0a 循环状态 → W0b Cutoff；W1a 焦点和小交互 → W1b 反馈结果 → W1c 延迟呈现 | UAT-EP-01～02 | 可听默认值、任务互斥、失败丢失 | [已答：段内局部锚](06-Follow-up-Decisions.md#q-loop02) |
+| I | W0a 循环状态 → W0b Cutoff；W1a 焦点和小交互 → W1b 反馈结果 → W1c 延迟呈现 | [UAT-EP-01.a、01.b、02 · 全部通过](09-Batch-I-Implementation.md#uat) | 可听默认值、任务互斥、失败丢失 | [已答：段内局部锚](06-Follow-up-Decisions.md#q-loop02) |
 | II | W2a 文件路径 / W2b 图标；W3a 标尺和指针 → W3b 辅助线与红线 → W3c 力度着色 | UAT-EP-03～04 | 多实例覆盖、像素丢失、百万级重绘 | [已答：取消弱更新](06-Follow-up-Decisions.md#q-file03) |
 | III | W4a 粘贴合同与转换 → W4b 入口与取消；W5a 先做定位 → W5b 再加筛选 | UAT-EP-05～06 | 改错值、隐藏选择误删 | [已答：何时询问与取整顺序](07-Remaining-Decisions.md#q-paste10) |
 | IV | W6a 反向定位 → W6b 滚动条缩放 → W6c 范围编辑；依赖 W0a | UAT-EP-07 | 坐标系、手势抢占、循环范围失配 | 无新增；W0a 的范围锚点共用 |
@@ -66,7 +66,7 @@
 
 ## 3. 共用验收门（拟）
 
-1. 需求与证据分开：**已核对** 表示源码、规格或指明的只读探针结果；**反馈** 表示用户观察；**待验证** 表示候选原因或后续实验。没有做真实窗口、实时音频、系统图标或长曲复现的项目不得宣称已定位根因。本次没有产品改动，不把下面的回归清单登记成通过。
+1. 需求与证据分开：**已核对** 表示源码、规格或指明的只读探针结果；**反馈** 表示用户观察；**待验证** 表示候选原因或后续实验。没有做真实窗口、实时音频、系统图标或长曲复现的项目不得宣称已定位根因。自动验证结果与人工验收结论分开登记。
 2. 统一风险边界：音乐编辑按稳定 ID、校验当前 owner/revision，预检后原子提交；取消、失败、不适用、无变化、部分成功区分。Undo/Redo 验证真实结果与选区；剪切与粘贴仍为两个命令。交互临时状态不进入音乐数据、编译指纹或音频缓存。涉及 SRS、ADR、持久化或剪贴板合同变更时，须先取得相应授权并对齐规格，再开发。
 3. 用现成 [编辑正确性包](../../eng/Testing/EditCorrectness.md)、[批量性能包](../../eng/Testing/BulkEditPerformance.md)、[编辑后性能包](../../eng/Testing/PostEditPerformance.md) 做可比基线，缺的案例单独补入；它们不等于屏幕帧或真实音频测试。按 [测试分组](../../eng/Testing/README.md) 默认仅静默，实窗与实时发声分别另获当轮许可。
 4. 同一机器/构建配置、输入、DPI、缩放、视口、缓存冷热和配置对照；重复运行、记录样本量和原始分布。交互记录输入至首个正确画面、稳定帧、最长 UI 停顿、p50/p95（帧量足够再报 p99）、分配/峰值私有内存、后台积压、取消回收。小工程、密集段和反复 Undo 均测，不靠放宽断言、不通过翻倍并行或无界缓存换速度。大型用例分级递增，接近既有约 9 GB 警戒或系统余量不足提前停测。
@@ -74,6 +74,7 @@
 
 ## 4. 文档入口
 
+- [09 批次 I｜W0、W1 实施、复测与人工检查](09-Batch-I-Implementation.md)
 - [01 命令、进度、错误和文件入口](01-Commands-and-Feedback.md)
 - [02 视图渲染、标尺两个样本及导航](02-Rendering-and-Navigation.md)
 - [03 事件转换、对象列表和多轨编辑](03-Paste-List-and-Tracks.md)

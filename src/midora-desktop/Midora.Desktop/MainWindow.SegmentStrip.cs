@@ -204,7 +204,11 @@ public partial class MainWindow
             MenuItem item = new() { Header = label, InputGestureText = gesture, IsEnabled = command != null };
             SetTimelineCommandIcon(item);
             if (command != null)
-                item.Click += (_, _) => { if (CanInvoke()) command(); };
+                item.Click += (_, _) =>
+                {
+                    if (CanInvoke()) command();
+                    else ShowError(label, "The Segment editor or selection changed. Reopen the menu and try again.");
+                };
             (parent?.Items ?? menu.Items).Add(item);
             return item;
         }
@@ -293,14 +297,16 @@ public partial class MainWindow
                 case StripAction.Properties:
                     var read = await ReadSelectionInputAsync((project, token) =>
                         ObjectPropertiesProjection.ReadMultiSelection(project, target.Properties, token, SelectionReadProgress.Value));
-                    if (!read.Completed || !Current()) return;
+                    if (!read.Completed) return;
+                    if (!Current()) throw new InvalidOperationException("The Segment selection changed while reading its properties.");
                     ObjectPropertiesDialog dialog = new(_session, page, read.Value, target.UpdateProperties) { Owner = this };
                     ShowModalDialog(dialog);
                     break;
                 case StripAction.Delete:
-                    if (target.Ids.Count > 1 && (MessageDialog.Show(this, $"Delete {target.Ids.Count} selected Segments?",
-                        "Delete Segments", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes || !Current()))
+                    if (target.Ids.Count > 1 && MessageDialog.Show(this, $"Delete {target.Ids.Count} selected Segments?",
+                        "Delete Segments", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
                         return;
+                    if (!Current()) throw new InvalidOperationException("The Segment selection changed. No Segments were deleted.");
                     await ExecuteSegmentGestureAsync(page, surface, target.Delete());
                     break;
                 case StripAction.Duplicate:

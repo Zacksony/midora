@@ -399,6 +399,7 @@ public partial class ApplicationPreferencesDialog : Window
             if (submitError is not null)
             {
                 ShowValidation(submitError);
+                MessageDialog.ReportFailure(this, "Save Application Preferences", submitError);
                 return;
             }
             Result = candidate;

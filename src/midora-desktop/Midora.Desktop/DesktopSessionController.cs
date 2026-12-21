@@ -334,6 +334,8 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         }
     }
     public PlaybackState PlaybackState => _context?.Playback?.State ?? PlaybackState.Stopped;
+    internal Exception? PlaybackFailure => _context?.Playback is { State: PlaybackState.Error } playback
+        ? playback.LastError : null;
     public bool IsBuffering => PlaybackState == PlaybackState.Buffering;
     public string PlaybackStatusText
     {
@@ -353,7 +355,6 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         or PlaybackState.Playing
         or PlaybackState.Buffering
         or PlaybackState.Stopping;
-    public bool IsLoopEnabled => _context?.Playback?.LoopRange is not null;
     public bool CanPlayback => _context?.Playback is not null
         && _context.Compilation.EffectiveSoundFontPaths.Count != 0
         && _context.Compilation.CompilationState is not ProjectCompilationState.Failed
@@ -506,6 +507,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
             previous?.SuspendPresentation();
             if (Set(ref _activeWorkspace, value))
             {
+                Raise(nameof(CanToggleLoop));
                 StopEventInstrumentKeyboardPreviewOnWorkspaceExit(previous, value);
                 if (value is TimelineWorkspaceViewModel { IsSegment: true } opened)
                     opened.Strip.Publication = Document?.PublicationRevision ?? -1;
@@ -910,6 +912,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
             throw new InvalidOperationException(
                 "The current canonical compilation is not consumable.");
         }
+        ReprojectLoop();
         _context.Tasks.StartMainPlayback(cursorTick);
         RefreshProperties();
     }
@@ -944,6 +947,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
                 throw new InvalidOperationException(
                     "The current canonical compilation is not consumable.");
             }
+            ReprojectLoop();
             context.Tasks.StartMainPlayback(cursorTick);
         }
         finally
@@ -967,16 +971,6 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
             throw new InvalidOperationException("No Project playback session is open.");
         }
         _context.Playback.Seek(tick);
-        RefreshProperties();
-    }
-
-    public void SetLoopRange(TickRange? range)
-    {
-        if (_context?.Playback is null)
-        {
-            throw new InvalidOperationException("No Project playback session is open.");
-        }
-        _context.Playback.SetLoop(range);
         RefreshProperties();
     }
 
@@ -1214,7 +1208,6 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         Raise(nameof(IsBuffering));
         Raise(nameof(PlaybackStatusText));
         Raise(nameof(IsPlaybackActive));
-        Raise(nameof(IsLoopEnabled));
         Raise(nameof(CanPlayback));
         Raise(nameof(CanTogglePlayback));
         Raise(nameof(PrimaryTransportAction));
@@ -1712,15 +1705,20 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
     public DesktopTaskViewModel BeginTask(
         string name,
         bool canCancel,
-        DesktopTaskLockLevel lockLevel = DesktopTaskLockLevel.ProjectEdit)
+        DesktopTaskLockLevel lockLevel = DesktopTaskLockLevel.ProjectEdit) =>
+        BeginTask(name, canCancel, lockLevel, TaskPresentation.Immediate);
+
+    internal DesktopTaskViewModel BeginTask(string name, bool canCancel, DesktopTaskLockLevel lockLevel,
+        TaskPresentation presentation)
     {
         if (IsForegroundTaskRunning)
         {
             throw new InvalidOperationException("Another foreground task is already running.");
         }
         _foregroundTask?.Dispose();
-        DesktopTaskViewModel task = new(name, canCancel, lockLevel);
+        DesktopTaskViewModel task = new(name, canCancel, lockLevel, presentation, TimeProvider.System);
         _foregroundTask = task;
+        if (_uiDispatcher is not null) task.ScheduleProgress(_uiDispatcher);
         Raise(nameof(ActivityText));
         Raise(nameof(ActiveForegroundTask));
         Raise(nameof(IsMainWindowTaskLocked));
@@ -1850,6 +1848,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         _context.ReconfigurePlaybackServices(preferences);
         if (_context.Playback is not null)
         {
+            _context.Playback.SetLoop(_context.Loop?.Range);
             foreach (MidoraId trackId in _mutedTrackIds) _context.Playback.SetTrackMuted(trackId, true);
             foreach (MidoraId trackId in _soloTrackIds) _context.Playback.SetTrackSolo(trackId, true);
             foreach (MidoraId sharedGroupId in _mutedSharedGroupIds)
@@ -1952,14 +1951,11 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         if (source.SegmentId != default)
         {
             (LogicalTrack Track, Segment Segment)? located = TimelineWorkspaceViewModel.FindSegment(Project, source.SegmentId);
-            if (located is null)
-            {
-                SetStatusMessage("The diagnostic references a Segment that no longer exists.", isError: true);
-                return;
-            }
+            if (located is null && TimelineWorkspaceViewModel.FindMidiSegment(Project, source.SegmentId) is null)
+                throw new InvalidOperationException("The diagnostic references a Segment that no longer exists.");
             TimelineWorkspaceViewModel workspace = OpenSegment(source.SegmentId);
             MidoraId target = source.LogicalNoteId != default
-                && located.Value.Segment.Notes.TryGetById(source.LogicalNoteId, out _)
+                && located is { } logical && logical.Segment.Notes.TryGetById(source.LogicalNoteId, out _)
                     ? source.LogicalNoteId
                     : source.SegmentId;
             workspace.Selection.Replace(target);
@@ -1986,8 +1982,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         }
         if (source.SourceEventId == default && source.Tick < 0)
         {
-            SetStatusMessage("This diagnostic has no navigable Project source.", isError: true);
-            return;
+            throw new InvalidOperationException("This diagnostic has no navigable Project source.");
         }
         TimelineWorkspaceViewModel conductor = (TimelineWorkspaceViewModel)OpenWorkspace(
             ProjectTree.First(item => item.Kind == ProjectTreeNodeKind.Conductor));
@@ -2430,6 +2425,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         if (!workspace.CanClose) return;
         int index = Workspaces.IndexOf(workspace);
         if (index < 0) return;
+        if (ReferenceEquals(_context?.Loop?.Owner, workspace)) ApplyLoop(null);
         Workspaces.RemoveAt(index);
         _workspaceSelectionBookmarkCache.Remove(workspace.Key);
         if (ReferenceEquals(ActiveWorkspace, workspace))
@@ -2962,6 +2958,8 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
 
     private void PrepareWorkspaceRuntimeState(WorkspaceViewModel workspace)
     {
+        if (workspace is TimelineWorkspaceViewModel editor)
+            editor.TimeRangeCommitted = OnTimeRangeCommitted;
         if (workspace is TimelineWorkspaceViewModel { Mode: TimelineWorkspaceMode.Segment or TimelineWorkspaceMode.Arrangement } view)
         {
             view.TrackHeaders = _trackHeaders;
@@ -3245,6 +3243,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
     private void RefreshProperties()
     {
         CapturePlaybackTick();
+        NotifyLoop();
         UpdateTempoForTick(_displayCurrentTick);
         RefreshTimelinePlaybackCursors(_displayCurrentTick);
         Raise(nameof(HasProject));
@@ -3451,6 +3450,8 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
     {
         ProjectContext? context = _context;
         if (context is null || !ReferenceEquals(sender, context.Document)) return;
+        // Do not coalesce a trim that clears the loop with an immediate Undo.
+        if (_uiDispatcher?.CheckAccess() != false) ReprojectLoop();
         ScheduleModelRefresh(
             ModelRefreshKind.Content,
             ToChangeSet(e),
@@ -3575,6 +3576,9 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
             {
                 _revision++;
                 rebuilt = RefreshChanged(changes ?? ProjectChangeSet.Everything);
+                ReprojectLoop();
+                if (IsLoopEnabled) Raise(nameof(LoopToolTip));
+                else if (ActiveWorkspace is TimelineWorkspaceViewModel { HasTimeRange: true }) Raise(nameof(CanToggleLoop));
                 ReconcileEditorStates();
             }
             if (ActiveWorkspace is TimelineWorkspaceViewModel { IsSegment: true } segment
@@ -3805,6 +3809,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         public ProjectCompilationSession Compilation { get; }
         public ProjectDocumentSession Document { get; }
         public ProjectPersistenceCoordinator Persistence { get; }
+        public TimelineLoop? Loop { get; set; }
         public PlaybackController? Playback { get; private set; }
         public ApplicationTaskCoordinator? Tasks { get; private set; }
         public string? PlaybackUnavailableReason { get; private set; }

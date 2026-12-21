@@ -94,7 +94,7 @@ public enum DesktopTaskLockLevel
     FullApplication = 4
 }
 
-public sealed class DesktopTaskViewModel : ObservableObject, IDisposable
+public sealed partial class DesktopTaskViewModel : ObservableObject, IDisposable
 {
     private readonly CancellationTokenSource _cancellation = new();
     private string _status = "Running";
@@ -105,12 +105,7 @@ public sealed class DesktopTaskViewModel : ObservableObject, IDisposable
     private DateTimeOffset? _completedAt;
 
     public DesktopTaskViewModel(string name, bool canCancel, DesktopTaskLockLevel lockLevel)
-    {
-        Name = name;
-        CanCancel = canCancel;
-        LockLevel = lockLevel;
-        StartedAt = DateTimeOffset.Now;
-    }
+        : this(name, canCancel, lockLevel, TaskPresentation.Immediate, TimeProvider.System) { }
 
     public string Name { get; }
     public DesktopTaskLockLevel LockLevel { get; }
@@ -142,7 +137,10 @@ public sealed class DesktopTaskViewModel : ObservableObject, IDisposable
     public void RequestCancel()
     {
         if (!CanRequestCancel) return;
+        // Cancellation callbacks can complete the awaited operation inline on
+        // this very dispatcher. Never overwrite its terminal status afterwards.
         _cancellation.Cancel();
+        if (!IsRunning) return;
         Status = "Cancelling";
         Raise(nameof(CanRequestCancel));
     }
@@ -160,6 +158,7 @@ public sealed class DesktopTaskViewModel : ObservableObject, IDisposable
 
     public void Complete(string status, string detail = "")
     {
+        EndProgress();
         Status = status;
         Detail = detail;
         Progress = status == "Succeeded" ? 1 : Progress;
@@ -167,7 +166,12 @@ public sealed class DesktopTaskViewModel : ObservableObject, IDisposable
         CompletedAt = DateTimeOffset.Now;
     }
 
-    public void Dispose() => _cancellation.Dispose();
+    public void Dispose()
+    {
+        IsRunning = false;
+        EndProgress();
+        _cancellation.Dispose();
+    }
 }
 
 public enum PropertyFieldValueState
@@ -1181,6 +1185,7 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
     protected override void DisposeCore()
     {
         EditorSettings.PropertyChanged -= OnEditorSettingsPropertyChanged;
+        TimeRangeCommitted = null;
         Strip.Release();
         _midiTargetDiscoveryCancellation.Dispose();
         _midiTargetDiscoverySegment = null;
@@ -1555,6 +1560,7 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
         private set => Set(ref _timeRangeEndTick, value);
     }
     public bool HasTimeRange => TimeRangeStartTick.HasValue && TimeRangeEndTick > TimeRangeStartTick;
+    internal Action<TimelineWorkspaceViewModel>? TimeRangeCommitted { get; set; }
     public long TimelineExtentEndTick
     {
         get => _timelineExtentEndTick;
@@ -1647,14 +1653,32 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
         {
             throw new ArgumentOutOfRangeException(nameof(timelineEndTick));
         }
-        long startTick = ToProjectTick(project, timelineStartTick);
-        long endTick = ToProjectTick(project, timelineEndTick);
-        if (endTick <= startTick)
-        {
-            throw new InvalidOperationException(
+        if (timelineStartTick < 0) throw new ArgumentOutOfRangeException(nameof(timelineStartTick));
+        return ProjectRange(project, new(timelineStartTick, timelineEndTick))
+            ?? throw new InvalidOperationException(
                 "The selected time range does not intersect the active Segment range.");
+    }
+
+    // Never feed a clipped intersection back into the local selection: undoing a
+    // trim must restore the original endpoints while this loop is still active.
+    internal TickRange? ProjectRange(MidoraProject project, TickRange local)
+    {
+        if (!local.IsValid || local.Length == 0 || IsDisposed) return null;
+        if (!IsSegment) return local;
+        if (FindSegment(project, ObjectId) is { Segment: var logical })
+            return Intersect(logical.ProjectStartTick, logical.ContentOffsetTick, logical.LengthTicks);
+        if (FindMidiSegment(project, ObjectId) is { Segment: var midi })
+            return Intersect(midi.ProjectStartTick, midi.ContentOffsetTick, midi.LengthTicks);
+        return null;
+
+        TickRange? Intersect(long start, long offset, long length)
+        {
+            // Relative subtraction first: even a valid range can be close to Int64.MaxValue.
+            long left = Math.Max(0, local.StartTick - offset);
+            long right = Math.Min(length, local.EndTick - offset);
+            return right <= left || start > long.MaxValue - right
+                ? null : new TickRange(start + left, start + right);
         }
-        return new(startTick, endTick);
     }
 
     public void UpdatePlaybackCursor(MidoraProject project, long projectTick)
@@ -1692,6 +1716,7 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
         TimeRangeStartTick = startTick;
         TimeRangeEndTick = endTick;
         Raise(nameof(HasTimeRange));
+        TimeRangeCommitted?.Invoke(this);
     }
 
     public void ClearTimeRange()
@@ -1699,22 +1724,22 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
         TimeRangeStartTick = null;
         TimeRangeEndTick = null;
         Raise(nameof(HasTimeRange));
+        TimeRangeCommitted?.Invoke(this);
     }
 
     public bool SetTimeRangeFromObjectSelection()
     {
         if (Snapshot is null || Selection.Ids.Count == 0) return false;
-        List<TimelineRenderItem> selected = new(Selection.Ids.Count);
-        foreach (MidoraId id in Selection.Ids)
+        long start = long.MaxValue, end = 0;
+        foreach (MidoraId id in Selection.SharedIds)
         {
-            if (Snapshot.TryGetItem(id, out TimelineRenderItem item)
-                && (item.State & TimelineItemState.HitTestDisabled) == 0)
-            {
-                selected.Add(item);
-            }
+            if (!Snapshot.TryGetItem(id, out TimelineRenderItem item)
+                || (item.State & TimelineItemState.HitTestDisabled) != 0) continue;
+            start = Math.Min(start, item.StartTick);
+            end = Math.Max(end, item.EndTick);
         }
-        if (selected.Count == 0) return false;
-        SetTimeRange(selected.Min(item => item.StartTick), selected.Max(item => item.EndTick));
+        if (start >= end) return false;
+        SetTimeRange(start, end);
         return true;
     }
 

@@ -279,8 +279,17 @@ public static partial class TimelineObjectListIntegrationTests
             foreach (var key in new[] { Key.A, Key.S, Key.D, Key.E })
                 Assert.Equal(false, Invoke(window, "TryActivateTimelineTool", key));
             Invoke(window, "ResetRegion");
+            // All tracks fit in this fixture. Disabled chrome must not become
+            // a shortcut target; make the same template scrollable as well.
+            Assert.Same(headers, CommandAnchor.GetEditor(scroll));
+            Assert.False(scroll.IsEnabled);
+            Invoke(window, "TrackCommandInput", scroll, null);
+            Assert.Equal(EditorArea.None, ((CommandRegion)Field(window, "_region")!).Area);
+            scroll.SetCurrentValue(RangeBase.MaximumProperty, 100d);
+            Assert.True(scroll.IsEnabled);
             Invoke(window, "TrackCommandInput", scroll, null);
             Assert.Equal(EditorArea.SegmentTracks, ((CommandRegion)Field(window, "_region")!).Area);
+            scroll.GetBindingExpression(RangeBase.MaximumProperty)!.UpdateTarget();
             Click(body);
             Assert.Null(arrangement.SelectedArrangementTrackId);
             Click(body);

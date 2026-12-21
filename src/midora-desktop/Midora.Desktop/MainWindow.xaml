@@ -524,7 +524,7 @@
                       PlaybackCursorTick="{Binding Strip.PlaybackTick}"/>
           <GroupBox Grid.Row="1" Style="{StaticResource RenderedSurfaceHost}"
                     AutomationProperties.Name="Track segments overview and horizontal scroll">
-            <ui:TimelineOverviewSurface x:Name="SegmentStripOverview" KeyboardNavigation.IsTabStop="False"
+            <ui:TimelineOverviewSurface local:CommandAnchor.Editor="{Binding ElementName=SegmentStripTimeline}" x:Name="SegmentStripOverview" KeyboardNavigation.IsTabStop="False"
                       Snapshot="{Binding Strip.Snapshot}"
                       StartTick="{Binding Strip.StartTick, Mode=TwoWay}" TickSpan="{Binding Strip.TickSpan}"
                       ExtentEndTick="{Binding Strip.TimelineExtentEndTick}"
@@ -686,7 +686,7 @@
               KeyboardNavigation.IsTabStop="False" AutomationProperties.Name="Tracks"/>
           <ContentPresenter x:Name="SidebarTools" Tag="{Binding ElementName=TrackRows}" Grid.ColumnSpan="2" VerticalAlignment="Top"
                             Content="{Binding}" ContentTemplate="{StaticResource TrackHeaderTools}"/>
-          <ScrollBar Grid.Column="1" Margin="0,32,0,0" Width="12" MinWidth="0" Background="{StaticResource Brush.Surface.1}" Orientation="Vertical"
+          <ScrollBar local:CommandAnchor.Editor="{Binding ElementName=TrackRows}" Grid.Column="1" Margin="0,32,0,0" Width="12" MinWidth="0" Background="{StaticResource Brush.Surface.1}" Orientation="Vertical"
               Maximum="{Binding Maximum, ElementName=TrackRows}" SmallChange="1"
               LargeChange="{Binding Page, ElementName=TrackRows}" ViewportSize="{Binding Page, ElementName=TrackRows}"
               Value="{Binding ScrollPosition, ElementName=TrackRows, Mode=TwoWay}"/>
@@ -851,7 +851,7 @@
                                             TickSpan="{Binding TickSpan, ElementName=Timeline}"
                                             SurfaceMode="{Binding SurfaceMode, ElementName=Timeline}"
                                             PlaybackCursorTick="{Binding PlaybackCursorTick, ElementName=Timeline}"/>
-          <Grid Grid.Column="2" Width="52" Height="24"
+          <Grid local:CommandAnchor.Editor="{Binding ElementName=Timeline}" Grid.Column="2" Width="52" Height="24"
                 HorizontalAlignment="Left" VerticalAlignment="Top" Panel.ZIndex="20"
                 Background="{StaticResource Brush.Surface.1}">
             <Grid.Style><Style TargetType="Grid"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding IsSegment}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></Grid.Style>
@@ -862,7 +862,7 @@
             <Border Grid.Column="4" Grid.RowSpan="3" Width="1" HorizontalAlignment="Right" Background="{StaticResource Brush.Border}" IsHitTestVisible="False"/>
             <Border Grid.Row="2" Grid.ColumnSpan="5" Height="1" VerticalAlignment="Bottom" Background="{StaticResource Brush.Border}" IsHitTestVisible="False"/>
           </Grid>
-          <ContentPresenter x:Name="ArrangementHeader" Tag="{Binding ElementName=Timeline}" VerticalAlignment="Top"
+          <ContentPresenter local:CommandAnchor.Editor="{Binding ElementName=Timeline}" x:Name="ArrangementHeader" Tag="{Binding ElementName=Timeline}" VerticalAlignment="Top"
                             SizeChanged="OnArrangementHeaderSizeChanged" Panel.ZIndex="20"
                             Visibility="{Binding IsArrangement, Converter={StaticResource BooleanToVisibility}}"
                             Content="{Binding}" ContentTemplate="{StaticResource TrackHeaderTools}"/>
@@ -870,7 +870,7 @@
                         Visibility="{Binding IsArrangement, Converter={StaticResource BooleanToVisibility}}"
                         DragStarted="OnTrackSplitterDragStarted" DragCompleted="OnTrackSplitterDragCompleted" Focusable="False"
                         HorizontalAlignment="Stretch" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"/>
-          <ScrollBar Grid.Column="3" Margin="0,0,0,1" Width="12" Background="{StaticResource Brush.Surface.1}" Orientation="Vertical" IsEnabled="{Binding CanScrollLanes, ElementName=Timeline}" Maximum="{Binding MaximumFirstLane, ElementName=Timeline}" Value="{Binding FirstLane, ElementName=Timeline, Mode=TwoWay}" SmallChange="1" LargeChange="{Binding VisibleLaneCount, ElementName=Timeline}" ViewportSize="{Binding VisibleLaneCount, ElementName=Timeline}">
+          <ScrollBar local:CommandAnchor.Editor="{Binding ElementName=Timeline}" Grid.Column="3" Margin="0,0,0,1" Width="12" Background="{StaticResource Brush.Surface.1}" Orientation="Vertical" IsEnabled="{Binding CanScrollLanes, ElementName=Timeline}" Maximum="{Binding MaximumFirstLane, ElementName=Timeline}" Value="{Binding FirstLane, ElementName=Timeline, Mode=TwoWay}" SmallChange="1" LargeChange="{Binding VisibleLaneCount, ElementName=Timeline}" ViewportSize="{Binding VisibleLaneCount, ElementName=Timeline}">
             <ScrollBar.Style><Style TargetType="ScrollBar" BasedOn="{StaticResource {x:Type ScrollBar}}"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding IsSegment}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger><DataTrigger Binding="{Binding IsArrangement}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></ScrollBar.Style>
           </ScrollBar>
           <GroupBox Grid.Column="2" Grid.Row="1" AutomationProperties.Name="Timeline overview and horizontal scroll" AutomationProperties.AutomationId="PrimaryTimelineOverview">
@@ -884,7 +884,7 @@
                 </Style.Triggers>
               </Style>
             </GroupBox.Style>
-            <ui:TimelineOverviewSurface
+            <ui:TimelineOverviewSurface local:CommandAnchor.Editor="{Binding ElementName=Timeline}"
                                     Snapshot="{Binding Snapshot}"
                                     StartTick="{Binding StartTick, Mode=TwoWay}"
                                     TickSpan="{Binding TickSpan}"
@@ -942,7 +942,7 @@
                                               TickSpan="{Binding TickSpan, ElementName=SegmentVelocityTimeline}"
                                               SurfaceMode="{Binding SurfaceMode, ElementName=SegmentVelocityTimeline}"
                                               PlaybackCursorTick="{Binding PlaybackCursorTick, ElementName=SegmentVelocityTimeline}"/>
-            <ScrollBar Grid.Column="1" Width="12" Background="{StaticResource Brush.Surface.1}" Orientation="Vertical" IsEnabled="{Binding CanScrollValues, ElementName=SegmentVelocityTimeline}" Maximum="{Binding ValueScrollMaximum, ElementName=SegmentVelocityTimeline}" Value="{Binding ValueScrollOffset, ElementName=SegmentVelocityTimeline, Mode=TwoWay}" ViewportSize="{Binding ValueScrollViewportSize, ElementName=SegmentVelocityTimeline}"/>
+            <ScrollBar local:CommandAnchor.Editor="{Binding ElementName=SegmentVelocityTimeline}" Grid.Column="1" Width="12" Background="{StaticResource Brush.Surface.1}" Orientation="Vertical" IsEnabled="{Binding CanScrollValues, ElementName=SegmentVelocityTimeline}" Maximum="{Binding ValueScrollMaximum, ElementName=SegmentVelocityTimeline}" Value="{Binding ValueScrollOffset, ElementName=SegmentVelocityTimeline, Mode=TwoWay}" ViewportSize="{Binding ValueScrollViewportSize, ElementName=SegmentVelocityTimeline}"/>
             </Grid>
           </TabItem>
           <TabItem Header="Inst." Visibility="{Binding HasInstrumentChangesLane, Converter={StaticResource BooleanToVisibility}}">
@@ -976,7 +976,7 @@
                                                   TickSpan="{Binding TickSpan, ElementName=SegmentParameterTimeline}"
                                                   SurfaceMode="{Binding SurfaceMode, ElementName=SegmentParameterTimeline}"
                                                   PlaybackCursorTick="{Binding PlaybackCursorTick, ElementName=SegmentParameterTimeline}"/>
-                <ScrollBar Grid.Column="1" Width="12" Background="{StaticResource Brush.Surface.1}" Orientation="Vertical" IsEnabled="{Binding CanScrollValues, ElementName=SegmentParameterTimeline}" Maximum="{Binding ValueScrollMaximum, ElementName=SegmentParameterTimeline}" Value="{Binding ValueScrollOffset, ElementName=SegmentParameterTimeline, Mode=TwoWay}" ViewportSize="{Binding ValueScrollViewportSize, ElementName=SegmentParameterTimeline}"/>
+                <ScrollBar local:CommandAnchor.Editor="{Binding ElementName=SegmentParameterTimeline}" Grid.Column="1" Width="12" Background="{StaticResource Brush.Surface.1}" Orientation="Vertical" IsEnabled="{Binding CanScrollValues, ElementName=SegmentParameterTimeline}" Maximum="{Binding ValueScrollMaximum, ElementName=SegmentParameterTimeline}" Value="{Binding ValueScrollOffset, ElementName=SegmentParameterTimeline, Mode=TwoWay}" ViewportSize="{Binding ValueScrollViewportSize, ElementName=SegmentParameterTimeline}"/>
                 </Grid>
               </GroupBox>
             </Grid>
@@ -991,13 +991,13 @@
     <DataTemplate DataType="{x:Type local:LibraryWorkspaceViewModel}">
       <Grid Margin="12">
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-        <Grid Margin="0,0,0,10">
+        <Grid local:CommandAnchor.Editor="{Binding ElementName=InstrumentLibraryList}" Background="Transparent" Margin="0,0,0,10">
           <TextBlock Style="{StaticResource Text.Title}" Text="Event Instrument Library" />
           <StackPanel HorizontalAlignment="Right" Orientation="Horizontal">
             <Button Style="{StaticResource Button.Primary}" Content="New Instrument" Click="OnNewInstrumentClick" />
           </StackPanel>
         </Grid>
-        <Grid Grid.Row="1" Margin="0,0,0,8"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="130"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <Grid local:CommandAnchor.Editor="{Binding ElementName=InstrumentLibraryList}" Background="Transparent" Grid.Row="1" Margin="0,0,0,8"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="130"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
           <TextBox Margin="0,0,6,0" ToolTip="Filter by instrument name or status" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"/>
           <ComboBox Grid.Column="1" Margin="0,0,6,0" ItemsSource="{Binding SortModes}" SelectedItem="{Binding SortMode}"/>
           <StackPanel Grid.Column="2" Orientation="Horizontal"><Button Margin="0,0,5,0" Content="Copy" Loaded="OnStructureClipboardLoaded" Click="OnCopyClick"/><Button Margin="0,0,5,0" Content="Paste" IsEnabled="{Binding DataContext.CanEditProject, RelativeSource={RelativeSource AncestorType={x:Type Window}}}" Loaded="OnStructureClipboardLoaded" Click="OnPasteClick"/><Button Content="Duplicate" IsEnabled="{Binding DataContext.CanEditProject, RelativeSource={RelativeSource AncestorType={x:Type Window}}}" Click="OnDuplicateLibraryInstrumentClick"/></StackPanel>
@@ -1055,17 +1055,17 @@
               </Style>
             </ScrollViewer.Resources>
             <StackPanel>
-              <Grid Margin="0,0,0,6"><TextBlock VerticalAlignment="Center" Style="{StaticResource Text.Overline}" Text="SUBVOICES"/><StackPanel HorizontalAlignment="Right" Orientation="Horizontal"><Button Width="24" Height="22" Margin="0,0,3,0" Padding="0" Tag="-1" ToolTip="Move selected SubVoice up" Click="OnMoveSubVoiceClick"><ui:FluentIcon Width="12" Height="12" Data="{StaticResource Fluent.ArrowUp20Regular}"/></Button><Button Width="24" Height="22" Margin="0,0,3,0" Padding="0" Tag="1" ToolTip="Move selected SubVoice down" Click="OnMoveSubVoiceClick"><ui:FluentIcon Width="12" Height="12" Data="{StaticResource Fluent.ArrowDown20Regular}"/></Button><Button Width="28" Height="22" Margin="0,0,3,0" Padding="0" ToolTip="Duplicate selected SubVoice" Click="OnDuplicateSubVoiceClick"><ui:FluentIcon Width="12" Height="12" Data="{StaticResource Fluent.SquareMultiple20Regular}"/></Button><Button Width="24" Height="22" Padding="0" ToolTip="Add SubVoice" Click="OnAddSubVoiceClick"><ui:FluentIcon Width="12" Height="12" Data="{StaticResource Fluent.Add20Regular}"/></Button></StackPanel></Grid>
-              <ListBox MaxHeight="160" ItemsSource="{Binding SubVoices}" SelectionChanged="OnInstrumentStructureSelectionChanged" MouseDoubleClick="OnOpenInstrumentPropertiesClick" PreviewMouseRightButtonDown="OnListBoxRightButtonDown" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.CanContentScroll="True">
+              <Grid local:CommandAnchor.Editor="{Binding ElementName=SubVoicesCommands}" Background="Transparent" Margin="0,0,0,6"><TextBlock VerticalAlignment="Center" Style="{StaticResource Text.Overline}" Text="SUBVOICES"/><StackPanel HorizontalAlignment="Right" Orientation="Horizontal"><Button Width="24" Height="22" Margin="0,0,3,0" Padding="0" Tag="-1" ToolTip="Move selected SubVoice up" Click="OnMoveSubVoiceClick"><ui:FluentIcon Width="12" Height="12" Data="{StaticResource Fluent.ArrowUp20Regular}"/></Button><Button Width="24" Height="22" Margin="0,0,3,0" Padding="0" Tag="1" ToolTip="Move selected SubVoice down" Click="OnMoveSubVoiceClick"><ui:FluentIcon Width="12" Height="12" Data="{StaticResource Fluent.ArrowDown20Regular}"/></Button><Button Width="28" Height="22" Margin="0,0,3,0" Padding="0" ToolTip="Duplicate selected SubVoice" Click="OnDuplicateSubVoiceClick"><ui:FluentIcon Width="12" Height="12" Data="{StaticResource Fluent.SquareMultiple20Regular}"/></Button><Button Width="24" Height="22" Padding="0" ToolTip="Add SubVoice" Click="OnAddSubVoiceClick"><ui:FluentIcon Width="12" Height="12" Data="{StaticResource Fluent.Add20Regular}"/></Button></StackPanel></Grid>
+              <ListBox x:Name="SubVoicesCommands" MaxHeight="160" ItemsSource="{Binding SubVoices}" SelectionChanged="OnInstrumentStructureSelectionChanged" MouseDoubleClick="OnOpenInstrumentPropertiesClick" PreviewMouseRightButtonDown="OnListBoxRightButtonDown" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.CanContentScroll="True">
                 <ListBox.ContextMenu><ContextMenu Opened="OnStructureMusicMenuOpened"><MenuItem Header="Properties…" InputGestureText="Ctrl+P" Click="OnOpenInstrumentPropertiesClick"/><Separator/><MenuItem Header="Duplicate" Click="OnDuplicateSubVoiceClick"/><Separator/><MenuItem Header="Cut" Click="OnCutClick"/><MenuItem Header="Copy" Click="OnCopyClick"/><MenuItem Header="Paste" Click="OnPasteClick"/><Separator/><MenuItem Header="Delete" Click="OnInstrumentStructureDeleteClick"/></ContextMenu></ListBox.ContextMenu>
                 <ListBox.ItemTemplate><DataTemplate><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"/><TextBlock Grid.Column="1" Margin="8,0,0,0" Style="{StaticResource Text.Caption}" Text="{Binding EventCount, StringFormat={}{0} events}"/></Grid></DataTemplate></ListBox.ItemTemplate>
               </ListBox>
-              <Grid Margin="0,14,0,6"><TextBlock VerticalAlignment="Center" Style="{StaticResource Text.Overline}" Text="LOGICAL PARAMETERS"/><StackPanel HorizontalAlignment="Right" Orientation="Horizontal"><Button Width="28" Height="22" Margin="0,0,3,0" Padding="0" ToolTip="Add Event Binding…" Click="OnAddLogicalParameterEventBindingClick"><ui:FluentIcon Width="12" Height="12" Data="{StaticResource Fluent.MusicNote120Regular}"/></Button><Button Width="24" Height="22" Padding="0" ToolTip="Add Logical Parameter" Click="OnAddLogicalParameterClick"><ui:FluentIcon Width="12" Height="12" Data="{StaticResource Fluent.Add20Regular}"/></Button></StackPanel></Grid>
-              <ListBox MaxHeight="160" ItemsSource="{Binding Parameters}" SelectionChanged="OnInstrumentStructureSelectionChanged" MouseDoubleClick="OnEditLogicalParameterDefinitionClick" PreviewMouseRightButtonDown="OnListBoxRightButtonDown" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.CanContentScroll="True"><ListBox.ContextMenu><ContextMenu Opened="OnStructureMusicMenuOpened"><MenuItem Header="Properties…" InputGestureText="Ctrl+P" Click="OnEditLogicalParameterDefinitionClick"/><Separator/><MenuItem Header="Cut" Click="OnCutClick"/><MenuItem Header="Copy" Click="OnCopyClick"/><MenuItem Header="Paste" Click="OnPasteClick"/><Separator/><MenuItem Header="Delete" Click="OnInstrumentStructureDeleteClick"/></ContextMenu></ListBox.ContextMenu><ListBox.ItemTemplate><DataTemplate><StackPanel><TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"/><TextBlock Style="{StaticResource Text.Caption}" Text="{Binding Type}"/></StackPanel></DataTemplate></ListBox.ItemTemplate></ListBox>
-              <Grid Margin="0,14,0,6"><TextBlock VerticalAlignment="Center" Style="{StaticResource Text.Overline}" Text="PARAMETER MAPPINGS"/><StackPanel HorizontalAlignment="Right" Orientation="Horizontal"><Button Width="24" Height="22" Margin="0,0,3,0" Padding="0" Tag="-1" ToolTip="Move selected Mapping up" Click="OnMoveParameterMappingClick"><ui:FluentIcon Width="12" Height="12" Data="{StaticResource Fluent.ArrowUp20Regular}"/></Button><Button Width="24" Height="22" Margin="0,0,3,0" Padding="0" Tag="1" ToolTip="Move selected Mapping down" Click="OnMoveParameterMappingClick"><ui:FluentIcon Width="12" Height="12" Data="{StaticResource Fluent.ArrowDown20Regular}"/></Button><Button Width="24" Height="22" Padding="0" ToolTip="Add Logical Parameter Mapping" Click="OnAddParameterMappingClick"><ui:FluentIcon Width="12" Height="12" Data="{StaticResource Fluent.Add20Regular}"/></Button></StackPanel></Grid>
-              <ListBox MaxHeight="160" ItemsSource="{Binding ParameterMappings}" SelectionChanged="OnInstrumentStructureSelectionChanged" MouseDoubleClick="OnEditParameterMappingClick" PreviewMouseRightButtonDown="OnListBoxRightButtonDown" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.CanContentScroll="True"><ListBox.ContextMenu><ContextMenu Opened="OnStructureMusicMenuOpened"><MenuItem Header="Properties…" InputGestureText="Ctrl+P" Click="OnEditParameterMappingClick"/><Separator/><MenuItem Header="Cut" Click="OnCutClick"/><MenuItem Header="Copy" Click="OnCopyClick"/><MenuItem Header="Paste" Click="OnPasteClick"/><Separator/><MenuItem Header="Delete" Click="OnInstrumentStructureDeleteClick"/></ContextMenu></ListBox.ContextMenu><ListBox.ItemTemplate><DataTemplate><StackPanel><TextBlock Text="{Binding Source}" TextTrimming="CharacterEllipsis"/><TextBlock Style="{StaticResource Text.Caption}" Text="{Binding Target}" TextTrimming="CharacterEllipsis"/></StackPanel></DataTemplate></ListBox.ItemTemplate></ListBox>
-              <Grid Margin="0,14,0,6"><TextBlock VerticalAlignment="Center" Style="{StaticResource Text.Overline}" Text="MAPPING CHAINS"/></Grid>
-              <ListBox MaxHeight="150" ItemsSource="{Binding MappingChains}" SelectionChanged="OnInstrumentStructureSelectionChanged" MouseDoubleClick="OnOpenInstrumentPropertiesClick" PreviewMouseRightButtonDown="OnListBoxRightButtonDown" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
+              <Grid local:CommandAnchor.Editor="{Binding ElementName=ParametersCommands}" Background="Transparent" Margin="0,14,0,6"><TextBlock VerticalAlignment="Center" Style="{StaticResource Text.Overline}" Text="LOGICAL PARAMETERS"/><StackPanel HorizontalAlignment="Right" Orientation="Horizontal"><Button Width="28" Height="22" Margin="0,0,3,0" Padding="0" ToolTip="Add Event Binding…" Click="OnAddLogicalParameterEventBindingClick"><ui:FluentIcon Width="12" Height="12" Data="{StaticResource Fluent.MusicNote120Regular}"/></Button><Button Width="24" Height="22" Padding="0" ToolTip="Add Logical Parameter" Click="OnAddLogicalParameterClick"><ui:FluentIcon Width="12" Height="12" Data="{StaticResource Fluent.Add20Regular}"/></Button></StackPanel></Grid>
+              <ListBox x:Name="ParametersCommands" MaxHeight="160" ItemsSource="{Binding Parameters}" SelectionChanged="OnInstrumentStructureSelectionChanged" MouseDoubleClick="OnEditLogicalParameterDefinitionClick" PreviewMouseRightButtonDown="OnListBoxRightButtonDown" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.CanContentScroll="True"><ListBox.ContextMenu><ContextMenu Opened="OnStructureMusicMenuOpened"><MenuItem Header="Properties…" InputGestureText="Ctrl+P" Click="OnEditLogicalParameterDefinitionClick"/><Separator/><MenuItem Header="Cut" Click="OnCutClick"/><MenuItem Header="Copy" Click="OnCopyClick"/><MenuItem Header="Paste" Click="OnPasteClick"/><Separator/><MenuItem Header="Delete" Click="OnInstrumentStructureDeleteClick"/></ContextMenu></ListBox.ContextMenu><ListBox.ItemTemplate><DataTemplate><StackPanel><TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"/><TextBlock Style="{StaticResource Text.Caption}" Text="{Binding Type}"/></StackPanel></DataTemplate></ListBox.ItemTemplate></ListBox>
+              <Grid local:CommandAnchor.Editor="{Binding ElementName=ParameterMappingsCommands}" Background="Transparent" Margin="0,14,0,6"><TextBlock VerticalAlignment="Center" Style="{StaticResource Text.Overline}" Text="PARAMETER MAPPINGS"/><StackPanel HorizontalAlignment="Right" Orientation="Horizontal"><Button Width="24" Height="22" Margin="0,0,3,0" Padding="0" Tag="-1" ToolTip="Move selected Mapping up" Click="OnMoveParameterMappingClick"><ui:FluentIcon Width="12" Height="12" Data="{StaticResource Fluent.ArrowUp20Regular}"/></Button><Button Width="24" Height="22" Margin="0,0,3,0" Padding="0" Tag="1" ToolTip="Move selected Mapping down" Click="OnMoveParameterMappingClick"><ui:FluentIcon Width="12" Height="12" Data="{StaticResource Fluent.ArrowDown20Regular}"/></Button><Button Width="24" Height="22" Padding="0" ToolTip="Add Logical Parameter Mapping" Click="OnAddParameterMappingClick"><ui:FluentIcon Width="12" Height="12" Data="{StaticResource Fluent.Add20Regular}"/></Button></StackPanel></Grid>
+              <ListBox x:Name="ParameterMappingsCommands" MaxHeight="160" ItemsSource="{Binding ParameterMappings}" SelectionChanged="OnInstrumentStructureSelectionChanged" MouseDoubleClick="OnEditParameterMappingClick" PreviewMouseRightButtonDown="OnListBoxRightButtonDown" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.CanContentScroll="True"><ListBox.ContextMenu><ContextMenu Opened="OnStructureMusicMenuOpened"><MenuItem Header="Properties…" InputGestureText="Ctrl+P" Click="OnEditParameterMappingClick"/><Separator/><MenuItem Header="Cut" Click="OnCutClick"/><MenuItem Header="Copy" Click="OnCopyClick"/><MenuItem Header="Paste" Click="OnPasteClick"/><Separator/><MenuItem Header="Delete" Click="OnInstrumentStructureDeleteClick"/></ContextMenu></ListBox.ContextMenu><ListBox.ItemTemplate><DataTemplate><StackPanel><TextBlock Text="{Binding Source}" TextTrimming="CharacterEllipsis"/><TextBlock Style="{StaticResource Text.Caption}" Text="{Binding Target}" TextTrimming="CharacterEllipsis"/></StackPanel></DataTemplate></ListBox.ItemTemplate></ListBox>
+              <Grid local:CommandAnchor.Editor="{Binding ElementName=MappingChainsCommands}" Background="Transparent" Margin="0,14,0,6"><TextBlock VerticalAlignment="Center" Style="{StaticResource Text.Overline}" Text="MAPPING CHAINS"/></Grid>
+              <ListBox x:Name="MappingChainsCommands" MaxHeight="150" ItemsSource="{Binding MappingChains}" SelectionChanged="OnInstrumentStructureSelectionChanged" MouseDoubleClick="OnOpenInstrumentPropertiesClick" PreviewMouseRightButtonDown="OnListBoxRightButtonDown" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
                 <ListBox.ContextMenu>
                   <ContextMenu Opened="OnStructureMusicMenuOpened" DataContext="{Binding PlacementTarget.SelectedItem, RelativeSource={RelativeSource Self}}">
                     <MenuItem Header="Properties…" InputGestureText="Ctrl+P" Click="OnOpenInstrumentPropertiesClick"/>
@@ -1079,12 +1079,12 @@
                 </ListBox.ContextMenu>
                 <ListBox.ItemTemplate><DataTemplate><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><TextBlock Text="{Binding Owner}" TextTrimming="CharacterEllipsis"/><TextBlock Grid.Column="1" Margin="8,0,0,0" Style="{StaticResource Text.Caption}" Text="{Binding StepCount, StringFormat={}{0} steps}"/></Grid></DataTemplate></ListBox.ItemTemplate>
               </ListBox>
-              <Grid Margin="0,14,0,6"><TextBlock VerticalAlignment="Center" Style="{StaticResource Text.Overline}" Text="MAPPING STEPS"/><StackPanel HorizontalAlignment="Right" Orientation="Horizontal"><Button Width="24" Height="22" Margin="0,0,3,0" Padding="0" Tag="-1" ToolTip="Move selected step up" Click="OnMoveMappingStepClick"><ui:FluentIcon Width="12" Height="12" Data="{StaticResource Fluent.ArrowUp20Regular}"/></Button><Button Width="24" Height="22" Margin="0,0,3,0" Padding="0" Tag="1" ToolTip="Move selected step down" Click="OnMoveMappingStepClick"><ui:FluentIcon Width="12" Height="12" Data="{StaticResource Fluent.ArrowDown20Regular}"/></Button><Button Width="24" Height="22" Padding="0" ToolTip="Add Mapping Step" Click="OnAddMappingStepClick"><ui:FluentIcon Width="12" Height="12" Data="{StaticResource Fluent.Add20Regular}"/></Button></StackPanel></Grid>
-              <ListBox MaxHeight="190" ItemsSource="{Binding MappingSteps}" SelectionChanged="OnInstrumentStructureSelectionChanged" MouseDoubleClick="OnOpenInstrumentPropertiesClick" PreviewMouseRightButtonDown="OnListBoxRightButtonDown" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"><ListBox.ContextMenu><ContextMenu Opened="OnStructureMusicMenuOpened"><MenuItem Header="Properties…" InputGestureText="Ctrl+P" Click="OnOpenInstrumentPropertiesClick"/><Separator/><MenuItem Header="Cut" Click="OnCutClick"/><MenuItem Header="Copy" Click="OnCopyClick"/><MenuItem Header="Paste" Click="OnPasteClick"/><Separator/><MenuItem Header="Delete" Click="OnInstrumentStructureDeleteClick"/></ContextMenu></ListBox.ContextMenu><ListBox.ItemTemplate><DataTemplate><StackPanel><TextBlock Text="{Binding Summary}" TextTrimming="CharacterEllipsis"/><TextBlock Style="{StaticResource Text.Caption}" Text="{Binding Owner}" TextTrimming="CharacterEllipsis"/></StackPanel></DataTemplate></ListBox.ItemTemplate></ListBox>
-              <Grid Margin="0,14,0,6"><TextBlock VerticalAlignment="Center" Style="{StaticResource Text.Overline}" Text="ENVELOPE PRESETS"/><Button Width="24" Height="22" HorizontalAlignment="Right" Padding="0" ToolTip="Add Envelope Preset" Click="OnAddEnvelopeClick"><ui:FluentIcon Width="12" Height="12" Data="{StaticResource Fluent.Add20Regular}"/></Button></Grid>
-              <ListBox MaxHeight="160" ItemsSource="{Binding Envelopes}" SelectionChanged="OnInstrumentStructureSelectionChanged" MouseDoubleClick="OnOpenInstrumentPropertiesClick" PreviewMouseRightButtonDown="OnListBoxRightButtonDown" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.CanContentScroll="True"><ListBox.ContextMenu><ContextMenu Opened="OnStructureMusicMenuOpened"><MenuItem Header="Properties…" InputGestureText="Ctrl+P" Click="OnOpenInstrumentPropertiesClick"/><Separator/><MenuItem Header="Cut" Click="OnCutClick"/><MenuItem Header="Copy" Click="OnCopyClick"/><MenuItem Header="Paste" Click="OnPasteClick"/><Separator/><MenuItem Header="Delete" Click="OnInstrumentStructureDeleteClick"/></ContextMenu></ListBox.ContextMenu><ListBox.ItemTemplate><DataTemplate><StackPanel><TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"/><TextBlock Style="{StaticResource Text.Caption}" Text="{Binding Summary}" TextTrimming="CharacterEllipsis"/></StackPanel></DataTemplate></ListBox.ItemTemplate></ListBox>
-              <Grid Margin="0,14,0,6"><TextBlock VerticalAlignment="Center" Style="{StaticResource Text.Overline}" Text="MAPPING FUNCTION PRESETS"/><Button Width="24" Height="22" HorizontalAlignment="Right" Padding="0" ToolTip="Add Mapping Function" Click="OnAddMappingFunctionClick"><ui:FluentIcon Width="12" Height="12" Data="{StaticResource Fluent.Add20Regular}"/></Button></Grid>
-              <ListBox MaxHeight="160" ItemsSource="{Binding MappingFunctions}" SelectionChanged="OnInstrumentStructureSelectionChanged" MouseDoubleClick="OnMappingFunctionDoubleClick" PreviewMouseRightButtonDown="OnListBoxRightButtonDown" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.CanContentScroll="True"><ListBox.ContextMenu><ContextMenu Opened="OnStructureMusicMenuOpened"><MenuItem Header="Properties…" InputGestureText="Ctrl+P" Click="OnEditMappingFunctionClick"/><Separator/><MenuItem Header="Cut" Click="OnCutClick"/><MenuItem Header="Copy" Click="OnCopyClick"/><MenuItem Header="Paste" Click="OnPasteClick"/><Separator/><MenuItem Header="Delete" Click="OnInstrumentStructureDeleteClick"/></ContextMenu></ListBox.ContextMenu><ListBox.ItemTemplate><DataTemplate><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"/><TextBlock Grid.Column="1" Margin="8,0,0,0" Style="{StaticResource Text.Caption}" Text="{Binding AbiVersion, StringFormat={}ABI v{0}}"/></Grid></DataTemplate></ListBox.ItemTemplate></ListBox>
+              <Grid local:CommandAnchor.Editor="{Binding ElementName=MappingStepsCommands}" Background="Transparent" Margin="0,14,0,6"><TextBlock VerticalAlignment="Center" Style="{StaticResource Text.Overline}" Text="MAPPING STEPS"/><StackPanel HorizontalAlignment="Right" Orientation="Horizontal"><Button Width="24" Height="22" Margin="0,0,3,0" Padding="0" Tag="-1" ToolTip="Move selected step up" Click="OnMoveMappingStepClick"><ui:FluentIcon Width="12" Height="12" Data="{StaticResource Fluent.ArrowUp20Regular}"/></Button><Button Width="24" Height="22" Margin="0,0,3,0" Padding="0" Tag="1" ToolTip="Move selected step down" Click="OnMoveMappingStepClick"><ui:FluentIcon Width="12" Height="12" Data="{StaticResource Fluent.ArrowDown20Regular}"/></Button><Button Width="24" Height="22" Padding="0" ToolTip="Add Mapping Step" Click="OnAddMappingStepClick"><ui:FluentIcon Width="12" Height="12" Data="{StaticResource Fluent.Add20Regular}"/></Button></StackPanel></Grid>
+              <ListBox x:Name="MappingStepsCommands" MaxHeight="190" ItemsSource="{Binding MappingSteps}" SelectionChanged="OnInstrumentStructureSelectionChanged" MouseDoubleClick="OnOpenInstrumentPropertiesClick" PreviewMouseRightButtonDown="OnListBoxRightButtonDown" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"><ListBox.ContextMenu><ContextMenu Opened="OnStructureMusicMenuOpened"><MenuItem Header="Properties…" InputGestureText="Ctrl+P" Click="OnOpenInstrumentPropertiesClick"/><Separator/><MenuItem Header="Cut" Click="OnCutClick"/><MenuItem Header="Copy" Click="OnCopyClick"/><MenuItem Header="Paste" Click="OnPasteClick"/><Separator/><MenuItem Header="Delete" Click="OnInstrumentStructureDeleteClick"/></ContextMenu></ListBox.ContextMenu><ListBox.ItemTemplate><DataTemplate><StackPanel><TextBlock Text="{Binding Summary}" TextTrimming="CharacterEllipsis"/><TextBlock Style="{StaticResource Text.Caption}" Text="{Binding Owner}" TextTrimming="CharacterEllipsis"/></StackPanel></DataTemplate></ListBox.ItemTemplate></ListBox>
+              <Grid local:CommandAnchor.Editor="{Binding ElementName=EnvelopesCommands}" Background="Transparent" Margin="0,14,0,6"><TextBlock VerticalAlignment="Center" Style="{StaticResource Text.Overline}" Text="ENVELOPE PRESETS"/><Button Width="24" Height="22" HorizontalAlignment="Right" Padding="0" ToolTip="Add Envelope Preset" Click="OnAddEnvelopeClick"><ui:FluentIcon Width="12" Height="12" Data="{StaticResource Fluent.Add20Regular}"/></Button></Grid>
+              <ListBox x:Name="EnvelopesCommands" MaxHeight="160" ItemsSource="{Binding Envelopes}" SelectionChanged="OnInstrumentStructureSelectionChanged" MouseDoubleClick="OnOpenInstrumentPropertiesClick" PreviewMouseRightButtonDown="OnListBoxRightButtonDown" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.CanContentScroll="True"><ListBox.ContextMenu><ContextMenu Opened="OnStructureMusicMenuOpened"><MenuItem Header="Properties…" InputGestureText="Ctrl+P" Click="OnOpenInstrumentPropertiesClick"/><Separator/><MenuItem Header="Cut" Click="OnCutClick"/><MenuItem Header="Copy" Click="OnCopyClick"/><MenuItem Header="Paste" Click="OnPasteClick"/><Separator/><MenuItem Header="Delete" Click="OnInstrumentStructureDeleteClick"/></ContextMenu></ListBox.ContextMenu><ListBox.ItemTemplate><DataTemplate><StackPanel><TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"/><TextBlock Style="{StaticResource Text.Caption}" Text="{Binding Summary}" TextTrimming="CharacterEllipsis"/></StackPanel></DataTemplate></ListBox.ItemTemplate></ListBox>
+              <Grid local:CommandAnchor.Editor="{Binding ElementName=MappingFunctionsCommands}" Background="Transparent" Margin="0,14,0,6"><TextBlock VerticalAlignment="Center" Style="{StaticResource Text.Overline}" Text="MAPPING FUNCTION PRESETS"/><Button Width="24" Height="22" HorizontalAlignment="Right" Padding="0" ToolTip="Add Mapping Function" Click="OnAddMappingFunctionClick"><ui:FluentIcon Width="12" Height="12" Data="{StaticResource Fluent.Add20Regular}"/></Button></Grid>
+              <ListBox x:Name="MappingFunctionsCommands" MaxHeight="160" ItemsSource="{Binding MappingFunctions}" SelectionChanged="OnInstrumentStructureSelectionChanged" MouseDoubleClick="OnMappingFunctionDoubleClick" PreviewMouseRightButtonDown="OnListBoxRightButtonDown" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.CanContentScroll="True"><ListBox.ContextMenu><ContextMenu Opened="OnStructureMusicMenuOpened"><MenuItem Header="Properties…" InputGestureText="Ctrl+P" Click="OnEditMappingFunctionClick"/><Separator/><MenuItem Header="Cut" Click="OnCutClick"/><MenuItem Header="Copy" Click="OnCopyClick"/><MenuItem Header="Paste" Click="OnPasteClick"/><Separator/><MenuItem Header="Delete" Click="OnInstrumentStructureDeleteClick"/></ContextMenu></ListBox.ContextMenu><ListBox.ItemTemplate><DataTemplate><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"/><TextBlock Grid.Column="1" Margin="8,0,0,0" Style="{StaticResource Text.Caption}" Text="{Binding AbiVersion, StringFormat={}ABI v{0}}"/></Grid></DataTemplate></ListBox.ItemTemplate></ListBox>
             </StackPanel>
           </ScrollViewer>
           <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" />
@@ -1177,7 +1177,7 @@
                         <ui:TimelineSemanticOverlay StartTick="{Binding StartTick, ElementName=SubVoiceNoteTimeline}" TickSpan="{Binding TickSpan, ElementName=SubVoiceNoteTimeline}"
                             TemplateEndTick="{Binding TemplatePreviewEndTick, ElementName=SubVoiceNoteTimeline}"
                             PreRollTicks="{Binding TemplatePreviewPreRollTicks, ElementName=SubVoiceNoteTimeline}" LoopStartTick="{Binding TemplatePreviewLoopStartTick, ElementName=SubVoiceNoteTimeline}" LoopEndTick="{Binding TemplatePreviewLoopEndTick, ElementName=SubVoiceNoteTimeline}"/>
-                        <Grid Width="52" Height="24" HorizontalAlignment="Left" VerticalAlignment="Top" Panel.ZIndex="20"
+                        <Grid local:CommandAnchor.Editor="{Binding ElementName=SubVoiceNoteTimeline}" Width="52" Height="24" HorizontalAlignment="Left" VerticalAlignment="Top" Panel.ZIndex="20"
                               Background="{StaticResource Brush.Surface.1}">
                           <Grid.ColumnDefinitions><ColumnDefinition Width="3"/><ColumnDefinition Width="22"/><ColumnDefinition Width="2"/><ColumnDefinition Width="22"/><ColumnDefinition Width="3"/></Grid.ColumnDefinitions>
                           <Grid.RowDefinitions><RowDefinition Height="3"/><RowDefinition Height="18"/><RowDefinition Height="3"/></Grid.RowDefinitions>
@@ -1186,11 +1186,11 @@
                           <Border Grid.Column="4" Grid.RowSpan="3" Width="1" HorizontalAlignment="Right" Background="{StaticResource Brush.Border}" IsHitTestVisible="False"/>
                           <Border Grid.Row="2" Grid.ColumnSpan="5" Height="1" VerticalAlignment="Bottom" Background="{StaticResource Brush.Border}" IsHitTestVisible="False"/>
                         </Grid>
-                        <ScrollBar Grid.Column="1" Width="12" Background="{StaticResource Brush.Surface.1}" Orientation="Vertical" IsEnabled="{Binding CanScrollLanes, ElementName=SubVoiceNoteTimeline}" Maximum="{Binding MaximumFirstLane, ElementName=SubVoiceNoteTimeline}" Value="{Binding FirstLane, ElementName=SubVoiceNoteTimeline, Mode=TwoWay}" SmallChange="1" LargeChange="{Binding VisibleLaneCount, ElementName=SubVoiceNoteTimeline}" ViewportSize="{Binding VisibleLaneCount, ElementName=SubVoiceNoteTimeline}"/>
+                        <ScrollBar local:CommandAnchor.Editor="{Binding ElementName=SubVoiceNoteTimeline}" Grid.Column="1" Width="12" Background="{StaticResource Brush.Surface.1}" Orientation="Vertical" IsEnabled="{Binding CanScrollLanes, ElementName=SubVoiceNoteTimeline}" Maximum="{Binding MaximumFirstLane, ElementName=SubVoiceNoteTimeline}" Value="{Binding FirstLane, ElementName=SubVoiceNoteTimeline, Mode=TwoWay}" SmallChange="1" LargeChange="{Binding VisibleLaneCount, ElementName=SubVoiceNoteTimeline}" ViewportSize="{Binding VisibleLaneCount, ElementName=SubVoiceNoteTimeline}"/>
                         </Grid>
                       </GroupBox>
                       <GroupBox Grid.Row="1" Style="{StaticResource RenderedSurfaceHost}" AutomationProperties.Name="SubVoice timeline overview and horizontal scroll">
-                        <ui:TimelineOverviewSurface Snapshot="{Binding SubVoiceSnapshot}"
+                        <ui:TimelineOverviewSurface local:CommandAnchor.Editor="{Binding ElementName=SubVoiceNoteTimeline}" Snapshot="{Binding SubVoiceSnapshot}"
                                                     StartTick="{Binding TimelineStartTick, Mode=TwoWay}"
                                                     TickSpan="{Binding TimelineTickSpan}"/>
                       </GroupBox>
@@ -1210,7 +1210,7 @@
                           VelocityEditCompleted="OnTimelineVelocityEditCompleted"/>
                           <ui:TimelineSemanticOverlay StartTick="{Binding StartTick, ElementName=SubVoiceVelocityTimeline}" TickSpan="{Binding TickSpan, ElementName=SubVoiceVelocityTimeline}" ShowRulerLabels="False"
                               PreRollTicks="{Binding TemplatePreviewPreRollTicks, ElementName=SubVoiceNoteTimeline}" LoopStartTick="{Binding TemplatePreviewLoopStartTick, ElementName=SubVoiceNoteTimeline}" LoopEndTick="{Binding TemplatePreviewLoopEndTick, ElementName=SubVoiceNoteTimeline}"/>
-                          <ScrollBar Grid.Column="1" Width="12" Background="{StaticResource Brush.Surface.1}" Orientation="Vertical" IsEnabled="{Binding CanScrollValues, ElementName=SubVoiceVelocityTimeline}" Maximum="{Binding ValueScrollMaximum, ElementName=SubVoiceVelocityTimeline}" Value="{Binding VelocityValueScrollOffset, Mode=TwoWay}" ViewportSize="{Binding ValueScrollViewportSize, ElementName=SubVoiceVelocityTimeline}"/></Grid></TabItem>
+                          <ScrollBar local:CommandAnchor.Editor="{Binding ElementName=SubVoiceVelocityTimeline}" Grid.Column="1" Width="12" Background="{StaticResource Brush.Surface.1}" Orientation="Vertical" IsEnabled="{Binding CanScrollValues, ElementName=SubVoiceVelocityTimeline}" Maximum="{Binding ValueScrollMaximum, ElementName=SubVoiceVelocityTimeline}" Value="{Binding VelocityValueScrollOffset, Mode=TwoWay}" ViewportSize="{Binding ValueScrollViewportSize, ElementName=SubVoiceVelocityTimeline}"/></Grid></TabItem>
                         <TabItem Header="Inst."><local:InstrumentChangeLane/></TabItem>
                         <TabItem Header="Event Lane"><Grid>
                           <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -1228,7 +1228,7 @@
                                               SelectionReplacementStarted="OnTimelineSelectionReplacementStarted" MarqueeCompleted="OnTimelineMarqueeCompleted"/>
                           <ui:TimelineSemanticOverlay StartTick="{Binding StartTick, ElementName=SubVoiceEventTimeline}" TickSpan="{Binding TickSpan, ElementName=SubVoiceEventTimeline}" ShowRulerLabels="False"
                               PreRollTicks="{Binding TemplatePreviewPreRollTicks, ElementName=SubVoiceNoteTimeline}" LoopStartTick="{Binding TemplatePreviewLoopStartTick, ElementName=SubVoiceNoteTimeline}" LoopEndTick="{Binding TemplatePreviewLoopEndTick, ElementName=SubVoiceNoteTimeline}"/>
-                          <ScrollBar Grid.Column="1" Width="12" Background="{StaticResource Brush.Surface.1}" Orientation="Vertical" IsEnabled="{Binding CanScrollValues, ElementName=SubVoiceEventTimeline}" Maximum="{Binding ValueScrollMaximum, ElementName=SubVoiceEventTimeline}" Value="{Binding EventValueScrollOffset, Mode=TwoWay}" ViewportSize="{Binding ValueScrollViewportSize, ElementName=SubVoiceEventTimeline}"/>
+                          <ScrollBar local:CommandAnchor.Editor="{Binding ElementName=SubVoiceEventTimeline}" Grid.Column="1" Width="12" Background="{StaticResource Brush.Surface.1}" Orientation="Vertical" IsEnabled="{Binding CanScrollValues, ElementName=SubVoiceEventTimeline}" Maximum="{Binding ValueScrollMaximum, ElementName=SubVoiceEventTimeline}" Value="{Binding EventValueScrollOffset, Mode=TwoWay}" ViewportSize="{Binding ValueScrollViewportSize, ElementName=SubVoiceEventTimeline}"/>
                           </Grid>
                         </Grid></TabItem>
                       </local:LaneTabHost>
@@ -1574,7 +1574,7 @@
                 </Ellipse>
               </Grid>
             </Button>
-            <ToggleButton Width="34" Height="32" Padding="0" ToolTip="Loop Time Range" IsEnabled="{Binding HasProject}" IsChecked="{Binding IsLoopEnabled, Mode=OneWay}" Click="OnLoopClick"><ui:FluentIcon Style="{StaticResource Icon.CommandBar}" Data="{StaticResource Fluent.RepeatAll20Regular}"/></ToggleButton>
+            <ToggleButton Width="34" Height="32" Padding="0" ToolTip="{Binding LoopToolTip}" ToolTipService.ShowOnDisabled="True" IsEnabled="{Binding CanToggleLoop}" IsChecked="{Binding IsLoopEnabled, Mode=OneWay}" Click="OnLoopClick"><ui:FluentIcon Style="{StaticResource Icon.CommandBar}" Data="{StaticResource Fluent.RepeatAll20Regular}"/></ToggleButton>
             <ToggleButton x:Name="FollowPlaybackToggleButton" Width="34" Height="32" Margin="4,0,0,0" Padding="0" ToolTip="Follow Playback" IsEnabled="{Binding HasProject}" Click="OnFollowPlaybackToggleClick"><ui:FluentIcon Style="{StaticResource Icon.CommandBar}" Data="{StaticResource Fluent.ArrowRight20Filled}"/></ToggleButton>
             <Border Height="32" Margin="9,0,0,0" Padding="9,0" Background="{StaticResource Brush.Surface.0}" BorderBrush="{StaticResource Brush.Border}" BorderThickness="1" CornerRadius="3"><StackPanel VerticalAlignment="Center" Orientation="Horizontal"><TextBlock VerticalAlignment="Center" FontSize="12" Foreground="{StaticResource Brush.Text.Primary}" Style="{StaticResource Text.Mono}" Text="{Binding PositionText}"/><Border Width="1" Height="14" Margin="8,0" Background="{StaticResource Brush.Border.Strong}"/><TextBlock VerticalAlignment="Center" FontSize="12" Foreground="{StaticResource Brush.Text.Primary}" Style="{StaticResource Text.Mono}" Text="{Binding TempoText}"/></StackPanel></Border>
           </StackPanel>
@@ -1752,7 +1752,7 @@
       </Border>
 
       <Border x:Name="TaskLockOverlay" Grid.RowSpan="6" Panel.ZIndex="1000" Focusable="True"
-              Background="#D9101216" IsHitTestVisible="True">
+              Background="Transparent" IsHitTestVisible="True">
         <Border.Style>
           <Style TargetType="Border">
             <Setter Property="Visibility" Value="Collapsed"/>
@@ -1763,36 +1763,56 @@
             </Style.Triggers>
           </Style>
         </Border.Style>
-        <Border Width="460" Padding="22" HorizontalAlignment="Center" VerticalAlignment="Center"
-                Background="{StaticResource Brush.Surface.1}" BorderBrush="{StaticResource Brush.Border.Strong}"
-                BorderThickness="1" CornerRadius="4">
-          <StackPanel DataContext="{Binding ActiveForegroundTask}">
-            <TextBlock Style="{StaticResource Text.Overline}" Text="MIDORA TASK"/>
-            <TextBlock Margin="0,8,0,0" Style="{StaticResource Text.Title}" Text="{Binding Name}" TextWrapping="Wrap"/>
-            <TextBlock Margin="0,6,0,0" Style="{StaticResource Text.Caption}" Text="{Binding Detail}" TextWrapping="Wrap"/>
-            <ProgressBar Height="7" Margin="0,18,0,0" Minimum="0" Maximum="1"
-                         Value="{Binding Progress, Mode=OneWay, TargetNullValue=0}">
-              <ProgressBar.Style>
-                <Style TargetType="ProgressBar" BasedOn="{StaticResource TaskProgressBar}">
-                  <Style.Triggers><DataTrigger Binding="{Binding Progress}" Value="{x:Null}"><Setter Property="IsIndeterminate" Value="True"/></DataTrigger></Style.Triggers>
-                </Style>
-              </ProgressBar.Style>
-            </ProgressBar>
-            <Grid Margin="0,16,0,0">
-              <Grid.Style>
-                <Style TargetType="Grid">
-                  <Style.Triggers>
-                    <DataTrigger Binding="{Binding CanCancel}" Value="False">
-                      <Setter Property="Visibility" Value="Collapsed"/>
-                    </DataTrigger>
-                  </Style.Triggers>
-                </Style>
-              </Grid.Style>
-              <Button x:Name="TaskLockCancelButton" MinWidth="92" HorizontalAlignment="Right" Content="Cancel"
-                      IsEnabled="{Binding CanRequestCancel}" Tag="{Binding}" Click="OnCancelTaskClick"/>
-            </Grid>
-          </StackPanel>
-        </Border>
+        <Grid>
+          <Border Background="{StaticResource Brush.Surface.1}" HorizontalAlignment="Right"
+                  VerticalAlignment="Bottom" Margin="8" Padding="10,5">
+            <Border.Style><Style TargetType="Border">
+              <Setter Property="Visibility" Value="Collapsed"/>
+              <Style.Triggers><DataTrigger Binding="{Binding ActiveForegroundTask.IsCheckingMusic}" Value="True">
+                <Setter Property="Visibility" Value="Visible"/>
+              </DataTrigger></Style.Triggers>
+            </Style></Border.Style>
+            <TextBlock Style="{StaticResource Text.Caption}" Text="Checking music clipboard…  Esc to cancel"/>
+          </Border>
+          <Border x:Name="TaskLockPanel" Background="#D9101216">
+            <Border.Style><Style TargetType="Border">
+              <Setter Property="Visibility" Value="Collapsed"/>
+              <Style.Triggers><DataTrigger Binding="{Binding ActiveForegroundTask.IsMainProgressVisible}" Value="True">
+                <Setter Property="Visibility" Value="Visible"/>
+              </DataTrigger></Style.Triggers>
+            </Style></Border.Style>
+            <Border Width="460" Padding="22" HorizontalAlignment="Center" VerticalAlignment="Center"
+                    Background="{StaticResource Brush.Surface.1}" BorderBrush="{StaticResource Brush.Border.Strong}"
+                    BorderThickness="1" CornerRadius="4">
+              <StackPanel DataContext="{Binding ActiveForegroundTask}">
+                <TextBlock Style="{StaticResource Text.Overline}" Text="MIDORA TASK"/>
+                <TextBlock Margin="0,8,0,0" Style="{StaticResource Text.Title}" Text="{Binding Name}" TextWrapping="Wrap"/>
+                <TextBlock Margin="0,6,0,0" Style="{StaticResource Text.Caption}" Text="{Binding Detail}" TextWrapping="Wrap"/>
+                <ProgressBar Height="7" Margin="0,18,0,0" Minimum="0" Maximum="1"
+                             Value="{Binding Progress, Mode=OneWay, TargetNullValue=0}">
+                  <ProgressBar.Style>
+                    <Style TargetType="ProgressBar" BasedOn="{StaticResource TaskProgressBar}">
+                      <Style.Triggers><DataTrigger Binding="{Binding Progress}" Value="{x:Null}"><Setter Property="IsIndeterminate" Value="True"/></DataTrigger></Style.Triggers>
+                    </Style>
+                  </ProgressBar.Style>
+                </ProgressBar>
+                <Grid Margin="0,16,0,0">
+                  <Grid.Style>
+                    <Style TargetType="Grid">
+                      <Style.Triggers>
+                        <DataTrigger Binding="{Binding CanCancel}" Value="False">
+                          <Setter Property="Visibility" Value="Collapsed"/>
+                        </DataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </Grid.Style>
+                  <Button x:Name="TaskLockCancelButton" MinWidth="92" HorizontalAlignment="Right" Content="Cancel"
+                          IsEnabled="{Binding CanRequestCancel}" Tag="{Binding}" Click="OnCancelTaskClick"/>
+                </Grid>
+              </StackPanel>
+            </Border>
+          </Border>
+        </Grid>
       </Border>
     </Grid>
   </Border>

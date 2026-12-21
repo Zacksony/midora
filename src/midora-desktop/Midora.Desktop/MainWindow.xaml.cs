@@ -54,6 +54,7 @@ public partial class MainWindow : Window
     private bool _closeRequestInProgress;
     private bool _operationInProgress;
     private readonly DispatcherTimer _playbackTimer;
+    private bool _reportingPlaybackFailure;
     private (MidoraId SegmentId, long StartTick, int Pitch, int Velocity)? _notePlacement;
     private (MidoraId InstrumentId, MidoraId SubVoiceId, long StartTick, int Pitch, int Velocity)? _templateNotePlacement;
     private Point? _projectTreeDragStart;
@@ -113,8 +114,11 @@ public partial class MainWindow : Window
 
     public MainWindow() : this(MusicSlot.Current) { }
 
-    internal MainWindow(MusicSlot musicSlot)
+    private readonly Action<Window, string, string> _presentFailure;
+
+    internal MainWindow(MusicSlot musicSlot, Action<Window, string, string>? presentFailure = null)
     {
+        _presentFailure = presentFailure ?? PresentFailure;
         SharedMusic = musicSlot ?? throw new ArgumentNullException(nameof(musicSlot));
         var startup = _preferenceStore.Load();
         _session = new(startup.Preferences, ProjectWindowActivation.OfferForeground);
@@ -126,8 +130,15 @@ public partial class MainWindow : Window
         SourceInitialized += OnSourceInitialized;
         StateChanged += OnWindowStateChanged;
         PreviewKeyDown += OnPreviewKeyDown;
+        TaskLockPanel.IsVisibleChanged += (_, args) =>
+        {
+            if (args.NewValue is true && _session.ActiveForegroundTask is { } task)
+                FocusTaskWhenVisible(task, TaskLockPanel, TaskLockCancelButton, TaskLockOverlay);
+        };
         PreviewKeyUp += OnPreviewKeyUp;
         PreviewMouseDown += OnPreviewMouseDownForPlaybackShortcut;
+        AddHandler(Mouse.PreviewMouseUpEvent, new MouseButtonEventHandler(FinishChromeInput), true);
+        AddHandler(Mouse.LostMouseCaptureEvent, new MouseEventHandler(FinishChromeInput), true);
         Deactivated += OnWindowDeactivated;
         Activated += (_, _) => UpdateOutline();
         IsEnabledChanged += (_, _) =>
@@ -305,7 +316,7 @@ public partial class MainWindow : Window
         if (!_session.HasProject) return true;
         if (_session.HasDamagedProjectObjects)
         {
-            _session.Notice = "Saving is disabled while damaged Arrangement object placeholders remain. Delete every damaged placeholder first, or discard this Project session.";
+            ShowError("Save Project", "Saving is disabled while damaged Arrangement object placeholders remain. Delete every damaged placeholder first, or discard this Project session.");
             return false;
         }
         if (!StopPlaybackForProjectCommand("Save Project")) return false;
@@ -444,7 +455,7 @@ public partial class MainWindow : Window
         if (!_session.HasProject) return;
         if (_session.HasDamagedProjectObjects)
         {
-            _session.Notice = "Save Copy is disabled while damaged Arrangement object placeholders remain.";
+            ShowError("Save Project Copy", "Save Copy is disabled while damaged Arrangement object placeholders remain.");
             return;
         }
         if (!StopPlaybackForProjectCommand("Save Project Copy")) return;
@@ -476,9 +487,8 @@ public partial class MainWindow : Window
         if (!PrepareForModalSurface()) return;
         if (!_session.CanReceiveSharedSettings)
         {
-            _session.SetStatusMessage(
-                "Stop playback and wait for the current foreground task before changing Application Preferences.",
-                isError: true);
+            ShowError("Application Preferences",
+                "Stop playback and wait for the current foreground task before changing Application Preferences.");
             return;
         }
         var draft = _preferenceStore.Load();
@@ -526,7 +536,8 @@ public partial class MainWindow : Window
                     cancellationToken);
             },
             canCancel: false,
-            lockLevel: DesktopTaskLockLevel.FullApplication);
+            lockLevel: DesktopTaskLockLevel.FullApplication,
+            failureDetail: e => $"Preferences were saved, but the audio Worker could not be prepared. Check your audio settings and retry.\n\n{e.Message}");
         if (applied)
         {
             _preferences = preferences;
@@ -635,7 +646,12 @@ public partial class MainWindow : Window
 
     private async void OnCloseProjectClick(object sender, RoutedEventArgs e)
     {
-        if (StopPlaybackForProjectCommand("Close Project") && await ConfirmCloseCurrentProjectAsync()) await _session.CloseProjectAsync();
+        try
+        {
+            if (StopPlaybackForProjectCommand("Close Project") && await ConfirmCloseCurrentProjectAsync())
+                await _session.CloseProjectAsync();
+        }
+        catch (Exception ex) { ShowError("Close Project", ex.Message); }
     }
 
     private bool StopPlaybackForProjectCommand(string command)
@@ -701,7 +717,7 @@ public partial class MainWindow : Window
         WorkspaceViewModel? workspace = _session.ActiveWorkspace;
         TimelineSurface? source = _lastTimelineCommandSurface;
         _session.CaptureSelectionBeforeHistoryTransition();
-        await RunOperationAsync(redo ? "Redo" : "Undo", async token =>
+        await RunEditOperationAsync(redo ? "Redo" : "Undo", async token =>
         {
             _session.ActiveForegroundTask?.Report("Preparing history transition...", 0);
             PreparedProjectHistoryTransition prepared = await Task.Run(
@@ -754,7 +770,11 @@ public partial class MainWindow : Window
 
     private void OnDuplicateClick(object sender, RoutedEventArgs e)
     {
-        if (sender == EditDuplicate && EditDuplicate.Tag is EditTarget ticket && !IsCurrent(ticket)) return;
+        if (sender == EditDuplicate && EditDuplicate.Tag is EditTarget ticket && !IsCurrent(ticket))
+        {
+            ShowError("Duplicate Selection", MusicCommandContext.Changed);
+            return;
+        }
         if (_session.ActiveWorkspace is { } workspace) InvokeRegionSelectionCommand(workspace, Key.D);
     }
 
@@ -766,10 +786,14 @@ public partial class MainWindow : Window
             await _session.StartPlaybackAsync();
             _spaceStartedPlayback = true;
         }
+        catch (OperationCanceledException)
+        {
+            _spaceStartedPlayback = false;
+        }
         catch (Exception exception)
         {
             _spaceStartedPlayback = false;
-            _session.SetStatusMessage($"Play: {exception.Message}", isError: true);
+            ShowError("Play", exception.Message);
         }
         _ = Dispatcher.BeginInvoke(DispatcherPriority.Input, RestorePlaybackShortcutFocus);
     }
@@ -795,24 +819,9 @@ public partial class MainWindow : Window
     private void OnLoopClick(object sender, RoutedEventArgs e)
     {
         if (sender is not ToggleButton toggle) return;
-        if (toggle.IsChecked != true)
-        {
-            RunSynchronous("Disable Loop", () => _session.SetLoopRange(null));
-            return;
-        }
-        if (_session.ActiveWorkspace is not TimelineWorkspaceViewModel
-            {
-                TimeRangeStartTick: long start,
-                TimeRangeEndTick: long end
-            } timeline
-            || end <= start)
-        {
-            ShowUnavailable("Enable Loop", "Create a non-empty Time Range in the active timeline first.");
-            toggle.IsChecked = false;
-            return;
-        }
-        RunSynchronous("Enable Loop", () => _session.SetLoopRange(
-            timeline.ToProjectRange(_session.Project!, start, end)));
+        bool enable = toggle.IsChecked == true;
+        RunSynchronous(enable ? "Enable Loop" : "Disable Loop", () => _session.SetLoopEnabled(enable));
+        toggle.GetBindingExpression(ToggleButton.IsCheckedProperty)?.UpdateTarget();
     }
 
     private async void OnResetPlaybackClick(object sender, RoutedEventArgs e)
@@ -843,16 +852,32 @@ public partial class MainWindow : Window
             _nextProjectRuntimeInformationRefresh = now + 1_000;
             _session.RefreshProjectRuntimeInformation();
         }
-        if (!_session.IsPlaybackActive) return;
+        if (_reportingPlaybackFailure || !_session.IsPlaybackActive) return;
         try
         {
             _session.UpdatePlayback();
+            // A backend fault can be reported as a state transition without
+            // throwing. The next timer tick exits before UpdatePlayback.
+            if (_session.PlaybackFailure is { } failure)
+            {
+                ReportPlaybackFailure(failure);
+                return;
+            }
             FollowActivePlayback(force: false);
         }
         catch (Exception exception)
         {
-            ShowError("Playback", exception.Message);
+            ReportPlaybackFailure(exception);
         }
+    }
+
+    private void ReportPlaybackFailure(Exception failure)
+    {
+        // A modal failure runs a nested dispatcher loop. Do not re-enter
+        // UpdatePlayback from the timer while explaining that very fault.
+        _reportingPlaybackFailure = true;
+        try { ShowError("Playback", failure.Message); }
+        finally { _reportingPlaybackFailure = false; }
     }
 
     private void FollowActivePlayback(bool force)
@@ -1045,7 +1070,7 @@ public partial class MainWindow : Window
                 try { _session.OpenWorkspace(node); }
                 catch (InvalidOperationException exception)
                 {
-                    _session.SetStatusMessage(exception.Message, isError: true);
+                    ShowError("Open Workspace", exception.Message);
                 }
             },
             DispatcherPriority.Normal);
@@ -1915,7 +1940,7 @@ public partial class MainWindow : Window
             ConductorTrack frozen = conductorProject.Conductor.CloneFrozen();
             long revision = _session.Document!.PublicationRevision;
             long selectionRevision = workspace.Selection.Revision;
-            bool completed = await RunOperationAsync("Read Properties", async token =>
+            bool completed = await RunEditOperationAsync("Read Properties", async token =>
             {
                 properties = await Task.Run(() => ObjectPropertiesProjection.ReadConductorSelection(frozen, conductorId, token), token);
                 token.ThrowIfCancellationRequested();
@@ -1930,7 +1955,8 @@ public partial class MainWindow : Window
         {
             ObjectPropertiesSelectionContext selection = ObjectPropertiesSelectionContext.Capture(workspace);
             long revision = _session.Document!.PublicationRevision;
-            bool completed = await RunOperationAsync("Read Properties", async token =>
+            long selectionRevision = workspace.Selection.Revision;
+            bool completed = await RunEditOperationAsync("Read Properties", async token =>
             {
                 using DispatcherCoalescingProgress<TimelineEditPreparationProgress> progress = new(
                     Dispatcher, TimeSpan.FromMilliseconds(100),
@@ -1940,8 +1966,8 @@ public partial class MainWindow : Window
                     project, selection, token, progress), token);
                 progress.Flush();
                 token.ThrowIfCancellationRequested();
-                if (!ReferenceEquals(_session.Project, project)
-                    || _session.Document!.PublicationRevision != revision)
+                if (!ReferenceEquals(_session.Project, project) || _session.Document!.PublicationRevision != revision
+                    || !ReferenceEquals(_session.ActiveWorkspace, workspace) || workspace.Selection.Revision != selectionRevision)
                     throw new InvalidOperationException("The Properties source changed while it was being read.");
             }, canCancel: true);
             if (!completed)
@@ -2601,7 +2627,7 @@ public partial class MainWindow : Window
                 .FirstOrDefault(item => item.Id == instrumentId)?.SubVoices
                 .Any(item => item.Id == subVoiceId) != true)
         {
-            _session.SetStatusMessage("Select one SubVoice to duplicate.", isError: true);
+            ShowError("Duplicate SubVoice", "Select one SubVoice to duplicate.");
             return;
         }
         InstrumentWorkspaceViewModel workspace = (InstrumentWorkspaceViewModel)_session.ActiveWorkspace;
@@ -2625,7 +2651,7 @@ public partial class MainWindow : Window
             || _session.Project?.EventInstruments.FirstOrDefault(item => item.Id == instrumentId)
                 is not EventInstrument instrument)
         {
-            _session.SetStatusMessage("Select one SubVoice to reorder.", isError: true);
+            ShowError("Reorder SubVoice", "Select one SubVoice to reorder.");
             return;
         }
         int oldIndex = instrument.SubVoices.FindIndex(item => item.Id == subVoiceId);
@@ -2680,7 +2706,7 @@ public partial class MainWindow : Window
             // and therefore does not cause a workspace refresh.
             workspace.InstrumentPreRollTicksText = "0";
         }
-        if (!RunSynchronous("Update Event Instrument configuration", () =>
+        if (!TryCommitField("Update Event Instrument configuration", () =>
         {
             IProjectEditCommand command = field switch
             {
@@ -2748,7 +2774,7 @@ public partial class MainWindow : Window
             _session.RefreshWorkspace(workspace);
             return;
         }
-        RunSynchronous("Update Event Instrument Initial State", () =>
+        TryCommitField("Update Event Instrument Initial State", () =>
         {
             MidiValueTarget target = ParseConfigurationMidiTarget(field.Key);
             int? value = ParseAndClampInitialStateValue(
@@ -2784,7 +2810,7 @@ public partial class MainWindow : Window
             _session.RefreshWorkspace(workspace);
             return;
         }
-        bool succeeded = RunSynchronous("Update SubVoice configuration", () =>
+        bool succeeded = TryCommitField("Update SubVoice configuration", () =>
         {
             IProjectEditCommand? command = field switch
             {
@@ -2832,7 +2858,7 @@ public partial class MainWindow : Window
             _session.RefreshWorkspace(workspace);
             return;
         }
-        bool succeeded = RunSynchronous("Update SubVoice Initial State", () =>
+        bool succeeded = TryCommitField("Update SubVoice Initial State", () =>
         {
             MidiValueTarget target = ParseConfigurationMidiTarget(property.Key);
             int? value = ParseAndClampInitialStateValue(
@@ -3132,7 +3158,7 @@ public partial class MainWindow : Window
             _session.RefreshWorkspace(workspace);
             return;
         }
-        if (!RunSynchronous("Change Event Instrument Loop", () =>
+        if (!TryCommitField("Change Event Instrument Loop", () =>
         {
             long? start = ParseOptionalTick(workspace.LoopStartText, "Loop Start");
             long? end = ParseOptionalTick(workspace.LoopEndText, "Loop End");
@@ -3163,7 +3189,7 @@ public partial class MainWindow : Window
             _session.RefreshWorkspace(workspace);
             return;
         }
-        if (!RunSynchronous("Change Event Instrument Loop", () => _session.Execute(
+        if (!TryCommitField("Change Event Instrument Loop", () => _session.Execute(
                 ProjectDomainEditCommands.UpdateEventInstrumentLoop(instrumentId, start, end))))
         {
             _session.RefreshWorkspace(workspace);
@@ -3323,9 +3349,7 @@ public partial class MainWindow : Window
              || workspace.IsPreviewSoloSelected)
             && subVoiceId is null)
         {
-            _session.SetStatusMessage(
-                "Create or select a SubVoice before using Selected SubVoice Preview.",
-                isError: true);
+            ShowError("Start Held Preview", "Create or select a SubVoice before using Selected SubVoice Preview.");
             return;
         }
         BeginAudition("Start Held Preview", () => _session.StartHeldEventInstrumentPreview(
@@ -3465,7 +3489,7 @@ public partial class MainWindow : Window
         ProjectDocumentSession document = _session.Document!;
         long revision = document.PublicationRevision;
         int laneCount = 0, pointCount = 0;
-        if (!await RunOperationAsync("Read Logical Parameter References", async token =>
+        if (!await RunEditOperationAsync("Read Logical Parameter References", async token =>
         {
             (laneCount, pointCount) = await Task.Run(() =>
             {
@@ -3881,7 +3905,7 @@ public partial class MainWindow : Window
     {
         if (sender is FrameworkElement { DataContext: WorkspaceViewModel workspace })
         {
-            _session.CloseWorkspace(workspace);
+            RunSynchronous("Close Tab", () => _session.CloseWorkspace(workspace));
             e.Handled = true;
         }
     }
@@ -3891,7 +3915,7 @@ public partial class MainWindow : Window
         if (sender is not FrameworkElement { DataContext: WorkspaceViewModel keep }) return;
         foreach (WorkspaceViewModel workspace in _session.Workspaces.Where(item => !ReferenceEquals(item, keep)).ToArray())
         {
-            _session.CloseWorkspace(workspace);
+            if (!RunSynchronous("Close Tab", () => _session.CloseWorkspace(workspace))) return;
         }
         _session.ActiveWorkspace = keep;
     }
@@ -4424,12 +4448,8 @@ public partial class MainWindow : Window
         if (row is null) return;
         if (row.UsageCount != 0)
         {
-            MessageDialog.Show(
-                this,
-                "This Event Instrument is still referenced by one or more usages. Remove or rebind those Logical Tracks first.",
-                "Delete Event Instrument",
-                MessageBoxButton.OK,
-                MessageBoxImage.Warning);
+            ShowError("Delete Event Instrument",
+                "This Event Instrument is still referenced by one or more usages. Remove or rebind those Logical Tracks first.");
             return;
         }
         if (MessageDialog.Show(
@@ -5111,7 +5131,7 @@ public partial class MainWindow : Window
             };
             StartWorkspaceEdit(command);
         }
-        catch (Exception exception) { _session.SetStatusMessage($"Duplicate Arrangement Object: {exception.Message}", isError: true); }
+        catch (Exception exception) { ShowError("Duplicate Arrangement Object", exception.Message); }
     }
 
     private void OnArrangementHeaderMoveUpClick(object sender, RoutedEventArgs e) => MoveArrangementHeader(-1);
@@ -5426,10 +5446,10 @@ public partial class MainWindow : Window
     private void OnTimelinePitchPreviewRequested(object? sender, TimelinePitchPreviewEventArgs e) =>
         BeginAudition(
             "Update Pitch Audition",
-            () => _session.BeginPitchAudition(e.Pitch, e.Velocity));
+            () => _session.BeginPitchAudition(e.Pitch, e.Velocity), editingGesture: true);
 
     private void OnTimelinePitchPreviewReleased(object? sender, EventArgs e) =>
-        EndAudition("End Pitch Audition", _session.EndPitchAudition);
+        EndAudition("End Pitch Audition", _session.EndPitchAudition, editingGesture: true);
 
     private void OnTimelineNotePlacementStarted(object? sender, TimelineNotePlacementEventArgs e)
     {
@@ -5441,7 +5461,7 @@ public partial class MainWindow : Window
             _templateNotePlacement = (instrumentId, subVoiceId, templateStart, e.Pitch, e.Velocity);
             BeginAudition(
                 "Start Note Placement Audition",
-                () => _session.BeginPitchAudition(e.Pitch, e.Velocity));
+                () => _session.BeginPitchAudition(e.Pitch, e.Velocity), editingGesture: true);
             return;
         }
         if (_session.Project is not MidoraProject project
@@ -5459,12 +5479,12 @@ public partial class MainWindow : Window
         _notePlacement = (segmentId, start, e.Pitch, e.Velocity);
         BeginAudition(
             "Start Note Placement Audition",
-            () => _session.BeginPitchAudition(e.Pitch, e.Velocity));
+            () => _session.BeginPitchAudition(e.Pitch, e.Velocity), editingGesture: true);
     }
 
     private void OnTimelineNotePlacementCompleted(object? sender, TimelineNotePlacementEventArgs e)
     {
-        EndAudition("End Note Placement Audition", _session.EndPitchAudition);
+        EndAudition("End Note Placement Audition", _session.EndPitchAudition, editingGesture: true);
         if (_templateNotePlacement is { } templatePlacement
             && _session.ActiveWorkspace is InstrumentWorkspaceViewModel instrumentWorkspace)
         {
@@ -5512,7 +5532,7 @@ public partial class MainWindow : Window
 
     private void OnTimelineNotePlacementCancelled(object? sender, EventArgs e)
     {
-        EndAudition("End Note Placement Audition", _session.EndPitchAudition);
+        EndAudition("End Note Placement Audition", _session.EndPitchAudition, editingGesture: true);
         _notePlacement = null;
         _templateNotePlacement = null;
     }
@@ -5726,13 +5746,9 @@ public partial class MainWindow : Window
 
     private void OnTimelineTimeRangeSelected(object? sender, TimelineTimeRangeEventArgs e)
     {
-        if (_session.ActiveWorkspace is not TimelineWorkspaceViewModel workspace) return;
-        workspace.SetTimeRange(e.StartTick, e.EndTick);
-        if (_session.IsLoopEnabled)
-        {
-            RunSynchronous("Update Loop Range", () => _session.SetLoopRange(
-                workspace.ToProjectRange(_session.Project!, e.StartTick, e.EndTick)));
-        }
+        if (sender is not TimelineSurface { DataContext: TimelineWorkspaceViewModel workspace }
+            || !ReferenceEquals(workspace, _session.ActiveWorkspace)) return;
+        RunSynchronous("Set Time Range", () => workspace.SetTimeRange(e.StartTick, e.EndTick));
     }
 
     private void OnTimelineSegmentSplitRequested(object? sender, TimelineItemEventArgs e)
@@ -5956,7 +5972,11 @@ public partial class MainWindow : Window
             currentLength = read.Value;
             if (context.StripTarget is { } target)
             {
-                if (!target.IsCurrent(_session.ActiveWorkspace, document.PublicationRevision)) return;
+                if (!target.IsCurrent(_session.ActiveWorkspace, document.PublicationRevision))
+                {
+                    ShowError("Scale Selection", "The Segment selection changed. Select the Segments again.");
+                    return;
+                }
             }
             else _selectionSpanCache = (new(document), revision, context, currentLength);
         }
@@ -6525,6 +6545,7 @@ public partial class MainWindow : Window
                 || ActiveArea != EditorArea.SegmentStrip || !_session.CanEditProject)
             {
                 (command as IDisposable)?.Dispose();
+                ShowError(title, "The Segment selection is no longer editable. Check the selection and try again.");
                 return Task.FromResult(false);
             }
             return ExecuteStagedProjectOperationAsync(title, strip.Wrap(command), workspace, CommandSurface);
@@ -6532,6 +6553,7 @@ public partial class MainWindow : Window
         if (context.FrozenSelectionRevision is long revision && workspace.Selection.Revision != revision)
         {
             (command as IDisposable)?.Dispose();
+            ShowError(title, "The selection changed. Check the selected objects and try again.");
             return Task.FromResult(false);
         }
         if (context.RetainedIds is { Count: > 0 } && TryGetTimelineObjectOwner(workspace, out var owner))
@@ -6549,54 +6571,82 @@ public partial class MainWindow : Window
         CompressedMidoraIdSet? retainedSelectionIds = null)
     {
         using IDisposable? commandLifetime = command as IDisposable;
+        bool completed = await RunEditOperationAsync(title,
+            token => PublishTimelineEditAsync(command, workspace, token, afterPublication, retainedSelectionIds),
+            canCancel: true);
+        RestoreModalCommandFocus(workspace, sourceSurface);
+        return completed;
+    }
+
+    // Consecutive read, review and publish stages belong to the same user gesture.
+    // Only this callback can continue it; unrelated input cannot join a pending task.
+    private Task<bool> RunTimelineEditAsync(string title, Func<TimelineEditSteps, Task> action,
+        WorkspaceViewModel? workspace = null)
+    {
+        workspace ??= _session.ActiveWorkspace
+            ?? throw new InvalidOperationException("A Project edit requires an active Workspace.");
+        return RunEditOperationAsync(title, token => action(new(this, workspace, token)), canCancel: true);
+    }
+
+    private sealed class TimelineEditSteps(MainWindow host, WorkspaceViewModel workspace, CancellationToken token)
+    {
+        public CancellationToken Token => token;
+        public Task<T> ReadAsync<T>(Func<MidoraProject, CancellationToken, T> read) =>
+            host.ReadSelectionCoreAsync(read, token);
+
+        public async Task PublishAsync(IProjectEditCommand command)
+        {
+            using IDisposable? commandLifetime = command as IDisposable;
+            await host.PublishTimelineEditAsync(command, workspace, token, null, null);
+        }
+    }
+
+    private async Task PublishTimelineEditAsync(IProjectEditCommand command, WorkspaceViewModel workspace,
+        CancellationToken cancellationToken, Action? afterPublication, CompressedMidoraIdSet? retainedSelectionIds)
+    {
         bool trackCommand = HeaderRegion && workspace is TimelineWorkspaceViewModel { IsSegment: true } &&
             command is not ITimelineSelectionResultEditCommand;
+        var task = _session.ActiveForegroundTask!;
+        var document = _session.Document;
         long previousSelection = workspace.Selection.Revision;
-        bool completed = await RunOperationAsync(
-            title,
-            async cancellationToken =>
+        string? detail = null;
+        using DispatcherCoalescingProgress<TimelineEditPreparationProgress> progress = new(
+            Dispatcher,
+            TimeSpan.FromMilliseconds(100),
+            value =>
             {
-                string? detail = null;
-                using DispatcherCoalescingProgress<TimelineEditPreparationProgress> progress = new(
-                    Dispatcher,
-                    TimeSpan.FromMilliseconds(100),
-                    value =>
-                    {
-                        detail = value.Detail ?? detail;
-                        _session.ActiveForegroundTask?.Report(
-                            FormatTimelineEditPreparationProgress(value with { Detail = detail }),
-                            value.IsIndeterminate ? null : value.OverallFraction);
-                    });
-                using StagedProjectEdit staged = await Task.Run(
-                    () => _session.PrepareProjectEdit(
-                        command,
-                        workspace,
-                        cancellationToken,
-                        progress, retainedSelectionIds: retainedSelectionIds),
-                    cancellationToken);
-                progress.Flush();
-                if (_session.ActiveForegroundTask is { } activeTask)
-                    activeTask.SealCancellationBeforePublication();
-                else
-                    cancellationToken.ThrowIfCancellationRequested();
-                _session.ActiveForegroundTask?.Report("Publishing prepared edit", 1.00);
-                _session.ExecutePreparedPreservingWorkspaceSelection(
-                    staged,
-                    workspace,
-                    command as ITimelineSelectionResultEditCommand);
-                _preparedSelectionWorkspace = staged.PreparedSelection is null ? null : workspace;
-                _preparedSelectionRevision = _session.Document?.PublicationRevision ?? -1;
-                afterPublication?.Invoke();
-            },
-            canCancel: true);
+                detail = value.Detail ?? detail;
+                task.Report(
+                    FormatTimelineEditPreparationProgress(value with { Detail = detail }),
+                    value.IsIndeterminate ? null : value.OverallFraction);
+            });
+        using StagedProjectEdit staged = await Task.Run(
+            () => _session.PrepareProjectEdit(
+                command,
+                workspace,
+                cancellationToken,
+                progress, retainedSelectionIds: retainedSelectionIds),
+            cancellationToken);
+        progress.Flush();
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!ReferenceEquals(task, _session.ActiveForegroundTask) || !ReferenceEquals(document, _session.Document)
+            || !ReferenceEquals(workspace, _session.ActiveWorkspace) || previousSelection != workspace.Selection.Revision)
+            throw new InvalidOperationException("The Project, editor or selection changed. No edit was applied.");
+        task.SealCancellationBeforePublication();
+        task.Report("Publishing prepared edit", 1.00);
+        _session.ExecutePreparedPreservingWorkspaceSelection(
+            staged,
+            workspace,
+            command as ITimelineSelectionResultEditCommand);
+        _preparedSelectionWorkspace = staged.PreparedSelection is null ? null : workspace;
+        _preparedSelectionRevision = _session.Document?.PublicationRevision ?? -1;
+        afterPublication?.Invoke();
 
         // Rebuilding a track may update the editor, but its result belongs to
         // the headers. Do not launch a second scan of the roll's selection.
-        if (completed && command is not SegmentStripEditCommand
+        if (command is not SegmentStripEditCommand
             && (!trackCommand || previousSelection != workspace.Selection.Revision))
             _session.RefreshWorkspaceSelection(workspace);
-        RestoreModalCommandFocus(workspace, trackCommand ? null : sourceSurface);
-        return completed;
     }
 
     private Task<bool> ExecuteWorkspaceEditAsync(
@@ -6748,11 +6798,16 @@ public partial class MainWindow : Window
 
     private void OnSetTimeRangeFromObjectsClick(object sender, RoutedEventArgs e)
     {
-        if (_session.ActiveWorkspace is not TimelineWorkspaceViewModel workspace
-            || !workspace.SetTimeRangeFromObjectSelection())
+        if (_session.ActiveWorkspace is not TimelineWorkspaceViewModel workspace)
         {
             ShowUnavailable("Set Time Range", "Select at least one timeline object first.");
+            return;
         }
+        RunSynchronous("Set Time Range", () =>
+        {
+            if (!workspace.SetTimeRangeFromObjectSelection())
+                ShowUnavailable("Set Time Range", "Select at least one timeline object first.");
+        });
     }
 
     private void OnSelectObjectsInTimeRangeClick(object sender, RoutedEventArgs e)
@@ -6774,7 +6829,7 @@ public partial class MainWindow : Window
     {
         if (_session.ActiveWorkspace is TimelineWorkspaceViewModel workspace)
         {
-            workspace.ClearTimeRange();
+            RunSynchronous("Clear Time Range", workspace.ClearTimeRange);
         }
     }
 
@@ -7059,7 +7114,7 @@ public partial class MainWindow : Window
         }
         catch (Exception exception)
         {
-            _session.SetStatusMessage($"Edit timeline object: {exception.Message}", isError: true);
+            ShowError("Edit timeline object", exception.Message);
         }
     }
 
@@ -7211,25 +7266,38 @@ public partial class MainWindow : Window
 
     private async Task<(bool Completed, T Value)> ReadSelectionInputAsync<T>(Func<MidoraProject, CancellationToken, T> read)
     {
-        ProjectDocumentSession document = _session.Document!;
-        long revision = document.PublicationRevision;
         WorkspaceViewModel workspace = _session.ActiveWorkspace!;
         T value = default!;
-        bool completed = await RunOperationAsync("Read Selection", async token =>
-        {
-            using DispatcherCoalescingProgress<TimelineEditPreparationProgress> progress = new(
-                Dispatcher, TimeSpan.FromMilliseconds(100),
-                update => _session.ActiveForegroundTask?.Report(FormatTimelineEditPreparationProgress(update),
-                    update.IsIndeterminate ? null : update.OverallFraction));
-            value = await Task.Run(() => WithSelectionReadProgress(progress, () => read(document.Project, token)), token);
-            token.ThrowIfCancellationRequested();
-            if (!ReferenceEquals(_session.Document, document) || document.PublicationRevision != revision)
-                throw new InvalidOperationException("The Project changed while reading the selection.");
-            progress.Report(new(TimelineEditPreparationPhase.Ready, 1, 1));
-            progress.Flush();
-        }, canCancel: true);
+        bool completed = await RunEditOperationAsync("Read Selection",
+            async token => value = await ReadSelectionCoreAsync(read, token), canCancel: true);
         if (!completed) RestoreModalCommandFocus(workspace, _lastTimelineCommandSurface);
         return (completed, value);
+    }
+
+    private async Task<T> ReadSelectionCoreAsync<T>(Func<MidoraProject, CancellationToken, T> read,
+        CancellationToken token)
+    {
+        ProjectDocumentSession document = _session.Document!;
+        long revision = document.PublicationRevision;
+        var workspace = _session.ActiveWorkspace!;
+        long selection = workspace.Selection.Revision;
+        var task = _session.ActiveForegroundTask!;
+        using DispatcherCoalescingProgress<TimelineEditPreparationProgress> progress = new(
+            Dispatcher, TimeSpan.FromMilliseconds(100),
+            update => task.Report(FormatTimelineEditPreparationProgress(update),
+                update.IsIndeterminate ? null : update.OverallFraction));
+        T value = await Task.Run(() => WithSelectionReadProgress(progress, () => read(document.Project, token)), token);
+        if (token.IsCancellationRequested || !ReferenceEquals(task, _session.ActiveForegroundTask)
+            || !ReferenceEquals(_session.Document, document) || document.PublicationRevision != revision
+            || !ReferenceEquals(workspace, _session.ActiveWorkspace) || selection != workspace.Selection.Revision)
+        {
+            (value as IDisposable)?.Dispose();
+            token.ThrowIfCancellationRequested();
+            throw new InvalidOperationException("The Project, editor or selection changed while reading the selection.");
+        }
+        progress.Report(new(TimelineEditPreparationPhase.Ready, 1, 1));
+        progress.Flush();
+        return value;
     }
 
     internal readonly record struct SelectionInputMetrics(CompressedMidoraIdSet Ids,
@@ -7300,11 +7368,11 @@ public partial class MainWindow : Window
             throw new InvalidOperationException("The selected-object filter exceeds its temporary working-memory budget. Select fewer objects.");
     }
 
-    private async Task EditLogicalNotes(
+    private Task EditLogicalNotes(
         MidoraId segmentId,
         TimelineItemEditEventArgs edit,
         IReadOnlyCollection<MidoraId> selected,
-        long snappedDelta)
+        long snappedDelta) => RunTimelineEditAsync("Edit timeline object", async steps =>
     {
         Segment segment = TimelineWorkspaceViewModel.FindSegment(_session.Project!, segmentId)?.Segment
             ?? throw new InvalidOperationException("The Segment no longer exists.");
@@ -7322,11 +7390,11 @@ public partial class MainWindow : Window
         else
         {
             var source = segment.Notes.CreateQuerySnapshot();
-            var read = await ReadSelectionInputAsync((readProject, token) => ReadSelectionInputMetrics(readProject, source, selected,
+            var read = await steps.ReadAsync((readProject, token) => ReadSelectionInputMetrics(readProject, source, selected,
                 static item => (item.StartTick, checked(item.StartTick + item.LengthTicks), item.Note, (double)item.Velocity), token));
-            if (!read.Completed || read.Value.Ids.Count == 0) return;
-            noteIds = read.Value.Ids;
-            minimumStart = read.Value.MinimumTick;
+            if (read.Ids.Count == 0) return;
+            noteIds = read.Ids;
+            minimumStart = read.MinimumTick;
         }
         switch (edit.EditKind)
         {
@@ -7336,12 +7404,12 @@ public partial class MainWindow : Window
                 if (edit.CopyRequested)
                 {
                     long firstNewStableId = _session.Project!.NextStableId;
-                    if (!await ExecuteWorkspaceEditAsync(ProjectDomainEditCommands.DuplicateLogicalNotes(
+                    await steps.PublishAsync(ProjectDomainEditCommands.DuplicateLogicalNotes(
                         segmentId,
                         noteIds,
                         segmentId,
                         checked(minimumStart + tickDelta),
-                        pitchDelta))) return;
+                        pitchDelta));
                     SelectCreatedWorkspaceObjects(
                         (TimelineWorkspaceViewModel)_session.ActiveWorkspace!,
                         firstNewStableId,
@@ -7352,43 +7420,43 @@ public partial class MainWindow : Window
                 }
                 else
                 {
-                    if (!await ExecuteWorkspaceEditAsync(ProjectDomainEditCommands.MoveLogicalNotes(
+                    await steps.PublishAsync(ProjectDomainEditCommands.MoveLogicalNotes(
                         segmentId,
                         noteIds,
                         tickDelta,
-                        pitchDelta))) return;
+                        pitchDelta));
                 }
                 break;
             case TimelineItemEditKind.ResizeStart:
                 long startDelta = Math.Max(
                     snappedDelta,
                     -minimumStart);
-                if (!await ExecuteWorkspaceEditAsync(ProjectDomainEditCommands.AdjustLogicalNoteEdges(
+                await steps.PublishAsync(ProjectDomainEditCommands.AdjustLogicalNoteEdges(
                     segmentId,
                     noteIds,
                     startDelta,
                     endDelta: 0,
-                    minimumLengthTicks: workspace.EditorSettings.EffectiveOperationStepTicks))) return;
+                    minimumLengthTicks: workspace.EditorSettings.EffectiveOperationStepTicks));
                 break;
             case TimelineItemEditKind.ResizeEnd:
                 long endDelta = ((TimelineWorkspaceViewModel)_session.ActiveWorkspace!).EditorSettings.SnapDelta(
                     edit.TickDelta,
                     TimelineTickMath.Clamp((Int128)edit.Item.EndTick + edit.TickDelta));
-                if (!await ExecuteWorkspaceEditAsync(ProjectDomainEditCommands.AdjustLogicalNoteEdges(
+                await steps.PublishAsync(ProjectDomainEditCommands.AdjustLogicalNoteEdges(
                     segmentId,
                     noteIds,
                     startDelta: 0,
                     endDelta,
-                    minimumLengthTicks: workspace.EditorSettings.EffectiveOperationStepTicks))) return;
+                    minimumLengthTicks: workspace.EditorSettings.EffectiveOperationStepTicks));
                 break;
         }
-    }
+    });
 
-    private async Task EditDirectMidiNotes(
+    private Task EditDirectMidiNotes(
         MidoraId segmentId,
         TimelineItemEditEventArgs edit,
         IReadOnlyCollection<MidoraId> selected,
-        long snappedDelta)
+        long snappedDelta) => RunTimelineEditAsync("Edit timeline object", async steps =>
     {
         MidiSegment segment = TimelineWorkspaceViewModel.FindMidiSegment(_session.Project!, segmentId)?.Segment
             ?? throw new InvalidOperationException("The MIDI Segment no longer exists.");
@@ -7406,11 +7474,11 @@ public partial class MainWindow : Window
         else
         {
             var source = segment.Notes.CreateObjectSource();
-            var read = await ReadSelectionInputAsync((readProject, token) => ReadSelectionInputMetrics(readProject, source, selected,
+            var read = await steps.ReadAsync((readProject, token) => ReadSelectionInputMetrics(readProject, source, selected,
                 static item => (item.StartTick, checked(item.StartTick + item.LengthTicks), item.Key, (double)item.NoteOnVelocity), token));
-            if (!read.Completed || read.Value.Ids.Count == 0) return;
-            noteIds = read.Value.Ids;
-            minimumStart = read.Value.MinimumTick;
+            if (read.Ids.Count == 0) return;
+            noteIds = read.Ids;
+            minimumStart = read.MinimumTick;
         }
         switch (edit.EditKind)
         {
@@ -7420,11 +7488,11 @@ public partial class MainWindow : Window
                 if (edit.CopyRequested)
                 {
                     long firstNewStableId = _session.Project!.NextStableId;
-                    if (!await ExecuteWorkspaceEditAsync(ProjectDomainEditCommands.DuplicateDirectMidiNotes(
+                    await steps.PublishAsync(ProjectDomainEditCommands.DuplicateDirectMidiNotes(
                         segmentId,
                         noteIds,
                         tickDelta,
-                        keyDelta))) return;
+                        keyDelta));
                     SelectCreatedWorkspaceObjects(
                         (TimelineWorkspaceViewModel)_session.ActiveWorkspace!,
                         firstNewStableId,
@@ -7435,40 +7503,40 @@ public partial class MainWindow : Window
                 }
                 else
                 {
-                    if (!await ExecuteWorkspaceEditAsync(ProjectDomainEditCommands.MoveDirectMidiNotes(
+                    await steps.PublishAsync(ProjectDomainEditCommands.MoveDirectMidiNotes(
                         segmentId,
                         noteIds,
                         tickDelta,
-                        keyDelta))) return;
+                        keyDelta));
                 }
                 break;
             case TimelineItemEditKind.ResizeStart:
-                if (!await ExecuteWorkspaceEditAsync(ProjectDomainEditCommands.AdjustDirectMidiNoteEdges(
+                await steps.PublishAsync(ProjectDomainEditCommands.AdjustDirectMidiNoteEdges(
                     segmentId,
                     noteIds,
                     Math.Max(snappedDelta, -minimumStart),
                     0,
-                    workspace.EditorSettings.EffectiveOperationStepTicks))) return;
+                    workspace.EditorSettings.EffectiveOperationStepTicks));
                 break;
             case TimelineItemEditKind.ResizeEnd:
                 long endDelta = workspace.EditorSettings.SnapDelta(
                     edit.TickDelta,
                     TimelineTickMath.Clamp((Int128)edit.Item.EndTick + edit.TickDelta));
-                if (!await ExecuteWorkspaceEditAsync(ProjectDomainEditCommands.AdjustDirectMidiNoteEdges(
+                await steps.PublishAsync(ProjectDomainEditCommands.AdjustDirectMidiNoteEdges(
                     segmentId,
                     noteIds,
                     0,
                     endDelta,
-                    workspace.EditorSettings.EffectiveOperationStepTicks))) return;
+                    workspace.EditorSettings.EffectiveOperationStepTicks));
                 break;
         }
-    }
+    });
 
-    private async Task EditDirectMidiEventPoint(
+    private Task EditDirectMidiEventPoint(
         MidoraId segmentId,
         TimelineItemEditEventArgs edit,
         long snappedTarget,
-        IReadOnlyCollection<MidoraId> selectedIds)
+        IReadOnlyCollection<MidoraId> selectedIds) => RunTimelineEditAsync("Edit timeline object", async steps =>
     {
         if (_session.Project is not MidoraProject project
             || TimelineWorkspaceViewModel.FindMidiSegment(project, segmentId) is not { } location
@@ -7482,7 +7550,7 @@ public partial class MainWindow : Window
         var eventSource = location.Segment.ChannelEvents.CreateObjectSource();
         var frozenIds = CompressedMidoraIdSet.Create(selectedIds).Add(point.Id);
         DirectMidiEventLaneTarget pointTarget = TimelineWorkspaceViewModel.ToDirectMidiLaneTarget(point);
-        var read = await ReadSelectionInputAsync((readProject, token) => ReadSelectionInputMetrics(readProject, eventSource, frozenIds,
+        var read = await steps.ReadAsync((readProject, token) => ReadSelectionInputMetrics(readProject, eventSource, frozenIds,
             static value => (value.Tick, value.Tick, 0, (double)(value.Kind switch
             {
                 DirectMidiChannelEventKind.PitchBend => (value.Data2 << 7) | value.Data1,
@@ -7490,24 +7558,24 @@ public partial class MainWindow : Window
                 _ => value.Data2
             })), token,
             value => TimelineWorkspaceViewModel.ToDirectMidiLaneTarget(value) == pointTarget));
-        if (!read.Completed || read.Value.Ids.Count == 0) return;
-        var selectedEventIds = read.Value.Ids;
-        long minimumTick = read.Value.MinimumTick;
+        if (read.Ids.Count == 0) return;
+        var selectedEventIds = read.Ids;
+        long minimumTick = read.MinimumTick;
         long tickDelta = edit.EditKind == TimelineItemEditKind.Move
             ? Math.Max(checked(snappedTarget - point.Tick), -minimumTick)
             : 0;
         int valueDelta = checked((int)Math.Round(
             edit.ValueDelta * (point.Kind == DirectMidiChannelEventKind.PitchBend ? 16383 : 127),
             MidpointRounding.AwayFromZero));
-        valueDelta = Math.Clamp(valueDelta, checked(-(int)read.Value.MinimumValue),
-            checked((point.Kind == DirectMidiChannelEventKind.PitchBend ? 16383 : 127) - (int)read.Value.MaximumValue));
+        valueDelta = Math.Clamp(valueDelta, checked(-(int)read.MinimumValue),
+            checked((point.Kind == DirectMidiChannelEventKind.PitchBend ? 16383 : 127) - (int)read.MaximumValue));
         long firstNewStableId = project.NextStableId;
-        if (!await ExecuteWorkspaceEditAsync(ProjectDomainEditCommands.AdjustDirectMidiEventPointValues(
+        await steps.PublishAsync(ProjectDomainEditCommands.AdjustDirectMidiEventPointValues(
             segmentId,
             selectedEventIds,
             tickDelta,
             valueDelta,
-            edit.CopyRequested))) return;
+            edit.CopyRequested));
         if (edit.CopyRequested)
         {
             DirectMidiEventLaneTarget target =
@@ -7524,7 +7592,7 @@ public partial class MainWindow : Window
                     PointMaximum: (target.Kind == DirectMidiChannelEventKind.PitchBend ? 16383 : 127)
                         + MidiEditingValueDomain.Offset(target.Kind, target.Data1)));
         }
-    }
+    });
 
     private static (int Data1, int Data2) DenormalizeDirectMidiEventValue(
         DirectMidiEventLaneTarget target,
@@ -7547,11 +7615,11 @@ public partial class MainWindow : Window
         };
     }
 
-    private async Task EditOpaqueMidiEventPoint(
+    private Task EditOpaqueMidiEventPoint(
         MidoraId segmentId,
         TimelineItemEditEventArgs edit,
         long snappedTarget,
-        IReadOnlyCollection<MidoraId> selectedIds)
+        IReadOnlyCollection<MidoraId> selectedIds) => RunTimelineEditAsync("Edit timeline object", async steps =>
     {
         if (_session.Project is not MidoraProject project
             || TimelineWorkspaceViewModel.FindMidiSegment(project, segmentId) is not { } location
@@ -7577,28 +7645,28 @@ public partial class MainWindow : Window
         {
             var source = location.Segment.OpaqueEvents.CreateObjectSource();
             var frozenIds = CompressedMidoraIdSet.Create(selectedIds).Add(point.Id);
-            var read = await ReadSelectionInputAsync((readProject, token) => ReadSelectionInputMetrics(readProject, source, frozenIds,
+            var read = await steps.ReadAsync((readProject, token) => ReadSelectionInputMetrics(readProject, source, frozenIds,
                 static value => (value.Tick, value.Tick, 0, 0d), token));
-            if (!read.Completed || read.Value.Ids.Count == 0) return;
-            selectedEventIds = read.Value.Ids;
-            minimumTick = read.Value.MinimumTick;
+            if (read.Ids.Count == 0) return;
+            selectedEventIds = read.Ids;
+            minimumTick = read.MinimumTick;
         }
         long tickDelta = Math.Max(
             checked(snappedTarget - point.Tick),
             -minimumTick);
         long firstNewStableId = project.NextStableId;
-        if (!await ExecuteWorkspaceEditAsync(ProjectDomainEditCommands.AdjustOpaqueMidiEvents(
+        await steps.PublishAsync(ProjectDomainEditCommands.AdjustOpaqueMidiEvents(
             segmentId,
             selectedEventIds,
             tickDelta,
-            edit.CopyRequested))) return;
+            edit.CopyRequested));
         if (edit.CopyRequested)
         {
             SelectCreatedWorkspaceObjects(
                 (TimelineWorkspaceViewModel)_session.ActiveWorkspace!,
                 firstNewStableId);
         }
-    }
+    });
 
     private TimelineEditorSettings GetActiveEditorSettings() => _session.ActiveWorkspace switch
     {
@@ -7634,11 +7702,11 @@ public partial class MainWindow : Window
         };
     }
 
-    private async Task EditLogicalParameterPoint(
+    private Task EditLogicalParameterPoint(
         MidoraId segmentId,
         TimelineItemEditEventArgs edit,
         long snappedTarget,
-        IReadOnlyCollection<MidoraId> selectedIds)
+        IReadOnlyCollection<MidoraId> selectedIds) => RunTimelineEditAsync("Edit timeline object", async steps =>
     {
         if (_session.Project is null) return;
         (LogicalTrack Track, Segment Segment)? location =
@@ -7668,30 +7736,30 @@ public partial class MainWindow : Window
             Math.Clamp(normalized + edit.ValueDelta, 0, 1));
         var pointSource = lane.Points.CreateQuerySnapshot();
         var frozenIds = CompressedMidoraIdSet.Create(selectedIds).Add(point.Id);
-        var read = await ReadSelectionInputAsync((readProject, token) => ReadSelectionInputMetrics(readProject, pointSource, frozenIds,
+        var read = await steps.ReadAsync((readProject, token) => ReadSelectionInputMetrics(readProject, pointSource, frozenIds,
             static value => (value.Tick, value.Tick, 0, value.Value), token));
-        if (!read.Completed || read.Value.Ids.Count == 0) return;
-        var selected = read.Value.Ids;
+        if (read.Ids.Count == 0) return;
+        var selected = read.Ids;
         double requestedValueDelta = value - point.Value;
-        double selectedMinimumValue = read.Value.MinimumValue;
-        double selectedMaximumValue = read.Value.MaximumValue;
+        double selectedMinimumValue = read.MinimumValue;
+        double selectedMaximumValue = read.MaximumValue;
         double minimumValueDelta = definition.Minimum - selectedMinimumValue;
         double maximumValueDelta = definition.Maximum - selectedMaximumValue;
         double valueDelta = Math.Clamp(requestedValueDelta, minimumValueDelta, maximumValueDelta);
         long tickDelta = edit.EditKind == TimelineItemEditKind.Move
             ? Math.Max(
                 checked(snappedTarget - point.Tick),
-                -read.Value.MinimumTick)
+                -read.MinimumTick)
             : 0;
         if (edit.CopyRequested)
         {
             long firstNewStableId = _session.Project.NextStableId;
-            if (!await ExecuteWorkspaceEditAsync(ProjectDomainEditCommands.DuplicateLogicalParameterPoints(
+            await steps.PublishAsync(ProjectDomainEditCommands.DuplicateLogicalParameterPoints(
                 segmentId,
                 lane.Id,
                 selected,
                 tickDelta,
-                valueDelta))) return;
+                valueDelta));
             SelectCreatedWorkspaceObjects(
                 (TimelineWorkspaceViewModel)_session.ActiveWorkspace!,
                 firstNewStableId,
@@ -7704,14 +7772,14 @@ public partial class MainWindow : Window
         }
         else
         {
-            if (!await ExecuteWorkspaceEditAsync(ProjectDomainEditCommands.AdjustLogicalParameterPoints(
+            await steps.PublishAsync(ProjectDomainEditCommands.AdjustLogicalParameterPoints(
                 segmentId,
                 lane.Id,
                 selected,
                 tickDelta,
-                valueDelta))) return;
+                valueDelta));
         }
-    }
+    });
 
     private void OnAddParameterLaneClick(object sender, RoutedEventArgs e)
     {
@@ -7780,9 +7848,9 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task EditTemplateEvent(
+    private Task EditTemplateEvent(
         InstrumentWorkspaceViewModel workspace,
-        TimelineItemEditEventArgs edit)
+        TimelineItemEditEventArgs edit) => RunTimelineEditAsync("Edit timeline object", async steps =>
     {
         if (workspace.ObjectId is not MidoraId instrumentId) return;
         EventInstrument instrument = _session.Project!.EventInstruments.Single(item => item.Id == instrumentId);
@@ -7817,14 +7885,14 @@ public partial class MainWindow : Window
             {
                 var source = voice.Events.CreateQuerySnapshot();
                 var frozenIds = workspace.Selection.SharedIds.Add(template.Id);
-                var read = await ReadSelectionInputAsync((readProject, token) => ReadSelectionInputMetrics(readProject, source, frozenIds,
+                var read = await steps.ReadAsync((readProject, token) => ReadSelectionInputMetrics(readProject, source, frozenIds,
                     static item => (item.Tick, checked(item.Tick + item.LengthTicks), item.Number, item.Value / 127d),
                     token, static item => item.Kind == TemplateEventKind.Note));
-                if (!read.Completed || read.Value.Ids.Count == 0) return;
-                selectedIds = read.Value.Ids;
-                noteMetrics = new(selectedIds.Count, read.Value.MinimumTick, read.Value.MaximumTick,
-                    127 - read.Value.MaximumPitch, 127 - read.Value.MinimumPitch,
-                    read.Value.MinimumValue, read.Value.MaximumValue, default);
+                if (read.Ids.Count == 0) return;
+                selectedIds = read.Ids;
+                noteMetrics = new(selectedIds.Count, read.MinimumTick, read.MaximumTick,
+                    127 - read.MaximumPitch, 127 - read.MinimumPitch,
+                    read.MinimumValue, read.MaximumValue, default);
             }
             switch (edit.EditKind)
             {
@@ -7834,12 +7902,12 @@ public partial class MainWindow : Window
                     if (edit.CopyRequested)
                     {
                         long firstNewStableId = _session.Project.NextStableId;
-                        if (!await ExecuteWorkspaceEditAsync(ProjectDomainEditCommands.DuplicateTemplateNotes(
+                        await steps.PublishAsync(ProjectDomainEditCommands.DuplicateTemplateNotes(
                             instrumentId,
                             voice.Id,
                             selectedIds,
                             checked(noteMetrics.MinimumStartTick + tickDelta),
-                            pitchDelta))) return;
+                            pitchDelta));
                         SelectCreatedWorkspaceObjects(
                             workspace,
                             firstNewStableId,
@@ -7851,34 +7919,34 @@ public partial class MainWindow : Window
                     }
                     else
                     {
-                        if (!await ExecuteWorkspaceEditAsync(ProjectDomainEditCommands.MoveTemplateNotes(
+                        await steps.PublishAsync(ProjectDomainEditCommands.MoveTemplateNotes(
                             instrumentId,
                             voice.Id,
                             selectedIds,
                             tickDelta,
-                            pitchDelta))) return;
+                            pitchDelta));
                     }
                     return;
                 case TimelineItemEditKind.ResizeStart:
                     long startDelta = Math.Max(
                         snappedDelta,
                         -noteMetrics.MinimumStartTick);
-                    if (!await ExecuteWorkspaceEditAsync(ProjectDomainEditCommands.AdjustTemplateNoteEdges(
+                    await steps.PublishAsync(ProjectDomainEditCommands.AdjustTemplateNoteEdges(
                         instrumentId,
                         voice.Id,
                         selectedIds,
                         startDelta,
                         endDelta: 0,
-                        minimumLengthTicks: workspace.EditorSettings.EffectiveOperationStepTicks))) return;
+                        minimumLengthTicks: workspace.EditorSettings.EffectiveOperationStepTicks));
                     return;
                 case TimelineItemEditKind.ResizeEnd:
-                    if (!await ExecuteWorkspaceEditAsync(ProjectDomainEditCommands.AdjustTemplateNoteEdges(
+                    await steps.PublishAsync(ProjectDomainEditCommands.AdjustTemplateNoteEdges(
                         instrumentId,
                         voice.Id,
                         selectedIds,
                         startDelta: 0,
                         endDelta: snappedDelta,
-                        minimumLengthTicks: workspace.EditorSettings.EffectiveOperationStepTicks))) return;
+                        minimumLengthTicks: workspace.EditorSettings.EffectiveOperationStepTicks));
                     return;
             }
         }
@@ -7888,38 +7956,38 @@ public partial class MainWindow : Window
         {
             var eventSource = voice.Events.CreateQuerySnapshot();
             var frozenIds = workspace.Selection.SharedIds.Add(template.Id);
-            var read = await ReadSelectionInputAsync((readProject, token) => ReadSelectionInputMetrics(readProject, eventSource, frozenIds,
+            var read = await steps.ReadAsync((readProject, token) => ReadSelectionInputMetrics(readProject, eventSource, frozenIds,
                 item => (item.Tick, item.Tick, 0, (double)TemplateEventMidiTargets.GetValue(item, target)), token,
                 item => item.Kind != TemplateEventKind.Note && TemplateEventMidiTargets.Enumerate(item).Contains(target)));
-            if (!read.Completed || read.Value.Ids.Count == 0) return;
-            var eventIds = read.Value.Ids;
+            if (read.Ids.Count == 0) return;
+            var eventIds = read.Ids;
             long requestedTickDelta = workspace.EventLaneEditorSettings.SnapDelta(
                 edit.TickDelta,
                 TimelineTickMath.Clamp((Int128)template.Tick + edit.TickDelta));
             long tickDelta = Math.Max(
                 requestedTickDelta,
-                -read.Value.MinimumTick);
+                -read.MinimumTick);
             (double minimum, double maximum) = InstrumentWorkspaceViewModel.MidiValueRange(target);
             int requestedValueDelta = checked((int)Math.Round(
                 edit.ValueDelta * (maximum - minimum),
                 MidpointRounding.AwayFromZero));
             int minimumValueDelta = checked((int)Math.Ceiling(
-                minimum - read.Value.MinimumValue));
+                minimum - read.MinimumValue));
             int maximumValueDelta = checked((int)Math.Floor(
-                maximum - read.Value.MaximumValue));
+                maximum - read.MaximumValue));
             int valueDelta = Math.Clamp(
                 requestedValueDelta,
                 minimumValueDelta,
                 maximumValueDelta);
             long firstNewStableId = _session.Project.NextStableId;
-            if (!await ExecuteWorkspaceEditAsync(ProjectDomainEditCommands.AdjustSubVoiceEventPoints(
+            await steps.PublishAsync(ProjectDomainEditCommands.AdjustSubVoiceEventPoints(
                 instrumentId,
                 voice.Id,
                 eventIds,
                 target,
                 tickDelta,
                 valueDelta,
-                edit.CopyRequested))) return;
+                edit.CopyRequested));
             if (edit.CopyRequested)
             {
                 SelectCreatedWorkspaceObjects(
@@ -7960,10 +8028,10 @@ public partial class MainWindow : Window
                 instrumentId, voice.Id, template.Id, tick, template.Value, template.SecondaryValue),
             _ => throw new InvalidOperationException("Unsupported Template Event kind.")
         };
-        if (!await ExecuteWorkspaceEditAsync(command)) return;
-    }
+        await steps.PublishAsync(command);
+    });
 
-    private async Task EditValueCurvePoint(InstrumentWorkspaceViewModel workspace, TimelineItemEditEventArgs edit)
+    private Task EditValueCurvePoint(InstrumentWorkspaceViewModel workspace, TimelineItemEditEventArgs edit) => RunTimelineEditAsync("Edit timeline object", async steps =>
     {
         if (workspace.ObjectId is not MidoraId instrumentId || _session.Project is null) return;
         EventInstrument instrument = _session.Project.EventInstruments.Single(item => item.Id == instrumentId);
@@ -7986,25 +8054,25 @@ public partial class MainWindow : Window
             (double minimum, double maximum) = InstrumentWorkspaceViewModel.MidiValueRange(curve.Target);
             var pointSource = curve.Points.CreateQuerySnapshot();
             var frozenIds = workspace.Selection.SharedIds.Add(point.Id);
-            var read = await ReadSelectionInputAsync((readProject, token) => ReadSelectionInputMetrics(readProject, pointSource, frozenIds,
+            var read = await steps.ReadAsync((readProject, token) => ReadSelectionInputMetrics(readProject, pointSource, frozenIds,
                 static value => (value.Tick, value.Tick, 0, value.Value), token));
-            if (!read.Completed || read.Value.Ids.Count == 0) return;
-            var selected = read.Value.Ids;
+            if (read.Ids.Count == 0) return;
+            var selected = read.Ids;
             double requestedValue = Math.Round(
                 Math.Clamp(point.Value + edit.ValueDelta * (maximum - minimum), minimum, maximum),
                 MidpointRounding.AwayFromZero);
             double requestedValueDelta = requestedValue - point.Value;
             double minimumValueDelta = minimum
-                - read.Value.MinimumValue;
+                - read.MinimumValue;
             double maximumValueDelta = maximum
-                - read.Value.MaximumValue;
+                - read.MaximumValue;
             long requestedTickDelta = workspace.EditorSettings.SnapDelta(
                 edit.TickDelta,
                 TimelineTickMath.Clamp((Int128)edit.Item.StartTick + edit.TickDelta));
             long tickDelta = Math.Max(
                 requestedTickDelta,
-                -read.Value.MinimumTick);
-            await ExecuteWorkspaceEditAsync(ProjectDomainEditCommands.AdjustValueCurvePoints(
+                -read.MinimumTick);
+            await steps.PublishAsync(ProjectDomainEditCommands.AdjustValueCurvePoints(
                 instrumentId,
                 voice.Id,
                 curve.Id,
@@ -8013,7 +8081,7 @@ public partial class MainWindow : Window
                 Math.Clamp(requestedValueDelta, minimumValueDelta, maximumValueDelta)));
             return;
         }
-    }
+    });
 
     private void OnAddTemplateEventClick(object sender, RoutedEventArgs e)
     {
@@ -8383,13 +8451,12 @@ public partial class MainWindow : Window
             bool failed = _session.ErrorCount != 0;
             bool hasIssues = failed || _session.WarningCount != 0;
             if (hasIssues) OpenTreeWorkspace(ProjectTreeNodeKind.Diagnostics);
-            _session.SetStatusMessage(
-                failed
-                    ? $"Compile completed with {_session.ErrorCount} error(s). Open Diagnostics for details."
-                    : hasIssues
-                        ? $"Compile succeeded with {_session.WarningCount} warning(s). Open Diagnostics for details."
-                        : "Compile succeeded. The current canonical result is consumable.",
-                isError: failed);
+            if (failed)
+                ShowError("Compile Project", $"Compilation failed with {_session.ErrorCount} error(s). Check Diagnostics before retrying.");
+            else
+                _session.SetStatusMessage(hasIssues
+                    ? $"Compile succeeded with {_session.WarningCount} warning(s). Open Diagnostics for details."
+                    : "Compile succeeded. The current canonical result is consumable.");
         }
     }
 
@@ -8487,7 +8554,7 @@ public partial class MainWindow : Window
     {
         if (GetDiagnosticCommandTarget(sender) is DiagnosticRow diagnostic)
         {
-            Clipboard.SetText(diagnostic.Message);
+            RunSynchronous("Copy Diagnostic Message", () => Clipboard.SetText(diagnostic.Message));
         }
     }
 
@@ -8495,7 +8562,7 @@ public partial class MainWindow : Window
     {
         if (GetDiagnosticCommandTarget(sender) is DiagnosticRow diagnostic)
         {
-            Clipboard.SetText(diagnostic.Code);
+            RunSynchronous("Copy Diagnostic Code", () => Clipboard.SetText(diagnostic.Code));
         }
     }
 
@@ -8617,12 +8684,14 @@ public partial class MainWindow : Window
                     $"{item.Diagnostic.Code}: {item.Diagnostic.Message}"))
                 ?? "MIDI export failed."
         };
-        MessageDialog.Show(
-            this,
-            resultMessage,
-            "MIDI Export",
-            MessageBoxButton.OK,
-            result.Status == MidiExportTaskStatus.Succeeded ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        if (result.Status == MidiExportTaskStatus.Failed)
+            ShowError("MIDI Export", string.IsNullOrWhiteSpace(resultMessage) ? "MIDI export failed." : resultMessage);
+        else
+        {
+            _session.SetStatusMessage(resultMessage);
+            if (result.Status != MidiExportTaskStatus.Cancelled)
+                MessageDialog.Show(this, resultMessage, "MIDI Export", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
     }
 
     private async void OnAudioRenderClick(object sender, RoutedEventArgs e)
@@ -8761,15 +8830,17 @@ public partial class MainWindow : Window
                     cancellationToken),
                 canCancel: true,
                 lockLevel: DesktopTaskLockLevel.FullApplication);
-            _session.SetStatusMessage(null);
             if (!completed || result is null) return;
             string message = AudioRenderResultFormatter.Format(result);
-            MessageDialog.Show(
-                this,
-                message,
-                "Audio Render",
-                MessageBoxButton.OK,
-                result.Status == AudioRenderTaskStatus.Completed ? MessageBoxImage.Information : MessageBoxImage.Warning);
+            if (result.Status is AudioRenderTaskStatus.Failed or AudioRenderTaskStatus.CompletedWithErrors)
+                ShowError("Audio Render", message);
+            else if (result.Status == AudioRenderTaskStatus.Cancelled)
+                _session.SetStatusMessage(message);
+            else
+            {
+                _session.SetStatusMessage(null);
+                MessageDialog.Show(this, message, "Audio Render", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
         }
     }
 
@@ -8781,8 +8852,7 @@ public partial class MainWindow : Window
         _ = ShowModalDialog(dialog);
     }
 
-    private void ShowUnavailable(string title, string message) =>
-        _session.SetStatusMessage($"{title}: {message}", isError: true);
+    private void ShowUnavailable(string title, string message) => ShowError(title, message);
 
     private async Task<Exception?> InitializeAudioWorkerForActiveProjectAsync(
         CancellationToken cancellationToken)
@@ -8822,14 +8892,8 @@ public partial class MainWindow : Window
         const string summary =
             "The Project is available, but the audio Worker could not be initialized. "
             + "Playback will retry initialization when started.";
-        _session.SetStatusMessage(
-            summary,
-            isError: true,
-            details: failure.ToString(),
-            detailsTitle: "Audio Worker Initialization");
-        ShowError(
-            "Audio Worker Initialization",
-            $"{summary}\n\n{failure.Message}");
+        ShowError("Audio Worker Initialization", $"{summary}\n\n{failure.Message}",
+            details: $"{summary}\n\n{failure}");
     }
 
     private Task<bool> RunOperationAsync(
@@ -8838,31 +8902,46 @@ public partial class MainWindow : Window
         DesktopTaskLockLevel lockLevel = DesktopTaskLockLevel.MainWindow) =>
         RunOperationAsync(title, _ => operation(), canCancel: false, lockLevel: lockLevel);
 
+    private Task<bool> RunEditOperationAsync(string title, Func<CancellationToken, Task> operation,
+        bool canCancel, Func<Exception, string>? failureDetail = null, bool observePaste = false) =>
+        RunOperationAsync(title, operation, canCancel, failureDetail: failureDetail,
+            presentation: observePaste ? TaskPresentation.ObservePaste : TaskPresentation.Edit);
+
+    internal static void FocusTaskWhenVisible(DesktopTaskViewModel task, FrameworkElement panel,
+        Button cancel, Border overlay)
+    {
+        panel.Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
+        {
+            if (!task.IsRunning || !task.IsProgressVisible || !panel.IsVisible
+                || Window.GetWindow(panel) is not { IsActive: true, IsEnabled: true }) return;
+            if (task.CanRequestCancel) cancel.Focus();
+            else overlay.Focus();
+        }));
+    }
+
     private async Task<bool> RunOperationAsync(
         string title,
         Func<CancellationToken, Task> operation,
         bool canCancel,
         DesktopTaskLockLevel lockLevel = DesktopTaskLockLevel.MainWindow,
-        Func<Exception, string?>? handledException = null)
+        Func<Exception, string?>? handledException = null,
+        Func<Exception, string>? failureDetail = null,
+        TaskPresentation presentation = TaskPresentation.Immediate,
+        bool background = false)
     {
-        if (_operationInProgress)
+        if (_operationInProgress || _session.IsForegroundTaskRunning)
         {
             _session.SetStatusMessage("Another foreground task is already running. Midora does not queue foreground tasks.", isError: true);
             return false;
         }
+        var document = presentation == TaskPresentation.Edit ? _session.Document : null;
+        long? revision = document?.PublicationRevision;
+        DesktopTaskViewModel task = _session.BeginTask(title, canCancel, lockLevel, presentation);
         _operationInProgress = true;
-        DesktopTaskViewModel task = _session.BeginTask(title, canCancel, lockLevel);
-        if (lockLevel >= DesktopTaskLockLevel.MainWindow)
-        {
-            await Dispatcher.InvokeAsync(() =>
-            {
-                if (!IsActive) return;
-                if (task.CanRequestCancel) TaskLockCancelButton.Focus();
-                else TaskLockOverlay.Focus();
-            }, DispatcherPriority.Input);
-        }
         try
         {
+            if (presentation == TaskPresentation.Immediate && lockLevel >= DesktopTaskLockLevel.MainWindow)
+                await Dispatcher.Yield(DispatcherPriority.Input);
             await operation(task.CancellationToken);
             _session.CompleteTask(task, "Succeeded");
             return true;
@@ -8880,7 +8959,10 @@ public partial class MainWindow : Window
                 _session.CompleteTask(task, "Needs input", handledDetail);
                 return false;
             }
-            string detail = exception.Message;
+            string detail = failureDetail?.Invoke(exception) ?? exception.Message;
+            if (document is not null && ReferenceEquals(document, _session.Document)
+                && revision != document.PublicationRevision && failureDetail is null)
+                detail = $"The Project change was committed, but a later step failed. Check the result before retrying.\n\n{detail}";
             if (exception is MidoraPackageExceptionV1 package)
             {
                 if (package.TargetPath is { } target) detail += $"\n\nProject: {target}";
@@ -8888,7 +8970,7 @@ public partial class MainWindow : Window
                 if (package.TemporaryPath is { } temp) detail += $"\nTemporary file: {temp}";
             }
             _session.CompleteTask(task, "Failed", detail);
-            ShowError(title, detail);
+            if (!background) ShowError(title, detail);
             return false;
         }
         finally
@@ -8898,7 +8980,10 @@ public partial class MainWindow : Window
         }
     }
 
-    private bool RunSynchronous(string title, Action operation)
+    private bool TryCommitField(string title, Action operation) =>
+        RunSynchronous(title, operation, reportInline: true);
+
+    private bool RunSynchronous(string title, Action operation, bool reportInline = false)
     {
         try
         {
@@ -8908,7 +8993,9 @@ public partial class MainWindow : Window
         catch (Exception exception)
         {
             if (_endingDropEdit) _dropEditRejected = true;
-            _session.SetStatusMessage($"{title}: {exception.Message}", isError: true);
+            if (reportInline || _endingDropEdit)
+                _session.SetStatusMessage($"{title}: {exception.Message}", isError: true);
+            else ShowError(title, exception.Message);
             return false;
         }
     }
@@ -9007,7 +9094,20 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ShowError(string title, string message) => MessageDialog.Show(this, message, title, MessageBoxButton.OK, MessageBoxImage.Error);
+    private static void PresentFailure(Window owner, string title, string message)
+    {
+        if (!owner.IsVisible || owner.Dispatcher.HasShutdownStarted) return;
+        MessageDialog.Show(owner, message, title, MessageBoxButton.OK, MessageBoxImage.Error);
+    }
+
+    internal void ShowError(string title, string message, Window? owner = null, string? details = null)
+    {
+        if (string.IsNullOrWhiteSpace(message)) message = "The operation failed. Check the current selection and try again.";
+        _session.SetStatusMessage($"{title}: {message}", isError: true, details: details ?? message, detailsTitle: title);
+        if (owner is null && IsVisible && !IsActive)
+            owner = OwnedWindows.OfType<Window>().FirstOrDefault(child => child.IsActive && child.IsVisible);
+        _presentFailure(owner ?? this, title, message);
+    }
 
     private SaveFileDialog CreateProjectSaveDialog(string title) => new()
     {
@@ -9245,11 +9345,17 @@ public partial class MainWindow : Window
         }
         if (_session.IsMainWindowTaskLocked)
         {
-            DependencyObject? focused = Keyboard.FocusedElement as DependencyObject;
-            if (focused is null || !TaskLockOverlay.IsAncestorOf(focused))
+            if (e.Key == Key.Escape && !_session.IsFullApplicationTaskLocked)
             {
+                _session.ActiveForegroundTask?.RequestCancel();
                 e.Handled = true;
+                return;
             }
+            // The editor can still own keyboard focus during the first 500 ms.
+            // Only the active cancel button may receive keys through the lock.
+            if (!TaskLockCancelButton.IsKeyboardFocusWithin || !TaskLockCancelButton.IsVisible
+                || e.Key == Key.Tab)
+                e.Handled = true;
             return;
         }
         if (e.Key == Key.Tab) _inputVersion++;
@@ -9486,7 +9592,7 @@ public partial class MainWindow : Window
     private async void StartWorkspaceEdit(IProjectEditCommand command, Action? afterPublication = null)
     {
         try { await ExecuteWorkspaceEditAsync(command, afterPublication); }
-        catch (Exception exception) { _session.SetStatusMessage($"{command.Name}: {exception.Message}", isError: true); }
+        catch (Exception exception) { ShowError(command.Name, exception.Message); }
     }
 
     private void OnSessionStateChanged(object? sender, PropertyChangedEventArgs e)
@@ -9650,9 +9756,9 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            _session.SetStatusMessage(
-                $"Selection operation failed: {ex.Message}",
-                isError: true);
+            if (!cancellation.IsCancellationRequested && ReferenceEquals(_session.ActiveWorkspace, workspace)
+                && ReferenceEquals(surface.Snapshot, snapshot))
+                ShowError("Select Objects", ex.Message);
         }
         finally
         {
@@ -9767,7 +9873,7 @@ public partial class MainWindow : Window
         {
             return;
         }
-        try
+        await RunTimelineEditAsync("Duplicate Selection", async steps =>
         {
             WorkspaceTimelineSelectionSource? timelineSource =
                 workspace.Selection.HomogeneousTimelineSource;
@@ -9784,8 +9890,8 @@ public partial class MainWindow : Window
                             long target = cursor == 0
                                 ? checked(located.Segment.ProjectStartTick + located.Segment.LengthTicks)
                                 : cursor;
-                            if (!await ExecuteWorkspaceEditAsync(ProjectDomainEditCommands.DuplicateSegments(
-                                ids, primary, ResolveArrangementTargetTrack(project, arrangement), target))) return;
+                            await steps.PublishAsync(ProjectDomainEditCommands.DuplicateSegments(
+                                ids, primary, ResolveArrangementTargetTrack(project, arrangement), target));
                         }
                         else if (TimelineWorkspaceViewModel.FindMidiSegment(project, primary) is { } midi)
                         {
@@ -9796,8 +9902,8 @@ public partial class MainWindow : Window
                             { Kind: ArrangementLaneKind.PureMidiTrack, ObjectId: MidoraId activeTrackId }
                                     ? activeTrackId
                                     : midi.Track.Id;
-                            if (!await ExecuteWorkspaceEditAsync(ProjectDomainEditCommands.DuplicateMidiSegments(
-                                ids, primary, targetTrackId, target))) return;
+                            await steps.PublishAsync(ProjectDomainEditCommands.DuplicateMidiSegments(
+                                ids, primary, targetTrackId, target));
                         }
                         else throw new InvalidOperationException("The primary Segment no longer exists.");
                         break;
@@ -9811,32 +9917,30 @@ public partial class MainWindow : Window
                         if (TimelineWorkspaceViewModel.FindSegment(project, segmentId) is { } located)
                         {
                             var source = located.Segment.Notes.CreateQuerySnapshot();
-                            var read = await ReadSelectionInputAsync((readProject, token) => ReadSelectionInputMetrics(readProject, source, ids,
+                            var read = await steps.ReadAsync((readProject, token) => ReadSelectionInputMetrics(readProject, source, ids,
                                 static item => (item.StartTick, checked(item.StartTick + item.LengthTicks), item.Note, (double)item.Velocity), token));
-                            if (!read.Completed) return;
-                            if (read.Value.Ids.Count != ids.Count)
+                            if (read.Ids.Count != ids.Count)
                                 throw new InvalidOperationException("Ctrl+D currently duplicates Logical Notes in the Segment note scope.");
                             long target = cursor == 0
-                                ? checked(read.Value.MinimumTick + Math.Max(1, read.Value.MaximumLength))
+                                ? checked(read.MinimumTick + Math.Max(1, read.MaximumLength))
                                 : cursor;
-                            if (!await ExecuteWorkspaceEditAsync(ProjectDomainEditCommands.DuplicateLogicalNotes(segmentId, ids, segmentId, target))) return;
+                            await steps.PublishAsync(ProjectDomainEditCommands.DuplicateLogicalNotes(segmentId, ids, segmentId, target));
                         }
                         else if (TimelineWorkspaceViewModel.FindMidiSegment(project, segmentId) is { } midi)
                         {
                             var source = midi.Segment.Notes.CreateObjectSource();
-                            var read = await ReadSelectionInputAsync((readProject, token) => ReadSelectionInputMetrics(readProject, source, ids,
+                            var read = await steps.ReadAsync((readProject, token) => ReadSelectionInputMetrics(readProject, source, ids,
                                 static item => (item.StartTick, checked(item.StartTick + item.LengthTicks), item.Key, (double)item.NoteOnVelocity), token));
-                            if (!read.Completed) return;
-                            if (read.Value.Ids.Count != ids.Count)
+                            if (read.Ids.Count != ids.Count)
                                 throw new InvalidOperationException("Ctrl+D currently duplicates Direct MIDI Notes in the piano-roll scope.");
                             long target = cursor == 0
-                                ? checked(read.Value.MinimumTick + Math.Max(1, read.Value.MaximumLength))
+                                ? checked(read.MinimumTick + Math.Max(1, read.MaximumLength))
                                 : cursor;
-                            if (!await ExecuteWorkspaceEditAsync(ProjectDomainEditCommands.DuplicateDirectMidiNotes(
+                            await steps.PublishAsync(ProjectDomainEditCommands.DuplicateDirectMidiNotes(
                                 segmentId,
                                 ids,
-                                checked(target - read.Value.MinimumTick),
-                                0))) return;
+                                checked(target - read.MinimumTick),
+                                0));
                         }
                         else throw new InvalidOperationException("The Segment no longer exists.");
                         break;
@@ -9853,28 +9957,27 @@ public partial class MainWindow : Window
                         EventInstrument instrument = project.EventInstruments.Single(value => value.Id == instrumentId);
                         SubVoice voice = instrument.SubVoices.Single(value => value.Id == lane.SubVoiceId);
                         var source = voice.Events.CreateQuerySnapshot();
-                        var read = await ReadSelectionInputAsync((readProject, token) => ReadSelectionInputMetrics(readProject, source, ids,
+                        var read = await steps.ReadAsync((readProject, token) => ReadSelectionInputMetrics(readProject, source, ids,
                             static value => (value.Tick, value.Tick, 0, 0d), token,
                             value => value.Kind != TemplateEventKind.Note && TemplateEventMidiTargets.Enumerate(value).Contains(target)));
-                        if (!read.Completed) return;
-                        if (read.Value.Ids.Count != ids.Count)
+                        if (read.Ids.Count != ids.Count)
                         {
                             throw new InvalidOperationException(
                                 "Ctrl+D may duplicate event points from one SubVoice MIDI Event lane only.");
                         }
-                        long earliest = read.Value.MinimumTick;
+                        long earliest = read.MinimumTick;
                         long destination = instrumentWorkspace.EditCursorTick is > 0
                             ? instrumentWorkspace.EditCursorTick.Value
-                            : checked(read.Value.MaximumTick
+                            : checked(read.MaximumTick
                                 + Math.Max(1, instrumentWorkspace.EditorSettings.EffectiveOperationStepTicks));
-                        if (!await ExecuteWorkspaceEditAsync(ProjectDomainEditCommands.AdjustSubVoiceEventPoints(
+                        await steps.PublishAsync(ProjectDomainEditCommands.AdjustSubVoiceEventPoints(
                             instrumentId,
                             voice.Id,
                             ids,
                             target,
                             checked(destination - earliest),
                             valueDelta: 0,
-                            duplicate: true))) return;
+                            duplicate: true));
                         break;
                     }
                 default:
@@ -9884,11 +9987,7 @@ public partial class MainWindow : Window
                 workspace,
                 firstNewStableId,
                 timelineSource: timelineSource);
-        }
-        catch (Exception exception)
-        {
-            _session.SetStatusMessage($"Duplicate Selection: {exception.Message}", isError: true);
-        }
+        }, workspace);
     }
 
     private async void DeleteWorkspaceSelection()
@@ -9937,9 +10036,12 @@ public partial class MainWindow : Window
         }
         catch (Exception exception)
         {
-            _session.SetStatusMessage($"Delete Selection: {exception.Message}", isError: true);
+            ShowError("Delete Selection", exception.Message);
         }
     }
+
+    private Task<bool> ExecuteDeleteSelectionAsync(Func<MidoraProject, CancellationToken, IProjectEditCommand> read) =>
+        RunTimelineEditAsync("Delete Selection", async steps => await steps.PublishAsync(await steps.ReadAsync(read)));
 
     private async Task<bool> DeleteSegmentSelection(MidoraId segmentId, IReadOnlyCollection<MidoraId> ids)
     {
@@ -9973,7 +10075,7 @@ public partial class MainWindow : Window
             {
                 return await ExecuteWorkspaceEditAsync(ProjectDomainEditCommands.DeleteOpaqueMidiEvents(segmentId, ids));
             }
-            var read = await ReadSelectionInputAsync<IProjectEditCommand>((readProject, token) =>
+            return await ExecuteDeleteSelectionAsync((readProject, token) =>
             {
                 if (CountMatchingTimelineIds(readProject, midi.Segment.Notes.CreateObjectSource(), ids, token) == ids.Count)
                     return ProjectDomainEditCommands.DeleteDirectMidiNotes(segmentId, ids);
@@ -9984,7 +10086,6 @@ public partial class MainWindow : Window
                 throw new InvalidOperationException(
                     "A single delete gesture may target Direct MIDI Notes, Direct MIDI Events, or imported MIDI events, not a mixed selection.");
             });
-            return read.Completed && await ExecuteWorkspaceEditAsync(read.Value);
         }
         if (ids.Count == 1
             && location.Value.Segment.ParameterLanes.Any(lane => lane.Id == ids.First()))
@@ -10003,7 +10104,7 @@ public partial class MainWindow : Window
             }
             return false;
         }
-        var logicalRead = await ReadSelectionInputAsync<IProjectEditCommand>((readProject, token) =>
+        return await ExecuteDeleteSelectionAsync((readProject, token) =>
         {
             if (CountMatchingTimelineIds(readProject, location.Value.Segment.Notes.CreateQuerySnapshot(), ids, token) == ids.Count)
                 return ProjectDomainEditCommands.DeleteLogicalNotes(segmentId, ids);
@@ -10023,7 +10124,6 @@ public partial class MainWindow : Window
             throw new InvalidOperationException(
                 "A single delete gesture may target Logical Notes or points from one Logical Parameter Lane, not a mixed selection.");
         });
-        return logicalRead.Completed && await ExecuteWorkspaceEditAsync(logicalRead.Value);
     }
 
     private async Task<bool> DeleteInstrumentSelection(InstrumentWorkspaceViewModel workspace, IReadOnlyCollection<MidoraId> ids)
@@ -10130,7 +10230,7 @@ public partial class MainWindow : Window
                     step.Id));
             }
         }
-        var read = await ReadSelectionInputAsync<IProjectEditCommand>((readProject, token) =>
+        return await ExecuteDeleteSelectionAsync((readProject, token) =>
         {
             foreach (SubVoice candidateVoice in instrument.SubVoices)
             {
@@ -10163,7 +10263,6 @@ public partial class MainWindow : Window
                     "A single delete gesture may target Template Events from one SubVoice only.");
             return ProjectDomainEditCommands.DeleteTemplateEvents(instrumentId, selectedVoice.Id, ids);
         });
-        return read.Completed && await ExecuteWorkspaceEditAsync(read.Value);
     }
 
     private static IEnumerable<MappingChain> EnumerateInstrumentMappingChains(EventInstrument instrument) =>
@@ -10241,6 +10340,7 @@ public partial class MainWindow : Window
         if (e.ChangedButton is MouseButton.Left or MouseButton.Right)
         {
             _inputVersion++;
+            _chromeInput = null;
             TrackCommandInput(source, e);
         }
         if (_session.ActiveWorkspace is InstrumentWorkspaceViewModel

@@ -1,12 +1,12 @@
 # 01｜命令焦点、操作反馈和文件入口
 
-[工作台](README.md) · [首轮确认 Q-FB](05-Decisions.md#feedback) · [路径](05-Decisions.md#files) · [目录并发 Q-FILE03](06-Follow-up-Decisions.md#q-file03)。W1、W2 的产品选择已明确。全部仍未实施。
+[工作台](README.md) · [首轮确认 Q-FB](05-Decisions.md#feedback) · [路径](05-Decisions.md#files) · [目录并发 Q-FILE03](06-Follow-up-Decisions.md#q-file03)。W1、W2 的产品选择已明确。[W1 人工验收通过（UAT-EP-01.b、02）](09-Batch-I-Implementation.md#uat)；W2 未实施。下文行号与调查针对实施前源码。
 
 <a id="w1"></a>
 
 ## W1a　先让命令知道用户点了哪里（EP-01、20、28）
 
-**已核对：** [命令区域](../../src/midora-desktop/Midora.Desktop/MainWindow.CommandRegions.cs) 的 `TrackCommandInput` 根据来源和祖先推断区域，把 ScrollBar、Thumb 等当作交互子控件；[布局](../../src/midora-desktop/Midora.Desktop/MainWindow.xaml) 中有表头、主绘图区、独立的 Overview 和滚动组件，并非所有点击都能从同一个 Surface 找到 owner。命中交互控件与切换命令区域是两件事。不能简单把每个 ScrollBar 都当成钢琴卷帘。
+**实施前核对：** [命令区域](../../src/midora-desktop/Midora.Desktop/MainWindow.CommandRegions.cs) 的 `TrackCommandInput` 根据来源和祖先推断区域，把 ScrollBar、Thumb 等当作交互子控件；[布局](../../src/midora-desktop/Midora.Desktop/MainWindow.xaml) 中有表头、主绘图区、独立的 Overview 和滚动组件，并非所有点击都能从同一个 Surface 找到 owner。命中交互控件与切换命令区域是两件事。不能简单把每个 ScrollBar 都当成钢琴卷帘。
 
 | 点击位置 | 本批命令目标 | 不能附带的操作 |
 |---|---|---|
@@ -21,7 +21,7 @@
 
 ## W1b　把明确拒绝、失败、取消和部分成功分开（EP-08～11）
 
-**已核对：** [音乐命令](../../src/midora-desktop/Midora.Desktop/MainWindow.MusicClipboard.cs) 约 580～629 行先进入任务，再读取粘贴槽；传入 `handledException: MusicFailure`。[通用任务](../../src/midora-desktop/Midora.Desktop/MainWindow.xaml.cs) 约 8875～8892 行中，已翻译的异常走 `Needs input` 后返回，未翻译的才走 `Failed + ShowError`。[会话控制器](../../src/midora-desktop/Midora.Desktop/DesktopSessionController.cs) 完成任务时又按结果名称决定红色。外层另有只报状态的异常及未抛异常的部分成功。只在 catch 里再加一个弹窗不能覆盖这些路径。
+**实施前核对：** [音乐命令](../../src/midora-desktop/Midora.Desktop/MainWindow.MusicClipboard.cs) 约 580～629 行先进入任务，再读取粘贴槽；传入 `handledException: MusicFailure`。[通用任务](../../src/midora-desktop/Midora.Desktop/MainWindow.xaml.cs) 约 8875～8892 行中，已翻译的异常走 `Needs input` 后返回，未翻译的才走 `Failed + ShowError`。[会话控制器](../../src/midora-desktop/Midora.Desktop/DesktopSessionController.cs) 完成任务时又按结果名称决定红色。外层另有只报状态的异常及未抛异常的部分成功。只在 catch 里再加一个弹窗不能覆盖这些路径。
 
 按 Q-FB05，按一次用户动作归并结果，先撤进度覆盖层，再由正确 owner 展示最终结果，最后恢复焦点。不得以“没有抛异常”推断已提交。首批扫描热键、右键、浮动工具、拖放、List、批量命令、轨道与事件乐器、文件、播放/导出；给每个入口标明是否已有结果窗、谁负责显示。
 
@@ -33,12 +33,12 @@
 | 已可靠确认空槽 | 菜单禁用，Ctrl+V 仅简短提示；进度和错误弹窗都不显示 | 忙、权限不足、损坏、版本不兼容绝不能当空槽 |
 | 自动轮询、显示菜单探测、字段尚在输入、后台诊断刷新 | 不当成一次用户执行，不反复弹窗 | 保留禁用原因、内联校验、诊断；需要用户立即决策的致命错误另走既有路径 |
 
-现行 §20.11.10 的阻塞框只用于无法安全继续的情形；用户要求覆盖显式拒绝，拟扩展这项规则，不能顺带推翻 §20.11.12 的后台非干扰。参见 [SRS 20](../Midora-SRS-Initial-Release-v0.1/20-Common-Interaction-Validation-and-UI-Acceptance.md)。
+现行 §20.11.10 的阻塞框只用于无法安全继续的情形；用户要求覆盖显式拒绝，本批仅对明确发起的操作扩展这项规则，不能顺带推翻 §20.11.12 的后台非干扰。参见 [SRS 20](../Midora-SRS-Initial-Release-v0.1/20-Common-Interaction-Validation-and-UI-Acceptance.md)。
 
 ## W1c　进度窗只管显示，不承担互斥（EP-03、04、09）
 
 - **Q-FB02 A、Q-FB03 B：** 从一次编辑操作开始计时，未满 500 ms 不出现进度；达到时若仍在执行、适合呈现才显示。单击新增一个事件点也遵守此规则，不做“单点永不弹窗”的特例。包括复制、剪切、非空粘贴、批量读取与准备、需等待的 Undo/Redo。原本无需前台任务的快路不增加任务；打开、保存、导出、音频准备沿用原流程；拒绝、失败、操作前确认不等待。
-- 现行 `RunOperationAsync → BeginTask` 与主窗口锁、遮罩、焦点联动；单点与批量准备都可能走 staged 路径。分离命令保留、实际执行、可见进度、最终结果。计时从用户发起同一操作算起，不按阶段反复归零；操作立即开始，不插 500 ms 等待。
+- 原有 `RunOperationAsync → BeginTask` 与主窗口锁、遮罩、焦点联动；单点与批量准备都可能走 staged 路径。分离命令保留、实际执行、可见进度、最终结果。计时从用户发起同一操作算起，不按阶段反复归零；操作立即开始，不插 500 ms 等待。
 - 同一命令持有唯一令牌，先防重入、冻结来源/目标；交互仍可响应重绘和允许的 Escape，不放行新的冲突编辑，也不把下一次点击积压到别处。不能给每次无等待的鼠标动作强套慢任务路径。UI 同步阻塞时计时器不会救场，重工作必须实测线程与可取消边界。
 - 菜单按已观察版本执行；键盘粘贴先在命令保护下异步观察槽，确认空则直接结束，无论读取多慢都不出现粘贴进度。不能用上次“空”缓存拒绝新内容，也不能检查 A 后偷偷粘贴 B。未返回时用非模态忙提示与取消，非空后把耗时计入总时间。跨窗口清空/替换时，观察版本过期且尚未锁定原代的请求不能读错代；已取得有效读取租约则按 §20.6.3 读完原代，不被替换打断。
 - 到阈值检查令牌、存活、完成、确认框、锁级别；仍执行方可显示，展示最新阶段/实际可取消性。确认框可见时不叠加或争焦；旧计时器不能弹到下一命令。完成不强留最短显示时间。失败不等待计时器。保留任务原有原子发布点、取消清理和有限内存路径。

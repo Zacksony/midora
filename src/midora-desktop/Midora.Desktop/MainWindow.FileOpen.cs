@@ -75,8 +75,7 @@ public partial class MainWindow
     private FileOpenOutcome ReportOccupied(ProjectInUseException occupied)
     {
         _session.Notice = occupied.Message;
-        if (!occupied.Located)
-            MessageDialog.Show(this, occupied.Message, "Open Project", MessageBoxButton.OK, MessageBoxImage.Information);
+        if (!occupied.Located) ShowError("Open Project", occupied.Message);
         return occupied.Located ? FileOpenOutcome.Located :
             occupied.ForegroundDenied ? FileOpenOutcome.ForegroundDenied : FileOpenOutcome.Failed;
     }
@@ -168,8 +167,13 @@ public partial class MainWindow
             ShowMidiImportReport(report);
         }
         if (handoffWarning is not null)
-            ShowError(file.Title, $"The project was opened, but setup or cleanup was incomplete.\n\n{handoffWarning.Message}");
-        ReportAudioWorkerInitializationFailure(audioFailure);
+        {
+            var detail = $"The project was opened, but setup or cleanup was incomplete.\n\n{handoffWarning.Message}";
+            if (audioFailure is not null)
+                detail += $"\n\nAudio Worker setup failed: {audioFailure.Message}\nPlayback will retry initialization.";
+            ShowError(file.Title, detail);
+        }
+        else ReportAudioWorkerInitializationFailure(audioFailure);
         if (midi)
         {
             var workspace = _session.ActiveWorkspace;

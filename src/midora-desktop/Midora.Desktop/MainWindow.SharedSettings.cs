@@ -44,7 +44,7 @@ public partial class MainWindow
                 (_preferenceStore.ReadCurrent(), ObserveCatalog()));
             if (!CanReceiveSettings || System.Windows.Input.Mouse.Captured is not null) return;
             if (snapshot.Notice is not null || snapshot.Revision != _appliedRevision)
-                await RefreshSharedSettingsAsync();
+                await ApplyLatestSettingsAsync(background: true);
             if (CanReceiveSettings && catalog != _catalogFile)
             {
                 var loaded = await Task.Run(() => new InstrumentCatalogStore(_instrumentCatalogStore.FilePath).Load());
@@ -73,33 +73,41 @@ public partial class MainWindow
         _session.SetStatusMessage("Shared settings: " + message, isError: true);
     }
 
-    private async Task<bool> RefreshSharedSettingsAsync()
+    private Task<bool> RefreshSharedSettingsAsync() => TryRefreshSettingsAsync(background: false);
+
+    private async Task<bool> TryRefreshSettingsAsync(bool background)
     {
-        try { return await ApplyLatestSettingsAsync(); }
+        try { return await ApplyLatestSettingsAsync(background); }
         catch (Exception ex)
         {
-            if (!_settingsClosed) ReportSharedError(ex.Message);
+            if (!_settingsClosed)
+            {
+                if (background) ReportSharedError(ex.Message);
+                else ShowError("Apply Shared Settings", ex.Message);
+            }
             return false;
         }
     }
 
     // Recheck before the first note, not on each pitch update of a held gesture.
     // Preparing a replacement worker can outlast the original key press.
-    private async void BeginAudition(string title, Action start)
+    private async void BeginAudition(string title, Action start, bool editingGesture = false)
     {
         long request = ++_auditionRequest;
-        if (CanReceiveSettings && !await RefreshSharedSettingsAsync()) return;
+        if (CanReceiveSettings && !await TryRefreshSettingsAsync(background: editingGesture)) return;
         if (_settingsClosed || request != _auditionRequest || _operationInProgress) return;
-        RunSynchronous(title, start);
+        // Audition while drawing/moving a note is incidental. It can be
+        // requested on each pitch change while the editor holds capture.
+        RunSynchronous(title, start, reportInline: editingGesture);
     }
 
-    private void EndAudition(string title, Action stop)
+    private void EndAudition(string title, Action stop, bool editingGesture = false)
     {
         _auditionRequest++;
-        RunSynchronous(title, stop);
+        RunSynchronous(title, stop, reportInline: editingGesture);
     }
 
-    private async Task<bool> ApplyLatestSettingsAsync()
+    private async Task<bool> ApplyLatestSettingsAsync(bool background)
     {
         if (!CanReceiveSettings) return false;
         var latest = _preferenceStore.ReadCurrent();
@@ -122,7 +130,7 @@ public partial class MainWindow
         if (audioChanged)
             return await RunOperationAsync("Applying Shared Settings",
                 token => _session.ApplyApplicationPreferencesAsync(next, token),
-                canCancel: false, lockLevel: DesktopTaskLockLevel.FullApplication);
+                canCancel: false, lockLevel: DesktopTaskLockLevel.FullApplication, background: background);
         await _session.ApplyApplicationPreferencesAsync(next);
         return true;
     }

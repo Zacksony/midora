@@ -9,6 +9,47 @@ namespace Midora.Playback.Tests;
 
 public sealed class CanonicalAudioUnitProjectionTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CutoffDefaultsReachTheAudioPlanAndCannotReuseOldZeroPcm(bool direct)
+    {
+        using MidoraProject project = new(480);
+        if (direct)
+        {
+            MidiChannelRoot root = new(project) { Name = "Cutoff", RoutingMode = MidiChannelRootRoutingMode.Auto };
+            project.MidiChannelRoots.Add(root);
+            AddMidiTrack(project, root, "Cutoff", 0, 60).Segments[0].ChannelEvents.Add(new(project)
+            {
+                Tick = 12, Kind = DirectMidiChannelEventKind.ControlChange, Data1 = 74, Data2 = 0, Order = 2
+            });
+        }
+        else
+        {
+            var voice = AddVoice(project, 60).Instrument.SubVoices[0];
+            voice.Events.Add(TemplateEvent.ControlChange(project, 12, 74, 0));
+        }
+        using MidoraCompiler compiler = new();
+        string ReadPlan(int expected)
+        {
+            var compiled = compiler.CompileFull(project);
+            var plan = MidiRenderPlanAdapter.CreateRealtime(compiled, 48000);
+            var cc = plan.Ports.ToArray().SelectMany(p => p.Events.ToArray())
+                .Where(e => e.Message.MessageType == MidiMessageType.ControlChange && e.Message.Byte1 == 74).ToArray();
+            Assert.Contains(cc, e => e.SampleFrame == 0 && e.Message.Byte2 == expected);
+            Assert.Contains(cc, e => e.SampleFrame == 600 && e.Message.Byte2 == 0);
+            string font = new('a', 64);
+            return direct
+                ? MidiSegmentPcmCacheKey.Create(Assert.Single(plan.Segments.ToArray()), 48000, font, "native", 500)
+                : MidiUnitPcmCacheKey.Create(Assert.Single(plan.UnitFragments.ToArray()), 48000, font, "native", 500);
+        }
+        string implicitKey = ReadPlan(64);
+        project.GlobalResetDefaults.Controllers[74] = 0;
+        Assert.NotEqual(implicitKey, ReadPlan(0));
+        project.GlobalResetDefaults.Controllers.Remove(74);
+        Assert.Equal(implicitKey, ReadPlan(64));
+    }
+
     [Fact]
     public void ShortGateLoopReachesAudioPlanAndInvalidatesPreviouslyUnloopedPcm()
     {

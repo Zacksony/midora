@@ -86,6 +86,36 @@ public static partial class TimelineObjectListIntegrationTests
         Invoke(window, "TrackCommandInput", title.Inlines.FirstInline, null);
         Assert.Equal(EditorArea.Browser, Area());
         Assert.Equal(instrument.Id, arrangement.SelectedBrowserInstrumentId);
+        var head = new ContentPresenter { Name = "ArrangementHeader", DataContext = arrangement };
+        var bar = new System.Windows.Controls.Primitives.ScrollBar { DataContext = arrangement };
+        var overview = new TimelineOverviewSurface { DataContext = arrangement };
+        foreach (var chrome in new FrameworkElement[] { head, bar, overview })
+            CommandAnchor.SetEditor(chrome, surface);
+        void Track(FrameworkElement chrome) => Invoke(window, "TrackCommandInput", chrome, null);
+        var editTick = arrangement.EditCursorTick;
+        Track(bar);
+        Assert.Equal(EditorArea.Arrangement, Area());
+        Track(head);
+        Assert.Equal(EditorArea.Headers, Area());
+        Track(bar);
+        Assert.Equal(EditorArea.Headers, Area());
+        Assert.False(TryClear());
+        Track(overview);
+        Assert.Equal(EditorArea.Arrangement, Area());
+        Enter(browser);
+        bar.IsEnabled = false;
+        Track(bar);
+        Assert.Equal(EditorArea.Browser, Area());
+        Assert.Equal(editTick, arrangement.EditCursorTick);
+        Assert.Equal(track, arrangement.SelectedArrangementTrackId);
+        Assert.Contains(segment, arrangement.Selection.Ids);
+        foreach (var lower in new[] { EditorArea.Events, EditorArea.Velocity, EditorArea.InstrumentChanges })
+        {
+            Assert.Equal(lower, CommandAnchor.Resolve(EditorArea.Piano, lower, true, false));
+            Assert.Equal(EditorArea.Piano, CommandAnchor.Resolve(EditorArea.Piano, lower, false, true));
+        }
+        Assert.Equal(EditorArea.Meta, CommandAnchor.Resolve(EditorArea.Tempo, EditorArea.Meta, true, false));
+        Assert.Equal(EditorArea.Piano, CommandAnchor.Resolve(EditorArea.Piano, EditorArea.SegmentStrip, true, false));
         Assert.Null(decorator.AdornerLayer.GetAdorners(surface));
         var outline = Assert.IsType<CommandRegionOutline>(Assert.Single(decorator.AdornerLayer.GetAdorners(pane)!));
         Assert.False(outline.IsHitTestVisible);

@@ -148,12 +148,7 @@ public partial class SplitNotesDialog : Window
         catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or OverflowException)
         {
             SetValidationStatus(exception.Message, ValidationStatus.Error);
-            _ = MessageDialog.Show(
-                this,
-                exception.Message,
-                "Split Notes",
-                MessageBoxButton.OK,
-                MessageBoxImage.Error);
+            MessageDialog.ReportFailure(this, "Split Notes", exception.Message);
         }
     }
 
@@ -191,12 +186,7 @@ public partial class SplitNotesDialog : Window
         catch (Exception exception) when (exception is ArgumentException or InvalidOperationException
                    or InvalidDataException or IOException or UnauthorizedAccessException or OverflowException)
         {
-            _ = MessageDialog.Show(
-                this,
-                exception.Message,
-                "Save Note Split Preset",
-                MessageBoxButton.OK,
-                MessageBoxImage.Error);
+            MessageDialog.ReportFailure(this, "Save Note Split Preset", exception.Message);
         }
     }
 

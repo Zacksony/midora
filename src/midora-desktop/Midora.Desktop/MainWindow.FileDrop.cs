@@ -48,7 +48,9 @@ public partial class MainWindow
         if (!feedback.Handled) return;
         if (feedback.File is not { } file)
         {
-            _session.SetStatusMessage(feedback.Message, isError: true);
+            // Do not enter a nested modal dispatcher inside the native drop callback.
+            string reason = feedback.Message ?? "Drop one supported project or MIDI file at a time.";
+            Dispatcher.InvokeAsync(() => ShowError("Open File", reason));
             return;
         }
 
@@ -69,7 +71,9 @@ public partial class MainWindow
         if (!await _fileDrag.ResumeAfterDropAsync() || !WindowAvailableForFileOpen()
             || !ReferenceEquals(previous, _session.Persistence) || !_session.CanReceiveFileDrop)
             return false;
-        return CommitFileDropEditor();
+        if (CommitFileDropEditor()) return true;
+        ShowError("Open File", "The pending field could not be committed. Check its value and drop the file again.");
+        return false;
     }
 
     // A task lock disables the editor and its CanEditProject guard. Commit through

@@ -25,6 +25,8 @@ public partial class TextDetailsDialog : Window
         catch (ExternalException)
         {
             CopyButton.Content = "Copy failed";
+            if (Owner is MainWindow window)
+                window.ShowError("Copy Details", "The Windows clipboard is unavailable. Close other clipboard operations and retry.", this);
         }
     }
 

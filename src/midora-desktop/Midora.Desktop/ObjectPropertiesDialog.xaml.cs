@@ -115,19 +115,21 @@ public partial class ObjectPropertiesDialog : Window
         catch (Exception exception)
         {
             _properties.ErrorText = exception.Message;
+            if (Owner is MainWindow window)
+                window.ShowError("Apply Properties", exception.Message, this);
         }
     }
 
     private async Task<bool> ApplyPreparedPropertiesAsync(IProjectEditCommand command)
     {
         DesktopTaskViewModel task = _session!.BeginTask("Apply Properties", canCancel: true,
-            DesktopTaskLockLevel.MainWindow);
+            DesktopTaskLockLevel.MainWindow, TaskPresentation.Properties);
         _isSubmitting = true;
         PropertyTaskOverlay.DataContext = task;
         PropertyTaskOverlay.Visibility = Visibility.Visible;
         try
         {
-            await Dispatcher.InvokeAsync(() => PropertyTaskCancelButton.Focus(), DispatcherPriority.Input);
+            PropertyTaskPanel.IsVisibleChanged += OnProgressVisibilityChanged;
             using DispatcherCoalescingProgress<TimelineEditPreparationProgress> progress = new(
                 Dispatcher, TimeSpan.FromMilliseconds(100),
                 value => task.Report(MainWindow.FormatTimelineEditPreparationProgress(value), value.IsIndeterminate ? null : value.OverallFraction));
@@ -154,9 +156,16 @@ public partial class ObjectPropertiesDialog : Window
         }
         finally
         {
+            PropertyTaskPanel.IsVisibleChanged -= OnProgressVisibilityChanged;
             _isSubmitting = false;
             PropertyTaskOverlay.Visibility = Visibility.Collapsed;
             PropertyTaskOverlay.DataContext = null;
+        }
+
+        void OnProgressVisibilityChanged(object sender, DependencyPropertyChangedEventArgs args)
+        {
+            if (args.NewValue is true)
+                MainWindow.FocusTaskWhenVisible(task, PropertyTaskPanel, PropertyTaskCancelButton, PropertyTaskOverlay);
         }
     }
 
@@ -165,10 +174,15 @@ public partial class ObjectPropertiesDialog : Window
 
     protected override void OnPreviewKeyDown(KeyEventArgs e)
     {
-        if (_isSubmitting && e.Key == Key.Escape)
+        if (_isSubmitting)
         {
-            (PropertyTaskOverlay.DataContext as DesktopTaskViewModel)?.RequestCancel();
-            e.Handled = true;
+            if (e.Key == Key.Escape)
+                (PropertyTaskOverlay.DataContext as DesktopTaskViewModel)?.RequestCancel();
+            if (e.Key is Key.Escape or Key.Tab || !PropertyTaskCancelButton.IsKeyboardFocusWithin)
+            {
+                e.Handled = true;
+                return;
+            }
         }
         base.OnPreviewKeyDown(e);
     }

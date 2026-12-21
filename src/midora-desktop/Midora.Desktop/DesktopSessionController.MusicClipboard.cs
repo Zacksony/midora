@@ -100,6 +100,7 @@ public sealed partial class DesktopSessionController
             {
                 token.ThrowIfCancellationRequested();
                 owner.Check(true);
+                using var suspended = owner.Task.SuspendForConfirmation();
                 var answer = ask();
                 owner.Check(true);
                 if (!accepted(answer)) owner.Task.RequestCancel();
@@ -126,12 +127,8 @@ public sealed partial class DesktopSessionController
             prepareRoots: (edit, result) => owner.AttachRoots(edit, result.Ids, token)), token);
         token.ThrowIfCancellationRequested();
         if (paste.Timing is { } timing) prompts?.Summary?.Invoke(timing);
-        if (paste.NonzeroReleaseVelocitiesLost > 0 && confirmLoss is not null && !confirmLoss(paste.NonzeroReleaseVelocitiesLost))
-        {
-            owner.Task.RequestCancel();
-            token.ThrowIfCancellationRequested();
-            throw new InvalidOperationException("Paste was not confirmed.");
-        }
+        if (paste.NonzeroReleaseVelocitiesLost > 0 && confirmLoss is not null)
+            Review(() => confirmLoss(paste.NonzeroReleaseVelocitiesLost), ok => ok);
         if (owner.IsStrip) await Task.Run(paste.VerifyPublication, token);
         owner.Seal(editing: true);
         try

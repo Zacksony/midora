@@ -182,7 +182,7 @@ public partial class MainWindow
             _session.RefreshWorkspaceSelection(workspace);
         }
         catch (OperationCanceledException) { }
-        catch (Exception ex) { _session.SetStatusMessage($"Select timeline objects: {ex.Message}", isError: true); }
+        catch (Exception ex) { ShowError("Select timeline objects", ex.Message); }
     }
 
     private void CacheObjectListSelection(WorkspaceViewModel workspace, TimelineObjectSelection selection)
@@ -240,7 +240,7 @@ public partial class MainWindow
             }
         }
         catch (OperationCanceledException) { }
-        catch (Exception ex) { _session.SetStatusMessage($"Timeline objects: {ex.Message}", isError: true); }
+        catch (Exception ex) { ShowError("Timeline objects", ex.Message); }
     }
 
     private async Task<TimelineObjectSelection?> ReadObjectListSelectionAsync(WorkspaceViewModel workspace,
@@ -471,7 +471,11 @@ public partial class MainWindow
                 SetTimelineCommandIcon(item);
                 item.Click += (_, _) =>
                 {
-                    if (!Current()) return;
+                    if (!Current())
+                    {
+                        ShowError(text, "The selection or its Project changed. Reopen the list menu and try again.");
+                        return;
+                    }
                     TimelineObjectListPane? previous = _pendingObjectListCommandFocus;
                     _pendingObjectListCommandFocus = menu.PlacementTarget as TimelineObjectListPane;
                     try { action(); }
@@ -504,7 +508,7 @@ public partial class MainWindow
         if (!PrepareForModalSurface() || _session.Project is not MidoraProject project) return;
         var context = ObjectPropertiesSelectionContext.Capture(workspace) with { Ids = ids, Source = source };
         ObjectPropertiesViewModel? properties = null;
-        bool read = await RunOperationAsync("Read Properties", async token =>
+        bool read = await RunEditOperationAsync("Read Properties", async token =>
         {
             using DispatcherCoalescingProgress<TimelineEditPreparationProgress> progress = new(Dispatcher,
                 TimeSpan.FromMilliseconds(100), value => _session.ActiveForegroundTask?.Report(

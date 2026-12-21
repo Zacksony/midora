@@ -9,6 +9,31 @@ namespace Midora.MidiExport.Tests;
 public sealed class CanonicalMidiFileExporterTests
 {
     [Theory]
+    [InlineData(null, 64)]
+    [InlineData(0, 0)]
+    [InlineData(127, 127)]
+    public void CutoffUsesCanonicalInitializationAndPreservesAnExplicitZero(int? initial, int expected)
+    {
+        var fixture = CreateProject();
+        using var project = fixture.Project;
+        if (initial.HasValue) fixture.Voice.InitialState.Controllers[74] = initial.Value;
+        fixture.Voice.Events.Add(TemplateEvent.ControlChange(project, 48, 74, 0));
+        using var compiler = new MidoraCompiler();
+        var compiled = compiler.CompileFull(project, new() { Purpose = CompilationPurpose.MidiExport });
+        var result = CanonicalMidiFileExporter.EncodeWholeProject(new()
+        {
+            CompiledResult = compiled,
+            ConductorTrackName = "Cutoff",
+            LogicalTracks = [Layout(fixture.Track.Id, 0, "Cutoff")]
+        });
+        Assert.True(result.Succeeded);
+        var cc = ParseTracks(result.FileBytes)[1].ChannelEvents
+            .Where(e => (e.Data[0] & 0xf0) == 0xb0 && e.Data[1] == 74).ToArray();
+        Assert.Equal(expected, cc.Last(e => e.Tick == 0).Data[2]);
+        Assert.Contains(cc, e => e.Tick == 48 && e.Data[2] == 0);
+    }
+
+    [Theory]
     [InlineData(576)]
     [InlineData(768)]
     public void ExportsLoopRepeatsBeforeGateExceedsTemplateLength(long gate)

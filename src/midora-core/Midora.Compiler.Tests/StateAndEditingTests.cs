@@ -5,6 +5,59 @@ namespace Midora.Compiler.Tests;
 
 public sealed class StateAndEditingTests
 {
+    [Theory]
+    [InlineData(null, 64)]
+    [InlineData(0, 0)]
+    [InlineData(64, 64)]
+    [InlineData(127, 127)]
+    public void CutoffResetUsesTheBuiltInCenterOnlyForImplicitValues(int? reset, int expected)
+    {
+        var fixture = CompilerTestProject.Create(segmentLength: 960);
+        using var project = fixture.Project;
+        fixture.Voice.Events.Add(TemplateEvent.Note(project, 0, 120, 60, 100));
+        CompilerTestProject.AddNote(fixture.Segment, fixture.Instrument, 0, 240);
+        CompilerTestProject.AddNote(fixture.Segment, fixture.Instrument, 240, 240);
+        using MidoraCompiler compiler = new();
+        static bool Cutoff(CanonicalMidiEvent e) =>
+            e.Message.MessageType == MidiMessageType.ControlChange && e.Message.Byte1 == 74;
+        Assert.DoesNotContain(compiler.CompileFull(project).Events.ToArray(), Cutoff);
+        fixture.Voice.Events.Add(TemplateEvent.ControlChange(project, 60, 74, 0));
+        if (reset is int value) project.GlobalResetDefaults.Controllers[74] = value;
+        var changes = new ProjectChangeSet();
+        changes.EventInstrumentIds.Add(fixture.Instrument.Id);
+        var actual = compiler.CompileIncremental(project, changes);
+        using MidoraCompiler reference = new();
+        Assert.Equal(reference.CompileFull(project).Events.ToArray(), actual.Events.ToArray());
+        var events = actual.Events.ToArray().Where(Cutoff).ToArray();
+        Assert.Equal(new long[] { 0, 240, 960 }, events.Where(e => e.Role == CanonicalEventRole.Reset).Select(e => e.Tick));
+        Assert.All(events.Where(e => e.Role == CanonicalEventRole.Reset), e => Assert.Equal(expected, e.Message.Byte2));
+        Assert.Equal(new long[] { 60, 300 }, events.Where(e => e.Role == CanonicalEventRole.ControlChange
+            && e.Message.Byte2 == 0).Select(e => e.Tick));
+    }
+
+    [Fact]
+    public void CutoffMappingTargetDefaultIsNotTheSameAsExplicitZero()
+    {
+        var fixture = CompilerTestProject.Create();
+        using var project = fixture.Project;
+        var point = TemplateEvent.ControlChange(project, 0, 74, 0);
+        point.ValueMappings.Add(new ValueMappingStep(project)
+        {
+            Source = MappingSource.CurrentValue,
+            Operation = MappingOperation.Remap,
+            SourceMinimum = 1,
+            SourceMaximum = 1,
+            TargetMinimum = 0,
+            TargetMaximum = 127,
+            DivideByZero = DivideByZeroPolicy.TargetDefault
+        });
+        fixture.Voice.Events.Add(point);
+        CompilerTestProject.AddNote(fixture.Segment, fixture.Instrument, 0, 20);
+        using MidoraCompiler compiler = new();
+        Assert.Contains(compiler.CompileFull(project).Events.ToArray(), e => e.Role == CanonicalEventRole.ControlChange
+            && e.Message.Byte1 == 74 && e.Message.Byte2 == 64);
+    }
+
     [Fact]
     public void TickZeroUserEventSuppressesConflictingInitialState()
     {

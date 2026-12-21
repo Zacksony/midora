@@ -185,7 +185,7 @@ public partial class MainWindow
             else
             {
                 menu.IsOpen = false;
-                _session.SetStatusMessage($"{label} is not available for the current selection.");
+                ShowError("Selection action", $"{label} is not available for the current selection.");
             }
         }
         catch (OperationCanceledException) { menu.IsOpen = false; }

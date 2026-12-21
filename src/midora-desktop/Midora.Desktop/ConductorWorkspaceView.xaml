@@ -8,7 +8,7 @@
     <Grid.ColumnDefinitions><ColumnDefinition Width="{Binding ConductorListWidth, Mode=TwoWay}" MinWidth="260" MaxWidth="720"/><ColumnDefinition Width="5"/><ColumnDefinition Width="*" MinWidth="240"/></Grid.ColumnDefinitions>
     <Grid>
       <Grid.RowDefinitions><RowDefinition Height="30"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-      <Border Padding="8,0" Background="{DynamicResource Brush.Surface.1}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1">
+      <Border local:CommandAnchor.Editor="{Binding ElementName=EventList}" Padding="8,0" Background="{DynamicResource Brush.Surface.1}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1">
         <TextBlock VerticalAlignment="Center" Text="CONDUCTOR EVENTS" Style="{DynamicResource Text.Overline}"/>
       </Border>
       <local:ConductorEventList x:Name="EventList" Grid.Row="1" Source="{Binding ConductorListSource}" FirstRow="{Binding ConductorListFirstRow, Mode=TwoWay}" Selection="{Binding SelectionSnapshot}">
@@ -29,7 +29,7 @@
     <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"/>
     <Grid Grid.Column="2">
       <Grid.RowDefinitions><RowDefinition Height="30"/><RowDefinition Height="{Binding ConductorTempoHeight, Mode=TwoWay}" MinHeight="140"/><RowDefinition Height="5"/><RowDefinition Height="{Binding ConductorMetaHeight, Mode=TwoWay}" MinHeight="200"/><RowDefinition Height="22"/></Grid.RowDefinitions>
-      <Border Padding="8,0" Background="{DynamicResource Brush.Surface.1}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1">
+      <Border local:CommandAnchor.Editor="{Binding ElementName=TempoTimeline}" Padding="8,0" Background="{DynamicResource Brush.Surface.1}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1">
         <Grid>
           <StackPanel VerticalAlignment="Center" Orientation="Horizontal"><TextBlock Text="TEMPO" Style="{DynamicResource Text.Overline}" VerticalAlignment="Center"/><TextBlock Margin="10,0,0,0" Text="BPM · discrete states" Style="{DynamicResource Text.Caption}" VerticalAlignment="Center"/></StackPanel>
           <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" VerticalAlignment="Center">
@@ -55,7 +55,7 @@
             CanEdit="{Binding DataContext.CanEditProject, RelativeSource={RelativeSource AncestorType=Window}}"
             IsTimeRangeSelectionEnabled="False"/>
         <ui:TimelinePlaybackCursorOverlay x:Name="TempoPlaybackCursor" StartTick="{Binding StartTick}" TickSpan="{Binding TickSpan}" SurfaceMode="EventLanes" LaneHeaderWidthOverride="{Binding LaneHeaderWidthOverride, ElementName=TempoTimeline}" PlaybackCursorTick="{Binding PlaybackCursorTick}"/>
-        <ScrollBar Grid.Column="1" Width="12" Orientation="Vertical" IsEnabled="{Binding CanScrollValues, ElementName=TempoTimeline}" Maximum="{Binding ValueScrollMaximum, ElementName=TempoTimeline}" Value="{Binding ValueScrollOffset, ElementName=TempoTimeline, Mode=TwoWay}" ViewportSize="{Binding ValueScrollViewportSize, ElementName=TempoTimeline}"/>
+        <ScrollBar local:CommandAnchor.Editor="{Binding ElementName=TempoTimeline}" Grid.Column="1" Width="12" Orientation="Vertical" IsEnabled="{Binding CanScrollValues, ElementName=TempoTimeline}" Maximum="{Binding ValueScrollMaximum, ElementName=TempoTimeline}" Value="{Binding ValueScrollOffset, ElementName=TempoTimeline, Mode=TwoWay}" ViewportSize="{Binding ValueScrollViewportSize, ElementName=TempoTimeline}"/>
       </Grid>
       <GridSplitter Grid.Row="2" Height="5" HorizontalAlignment="Stretch" ResizeDirection="Rows" ResizeBehavior="PreviousAndNext"/>
       <ui:TimelineSurface x:Name="MetaTimeline" Grid.Row="3" Margin="0,0,12,0" Tag="ConductorMeta" Focusable="True" SurfaceMode="Conductor"
@@ -68,7 +68,7 @@
           EditCursorTick="{Binding EditCursorTick}" PlaybackCursorTick="{Binding PlaybackCursorTick}"
           CanEdit="{Binding DataContext.CanEditProject, RelativeSource={RelativeSource AncestorType=Window}}"/>
       <ui:TimelinePlaybackCursorOverlay x:Name="MetaPlaybackCursor" Grid.Row="3" Margin="0,0,12,0" StartTick="{Binding StartTick}" TickSpan="{Binding TickSpan}" SurfaceMode="Conductor" LaneHeaderWidthOverride="{Binding LaneHeaderWidthOverride, ElementName=MetaTimeline}" PlaybackCursorTick="{Binding PlaybackCursorTick}"/>
-      <ui:TimelineOverviewSurface x:Name="Overview" Grid.Row="4" Snapshot="{Binding ConductorTempoSnapshot}" StartTick="{Binding StartTick, Mode=TwoWay}" TickSpan="{Binding TickSpan}" ExtentEndTick="{Binding TimelineExtentEndTick}" PlaybackCursorTick="{Binding PlaybackCursorTick}" EditCursorTick="{Binding EditCursorTick}"/>
+      <ui:TimelineOverviewSurface local:CommandAnchor.Editor="{Binding ElementName=TempoTimeline}" x:Name="Overview" Grid.Row="4" Snapshot="{Binding ConductorTempoSnapshot}" StartTick="{Binding StartTick, Mode=TwoWay}" TickSpan="{Binding TickSpan}" ExtentEndTick="{Binding TimelineExtentEndTick}" PlaybackCursorTick="{Binding PlaybackCursorTick}" EditCursorTick="{Binding EditCursorTick}"/>
     </Grid>
   </Grid>
 </UserControl>

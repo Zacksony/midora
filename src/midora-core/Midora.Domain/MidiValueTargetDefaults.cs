@@ -17,7 +17,7 @@ public static class MidiValueTargetDefaults
     public static int GetControllerDefaultValue(int controller) => controller switch
     {
         7 => 100,
-        10 => 64,
+        10 or 74 => 64,
         11 => 127,
         _ => 0
     };

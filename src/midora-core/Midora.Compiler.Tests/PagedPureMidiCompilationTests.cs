@@ -572,6 +572,8 @@ public sealed class PagedPureMidiCompilationTests
                     11,
                     77,
                     1));
+                writer.AddChannelEvent(stateSegment.Id, new(
+                    project.AllocateStableId(), 25, DirectMidiChannelEventKind.ControlChange, 74, 0, 2));
                 using PureMidiContentPack pack = writer.Complete();
                 noteSegment.AttachPagedContent(pack.GetSegmentSource(noteSegment.Id));
                 stateSegment.AttachPagedContent(pack.GetSegmentSource(stateSegment.Id));
@@ -597,6 +599,19 @@ public sealed class PagedPureMidiCompilationTests
                         && value.Source.DirectMidiObjectId != default);
                 Assert.Equal((byte)77, restored.Message.Byte2);
                 Assert.Equal(state.Id, restored.Source.TrackId);
+
+                // The shared Root uses the implicit center until the sibling's explicit
+                // minimum. Ending that sibling alone must not reset the remaining track.
+                CanonicalCompiledResult full = compiler.CompileFull(project);
+                static int LastCutoff(CanonicalCompiledResult source, long tick) =>
+                    source.QueryEventPages(tick, tick + 1, includeStateAtStart: true)
+                        .SelectMany(page => page.Items)
+                        .Last(e => e.Tick == tick && e.Message.MessageType == Midora.Midi.MidiMessageType.ControlChange
+                            && e.Message.Byte1 == 74).Message.Byte2;
+                Assert.Equal(64, LastCutoff(full, 0));
+                Assert.Equal(64, LastCutoff(full, 10));
+                Assert.Equal(0, LastCutoff(full, 25));
+                Assert.Equal(0, LastCutoff(result, 150));
             }
         }
         finally

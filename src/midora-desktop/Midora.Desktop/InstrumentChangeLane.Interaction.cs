@@ -182,7 +182,7 @@ public partial class InstrumentChangeLane
             }
         }
         catch (OperationCanceledException) { }
-        catch (Exception exception) { ResetGesture(); Host?.ReportInstrumentLaneFailure(exception); }
+        catch (Exception exception) { ResetGesture(); Host?.ShowError("Select Instrument Changes", exception.Message); }
     }
     private void OnPointMove(object sender, MouseEventArgs e)
     {
@@ -249,7 +249,7 @@ public partial class InstrumentChangeLane
             else Host?.PublishInstrumentSelection(workspace, CompressedMidoraIdSet.Empty);
         }
         catch (OperationCanceledException) { }
-        catch (Exception exception) { Host?.ReportInstrumentLaneFailure(exception); }
+        catch (Exception exception) { Host?.ShowError("Edit Instrument Changes", exception.Message); }
         finally { if (ReferenceEquals(lifetime, _interaction)) ResetGesture(); }
     }
     private void ResetGesture()
@@ -357,7 +357,7 @@ public partial class InstrumentChangeLane
         _workspace?.SelectionTools.EndTemporary();
         try { await SelectRangeAsync(0, long.MaxValue, ModifierKeys.None); }
         catch (OperationCanceledException) { }
-        catch (Exception e) { Host?.ReportInstrumentLaneFailure(e); }
+        catch (Exception e) { Host?.ShowError("Select Instrument Changes", e.Message); }
     }
     private void RefreshAndFocus() { Refresh(); if (IsVisible) Focus(); }
     internal void DrawGesture(DrawingContext dc, Typeface typeface, double dpi)

@@ -1566,7 +1566,7 @@ public sealed partial class MidoraCompiler : IDisposable
             },
             value.Kind is TemplateEventKind.RegisteredParameter or TemplateEventKind.NonRegisteredParameter ? 16383 :
             value.Kind == TemplateEventKind.PitchBend ? 8191 : 127,
-            DefaultTemplateValue(value.Kind), true);
+            DefaultTemplateValue(value.Kind, number), true);
         int secondary = ApplyMappedInt(value.SecondaryValue, secondaryMapping,
             context with { CurrentParameter = MappingTargetParameterV2.SecondaryValue, TargetOriginalValue = value.SecondaryValue },
             parameters, envelopes, functions, 0,
@@ -1730,8 +1730,10 @@ public sealed partial class MidoraCompiler : IDisposable
             };
     }
 
-    private static int DefaultTemplateValue(TemplateEventKind kind) => kind switch
+    private static int DefaultTemplateValue(TemplateEventKind kind, int number) => kind switch
     {
+        // Keep the existing template mapping fallbacks for unrelated controllers.
+        TemplateEventKind.ControlChange when number == 74 => MidiValueTargetDefaults.GetControllerDefaultValue(number),
         TemplateEventKind.PitchBendRange => 2,
         _ => 0
     };

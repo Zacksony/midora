@@ -765,7 +765,9 @@ public partial class InstrumentCatalogDialog : Window
             profile.ToModel());
         if (!result.Succeeded)
         {
-            ShowValidation(result.Notice?.Error?.Message ?? result.Notice?.Message ?? "Catalog export failed.");
+            string message = result.Notice?.Error?.Message ?? result.Notice?.Message ?? "Catalog export failed.";
+            ShowValidation(message);
+            MessageDialog.ReportFailure(this, "Export Instrument Catalog Profile", message);
             return;
         }
         HideValidation();
@@ -816,6 +818,7 @@ public partial class InstrumentCatalogDialog : Window
             or OverflowException)
         {
             ShowValidation(exception.Message);
+            MessageDialog.ReportFailure(this, "Import Instrument Catalog Profile", exception.Message);
         }
     }
 
@@ -1058,6 +1061,7 @@ public partial class InstrumentCatalogDialog : Window
             {
                 CloseScanOverlay();
                 ShowValidation(exception.Message);
+                MessageDialog.ReportFailure(this, "Scan Presets", exception.Message);
             }
         }
         finally
@@ -1168,6 +1172,7 @@ public partial class InstrumentCatalogDialog : Window
             if (submitError is not null)
             {
                 ShowValidation(submitError);
+                MessageDialog.ReportFailure(this, "Save Instrument Catalogs", submitError);
                 return;
             }
             Result = candidate;

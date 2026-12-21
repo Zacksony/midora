@@ -32,9 +32,7 @@ public partial class MainWindow
             else if (TimelineWorkspaceViewModel.FindSegment(project, owner) is { } logical)
             {
                 result.Add(new(LaneTabKey.Velocity, "Vel.", logical.Segment.Notes.Count));
-                var lanes = logical.Segment.ParameterLanes.ToDictionary(static lane => lane.ParameterId);
-                foreach (var option in timeline.ParameterLaneOptions)
-                    result.Add(new(LaneTabKey.From(option), option.Label, lanes.GetValueOrDefault(option.ParameterId)?.Points.Count ?? 0, "Parameter"));
+                result.AddRange(LogicalLaneDescriptors(timeline, logical.Segment));
             }
             else return null;
         }
@@ -59,11 +57,23 @@ public partial class MainWindow
         return (owner, result);
     }
 
+    internal static IEnumerable<LaneTabDescriptor> LogicalLaneDescriptors(
+        TimelineWorkspaceViewModel timeline, Segment segment)
+    {
+        // The parameter projection also supplies definition metadata before creation.
+        // Only a real lane in this particular Segment belongs in the directory and tabs.
+        var lanes = segment.ParameterLanes.ToDictionary(static lane => lane.Id);
+        foreach (var option in timeline.ParameterLaneOptions)
+            if (option.LaneId is { } id && lanes.TryGetValue(id, out var lane) && lane.ParameterId == option.ParameterId)
+                yield return new(LaneTabKey.From(option), option.Label, lane.Points.Count, "Parameter");
+    }
+
     internal void ActivateLaneTarget(WorkspaceViewModel workspace, LaneTabKey key, bool explicitNavigation)
     {
         if (workspace is TimelineWorkspaceViewModel timeline)
         {
-            int index = timeline.ParameterLaneOptions.ToList().FindIndex(value => LaneTabKey.From(value) == key);
+            int index = timeline.ParameterLaneOptions.ToList().FindIndex(value =>
+                (value.IsDirectMidiLane || value.LaneId.HasValue) && LaneTabKey.From(value) == key);
             if (index < 0) return;
             bool changed = timeline.ActiveParameterLaneIndex != index;
             if (changed && ReferenceEquals(workspace, _session.ActiveWorkspace) && ActiveArea == EditorArea.Events)

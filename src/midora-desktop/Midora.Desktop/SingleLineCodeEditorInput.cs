@@ -57,7 +57,10 @@ internal static class SingleLineCodeEditorInput
         }
         catch (ExternalException)
         {
-            // A transient clipboard ownership failure must not escape the editor input route.
+            // QueryPaste remains silent. An explicitly executed command has an
+            // owner and must report a clipboard that became unavailable.
+            if (Window.GetWindow(editor) is { Owner: MainWindow main } dialog)
+                main.ShowError("Paste Text", "The Windows clipboard is unavailable. Try again.", dialog);
         }
     }
 }

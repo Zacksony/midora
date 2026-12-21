@@ -34,6 +34,20 @@ public partial class MessageDialog : Window
         BuildButtons(buttons);
     }
 
+    // Submission failures belong to the dialog that still owns the draft.
+    // Do not use this for validation while typing, browsing or changing fields.
+    internal static void ReportFailure(Window owner, string title, string message)
+    {
+        for (Window? parent = owner.Owner; parent is not null; parent = parent.Owner)
+        {
+            if (parent is not MainWindow main) continue;
+            main.ShowError(title, message, owner);
+            return;
+        }
+        if (owner.IsVisible)
+            _ = Show(owner, message, title, MessageBoxButton.OK, MessageBoxImage.Error);
+    }
+
     public static MessageBoxResult Show(
         Window? owner,
         string message,
