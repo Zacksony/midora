@@ -12,6 +12,6 @@ internal interface IBassMidiAudioWorkerSession : IDisposable
         long producerFrontierFrame,
         TimeSpan timeout);
     void ResumeHeldPreviewFromProducerFrontier(TimeSpan timeout);
-    void BeginBufferingRecovery(long recoveryEndFrame);
+    void BeginBufferingRecovery(long recoveryEndFrame, long underrunCount);
     void Stop(bool flush, TimeSpan timeout);
 }

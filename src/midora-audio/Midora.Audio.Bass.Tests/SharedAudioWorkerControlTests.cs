@@ -9,9 +9,9 @@ namespace Midora.Audio.Bass.Tests;
 public sealed class SharedAudioWorkerControlTests
 {
     [Fact]
-    public void CurrentRealtimeControlAbiIsVersionEight()
+    public void CurrentRealtimeControlAbiIsVersionNine()
     {
-        Assert.Equal(8, SharedAudioWorkerControl.ProtocolVersion);
+        Assert.Equal(9, SharedAudioWorkerControl.ProtocolVersion);
         Assert.Equal(88, System.Runtime.InteropServices.Marshal.SizeOf<AudioWorkerStatus>());
     }
 
@@ -86,7 +86,7 @@ public sealed class SharedAudioWorkerControlTests
         Assert.True(producer.TryEnqueueHeldPreviewPause());
         Assert.True(producer.TryEnqueueHeldPreviewApplyPlan(7));
         Assert.True(producer.TryEnqueueHeldPreviewResume());
-        Assert.True(producer.TryEnqueueBufferingRecovery(12_345));
+        Assert.True(producer.TryEnqueueBufferingRecovery(12_345, long.MaxValue));
         Assert.True(consumer.TryDequeue(out AudioWorkerControlCommand pause));
         Assert.Equal(AudioWorkerControlCommandKind.HeldPreviewPause, pause.Kind);
         Assert.Equal(0, pause.Payload);
@@ -99,6 +99,7 @@ public sealed class SharedAudioWorkerControlTests
         Assert.True(consumer.TryDequeue(out AudioWorkerControlCommand recovery));
         Assert.Equal(AudioWorkerControlCommandKind.BufferingRecoveryPrepare, recovery.Kind);
         Assert.Equal(12_345, recovery.Payload);
+        Assert.Equal(long.MaxValue, recovery.RecoveryUnderrunCount);
 
         Assert.True(producer.TryEnqueuePersistentProbe(101));
         Assert.True(producer.TryEnqueuePersistentStartPlayback(102));
@@ -159,7 +160,7 @@ public sealed class SharedAudioWorkerControlTests
             MidiMonitoringCommand.EnableSource(1)
         ];
         Assert.True(producer.TryEnqueueMonitoringCommands(expected));
-        Assert.True(producer.TryEnqueueBufferingRecovery(9_999));
+        Assert.True(producer.TryEnqueueBufferingRecovery(9_999, 2));
 
         Span<MidiMonitoringCommand> actual = stackalloc MidiMonitoringCommand[8];
         Assert.True(consumer.TryDequeueMonitoringCommands(actual, out int commandCount));
@@ -169,6 +170,52 @@ public sealed class SharedAudioWorkerControlTests
         Assert.True(consumer.TryDequeue(out AudioWorkerControlCommand recovery));
         Assert.Equal(AudioWorkerControlCommandKind.BufferingRecoveryPrepare, recovery.Kind);
         Assert.Equal(9_999, recovery.Payload);
+    }
+
+    [Fact]
+    public void MonitoringColdStartRetiresOnlyObsoleteRecoveryRepliesWithoutReorderingCommands()
+    {
+        using SharedAudioWorkerControl producer = SharedAudioWorkerControl.Create($"Midora.Audio.Control.Test.{Guid.NewGuid():N}");
+        using SharedAudioWorkerControl consumer = SharedAudioWorkerControl.Open(producer.Name);
+        MidiMonitoringCommand disable = MidiMonitoringCommand.DisableSource(1);
+        MidiMonitoringCommand enable = MidiMonitoringCommand.EnableSource(1);
+        Span<MidiMonitoringCommand> actual = stackalloc MidiMonitoringCommand[4];
+
+        Assert.True(producer.TryEnqueueMonitoringCommands([disable]));
+        Assert.True(producer.TryEnqueueBufferingRecovery(500, 1));
+        Assert.True(producer.TryEnqueueMonitoringCommands([enable]));
+        Assert.True(producer.TryEnqueueBufferingRecovery(800, 2));
+        Assert.True(producer.TryEnqueueBufferingRecovery(800, 3));
+        Assert.True(producer.TryEnqueueStop());
+        Assert.True(consumer.TryDequeueMonitoringCommands(actual, out int count, discardRecoveriesThrough: 2));
+        Assert.Equal(2, count);
+        Assert.Equal(disable, actual[0]);
+        Assert.Equal(enable, actual[1]);
+        Assert.True(consumer.TryDequeue(out var next));
+        Assert.Equal(3, next.RecoveryUnderrunCount);
+        Assert.True(consumer.TryDequeue(out next));
+        Assert.Equal(AudioWorkerControlCommandKind.Stop, next.Kind);
+
+        Assert.True(producer.TryEnqueueBufferingRecovery(1200, 4));
+        Assert.False(consumer.TryDequeueMonitoringCommands(actual, out count, discardRecoveriesThrough: 4));
+        Assert.Equal(0, count);
+        Assert.False(consumer.TryDequeue(out _));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void MissingOrCorruptRecoverySequenceIsRejected(long invalidCount)
+    {
+        using SharedAudioWorkerControl producer = SharedAudioWorkerControl.Create($"Midora.Audio.Control.Test.{Guid.NewGuid():N}");
+        using SharedAudioWorkerControl consumer = SharedAudioWorkerControl.Open(producer.Name);
+        Assert.Throws<ArgumentOutOfRangeException>(() => producer.TryEnqueueBufferingRecovery(5, invalidCount));
+        Assert.False(consumer.TryDequeue(out _));
+        Assert.True(producer.TryEnqueueBufferingRecovery(5, 1));
+        using MemoryMappedFile mapping = MemoryMappedFile.OpenExisting(producer.Name, MemoryMappedFileRights.ReadWrite);
+        using MemoryMappedViewAccessor view = mapping.CreateViewAccessor();
+        view.Write(128 + 16, invalidCount);
+        Assert.Throws<InvalidDataException>(() => consumer.TryDequeue(out _));
     }
 
     [Fact]
@@ -199,7 +246,7 @@ public sealed class SharedAudioWorkerControlTests
         using SharedAudioWorkerControl consumer = SharedAudioWorkerControl.Open(name);
         MidiMonitoringCommand expected = MidiMonitoringCommand.DisableSource(3);
 
-        Assert.True(producer.TryEnqueueBufferingRecovery(48_000));
+        Assert.True(producer.TryEnqueueBufferingRecovery(48_000, 1));
         Assert.True(producer.TryEnqueueMonitoringCommands([expected]));
         Assert.True(consumer.TryDequeue(out AudioWorkerControlCommand recovery));
         Assert.Equal(AudioWorkerControlCommandKind.BufferingRecoveryPrepare, recovery.Kind);
@@ -276,6 +323,7 @@ public sealed class SharedAudioWorkerControlTests
     [InlineData(4, SharedAudioWorkerControl.ProtocolVersion + 1)]
     [InlineData(8, SharedAudioWorkerControl.CommandCapacity - 1)]
     [InlineData(4, 7)]
+    [InlineData(4, 8)]
     [InlineData(12, 1)]
     [InlineData(24, 1)]
     [InlineData(64, 1)]
@@ -339,7 +387,11 @@ public sealed class SharedAudioWorkerControlTests
                 || actual.MonitoringCommand.SourceIndex != command.SourceIndex
                 || actual.MonitoringCommand.ZeroBasedPortNumber != command.ZeroBasedPortNumber
                 || actual.MonitoringCommand.SourceEnabled != command.SourceEnabled
-                || actual.MonitoringCommand.Message.PackedValue != command.Message.PackedValue)
+                || actual.MonitoringCommand.Message.PackedValue != command.Message.PackedValue
+                || !producer.TryEnqueueBufferingRecovery(i + 2L, i + 1L)
+                || !consumer.TryDequeue(out var recovery)
+                || recovery.Kind != AudioWorkerControlCommandKind.BufferingRecoveryPrepare
+                || recovery.RecoveryUnderrunCount != i + 1L || recovery.Payload != i + 2L)
             {
                 throw new InvalidDataException("Shared command payload changed during transfer.");
             }
@@ -402,6 +454,7 @@ public sealed class SharedAudioWorkerControlTests
     [Theory]
     [InlineData(128, (byte)byte.MaxValue)]
     [InlineData(140, (byte)1)]
+    [InlineData(144, (byte)1)]
     public void CorruptCommandKindAndReservedPayloadAreRejected(int offset, byte value)
     {
         string name = $"Midora.Audio.Control.Test.{Guid.NewGuid():N}";
@@ -438,7 +491,7 @@ public sealed class SharedAudioWorkerControlTests
             name,
             MemoryMappedFileRights.ReadWrite);
         using MemoryMappedViewAccessor view = mapping.CreateViewAccessor();
-        const int payload = 128 + (1_024 * 16) + 16;
+        const int payload = 128 + (1_024 * 24) + 16;
         if (offset is 0 or 4 or 8 or 56)
         {
             view.Write(payload + offset, checked((int)value));

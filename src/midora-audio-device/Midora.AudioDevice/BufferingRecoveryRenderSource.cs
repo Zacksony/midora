@@ -15,8 +15,11 @@ public sealed unsafe class BufferingRecoveryRenderSource : IAudioRenderSource, I
     private byte* _acquiredPointer;
     private byte* _frames;
     private float* _workBuffer;
-    private long _replayFrameCount;
-    private long _replayPosition;
+    // Absolute source frames. The reservation is circular relative to the
+    // first prepared frame; only [next, end) is still owned by the replay.
+    private long _replayOrigin;
+    private long _replayNext;
+    private long _replayEnd;
     private int _replaying;
     private bool _disposed;
 
@@ -135,18 +138,20 @@ public sealed unsafe class BufferingRecoveryRenderSource : IAudioRenderSource, I
             return _underlying.PullFrames(destination, requestedFrameCount);
         }
 
-        long remaining = _replayFrameCount - _replayPosition;
+        long remaining = _replayEnd - _replayNext;
         int replayed = (int)Math.Min(requestedFrameCount, remaining);
         if (replayed != 0)
         {
-            nuint byteCount = checked((nuint)replayed * (nuint)Format.BytesPerFrame);
-            NativeMemory.Copy(
-                _frames + checked(_replayPosition * Format.BytesPerFrame),
-                destination,
-                byteCount);
-            _replayPosition += replayed;
+            long index = (_replayNext - _replayOrigin) % _capacityFrameCount;
+            int first = (int)Math.Min(replayed, _capacityFrameCount - index);
+            NativeMemory.Copy(FrameAt(index), destination, ByteCount(first));
+            if (first < replayed)
+            {
+                NativeMemory.Copy(_frames, (byte*)destination + ByteCount(first), ByteCount(replayed - first));
+            }
+            _replayNext += replayed;
         }
-        if (_replayPosition != _replayFrameCount)
+        if (_replayNext != _replayEnd)
         {
             return AudioPullResult.Continue(replayed);
         }
@@ -159,6 +164,10 @@ public sealed unsafe class BufferingRecoveryRenderSource : IAudioRenderSource, I
         AudioPullResult tail = _underlying.PullFrames(
             destination + (replayed * Format.ChannelCount),
             requestedFrameCount - replayed);
+        if (!tail.IsValidForRequest(requestedFrameCount - replayed))
+        {
+            return AudioPullResult.Fault(replayed);
+        }
         return tail.Status switch
         {
             AudioPullStatus.Fault => AudioPullResult.Fault(replayed + tail.FrameCount),
@@ -198,10 +207,13 @@ public sealed unsafe class BufferingRecoveryRenderSource : IAudioRenderSource, I
     public void DiscardPreparedRecoveryForMonitoring()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        _replayPosition = 0;
-        _replayFrameCount = 0;
+        _replayOrigin = _replayNext = _replayEnd = 0;
         Volatile.Write(ref _replaying, 0);
     }
+
+    private byte* FrameAt(long index) => _frames + checked(index * Format.BytesPerFrame);
+
+    private nuint ByteCount(int frames) => checked((nuint)frames * (nuint)Format.BytesPerFrame);
 
     private bool PrepareRecoveryCore(
         AudioFrameRingBuffer ring,
@@ -210,35 +222,56 @@ public sealed unsafe class BufferingRecoveryRenderSource : IAudioRenderSource, I
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(ring);
-        if (ring.Format != Format || !ring.IsBuffering || IsReplaying)
+        // A record equality check initializes generic comparers on first use.
+        // This path must also be allocation-free on the first underrun.
+        AudioFormat format = Format;
+        if (ring.Format.SampleRate != format.SampleRate
+            || ring.Format.ChannelCount != format.ChannelCount
+            || ring.Format.SampleFormat != format.SampleFormat
+            || !ring.IsBuffering || ring.ProducerFaulted)
         {
             throw new InvalidOperationException(
-                "A recovery span requires a matching latched ring and no active replay.");
+                "A recovery span requires a matching, non-faulted latched ring.");
         }
         long failureFrame = ring.ReadPositionFrame;
-        long recoveryFrames = recoveryEndFrame - failureFrame;
-        if (recoveryFrames <= 0 || recoveryFrames > _capacityFrameCount)
+        if (recoveryEndFrame <= failureFrame || recoveryEndFrame - failureFrame > _capacityFrameCount)
         {
             throw new ArgumentOutOfRangeException(nameof(recoveryEndFrame));
         }
 
-        int copied = ring.CopyAvailableFramesTo((float*)_frames, checked((int)Math.Min(
-            _capacityFrameCount,
-            int.MaxValue)));
-        if (copied > recoveryFrames)
+        // The producer is paused. The ring owns [F, write), then the spool
+        // owns [write, replayEnd). A relatch can happen at any point, even F.
+        bool extending = IsReplaying;
+        long write = ring.WritePositionFrame;
+        if (extending && _replayNext != write)
         {
-            throw new InvalidOperationException(
-                "The producer frontier is beyond the requested recovery endpoint.");
+            throw new InvalidDataException("The recovery replay is not contiguous with the latched ring.");
         }
-        long prepared = copied;
-        _recoveryProgress?.Invoke(failureFrame, checked(failureFrame + prepared));
-        while (prepared < recoveryFrames)
+        long prepared = extending ? _replayEnd : write;
+        if (prepared >= recoveryEndFrame)
+        {
+            // Do not truncate a longer suffix or empty a completed producer.
+            _recoveryProgress?.Invoke(failureFrame, recoveryEndFrame);
+            return cancellationRequested?.Invoke() != true;
+        }
+        if (ring.ProducerCompleted)
+        {
+            throw new EndOfStreamException("The completed ring ends before the recovery endpoint.");
+        }
+
+        if (!extending)
+        {
+            ring.CopyAvailableFramesTo((float*)_frames, (int)Math.Min(_capacityFrameCount, ring.CapacityFrameCount));
+            _replayOrigin = failureFrame;
+        }
+        _recoveryProgress?.Invoke(failureFrame, prepared);
+        while (prepared < recoveryEndFrame)
         {
             if (cancellationRequested?.Invoke() == true)
             {
                 return false;
             }
-            int requested = (int)Math.Min(_workFrameCount, recoveryFrames - prepared);
+            int requested = (int)Math.Min(_workFrameCount, recoveryEndFrame - prepared);
             AudioPullResult result = _underlying.PullFrames(_workBuffer, requested);
             if (result.Status == AudioPullStatus.Buffering && result.FrameCount == 0)
             {
@@ -256,13 +289,18 @@ public sealed unsafe class BufferingRecoveryRenderSource : IAudioRenderSource, I
                 throw new InvalidDataException(
                     "The audio renderer could not complete the latched recovery span.");
             }
-            NativeMemory.Copy(
-                _workBuffer,
-                _frames + checked(prepared * Format.BytesPerFrame),
-                checked((nuint)result.FrameCount * (nuint)Format.BytesPerFrame));
+            // R - F fits the reservation. Wrapping here can only overwrite
+            // frames already handed to the ring, never an unplayed suffix.
+            long index = (prepared - _replayOrigin) % _capacityFrameCount;
+            int first = (int)Math.Min(result.FrameCount, _capacityFrameCount - index);
+            NativeMemory.Copy(_workBuffer, FrameAt(index), ByteCount(first));
+            if (first < result.FrameCount)
+            {
+                NativeMemory.Copy((byte*)_workBuffer + ByteCount(first), _frames, ByteCount(result.FrameCount - first));
+            }
             prepared += result.FrameCount;
-            _recoveryProgress?.Invoke(failureFrame, checked(failureFrame + prepared));
-            if (result.Status == AudioPullStatus.EndOfStream && prepared != recoveryFrames)
+            _recoveryProgress?.Invoke(failureFrame, prepared);
+            if (result.Status == AudioPullStatus.EndOfStream && prepared != recoveryEndFrame)
             {
                 throw new EndOfStreamException(
                     "The audio renderer ended before the recovery endpoint.");
@@ -274,9 +312,12 @@ public sealed unsafe class BufferingRecoveryRenderSource : IAudioRenderSource, I
             return false;
         }
 
-        ring.ResetBufferedFramesAtReadPosition();
-        _replayPosition = 0;
-        _replayFrameCount = recoveryFrames;
+        if (!extending)
+        {
+            ring.ResetBufferedFramesAtReadPosition();
+            _replayNext = failureFrame;
+        }
+        _replayEnd = recoveryEndFrame;
         Volatile.Write(ref _replaying, 1);
         return true;
     }

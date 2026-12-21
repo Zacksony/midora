@@ -9,6 +9,7 @@ public sealed unsafe class AudioFrameRingBuffer : IAudioRenderSource, IDisposabl
     private long _readPosition;
     private long _writePosition;
     private long _underrunCount;
+    private int _underrunRequestFrames;
     private int _buffering;
     private int _producerCompleted;
     private int _producerFaulted;
@@ -37,6 +38,8 @@ public sealed unsafe class AudioFrameRingBuffer : IAudioRenderSource, IDisposabl
 
     public int CapacityFrameCount => _capacityFrameCount;
 
+    public int PrefillFrameCount => (int)(_capacityFrameCount * 3L / 4);
+
     public int AvailableFrameCount
     {
         get
@@ -50,6 +53,8 @@ public sealed unsafe class AudioFrameRingBuffer : IAudioRenderSource, IDisposabl
     public int FreeFrameCount => _capacityFrameCount - AvailableFrameCount;
 
     public long UnderrunCount => Volatile.Read(ref _underrunCount);
+
+    public int UnderrunRequestFrames => Volatile.Read(ref _underrunRequestFrames);
 
     public bool IsBuffering => Volatile.Read(ref _buffering) != 0;
 
@@ -96,10 +101,7 @@ public sealed unsafe class AudioFrameRingBuffer : IAudioRenderSource, IDisposabl
                 : AudioPullResult.Continue(0);
         }
 
-        long read = _readPosition;
-        long write = Volatile.Read(ref _writePosition);
-        int availableFrames = (int)(write - read);
-
+        // Acquire the release of a recovery before reading its new frontier.
         if (IsBuffering)
         {
             NativeMemory.Clear(
@@ -108,11 +110,17 @@ public sealed unsafe class AudioFrameRingBuffer : IAudioRenderSource, IDisposabl
             return AudioPullResult.Buffering();
         }
 
-        if (availableFrames < requestedFrameCount && !ProducerCompleted && !ProducerFaulted)
+        // If completion is visible, its final write must be in this snapshot.
+        bool completed = ProducerCompleted;
+        long read = _readPosition;
+        long write = Volatile.Read(ref _writePosition);
+        int availableFrames = (int)(write - read);
+        if (availableFrames < requestedFrameCount && !completed && !ProducerFaulted)
         {
             NativeMemory.Clear(
                 destination,
                 checked((nuint)requestedFrameCount * (nuint)Format.BytesPerFrame));
+            Volatile.Write(ref _underrunRequestFrames, requestedFrameCount);
             Interlocked.Increment(ref _underrunCount);
             Volatile.Write(ref _buffering, 1);
             return AudioPullResult.Buffering();
@@ -133,7 +141,7 @@ public sealed unsafe class AudioFrameRingBuffer : IAudioRenderSource, IDisposabl
             return AudioPullResult.Fault(copiedFrames);
         }
 
-        return ProducerCompleted && copiedFrames == availableFrames
+        return completed && copiedFrames == availableFrames
             ? AudioPullResult.EndOfStream(copiedFrames)
             : AudioPullResult.Continue(copiedFrames);
     }
@@ -241,6 +249,7 @@ public sealed unsafe class AudioFrameRingBuffer : IAudioRenderSource, IDisposabl
 
         Volatile.Write(ref _readPosition, framePosition);
         Volatile.Write(ref _writePosition, framePosition);
+        Volatile.Write(ref _underrunRequestFrames, 0);
         Volatile.Write(ref _buffering, 0);
         Volatile.Write(ref _producerCompleted, 0);
     }
@@ -266,6 +275,7 @@ public sealed unsafe class AudioFrameRingBuffer : IAudioRenderSource, IDisposabl
         {
             throw new InvalidOperationException("No ring underrun is latched.");
         }
+        Volatile.Write(ref _underrunRequestFrames, 0);
         Volatile.Write(ref _buffering, 0);
     }
 

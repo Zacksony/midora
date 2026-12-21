@@ -7,9 +7,9 @@ namespace Midora.Audio.Bass.Tests;
 [SupportedOSPlatform("windows")]
 public sealed class WorkerStatusPublicationTests
 {
-    // Deliberately fixed v8 wire offsets, independent of production helpers.
+    // Deliberately fixed v9 wire offsets, independent of production helpers.
     private const int Active = 16;
-    private const int Slots = 128 + 1_024 * 16;
+    private const int Slots = 128 + 1_024 * 24;
     private const int Stride = 128;
     private const int Count = 66;
     private const long Reader = 256;

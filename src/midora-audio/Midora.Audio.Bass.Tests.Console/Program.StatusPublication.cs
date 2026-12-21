@@ -22,7 +22,7 @@ public static partial class Program
             pointer += view.PointerOffset;
             ref long active = ref *(long*)(pointer + 16);
             ref int writer = ref *(int*)(pointer + 68);
-            const int slots = 128 + 1_024 * 16;
+            const int slots = 128 + 1_024 * 24;
             const int stride = 128;
             int current = (byte)Volatile.Read(ref active);
             int next = current + 1; // fresh mapping, only two previous commits

@@ -45,7 +45,8 @@ public enum AudioWorkerControlCommandKind : byte
 public readonly record struct AudioWorkerControlCommand(
     AudioWorkerControlCommandKind Kind,
     MidiMonitoringCommand MonitoringCommand,
-    long Payload = 0);
+    long Payload = 0,
+    long RecoveryUnderrunCount = 0);
 
 [StructLayout(LayoutKind.Sequential, Pack = 8)]
 public readonly record struct AudioWorkerStatus(
@@ -70,12 +71,12 @@ public readonly record struct AudioWorkerStatus(
 [SupportedOSPlatform("windows")]
 public sealed unsafe class SharedAudioWorkerControl : IDisposable
 {
-    public const int ProtocolVersion = 8;
+    public const int ProtocolVersion = 9;
     public const int CommandCapacity = 1_024;
 
     private const int Magic = 0x4357414d;
     private const int HeaderByteCount = 128;
-    private const int CommandByteCount = 16;
+    private const int CommandByteCount = 24;
     private const int MagicOffset = 0;
     private const int VersionOffset = 4;
     private const int CapacityOffset = 8;
@@ -435,16 +436,18 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
     public bool TryEnqueueHeldPreviewResume() => TryEnqueue(
         new(AudioWorkerControlCommandKind.HeldPreviewResume, default));
 
-    public bool TryEnqueueBufferingRecovery(long recoveryEndFrame)
+    public bool TryEnqueueBufferingRecovery(long recoveryEndFrame, long underrunCount)
     {
         if (recoveryEndFrame <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(recoveryEndFrame));
         }
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(underrunCount);
         return TryEnqueue(new(
             AudioWorkerControlCommandKind.BufferingRecoveryPrepare,
             default,
-            recoveryEndFrame));
+            recoveryEndFrame,
+            underrunCount));
     }
 
     public bool TryEnqueuePersistentProbe(long generation) =>
@@ -585,13 +588,16 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
     /// Dequeues contiguous monitoring commands without consuming the following
     /// non-monitoring command. A snapshot may contain one or more atomically
     /// published monitoring changes; their original order is preserved so they
-    /// can share one renderer cold start.
+    /// can share one renderer cold start. Only after the callback is stopped
+    /// and its ring reset may a cold start retire replies to obsolete latches.
     /// </summary>
     public bool TryDequeueMonitoringCommands(
         Span<MidiMonitoringCommand> destination,
-        out int commandCount)
+        out int commandCount,
+        long discardRecoveriesThrough = 0)
     {
         using ViewLease lease = new(this);
+        ArgumentOutOfRangeException.ThrowIfNegative(discardRecoveriesThrough);
         if (destination.IsEmpty)
         {
             throw new ArgumentException(
@@ -603,23 +609,28 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
         long write = Volatile.Read(ref Int64At(CommandWritePositionOffset));
         ValidateCommandRingPositions(read, write);
         commandCount = 0;
-        while (read + commandCount < write
-            && commandCount < destination.Length)
+        long cursor = read;
+        while (cursor < write && commandCount < destination.Length)
         {
-            AudioWorkerControlCommand command = ReadCommand(read + commandCount);
+            AudioWorkerControlCommand command = ReadCommand(cursor);
+            if (command.Kind == AudioWorkerControlCommandKind.BufferingRecoveryPrepare
+                && command.RecoveryUnderrunCount <= discardRecoveriesThrough)
+            {
+                cursor++;
+                continue;
+            }
             if (command.Kind != AudioWorkerControlCommandKind.Monitoring)
             {
                 break;
             }
             destination[commandCount++] = command.MonitoringCommand;
+            cursor++;
         }
-        if (commandCount == 0)
+        if (cursor != read)
         {
-            return false;
+            Volatile.Write(ref Int64At(CommandReadPositionOffset), cursor);
         }
-
-        Volatile.Write(ref Int64At(CommandReadPositionOffset), read + commandCount);
-        return true;
+        return commandCount != 0;
     }
 
     public void Dispose()
@@ -689,6 +700,10 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
         byte* target = CommandPointer(position);
         NativeMemory.Clear(target, CommandByteCount);
         target[0] = (byte)command.Kind;
+        if (command.Kind == AudioWorkerControlCommandKind.BufferingRecoveryPrepare)
+        {
+            *(long*)(target + 16) = command.RecoveryUnderrunCount;
+        }
         if (command.Kind is AudioWorkerControlCommandKind.HeldPreviewPause
             or AudioWorkerControlCommandKind.HeldPreviewApplyPlan
             or AudioWorkerControlCommandKind.HeldPreviewResume
@@ -722,7 +737,11 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
         int sourceIndex = *(int*)(source + 4);
         uint packedMessage = *(uint*)(source + 8);
         uint reserved = *(uint*)(source + 12);
-        if (reserved != 0 || sourceEnabled > 1)
+        long underrunCount = *(long*)(source + 16);
+        if (reserved != 0 || sourceEnabled > 1
+            || (kind == AudioWorkerControlCommandKind.BufferingRecoveryPrepare
+                ? underrunCount <= 0
+                : underrunCount != 0))
         {
             throw new InvalidDataException("The audio worker command payload or reserved field is invalid.");
         }
@@ -755,7 +774,7 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
                 throw new InvalidDataException(
                     "The audio worker Buffering recovery command payload is invalid.");
             }
-            return new(kind, default, recoveryEndFrame);
+            return new(kind, default, recoveryEndFrame, underrunCount);
         }
 
         if (kind is AudioWorkerControlCommandKind.PersistentProbe

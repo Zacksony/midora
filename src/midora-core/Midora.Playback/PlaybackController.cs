@@ -92,6 +92,11 @@ public enum RealtimePlaybackCacheMode
     UnitPcmAndPlaybackSpan
 }
 
+public readonly record struct BufferingRecoveryStatus(
+    long UnderrunCount,
+    long FailureFrame,
+    long PreparedThroughFrame);
+
 public interface IBufferingRecoveryRealtimePlaybackBackend
 {
     void SetNextBufferingRecoveryStorage(
@@ -100,7 +105,9 @@ public interface IBufferingRecoveryRealtimePlaybackBackend
 
     bool HasBufferingRecoveryStorage { get; }
 
-    void BeginBufferingRecovery(long recoveryEndFrame);
+    // Null outside Buffering. All three values come from one committed status.
+    BufferingRecoveryStatus? CurrentRecovery { get; }
+    void BeginBufferingRecovery(long recoveryEndFrame, long underrunCount);
 }
 
 public sealed class OutputDeviceSelectionRequiredException : InvalidOperationException
@@ -176,7 +183,7 @@ public sealed class PlaybackController : IDisposable
     private bool _heldPreviewGateOpen;
     private bool _releaseEditLockAtHeldGateEnd;
     private AudioRecoveryStorageUnavailableException? _recoveryStorageFailure;
-    private bool _bufferingRecoveryRequested;
+    private long _requestedUnderrunCount;
     private long _bufferingRecoveryStartFrame = -1;
     private long _bufferingRecoveryEndFrame = -1;
     private PlaybackMasterConfiguration _masterConfiguration;
@@ -242,14 +249,18 @@ public sealed class PlaybackController : IDisposable
         get
         {
             if (State != PlaybackState.Buffering
-                || !_bufferingRecoveryRequested
+                || _requestedUnderrunCount == 0
+                || _backend is not IBufferingRecoveryRealtimePlaybackBackend recovery
+                || recovery.CurrentRecovery is not { } status
+                || status.UnderrunCount != _requestedUnderrunCount
+                || status.FailureFrame != _bufferingRecoveryStartFrame
                 || _bufferingRecoveryStartFrame < 0
                 || _bufferingRecoveryEndFrame <= _bufferingRecoveryStartFrame)
             {
                 return null;
             }
             long preparedThroughFrame = Math.Clamp(
-                _backend.RenderPositionFrames,
+                status.PreparedThroughFrame,
                 _bufferingRecoveryStartFrame,
                 _bufferingRecoveryEndFrame);
             return (double)(preparedThroughFrame - _bufferingRecoveryStartFrame)
@@ -772,23 +783,30 @@ public sealed class PlaybackController : IDisposable
             EnterBackendError();
             return;
         }
-        if (_backend.IsBuffering)
+        // The callback can release and relatch between two UI polls. The
+        // underrun count, not a Playing edge or even a change in F, identifies it.
+        if (_backend is IBufferingRecoveryRealtimePlaybackBackend recoveryBackend)
         {
-            if (!_bufferingRecoveryRequested && !TryBeginBufferingRecovery())
+            if (recoveryBackend.CurrentRecovery is { } status)
             {
+                if (TryBeginBufferingRecovery(recoveryBackend, status))
+                {
+                    SetState(PlaybackState.Buffering);
+                }
                 return;
             }
-            SetState(PlaybackState.Buffering);
+        }
+        else if (_backend.IsBuffering)
+        {
+            EnterBufferingRecoveryError(new NotSupportedException(
+                "The selected realtime backend cannot prepare a complete natural recovery interval."));
             return;
         }
-        _bufferingRecoveryRequested = false;
-        _bufferingRecoveryStartFrame = -1;
-        _bufferingRecoveryEndFrame = -1;
         if (_heldPreviewGateOpen)
         {
             ExtendHeldPreviewWindowIfNeeded();
         }
-        SetState(_backend.IsBuffering ? PlaybackState.Buffering : PlaybackState.Playing);
+        SetState(PlaybackState.Playing);
         if (!_backend.IsCompleted)
         {
             return;
@@ -1426,7 +1444,7 @@ public sealed class PlaybackController : IDisposable
         CanonicalCompiledResult compiled,
         MidiRenderPlan plan)
     {
-        _bufferingRecoveryRequested = false;
+        _requestedUnderrunCount = 0;
         _bufferingRecoveryStartFrame = -1;
         _bufferingRecoveryEndFrame = -1;
         _recoveryStorageFailure = null;
@@ -1469,20 +1487,21 @@ public sealed class PlaybackController : IDisposable
         return Math.Max(1, Math.Min(frames, plan.TotalFrameCount));
     }
 
-    private bool TryBeginBufferingRecovery()
+    private bool TryBeginBufferingRecovery(
+        IBufferingRecoveryRealtimePlaybackBackend recoveryBackend,
+        BufferingRecoveryStatus status)
     {
+        if (_requestedUnderrunCount > 0 && status.UnderrunCount == _requestedUnderrunCount
+            && status.FailureFrame == _bufferingRecoveryStartFrame)
+        {
+            return true;
+        }
         CanonicalCompiledResult compiled = _activeResult
             ?? throw new InvalidOperationException(
                 "The active canonical playback result is unavailable during Buffering.");
         TempoSampleMap map = _activeTempoMap
             ?? throw new InvalidOperationException(
                 "The active Tempo map is unavailable during Buffering.");
-        if (_backend is not IBufferingRecoveryRealtimePlaybackBackend recoveryBackend)
-        {
-            EnterBufferingRecoveryError(new NotSupportedException(
-                "The selected realtime backend cannot prepare a complete natural recovery interval."));
-            return false;
-        }
         if (!recoveryBackend.HasBufferingRecoveryStorage)
         {
             EnterBufferingRecoveryError(_recoveryStorageFailure
@@ -1494,7 +1513,11 @@ public sealed class PlaybackController : IDisposable
 
         try
         {
-            long failureFrame = _backend.PositionFrames;
+            if (status.UnderrunCount <= _requestedUnderrunCount)
+            {
+                throw new InvalidDataException("The latched audio underrun sequence did not advance.");
+            }
+            long failureFrame = status.FailureFrame;
             long failureTick = map.SampleFrameToTick(
                 failureFrame,
                 compiled.StartTick,
@@ -1519,8 +1542,8 @@ public sealed class PlaybackController : IDisposable
             }
             _bufferingRecoveryStartFrame = failureFrame;
             _bufferingRecoveryEndFrame = recoveryEndFrame;
-            recoveryBackend.BeginBufferingRecovery(recoveryEndFrame);
-            _bufferingRecoveryRequested = true;
+            recoveryBackend.BeginBufferingRecovery(recoveryEndFrame, status.UnderrunCount);
+            _requestedUnderrunCount = status.UnderrunCount;
             return true;
         }
         catch (Exception exception)
@@ -1554,7 +1577,7 @@ public sealed class PlaybackController : IDisposable
         }
         ActiveTaskKind = PlaybackTaskKind.None;
         ReleaseEditLock();
-        _bufferingRecoveryRequested = false;
+        _requestedUnderrunCount = 0;
         _bufferingRecoveryStartFrame = -1;
         _bufferingRecoveryEndFrame = -1;
         LastError = cleanupError is null

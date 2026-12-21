@@ -38,6 +38,9 @@ public sealed class PersistentBassMidiAudioWorkerHostIntegrationTests
             Assert.True(ready.SignalAndWait(timeout));
             for (int i = 1; i <= count; i++)
             {
+                // Delayed replies for a finished task must not be read as
+                // exchange-file generations or poison the next playback.
+                Assert.True(host.Control.TryEnqueueBufferingRecovery(91_000 + i, i));
                 long generation = host.StartPlayback(request);
                 Assert.Equal(i, generation);
                 AudioWorkerStatus accepted = observer.ReadStatus();

@@ -188,10 +188,11 @@ public static class Program
                 continue;
             }
 
-            if (command.Kind == AudioWorkerControlCommandKind.Stop)
+            if (command.Kind is AudioWorkerControlCommandKind.Stop
+                or AudioWorkerControlCommandKind.BufferingRecoveryPrepare)
             {
-                // A Stop can race a naturally completed task's final cleanup.
-                // Once back in the host loop it is stale and safely ignored.
+                // A late Stop or underrun response can race natural completion.
+                // Neither is an exchange-file request for the next generation.
                 continue;
             }
 
@@ -560,7 +561,7 @@ public static class Program
             allowRestartAfterEndOfStream: true);
         renderWorker.Start();
 
-        int prefillThreshold = ringCapacityFrames * 3 / 4;
+        int prefillThreshold = ring.PrefillFrameCount;
         while (ring.AvailableFrameCount < prefillThreshold
             && !ring.ProducerCompleted
             && !ring.ProducerFaulted)
@@ -587,11 +588,18 @@ public static class Program
         MidiMonitoringCommand[] monitoringCommandBatch =
             new MidiMonitoringCommand[SharedAudioWorkerControl.CommandCapacity];
         Func<bool> stopCommandPending = control.HasPendingStopCommand;
-        Func<bool> recoverySuperseded = () =>
-            control.HasPendingStopCommand()
-            || control.HasPendingMonitoringCommand();
+        bool requiresMonitoringColdStart = rollingSource is not null
+            || plan.EventStreamDescriptor is not null;
+        WorkerBufferingRecovery recovery = new(
+            control, ring, renderWorker, recoverySource, recoveryStorageFailure, requiresMonitoringColdStart, renderer);
         output.Start();
-        control.PublishState(AudioWorkerState.Playing);
+        control.PublishRuntimeStatus(
+            AudioWorkerState.Playing,
+            output.ConsumedFrameCount,
+            GetRenderPosition(renderer, playbackSpanSource),
+            ring.UnderrunCount,
+            output.CallbackAllocatedBytes,
+            GetRenderingAllocatedBytes(renderWorker, rollingSource, renderer));
 
         bool stopRequested = false;
         bool flushOnStop = true;
@@ -670,97 +678,11 @@ public static class Program
                 }
                 if (command.Kind == AudioWorkerControlCommandKind.BufferingRecoveryPrepare)
                 {
-                    if (recoverySource is null)
-                    {
-                        throw new AudioRecoveryStorageUnavailableException(
-                            "The complete Buffering recovery interval has neither a disk spool nor an in-memory reservation.",
-                            recoveryStorageFailure ?? new OutOfMemoryException(
-                                "The Worker could not reserve the in-memory fallback."));
-                    }
-                    if (heldPreviewPaused)
-                    {
-                        throw new InvalidDataException(
-                            "A Buffering recovery command is invalid while held Preview is paused.");
-                    }
-                    if (!ring.IsBuffering)
-                    {
-                        // A monitoring cold start may have consumed the same
-                        // audible frontier before this already-published recovery
-                        // command reached the head of the ring. Its reset has
-                        // superseded the old recovery generation, so the command
-                        // is a deterministic no-op rather than a protocol fault.
-                        continue;
-                    }
-                    if (!renderWorker.TryPauseAtProducerFrontier(
-                            TimeSpan.FromSeconds(5),
-                            recoverySuperseded))
-                    {
-                        if (TryConsumeRecoveryCancellation(
-                                control,
-                                ref stopRequested,
-                                ref flushOnStop))
-                        {
-                            break;
-                        }
-                        continue;
-                    }
-                    bool recoveryPrepared;
-                    try
-                    {
-                        recoveryPrepared = recoverySource.TryPrepareRecovery(
-                            ring,
-                            command.Payload,
-                            recoverySuperseded);
-                    }
-                    finally
-                    {
-                        renderWorker.ResumeFromProducerFrontier();
-                    }
-                    if (!recoveryPrepared)
-                    {
-                        if (TryConsumeRecoveryCancellation(
-                                control,
-                                ref stopRequested,
-                                ref flushOnStop))
-                        {
-                            break;
-                        }
-                        continue;
-                    }
-                    bool monitoringSupersededRecovery = false;
-                    while (ring.AvailableFrameCount < prefillThreshold
-                        && !ring.ProducerCompleted
-                        && !ring.ProducerFaulted)
-                    {
-                        if (control.TryDequeuePendingStop(out bool recoveryStopFlush))
-                        {
-                            stopRequested = true;
-                            flushOnStop = recoveryStopFlush;
-                            break;
-                        }
-                        if (control.HasPendingMonitoringCommand())
-                        {
-                            monitoringSupersededRecovery = true;
-                            break;
-                        }
-                        Thread.Sleep(1);
-                    }
-                    if (stopRequested)
+                    if (!recovery.TryRecover(command, heldPreviewPaused)
+                        && TryConsumeRecoveryCancellation(control, ref stopRequested, ref flushOnStop))
                     {
                         break;
                     }
-                    if (monitoringSupersededRecovery
-                        || control.HasPendingMonitoringCommand())
-                    {
-                        continue;
-                    }
-                    if (ring.ProducerFaulted)
-                    {
-                        throw new MidoraAudioException(
-                            "The render-ahead producer faulted while publishing the recovery span; "
-                            + DescribeRenderAheadFault(renderWorker, renderer));
-                    }
-                    ring.ReleaseBuffering();
                     continue;
                 }
                 if (command.Kind != AudioWorkerControlCommandKind.Monitoring)
@@ -782,8 +704,6 @@ public static class Program
                 {
                     break;
                 }
-                bool requiresMonitoringColdStart = rollingSource is not null
-                    || plan.EventStreamDescriptor is not null;
                 if (requiresMonitoringColdStart)
                 {
                     // Mute/Solo is an audible-timeline replacement, not merely a
@@ -889,7 +809,8 @@ public static class Program
                                     && control.TryDequeueMonitoringCommands(
                                         monitoringCommandBatch.AsSpan(
                                             pendingMonitoringCommandCount),
-                                        out int supersedingCommandCount))
+                                        out int supersedingCommandCount,
+                                        discardRecoveriesThrough: ring.UnderrunCount))
                                 {
                                     pendingMonitoringCommandCount += supersedingCommandCount;
                                     if (!renderWorker.TryPauseAtProducerFrontier(
@@ -937,7 +858,8 @@ public static class Program
                                     monitoringCommandBatch,
                                     ref pendingMonitoringCommandCount,
                                     ref stopRequested,
-                                    ref flushOnStop))
+                                    ref flushOnStop,
+                                    discardRecoveriesThrough: ring.UnderrunCount))
                             {
                                 break;
                             }
@@ -1051,8 +973,8 @@ public static class Program
                     : AudioWorkerState.Playing;
             control.PublishRuntimeStatus(
                 state,
-                output.ConsumedFrameCount,
-                GetRenderPosition(renderer, playbackSpanSource),
+                state == AudioWorkerState.Buffering ? ring.ReadPositionFrame : output.ConsumedFrameCount,
+                state == AudioWorkerState.Buffering ? ring.WritePositionFrame : GetRenderPosition(renderer, playbackSpanSource),
                 ring.UnderrunCount,
                 output.CallbackAllocatedBytes,
                 GetRenderingAllocatedBytes(renderWorker, rollingSource, renderer));
@@ -1121,7 +1043,8 @@ public static class Program
         MidiMonitoringCommand[] destination,
         ref int commandCount,
         ref bool stopRequested,
-        ref bool flushOnStop)
+        ref bool flushOnStop,
+        long discardRecoveriesThrough = 0)
     {
         long maximumDeadline = Environment.TickCount64
             + MonitoringMaximumCoalescingMilliseconds;
@@ -1139,7 +1062,8 @@ public static class Program
             }
             if (control.TryDequeueMonitoringCommands(
                     destination.AsSpan(commandCount),
-                    out int addedCommandCount))
+                    out int addedCommandCount,
+                    discardRecoveriesThrough))
             {
                 commandCount += addedCommandCount;
                 quietDeadline = Math.Min(
@@ -1185,6 +1109,7 @@ public static class Program
             }
             if (output.CallbackCount > callbackCountBeforeStart
                 && (output.ConsumedFrameCount > consumerFrontierFrame
+                    || ring.IsBuffering
                     || ring.ProducerCompleted && ring.AvailableFrameCount == 0))
             {
                 return true;

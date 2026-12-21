@@ -246,6 +246,49 @@ public sealed class AudioFrameRingBufferTests
         }
     }
 
+    [Theory]
+    [InlineData(24)]
+    [InlineData(32)]
+    [InlineData(40)]
+    public unsafe void RelatchedReplayRetainsRingAndUnplayedFramesAndOnlyRendersMissingTail(int end)
+    {
+        CountingSource source = new(64);
+        using BufferingRecoveryRenderSource recovery = new(source, 32, 16);
+        using AudioFrameRingBuffer ring = new(source.Format, 16);
+        float* work = stackalloc float[16 * 2];
+        Assert.Equal(AudioPullStatus.Buffering, ring.PullFrames(work, 4).Status);
+        recovery.PrepareRecovery(ring, 32);
+        Assert.Equal(16, recovery.PullFrames(work, 16).FrameCount);
+        Assert.True(ring.TryWriteFrames(work, 16));
+        ring.ReleaseBuffering();
+        Assert.Equal(12, ring.PullFrames(work, 12).FrameCount);
+        Assert.Equal(AudioPullStatus.Buffering, ring.PullFrames(work, 8).Status);
+        Assert.True(recovery.IsReplaying);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        recovery.PrepareRecovery(ring, end);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(0, allocated);
+        Assert.True(ring.IsBuffering);
+        Assert.Equal(12, ring.ReadPositionFrame);
+        Assert.Equal(Math.Max(32, end), source.Position);
+        ring.ReleaseBuffering();
+        for (int i = 12; i < 64; i++)
+        {
+            if (ring.AvailableFrameCount == 0)
+            {
+                AudioPullResult next = recovery.PullFrames(work, 13);
+                Assert.True(next.FrameCount > 0);
+                Assert.True(ring.TryWriteFrames(work, next.FrameCount));
+            }
+            Assert.Equal(1, ring.PullFrames(work, 1).FrameCount);
+            Assert.Equal(i, work[0]);
+            Assert.Equal(-i, work[1]);
+        }
+        Assert.False(recovery.IsReplaying);
+        Assert.Equal(2, ring.UnderrunCount);
+    }
+
     [Fact]
     public unsafe void MonitoringReplacementDiscardsPreparedRecoveryReplay()
     {

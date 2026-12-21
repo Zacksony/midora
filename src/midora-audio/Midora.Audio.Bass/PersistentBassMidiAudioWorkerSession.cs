@@ -258,10 +258,10 @@ internal sealed class PersistentBassMidiAudioWorkerSession : IBassMidiAudioWorke
             "resume");
     }
 
-    public void BeginBufferingRecovery(long recoveryEndFrame)
+    public void BeginBufferingRecovery(long recoveryEndFrame, long underrunCount)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (!_host.Control.TryEnqueueBufferingRecovery(recoveryEndFrame))
+        if (!_host.Control.TryEnqueueBufferingRecovery(recoveryEndFrame, underrunCount))
         {
             throw new InvalidOperationException("The bounded audio worker command ring is full.");
         }

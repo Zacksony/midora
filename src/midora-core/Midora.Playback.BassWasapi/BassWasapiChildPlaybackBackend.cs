@@ -100,6 +100,17 @@ public sealed class BassWasapiChildPlaybackBackend
 
     public bool IsBuffering => CurrentStatus.State == AudioWorkerState.Buffering;
 
+    public BufferingRecoveryStatus? CurrentRecovery
+    {
+        get
+        {
+            AudioWorkerStatus status = CurrentStatus;
+            return status.State == AudioWorkerState.Buffering
+                ? new(status.UnderrunCount, status.PositionFrame, status.RenderPositionFrame)
+                : null;
+        }
+    }
+
     public long CallbackAllocatedBytes => CurrentStatus.CallbackAllocatedBytes;
 
     public long ChildRenderingAllocatedBytes => CurrentStatus.RenderingAllocatedBytes;
@@ -424,7 +435,7 @@ public sealed class BassWasapiChildPlaybackBackend
         _nextRecoveryMemoryFrameCapacity = memoryFallbackFrameCapacity;
     }
 
-    public void BeginBufferingRecovery(long recoveryEndFrame)
+    public void BeginBufferingRecovery(long recoveryEndFrame, long underrunCount)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_activeRecoverySpool is null && _activeRecoveryMemoryFrameCapacity <= 0)
@@ -435,7 +446,7 @@ public sealed class BassWasapiChildPlaybackBackend
         }
         IBassMidiAudioWorkerSession session = _session
             ?? throw new InvalidOperationException("The audio worker is not active.");
-        session.BeginBufferingRecovery(recoveryEndFrame);
+        session.BeginBufferingRecovery(recoveryEndFrame, underrunCount);
     }
 
     public void ApplyMonitoringCommands(ReadOnlySpan<MidiMonitoringCommand> commands)

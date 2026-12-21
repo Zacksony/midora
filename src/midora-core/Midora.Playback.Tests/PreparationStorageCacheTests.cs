@@ -306,7 +306,8 @@ public sealed class PreparationStorageCacheTests
         public bool HasBufferingRecoveryStorage => true;
         public void SetNextBufferingRecoveryStorage(AudioCacheSessionStore.AudioRecoverySpool? spool,
             long memoryFallbackFrameCapacity) => spool?.Dispose();
-        public void BeginBufferingRecovery(long recoveryEndFrame) { }
+        public BufferingRecoveryStatus? CurrentRecovery => IsBuffering ? new(1, 0, 0) : null;
+        public void BeginBufferingRecovery(long recoveryEndFrame, long underrunCount) { }
         public void Start(MidiRenderPlan plan, string path, PlaybackMasterConfiguration master)
         {
             Assert.Equal(2, session.PreparationStorage.ActiveLeases);

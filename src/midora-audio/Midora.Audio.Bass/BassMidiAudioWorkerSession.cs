@@ -564,14 +564,12 @@ public sealed class BassMidiAudioWorkerSession : IDisposable, IBassMidiAudioWork
             measuredCacheWriteBytesPerSecond.ToString(CultureInfo.InvariantCulture));
     }
 
-    public void BeginBufferingRecovery(long recoveryEndFrame)
+    public void BeginBufferingRecovery(long recoveryEndFrame, long underrunCount)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (Status.State != AudioWorkerState.Buffering)
-        {
-            throw new InvalidOperationException("The audio Worker has no latched underrun.");
-        }
-        if (!_control.TryEnqueueBufferingRecovery(recoveryEndFrame))
+        // The Worker owns the latch. Monitoring may already have replaced
+        // the observed underrun, so validate against its ring at consumption.
+        if (!_control.TryEnqueueBufferingRecovery(recoveryEndFrame, underrunCount))
         {
             throw new InvalidOperationException("The bounded audio worker command ring is full.");
         }

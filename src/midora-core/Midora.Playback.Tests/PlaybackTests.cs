@@ -1937,6 +1937,40 @@ public sealed class PlaybackTests
         }
     }
 
+    [Theory]
+    [InlineData(4800)]
+    [InlineData(7200)]
+    public void ConsecutiveUnderrunsDoNotRequireObservingPlayingBetweenPolls(long nextFrame)
+    {
+        string soundFont = CreateTemporarySoundFont();
+        try
+        {
+            using ProjectCompilationSession session = new(CreateProject(), soundFont);
+            using RecoveryBackend backend = new();
+            using PlaybackController controller = new(session, backend);
+            controller.Start();
+            backend.PositionFrames = 4_800;
+            backend.IsBuffering = true;
+            controller.Update();
+            Assert.Equal(1, backend.BeginRecoveryCount);
+
+            // No Update between release and a second underrun, even at identical F.
+            backend.IsBuffering = false;
+            backend.PositionFrames = nextFrame;
+            backend.RenderPositionFrames = nextFrame;
+            backend.IsBuffering = true;
+            controller.Update();
+            controller.Update();
+            Assert.Equal(2, backend.BeginRecoveryCount);
+            Assert.Equal(0, controller.BufferingProgress);
+            Assert.Equal(PlaybackState.Buffering, controller.State);
+        }
+        finally
+        {
+            File.Delete(soundFont);
+        }
+    }
+
     [Fact]
     public void NonZeroPlaybackStartCanEnterBufferingWithoutLosingTheTickZeroSignature()
     {
@@ -2245,7 +2279,19 @@ public sealed class PlaybackTests
         public int ActualSampleRate => 48_000;
         public long PositionFrames { get; set; }
         public long RenderPositionFrames { get; set; }
-        public bool IsBuffering { get; set; }
+        public bool IsBuffering
+        {
+            get;
+            set
+            {
+                if (value && !field) UnderrunCount++;
+                field = value;
+            }
+        }
+        public long UnderrunCount { get; private set; }
+        public BufferingRecoveryStatus? CurrentRecovery => IsBuffering
+            ? new(UnderrunCount, PositionFrames, RenderPositionFrames)
+            : null;
         public bool IsCompleted => false;
         public bool IsFaulted => false;
         public string? FaultDescription => null;
@@ -2273,6 +2319,7 @@ public sealed class PlaybackTests
             PositionFrames = 0;
             RenderPositionFrames = 0;
             IsBuffering = false;
+            UnderrunCount = 0;
         }
 
         public void SetNextBufferingRecoveryStorage(
@@ -2286,8 +2333,9 @@ public sealed class PlaybackTests
                 : 0;
         }
 
-        public void BeginBufferingRecovery(long recoveryEndFrame)
+        public void BeginBufferingRecovery(long recoveryEndFrame, long underrunCount)
         {
+            Assert.Equal(UnderrunCount, underrunCount);
             Assert.True(IsBuffering);
             Assert.True(HasBufferingRecoveryStorage);
             BeginRecoveryCount++;

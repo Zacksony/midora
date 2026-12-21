@@ -248,14 +248,20 @@ public sealed unsafe class AudioRenderAheadWorker : IDisposable
                     continue;
                 }
 
-                if (_destination.FreeFrameCount < _workFrameCount)
+                int free = _destination.FreeFrameCount;
+                // The callback cannot free space while latched. A partial
+                // block may be the only way to reach the required prefill
+                // (also true at startup for small, unaligned rings).
+                if (free == 0 || (free < _workFrameCount && !_destination.IsBuffering
+                    && _destination.CapacityFrameCount - free >= _destination.PrefillFrameCount))
                 {
                     Thread.Sleep(1);
                     continue;
                 }
 
-                AudioPullResult result = _source.PullFrames(_workBuffer, _workFrameCount);
-                if (!result.IsValidForRequest(_workFrameCount)
+                int requested = Math.Min(free, _workFrameCount);
+                AudioPullResult result = _source.PullFrames(_workBuffer, requested);
+                if (!result.IsValidForRequest(requested)
                     || result.Status == AudioPullStatus.Fault)
                 {
                     Volatile.Write(
