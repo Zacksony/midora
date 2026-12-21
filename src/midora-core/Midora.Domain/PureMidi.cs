@@ -113,6 +113,17 @@ public sealed class MidiSegment
         _opaqueEvents = new(project);
     }
 
+    // A split preserves the left Segment's identity, but replaces all three roots.
+    // A fresh counter can alias an existing revision (even when the left side
+    // becomes empty). Start strictly beyond the old generation before adoption.
+    internal MidiSegment(MidoraProject project, MidiSegment replaced)
+    {
+        Id = replaced.Id;
+        _notes = new(project, checked(replaced.Notes.Generation + 1));
+        _channelEvents = new(project, checked(replaced.ChannelEvents.Generation + 1));
+        _opaqueEvents = new(project, checked(replaced.OpaqueEvents.Generation + 1));
+    }
+
     public MidoraId Id { get; init; }
     public long ProjectStartTick { get; set; }
     public long LengthTicks { get; set; }

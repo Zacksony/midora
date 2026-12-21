@@ -2358,7 +2358,14 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
         bool sameNotes = content.SameNotes(_logicalContent);
         _noteGeometryInvalid |= !sameNotes || RangeStartTick != segment.ContentOffsetTick || RangeEndTick != segment.ContentEndTick;
         if (!sameNotes || !content.SameLanes(_logicalContent!))
-            PruneSelection(content.ContainsId);
+        {
+            var originalIds = Selection.SharedIds;
+            var retained = content.TryRetainByScan(originalIds);
+            if (retained is null)
+                PruneSelection(content.ContainsId);
+            else if (!ReferenceEquals(retained, originalIds))
+                Selection.AdoptPrepared(Selection.PrepareRetained(retained));
+        }
         _logicalContent = content;
         _directContent = null;
         RangeStartTick = segment.ContentOffsetTick;

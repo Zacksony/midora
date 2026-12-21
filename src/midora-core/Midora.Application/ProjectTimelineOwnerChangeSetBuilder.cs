@@ -433,7 +433,7 @@ internal static partial class ProjectTimelineOwnerChangeSetBuilder
             {
                 bool had = previous.TryGetValue(id, out ResolvedValue<TValue> before);
                 bool has = current.TryGetValue(id, out ResolvedValue<TValue> after);
-                if (had && !has) TimelineRemovalCapture.Removed(id);
+                if (had && !has) TimelineRemovalCapture.Removed(ownerId, id);
                 if (had && has && EqualityComparer<TValue>.Default.Equals(before.Value, after.Value)) continue;
                 if (had) { oldOrdinals.Add(before.Ordinal, scope.Token); oldRanges.Add(before.Range, scope.Token); }
                 if (has) { newOrdinals.Add(after.Ordinal, scope.Token); newRanges.Add(after.Range, scope.Token); }

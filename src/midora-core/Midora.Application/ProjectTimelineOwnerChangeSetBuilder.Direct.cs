@@ -8,7 +8,7 @@ internal static partial class ProjectTimelineOwnerChangeSetBuilder
     internal static void AddDirectNotePatch(ProjectChangeSet changes, MidiSegment previous, MidiSegment current,
         BoundedDirectMidiNoteSource source, BoundedImmutableValueSource<BoundedDirectNoteDelta> patch)
     {
-        using var receipt = new DirectReceipt(source.FormalExtent, previous.Notes.Count, source.VisibleOrdinal);
+        using var receipt = new DirectReceipt(previous.Id, source.FormalExtent, previous.Notes.Count, source.VisibleOrdinal);
         foreach (var item in patch)
         {
             var old = item.Original;
@@ -24,7 +24,7 @@ internal static partial class ProjectTimelineOwnerChangeSetBuilder
     internal static void AddDirectEventPatch(ProjectChangeSet changes, MidiSegment previous, MidiSegment current,
         BoundedDirectMidiEventSource source, BoundedImmutableValueSource<BoundedDirectEventDelta> patch)
     {
-        using var receipt = new DirectReceipt(source.FormalExtent, previous.ChannelEvents.Count, source.VisibleOrdinal);
+        using var receipt = new DirectReceipt(previous.Id, source.FormalExtent, previous.ChannelEvents.Count, source.VisibleOrdinal);
         foreach (var item in ReconcileDirectInstrumentChanges(previous, current, patch, static v => v.Value.Id))
         {
             var old = item.Original;
@@ -41,7 +41,7 @@ internal static partial class ProjectTimelineOwnerChangeSetBuilder
     // normalization to the initial imported value. Old slots never move.
     // Rank the old live slot once; changes earlier in the stream account for
     // every shift in the new live sequence. Appends may themselves be deleted.
-    private sealed class DirectReceipt(int extent, int previousCount, Func<int, int> visibleOrdinal) : IDisposable
+    private sealed class DirectReceipt(MidoraId owner, int extent, int previousCount, Func<int, int> visibleOrdinal) : IDisposable
     {
         private readonly ReceiptSide _previous = new();
         private readonly ReceiptSide _current = new();
@@ -68,7 +68,7 @@ internal static partial class ProjectTimelineOwnerChangeSetBuilder
                 _previous.Add(old, before);
                 if (deleted)
                 {
-                    TimelineRemovalCapture.Removed(originalId);
+                    TimelineRemovalCapture.Removed(owner, originalId);
                     _count--;
                 }
                 else _current.Add(checked(old - (_previousCount - _count)), after);

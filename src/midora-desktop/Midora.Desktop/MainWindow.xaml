@@ -501,6 +501,7 @@
                       Snapshot="{Binding Strip.Snapshot}" SelectionSnapshot="{Binding Strip.SelectionSnapshot}"
                       StripGuide="{Binding Strip.Guide}"
                       StripKeys="{Binding VisibleKeys, ElementName=Timeline}"
+                      PointerPositionTextChanged="OnStripPointerPositionChanged"
                       EditCursorTick="{Binding Strip.EditCursorTick}"
                       StartTick="{Binding Strip.StartTick, Mode=TwoWay}" TickSpan="{Binding Strip.TickSpan, Mode=TwoWay}"
                       ToolMode="{Binding ToolMode}" GridVisible="{Binding GridVisible}"
@@ -595,7 +596,7 @@
                 <StackPanel.Style>
                   <Style TargetType="StackPanel">
                     <Style.Triggers>
-                      <DataTrigger Binding="{Binding PointerPositionText, ElementName=Timeline}" Value="">
+                      <DataTrigger Binding="{Binding Text, ElementName=TimelineCoordinates}" Value="">
                         <Setter Property="Visibility" Value="Collapsed"/>
                       </DataTrigger>
                       <DataTrigger Binding="{Binding IsConductor}" Value="True">
@@ -604,7 +605,18 @@
                     </Style.Triggers>
                   </Style>
                 </StackPanel.Style>
-                <TextBlock MinWidth="82" Margin="0,0,7,0" VerticalAlignment="Center" TextAlignment="Right" Foreground="{StaticResource Brush.Text.Primary}" Style="{StaticResource Text.Mono}" Text="{Binding PointerPositionText, ElementName=Timeline}"/>
+                <TextBlock x:Name="TimelineCoordinates" MinWidth="82" Margin="0,0,7,0" VerticalAlignment="Center" TextAlignment="Right" Foreground="{StaticResource Brush.Text.Primary}">
+                  <TextBlock.Style>
+                    <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Mono}">
+                      <Setter Property="Text" Value="{Binding Strip.PointerPositionText}"/>
+                      <Style.Triggers>
+                        <DataTrigger Binding="{Binding Strip.PointerPositionText}" Value="">
+                          <Setter Property="Text" Value="{Binding PointerPositionText, ElementName=Timeline}"/>
+                        </DataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </TextBlock.Style>
+                </TextBlock>
                 <Border Width="1" Height="18" Margin="0,0,7,0" Background="{StaticResource Brush.Border}"/>
               </StackPanel>
               <StackPanel Orientation="Horizontal">

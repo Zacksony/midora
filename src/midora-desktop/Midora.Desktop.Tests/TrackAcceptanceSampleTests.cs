@@ -256,6 +256,60 @@ public sealed class TrackAcceptanceSampleTests(ITestOutputHelper output)
             }
             WriteCopies("MIDORA_TRACK_UAT_DIRECTORY", "TRACK-b");
             WriteCopies("MIDORA_TRACK_STRIP_UAT_DIRECTORY", "TRACK-d");
+            if (Environment.GetEnvironmentVariable("MIDORA_TRACK_FINAL_UAT_DIRECTORY") is { Length: > 0 } finalRoot)
+            {
+                WriteCopies("MIDORA_TRACK_FINAL_UAT_DIRECTORY", "TRACK-g");
+                using var source = new MidoraProject(768);
+                var incoming = new PureMidiTrack(source) { Name = "Source 768" };
+                AddPureMidiTrack(source, new(source) { Name = "Source", RoutingMode = MidiChannelRootRoutingMode.Auto },
+                    incoming, addRoot: true);
+                var phrase = new MidiSegment(source) { ProjectStartTick = 0, LengthTicks = 768 };
+                incoming.Segments.Add(phrase);
+                phrase.Notes.Add(new(source) { StartTick = 48, Key = 69, LengthTicks = 144, NoteOnVelocity = 96 });
+                var sourcePath = Path.Combine(finalRoot, "TRACK-g-source-768.midora");
+                await packages.SaveCopyAsync(source, sourcePath);
+                using var checkSource = await packages.OpenAsync(sourcePath);
+                Assert.Empty(checkSource.Diagnostics);
+                Assert.Equal(768, checkSource.Project.TicksPerQuarterNote);
+                Assert.Equal(768, Assert.Single(Assert.Single(checkSource.Project.PureMidiTracks).Segments).LengthTicks);
+            }
+            if (Environment.GetEnvironmentVariable("MIDORA_TRACK_RICH_UAT_DIRECTORY") is { Length: > 0 } directory)
+            {
+                if (!Path.IsPathFullyQualified(directory) || Directory.Exists(directory))
+                    throw new IOException("Choose a fresh, absolute TRACK verification directory.");
+                Directory.CreateDirectory(directory);
+                int schema = PersistenceContractV4.ProjectPresentationSchemaVersion;
+                string name = $"TRACK-{schema}-Views";
+                var b = new ProjectPresentationNavigationKeyV4(ProjectPresentationNavigationKindV4.SegmentEditor, l.Segments[1].Id);
+                var mTab = new ProjectPresentationNavigationKeyV4(ProjectPresentationNavigationKindV4.SegmentEditor, m1.Id);
+                var rich = presentation with
+                {
+                    TrackOnionPresets = [new(l.Id, true, .33, [m.Id])],
+                    WorkspaceState = presentation.WorkspaceState! with
+                    {
+                        Monitoring = new([practice.Id], [], [], []),
+                        TrackSidebars = [new(l.Id, true, 342), new(m.Id, false, 280)],
+                        SegmentStrips = [new(a.Id, true, 147, 405, 4032, 2688),
+                            new(l.Segments[1].Id, false, 133, 600, 1728, 0)],
+                        Profiles = profiles.Select(row => row.Owner.Id != m.Id ? row : row with
+                            { ListVisible = true, ListWidth = 320, LanesVisible = false }).ToArray()
+                    },
+                    Navigation = new([arr, tab, b, mTab], tab, [.. presentation.Navigation!.Views,
+                        new(b, StartTick: 120, TickSpan: 960, FirstLane: 39),
+                        new(mTab, StartTick: 100, TickSpan: 960, FirstLane: 52)])
+                };
+                var richPath = Path.Combine(directory, name + ".midora");
+                var result = await packages.SaveCopyAsync(p, rich, richPath);
+                Assert.Empty(result.OmittedPresentationSections ?? []);
+                using var check = await packages.OpenAsync(richPath);
+                Assert.Empty(check.Diagnostics);
+                Assert.Equal(4, check.Presentation.Navigation!.Tabs.Count);
+                Assert.Single(check.Presentation.TrackOnionPresets);
+                Assert.Single(check.Presentation.WorkspaceState!.Monitoring.MutedTrackIds);
+                Assert.Equal(2, check.Presentation.WorkspaceState.TrackSidebars.Count);
+                Assert.Equal(2, check.Presentation.WorkspaceState.SegmentStrips.Count);
+                File.Copy(richPath, Path.Combine(directory, name + "-clean.midora"));
+            }
 
             void WriteCopies(string variable, string name)
             {
@@ -268,5 +322,97 @@ public sealed class TrackAcceptanceSampleTests(ITestOutputHelper output)
             }
         }
         finally { dir.Delete(recursive: true); }
+    }
+
+    // Compile this verification entry with the unmodified schema-4 reader
+    // before updating it, then reuse those binaries on a schema-5 fixture.
+    [Fact]
+    public async Task OptInReadTrackCrossVersionSample()
+    {
+        if (Environment.GetEnvironmentVariable("MIDORA_TRACK_VERSION_PROBE") is not { Length: > 0 } file) return;
+        var packages = new MidoraProjectPackageV1(MidoraSoftwareVersion.InformationalVersion);
+        using var opened = await packages.OpenAsync(file);
+        Assert.False(opened.IsModified || opened.RequiresFormatUpgrade);
+        Assert.Equal(4, opened.SourceFileFormatVersion);
+        Assert.Equal(14, opened.Project.ArrangementTracks.Count);
+        using var compiler = new MidoraCompiler();
+        var result = compiler.CompileFull(opened.Project);
+        Assert.True(result.IsConsumable);
+        Assert.Equal(38, result.TotalNoteOnEventCount);
+        Assert.Empty(result.Diagnostics);
+        int reader = PersistenceContractV4.ProjectPresentationSchemaVersion;
+        using var archive = System.IO.Compression.ZipFile.OpenRead(file);
+        using var metadata = archive.GetEntry("settings/project-presentation.json")!.Open();
+        using var json = System.Text.Json.JsonDocument.Parse(metadata);
+        int schema = json.RootElement.GetProperty("schemaVersion").GetInt32();
+        bool fallback = reader < schema;
+        Assert.Equal(fallback, opened.IsPresentationModified);
+        if (fallback)
+        {
+            Assert.Equal("MIDORA-PERSIST-PRESENTATION-RECOVERED", Assert.Single(opened.Diagnostics).Code);
+            Assert.Empty(opened.Presentation.TrackOnionPresets);
+            Assert.Equal(ProjectPresentationNavigationKindV4.Arrangement, Assert.Single(opened.Presentation.Navigation!.Tabs).Kind);
+        }
+        else
+        {
+            Assert.Empty(opened.Diagnostics);
+            Assert.Single(opened.Presentation.TrackOnionPresets);
+            Assert.Equal(4, opened.Presentation.Navigation!.Tabs.Count);
+            Assert.Single(opened.Presentation.WorkspaceState!.Monitoring.MutedTrackIds);
+            var temp = Directory.CreateTempSubdirectory();
+            try
+            {
+                byte[] original = await File.ReadAllBytesAsync(file);
+                string local = Path.Combine(temp.FullName, "original.midora");
+                string copy = Path.Combine(temp.FullName, "copy.midora");
+                await File.WriteAllBytesAsync(local, original);
+                await using var session = new DesktopSessionController();
+                await session.OpenProjectAsync(local);
+                var active = Assert.IsType<TimelineWorkspaceViewModel>(session.ActiveWorkspace);
+                var current = session.Project!;
+                var l = current.Tracks.Single(track => track.Name == "L");
+                var m = current.PureMidiTracks.Single(track => track.Name == "M");
+                Assert.Equal(l.Segments[0].Id, active.ObjectId);
+                Assert.True(session.IsTrackMuted(current.Tracks.Single(track => track.Name == "Delete Practice").Id));
+                Assert.Equal(2, session.Workspaces.OfType<LazyWorkspaceViewModel>().Count());
+                Assert.True(active.ShowTracks);
+                if (schema == 4)
+                {
+                    Assert.Equal(TimelineSurface.ArrangementLaneHeaderWidth, active.TracksWidth);
+                    Assert.False(active.Strip.Expanded);
+                    Assert.Null(active.Strip.View);
+                    active.TracksWidth = 342;
+                    active.Strip.Expanded = true;
+                    active.Strip.EditCursorTick = 2688;
+                }
+                else
+                {
+                    Assert.Equal(342, active.TracksWidth);
+                    Assert.True(active.Strip.IsPresented);
+                    Assert.Equal(new SegmentStripView(true, 147, 405, 4032, 2688), active.Strip.View);
+                }
+                var changed = active.Strip.View;
+                var midi = session.OpenSegment(m.Segments[0].Id);
+                Assert.True(midi.ObjectList.IsVisible);
+                Assert.False(midi.IsLowerEditorVisible);
+                Assert.Equal(schema == 4, midi.ShowTracks);
+                session.OpenSegment(l.Segments[0].Id);
+                var saved = await session.SaveCopyAsync(copy, false);
+                Assert.Empty(saved.OmittedPresentationSections ?? []);
+                await session.CloseProjectAsync();
+                Assert.Equal(original, await File.ReadAllBytesAsync(local));
+                await session.OpenProjectAsync(copy);
+                active = Assert.IsType<TimelineWorkspaceViewModel>(session.ActiveWorkspace);
+                Assert.Equal(342, active.TracksWidth);
+                Assert.Equal(changed, active.Strip.View);
+                Assert.Equal(4, session.Workspaces.Count);
+                Assert.False(session.Document!.IsModified);
+                Assert.Equal(38, (await session.Document.Compilation.EnsureCurrentCompilationAsync()).TotalNoteOnEventCount);
+                await session.CloseProjectAsync();
+            }
+            finally { temp.Delete(recursive: true); }
+        }
+        output.WriteLine($"reader={reader}, schema={schema}, source={Path.GetFileName(file)}, notes={result.TotalNoteOnEventCount}, " +
+            $"recovered={opened.IsPresentationModified}, tabs={opened.Presentation.Navigation?.Tabs.Count ?? 0}");
     }
 }

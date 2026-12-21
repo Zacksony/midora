@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Midora Project presentation v5",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "allTracksMode", "trackOnionPresets", "subVoiceOnionPresets", "workspaceState", "workspaceNavigation", "trackSidebars", "segmentStrips"],
+  "properties": {
+    "schemaVersion": { "const": 5 },
+    "allTracksMode": { "enum": ["raw", "compiled"] },
+    "trackOnionPresets": { "type": "array", "items": { "$ref": "project-presentation-v3.schema.json#/$defs/trackPreset" } },
+    "subVoiceOnionPresets": { "type": "array", "items": { "$ref": "project-presentation-v3.schema.json#/$defs/subVoicePreset" } },
+    "workspaceState": { "$ref": "project-presentation-v3.schema.json#/$defs/workspaceState" },
+    "workspaceNavigation": { "$ref": "project-presentation-v4.schema.json#/$defs/workspaceNavigation" },
+    "trackSidebars": { "type": "array", "maxItems": 131072, "items": { "$ref": "#/$defs/trackSidebar" } },
+    "segmentStrips": { "type": "array", "maxItems": 131072, "items": { "$ref": "#/$defs/segmentStrip" } }
+  },
+  "$defs": {
+    "trackSidebar": {
+      "type": "object", "additionalProperties": false,
+      "required": ["trackId", "visible", "width"],
+      "properties": {
+        "trackId": { "$ref": "common-v1.schema.json#/$defs/stableId" },
+        "visible": { "type": "boolean" },
+        "width": { "type": "number", "minimum": 164, "maximum": 600 }
+      }
+    },
+    "segmentStrip": {
+      "type": "object", "additionalProperties": false,
+      "required": ["segmentId", "expanded", "height", "startTick", "tickSpan", "editCursorTick"],
+      "properties": {
+        "segmentId": { "$ref": "common-v1.schema.json#/$defs/stableId" },
+        "expanded": { "type": "boolean" },
+        "height": { "type": "number", "minimum": 64, "maximum": 240 },
+        "startTick": { "type": "integer", "minimum": 0, "maximum": 9223372036854775791 },
+        "tickSpan": { "type": "integer", "minimum": 16, "maximum": 1125899906842624 },
+        "editCursorTick": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 }
+      }
+    }
+  }
+}

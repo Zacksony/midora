@@ -7,7 +7,7 @@ using Midora.Persistence;
 
 namespace Midora.WindowProbe;
 
-internal static class Verification
+internal static partial class Verification
 {
     internal const string Role = "MIDORA_WINDOW_PROBE_ROLE";
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(25);

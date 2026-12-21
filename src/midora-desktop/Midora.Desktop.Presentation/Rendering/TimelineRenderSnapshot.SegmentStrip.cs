@@ -38,6 +38,18 @@ public sealed partial class TimelineRenderSnapshot
 
     internal bool IsSegmentStrip => _itemSource is StripSource;
 
+    // Edit-cursor cuts use a strict interior, not the navigation seam rule.
+    // No note data, viewport or visible-item query is involved.
+    internal bool TryGetStripInterior(long tick, out MidoraId segment)
+    {
+        segment = default;
+        if (_itemSource is not StripSource source) return false;
+        int index = source.FirstIntersecting(tick);
+        if (index == source.Intervals.Length || source.Intervals[index].StartTick >= tick) return false;
+        segment = source.Intervals[index].Id;
+        return true;
+    }
+
     internal bool ProjectsArrangement(TimelineRenderSnapshot? arrangement) =>
         _itemSource is StripSource source && ReferenceEquals(source.Parent, arrangement);
 

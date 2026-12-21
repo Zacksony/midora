@@ -9,6 +9,9 @@ namespace Midora.Application.MusicClipboard;
 internal readonly record struct MusicEndpoint(Kind Family, MidoraId Owner, MidoraId Instrument = default,
     MusicLane? Lane = null, MidoraId ParameterLane = default, MidoraId Curve = default, int? InsertionIndex = null)
 {
+    // Invocation constraint only. Never serialized or trusted as clipboard provenance.
+    internal MidoraId StripTrack { get; init; }
+
     // Conductor is a document singleton. It has no stable owner ID.
     internal static MusicEndpoint Conductor => new(Kind.ConductorEvents, default);
     internal static MusicEndpoint Markers => Conductor;
@@ -102,6 +105,9 @@ internal static class MusicTimelinePolicy
         if (!read.Allowed) return read;
         var result = CheckEndpoint(doc, target, out var owner);
         if (!result.Allowed) return result;
+        if (target.StripTrack != default && (target.Owner != target.StripTrack ||
+            current.Objects is not { Family: Kind.Segments or Kind.MidiSegments or Kind.ArrangementSegments }))
+            return new(MusicArrangement.StripOnly);
         var timing = MusicTimeScale.Check(current, doc.Project.TicksPerQuarterNote, mode, out var scale);
         if (!timing.Allowed) return timing;
         if (current.Objects is { } objects)
@@ -165,9 +171,12 @@ internal static class MusicTimelinePolicy
         owner = default;
         if (!Enum.IsDefined(endpoint.Family)) return new("Unknown music selection.");
         if (!doc.IsMusicRevision(doc.PublicationRevision)) return new("The project is no longer available.");
+        if (endpoint.StripTrack != default && (endpoint.Family != Kind.ArrangementSegments ||
+            !doc.Project.ArrangementTracks.Any(row => row.TrackId == endpoint.StripTrack)))
+            return new("The Segment track is no longer available.");
         var capability = MusicCapability.Query(endpoint.Family);
         if (capability.Adapter == MusicAdapter.ArrangementV3)
-            return endpoint == new MusicEndpoint(endpoint.Family, endpoint.Owner)
+            return endpoint == new MusicEndpoint(endpoint.Family, endpoint.Owner) { StripTrack = endpoint.StripTrack }
                 ? default : new("Unexpected Arrangement target.");
         if (capability.Adapter == MusicAdapter.StructureV3)
             return MusicStructures.CheckEndpoint(doc.Project, endpoint);

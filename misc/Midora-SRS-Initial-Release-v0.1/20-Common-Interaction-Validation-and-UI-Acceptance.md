@@ -46,7 +46,7 @@ Snap Enabled
 ```
 Arrangement 使用独立设置。Logical/MIDI Segment 的通用编辑偏好按正式 Track ID 共享，不按 Usage/Root 或全 Project 共享；每个 SubVoice 按 Definition ID + SubVoice ID 独立。只共享设置值，不共享 TPQN、有效拍号、参考时间等解析上下文。Piano 与底部事件区的 Snap enabled/subdivision 各自独立。现行默认 Grid 为 Bar-only 且显示，Segment/SubVoice 的 Operation 为 `1/16`、Snap enabled，默认 Note 长度为 TPQN、Velocity 为 100。Arrangement 的 Operation 初值继续为 `1/8`。
 
-B1 会话记忆还包括 Track 的横向缩放、纵向 key 高度、主 ToolMode、独立 ValueTraceShape、Lanes 显隐/最后有效高度及 List 显隐/宽度；每个 Segment 独立记忆滚动位置、活动 Lane、Lane 顺序/显隐/纵轴和 List 行位置。SubVoice 独立拥有上述全部适用状态。关闭 Tab 释放 VM/资源而保留纯描述；删除 owner 清除其自身描述，Undo 不自动重开或恢复已删除描述。普通切页/重开保留位置，显式导航按 §18.2.2 优先。纯状态不进入音乐 Modified/Undo/编译或 canonical，不触发全源重建。B2 schema 3 将这些已批准描述及 Track/Usage/Root Mute/Solo 写入 `settings/project-presentation.json`；B3 schema 4 另保存有序 Workspace Tabs、Active Workspace、批准的子页/筛选和 viewport 纯值。打开只物化 Arrangement 与 Active Workspace，其余 Tab 以有界轻量描述懒激活；用户动作优先，失效活动项回退 Arrangement。打开不自动修复损坏 presentation，显式 Save 才写回；旧 schema 1/2/3 读入空 navigation。
+B1 会话记忆还包括 Track 的横向缩放、纵向 key 高度、主 ToolMode、独立 ValueTraceShape、Lanes 显隐/最后有效高度及 List 显隐/宽度；每个 Segment 独立记忆滚动位置、活动 Lane、Lane 顺序/显隐/纵轴和 List 行位置。SubVoice 独立拥有上述全部适用状态。关闭 Tab 释放 VM/资源而保留纯描述；删除 owner 清除其自身描述，Undo 不自动重开或恢复已删除描述。普通切页/重开保留位置，显式导航按 §18.2.2 优先。纯状态不进入音乐 Modified/Undo/编译或 canonical，不触发全源重建。B2 schema 3 将这些已批准描述及 Track/Usage/Root Mute/Solo 写入 `settings/project-presentation.json`；B3 schema 4 另保存有序 Workspace Tabs、Active Workspace、批准的子页/筛选和 viewport 纯值。打开只物化 Arrangement 与 Active Workspace，其余 Tab 以有界轻量描述懒激活；用户动作优先，失效活动项回退 Arrangement。打开不自动修复损坏 presentation，显式 Save 才写回；旧 schema 1/2/3 读入空 navigation。 TRACK-g 视图 5 继续读 4 的导航，新增同轨共享侧栏偏好和各段独立段条视野与蓝线，详见 §16.7.5。共享组内不同轨不共享侧栏；挂起页不得覆盖活跃页的新偏好。
 
 分数相对于全音符：`1/1 = 4 × TPQ`、`1/2 = 2 × TPQ`、`1/4 = TPQ`。实际 tick 步长统一为：
 ```text
@@ -345,6 +345,8 @@ Arrangement 同时选择 Logical Segment 与 Midi Segment 时，`Properties...` 
 
 同一混合选择还必须支持 Horizontal Flip 的“仅暴露内容”和“内容 + Segment”、Vertical Flip、Scale、Transpose 与 Batch Edit。Logical Segment 适配 Logical Note/Parameter Point，Midi Segment 适配 Direct MIDI Note/Event；命令只处理各自正式模型中与该操作语义共同的字段，不得把两类子对象互相转换。Segment overlap、范围、碰撞归并和越界删除仍按各专项规则验证；任一不兼容或非法结果使整批失败，成功只形成一个 Undo 并保持选择。
 
+§18.2.11 的 Segments 只对本页所属实际轨的所选整段提供 Properties、Duplicate、Delete 和上述同类型变换。沿用 Arrangement 各自的暴露范围、坐标、碰撞、越界和原子性，不拼成逐音符选择。上下选择、主项和历史分别恢复，只有仍有效的内容归原页；不得因上方命令清空无关下方选择，或重开已销毁页。
+
 ### 20.4.9 Delete
 批量 Delete 只弹一次汇总确认。任何不可删除对象都使整体命令 Disabled。
 ### 20.4.10 Undo
@@ -356,7 +358,7 @@ Arrangement 同时选择 Logical Segment 与 Midi Segment 时，`Properties...` 
 
 大型编辑默认执行预算为：page 4,096 records；每 256 records 检查取消；单页 decoded/encoded working buffers 合计 64 MiB；resident staging 64 MiB；owned spill 16 GiB；candidate/result 100,000,000 records。预算属于运行时 profile，不持久化；spill 只能写入 `<ProgramRoot>\.tmp\CompilerRuns` 的 owned run，失败、取消和 Dispose 必须回收本次 run。实现可采用更低的具体工具上限，但不得静默突破这些全局上限或退化为无界内存。
 ### 20.4.12 Selection 浮动工具
-仅 Select 下，适用的非空 Selection 默认自动显示浮动工具，单个对象也显示。Draw / Erase / Split 默认不显示，创建、再点同一对象、拖动、右拖框选、全选、粘贴和批量生成均不例外。此规则适用于 Arrangement、三种钢琴卷帘、Velocity、事件／参数 Lane、Inst. 和 Conductor。是否显示不改变选择、命令能力、右键菜单或原快捷键。
+仅 Select 下，适用的非空 Selection 默认自动显示浮动工具，单个对象也显示。Draw / Erase / Split 默认不显示，创建、再点同一对象、拖动、右拖框选、全选、粘贴和批量生成均不例外。此规则适用于 Arrangement、三种钢琴卷帘、Velocity、事件／参数 Lane、Inst. 和 Conductor。是否显示不改变选择、命令能力、右键菜单或原快捷键。 上方 Segments 例外：即使 Select 也只通过 T 或按钮手动显示，命令能力仍受段条限制。
 
 主工具组旁以分隔线独立放置 `Selection Tools (T)` 开关，按钮与无修饰键 `T` 使用同一命令，仅作用于当前活动编辑区域的有效选区。无适用目标时不可切换，不借用其它区域的旧选择。点击按钮不切换命令区域或工具，不改变 Pin 或选中对象。显隐覆盖只在当前 Workspace 的本次会话有效，不写 Project、presentation、偏好或历史。
 
@@ -646,6 +648,8 @@ Primary source Track    -> map to Active Target Track
 Other source Tracks     -> preserve relative track offsets
 ```
 任一目标 Track 不存在或 Segment 约束冲突时整体失败，不自动找空位。
+
+Segment 编辑页的上方 Segments 是独立的**单轨**入口。Copy／Cut 仅取上方所选本轨的段，保留同样的完整快照。Paste 只收来自一条实际源轨的一个或多个段，忽略侧栏操作选轨和 Arrangement 回退目标；最早段对齐上方全曲蓝线，Paste Here 取按下的绝对 Tick，不再吸附。来自多条实际轨的整包（含同名、同 Root 或 Usage）拒绝，提示去 Arrangement；不拆包、换轨或退回下方。类型、依赖、时间与损失仍按 §20.6.11/14。菜单、快捷键和工具一致；目标修订、页、轨、区域、选区与槽代不匹配拒绝，确认不能改投新代。成功只选上方实际新段，不自动开页。Cut 删除本页时按 owner 失效关页，不向接替页发布选择。
 ### 20.6.8 Logical Parameter 内容
 不按名称、类型或显示范围自动匹配。
 独立 Parameter 内容只有 exact target 有效时才可 Paste。
@@ -817,6 +821,10 @@ Properties
 Delete
 ```
 Segment 无 `Rename`。
+
+上方 Segments 的位置菜单与整组选段命令分开。Split Here 只对右击实际命中的段，在按主卷帘网格吸附后的严格内点切割。Split at Edit Cursor 从段体及内容空白均可发起，只按上方蓝线的全曲绝对 Tick 查找本轨唯一严格包含它的段，可在屏外，不要求选中，不重新吸附。菜单标明实际目标全曲区间和切点，不显示内部 ID。共边、端点或空隙分别禁用，禁止改切相邻段。两者均由正式命令换算一次内容坐标，无常驻 Split 工具。
+
+按下冻结命中，右拖框选不开菜单。右击已选段保留多选、未选段改选、空白保留，以此为撤销基准。页、轨、选择或修订失效不得换目标。成功只选实际切出的新右段，原左段及页签保留、不自动打开右段；重做不重算蓝线。段条已折叠时不恢复隐藏选择。
 #### 20.7.10.4 Logical Note
 ```text
 Cut

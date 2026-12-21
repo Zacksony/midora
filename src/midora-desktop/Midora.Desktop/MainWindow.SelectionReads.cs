@@ -16,6 +16,14 @@ public partial class MainWindow
         TimelineSelectionOperationContext context, out long span)
     {
         span = 0;
+        if (context.StripTarget is { } target)
+        {
+            if (workspace is not TimelineWorkspaceViewModel page || !target.IsCurrent(workspace, document.PublicationRevision)
+                || !page.Strip.SelectionSnapshot.TryGetMetrics(TimelineItemKind.Segment, out var metrics)
+                || metrics.Count != target.Ids.Count || metrics.Count == 0) return false;
+            span = checked(metrics.MaximumEndTick - metrics.MinimumStartTick);
+            return true;
+        }
         if (_selectionSpanCache is { } cached
             && cached.Document.TryGetTarget(out var cachedDocument)
             && ReferenceEquals(cachedDocument, document)

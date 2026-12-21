@@ -9,8 +9,9 @@ $schemas = "$project/Schemas/Json"
 # Do not derive expected values from a checkout under test, or normalize any bytes.
 $expected = @{}
 $entries = 0
-foreach ($v in 1..4) {
-    $list = Get-Content -LiteralPath "$repo/$schemas/midora-json-v$v.schema-set.sha256"
+foreach ($v in (1..4) + @('presentation-5')) {
+    $file = if ($v -eq 'presentation-5') { 'project-presentation-v5.schema-set.sha256' } else { "midora-json-v$v.schema-set.sha256" }
+    $list = Get-Content -LiteralPath "$repo/$schemas/$file"
     if (!$list) { throw "No frozen hashes for V$v." }
     foreach ($line in $list) {
         if ($line -cnotmatch '^([0-9a-f]{64})  ([a-z0-9-]+\.schema\.json)$') {

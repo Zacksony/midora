@@ -1,3 +1,4 @@
+using Midora.Desktop.Presentation.Interaction;
 using Midora.Desktop.Presentation.Rendering;
 using Midora.Domain;
 
@@ -701,6 +702,38 @@ internal sealed class LogicalSegmentOverviewSource : ITimelineOverviewSource
             if (_laneIds[i] != previous._laneIds[i] || !_eventSources[i].SharesStorageWith(previous._eventSources[i]))
                 return false;
         return true;
+    }
+
+    // Validating a dense restored selection by ID would repeatedly probe the
+    // external indexes. Stream only when the work is proportional to selection
+    // size. Every bitmap page must already exist in the selection (8 MiB of
+    // scratch bits at most); use indexed probes for sparse or larger sets.
+    internal CompressedMidoraIdSet? TryRetainByScan(CompressedMidoraIdSet selected)
+    {
+        const int maxPages = 16_384;
+        if (selected.Count <= TimelinePresentationPaging.MaterializedItemThreshold ||
+            selected.PageCount > maxPages)
+            return null;
+
+        long total = (long)_notes.Count + _laneIds.Length;
+        bool external = _notes.UsesExternalStorage;
+        foreach (var points in _eventSources)
+        {
+            total += points.Count;
+            external |= points.UsesExternalStorage;
+        }
+        if (!external || total > 2L * selected.Count) return null;
+
+        var retained = CompressedMidoraIdSet.CreateBuilder();
+        foreach (var note in _notes.EnumerateAll())
+            if (selected.Contains(note.Id)) retained.Add(note.Id);
+        for (int i = 0; i < _laneIds.Length && retained.Count < selected.Count; i++)
+        {
+            if (selected.Contains(_laneIds[i])) retained.Add(_laneIds[i]);
+            foreach (var point in _eventSources[i].EnumerateAll())
+                if (selected.Contains(point.Id)) retained.Add(point.Id);
+        }
+        return retained.Count == selected.Count ? selected : retained.Build();
     }
 
     internal bool ContainsId(MidoraId id)

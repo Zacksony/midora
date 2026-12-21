@@ -149,6 +149,9 @@ public partial class MainWindow
     {
         var workspace = _session.ActiveWorkspace;
         if (workspace is null) return null;
+        if (surface?.SurfaceMode == TimelineSurfaceMode.SegmentStrip)
+            return ReferenceEquals(surface.DataContext, workspace)
+                ? MusicCommandContext.For(_session.Document, workspace, Site.SegmentStrip) : null;
         if (workspace is TimelineWorkspaceViewModel { IsArrangement: true })
             return MusicCommandContext.For(_session.Document, workspace, Site.Arrangement);
         if (workspace is TimelineWorkspaceViewModel { IsConductor: true })
@@ -201,6 +204,7 @@ public partial class MainWindow
             EditorArea.Browser or EditorArea.Structure when CommandElement is ListBox list => StructureContext(list),
             EditorArea.Headers or EditorArea.SegmentTracks when !_braceTarget && HeaderHost is { } host =>
                 MusicCommandContext.For(doc, host, Site.Header, host.TrackHeaders.SelectedTrackId),
+            EditorArea.SegmentStrip => MusicCommandContext.For(doc, view, Site.SegmentStrip),
             EditorArea.InstrumentChanges => MusicCommandContext.For(doc, view, Site.Inst),
             EditorArea.Objects => MusicContext(null, true),
             EditorArea.ConductorList => MusicCommandContext.For(doc, view, Site.Conductor),
@@ -407,6 +411,22 @@ public partial class MainWindow
             var current = await ReadMusicAsync();
             if (edit && ReferenceEquals(ClearMusicMenu.Tag, pending)) DisplayMusicState(current);
             if (text != null || unavailable != null || !ReferenceEquals(paste.Tag, pending) || context is not { } target) return;
+            string? stripReason = null;
+            if (target.Place == Site.SegmentStrip && MusicTimelinePolicy.Read(current).Allowed)
+            {
+                using var cancel = new CancellationTokenSource();
+                void Closed(object sender, RoutedEventArgs e) => cancel.Cancel();
+                paste.Unloaded += Closed;
+                try
+                {
+                    var token = cancel.Token;
+                    stripReason = (await Task.Run(() => SharedMusic.CheckStripSource(current, token), token)).Reason;
+                }
+                catch (OperationCanceledException) when (cancel.IsCancellationRequested) { return; }
+                catch (Exception ex) { stripReason = MusicFailure(ex); }
+                finally { paste.Unloaded -= Closed; }
+                if (cancel.IsCancellationRequested || !ReferenceEquals(paste.Tag, pending)) return;
+            }
             void Bind(MenuItem destination, MenuItem? alternate, MusicCommandContext value)
             {
                 if (version != _regionVersion || _session.Document is not { } document || !value.Matches(document, _session.ActiveWorkspace))
@@ -415,7 +435,7 @@ public partial class MainWindow
                     return;
                 }
                 var binding = new MusicBinding(value, current, new(workspace!), value.Lane.HasValue && surface != null ? new(surface) : null, RegionVersion: version);
-                var problem = value.Paste(document, current, _session.IsPlaybackActive, out _).Reason;
+                var problem = stripReason ?? value.Paste(document, current, _session.IsPlaybackActive, out _).Reason;
                 var source = current.Objects?.Tpqn ?? current.Timeline?.Tpqn;
                 var different = source != null && source != document.Project.TicksPerQuarterNote
                     && current.Objects?.Type is not (MusicType.LogicalParameterDefinition or MusicType.MappingFunction);
@@ -425,7 +445,7 @@ public partial class MainWindow
                     !MusicTimeScale.Check(current, document.Project.TicksPerQuarterNote, MusicTimingMode.KeepTicks, out _).Allowed) return;
                 alternate.Visibility = Visibility.Visible;
                 SetMusicItem(alternate, binding with { Mode = MusicTimingMode.KeepTicks },
-                    value.Paste(document, current, _session.IsPlaybackActive, out _, MusicTimingMode.KeepTicks).Reason, label);
+                    stripReason ?? value.Paste(document, current, _session.IsPlaybackActive, out _, MusicTimingMode.KeepTicks).Reason, label);
             }
             Bind(paste, keep, target);
             if (here is not null && tick.HasValue) Bind(here, keepHere, target with { Tick = tick.Value, Fixed = hereTarget ?? target.Fixed });
@@ -548,6 +568,7 @@ public partial class MainWindow
             if (!PrepareForModalSurface()) return;
             bool Valid() => version == _regionVersion && request.Matches(_session.Document, _session.ActiveWorkspace)
                 && (request.Place != Site.Header || !_braceTarget && ReferenceEquals(HeaderHost, workspace))
+                && (request.Place != Site.SegmentStrip || ActiveArea == EditorArea.SegmentStrip)
                 && (bound?.Target == null || bound.Target.TryGetTarget(out var original) && MusicContext(original)?.Lane == request.Lane);
             bool confirmCut = action == MusicAction.Cut && request.Place is Site.Structure or Site.Header or Site.Browser or Site.WholeLane;
             if (confirmCut && MessageDialog.Show(this, $"Copy and then delete this {MusicCapability.Query(request.Fixed.Family).Scope} from the project?",

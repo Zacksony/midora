@@ -37,6 +37,8 @@ public static partial class TimelineObjectListIntegrationTests
         var host = Assert.IsType<ContentControl>(root.FindName("StripHost"));
         var grip = Assert.IsType<GridSplitter>(root.FindName("StripSplitter"));
         var piano = Assert.IsType<TimelineSurface>(root.FindName("Timeline"));
+        var coordinates = Assert.IsType<TextBlock>(root.FindName("TimelineCoordinates"));
+        var readout = Assert.IsType<StackPanel>(coordinates.Parent);
         void Arrange(int height = 840)
         {
             frame.Measure(new Size(1600, height));
@@ -215,11 +217,13 @@ public static partial class TimelineObjectListIntegrationTests
             var toolBounds = Assert.IsType<Rect>(Field(surface, "_selectionToolBounds"));
             Assert.False(toolBounds.IsEmpty);
             Assert.True(toolBounds.Bottom <= surface.ActualHeight);
-            foreach (Key key in new[] { Key.Delete, Key.C, Key.X, Key.P, Key.D, Key.F2, Key.Q })
-                Assert.Equal(false, Invoke(window, "AllowsRegionSelection", view, key));
-            Assert.Null(Invoke(window, "FocusedMusicContext", surface, null));
+            foreach (Key key in new[] { Key.C, Key.X, Key.Delete, Key.P, Key.D, Key.Q, Key.T, Key.E })
+                Assert.Equal(true, Invoke(window, "AllowsRegionSelection", view, key));
+            Assert.Equal(false, Invoke(window, "AllowsRegionSelection", view, Key.F2));
+            Assert.Equal(MusicCommandContext.Site.SegmentStrip,
+                Assert.IsType<MusicCommandContext>(Invoke(window, "FocusedMusicContext", surface, null)).Place);
             Invoke(window, "PrepareEditorMenu", new object?[] { null });
-            Assert.False(window.EditDuplicate.IsEnabled);
+            Assert.True(window.EditDuplicate.IsEnabled);
             Assert.True(window.EditSelectAll.IsEnabled);
             var menu = surface.ContextMenu;
             menu.PlacementTarget = surface;
@@ -227,6 +231,12 @@ public static partial class TimelineObjectListIntegrationTests
             Assert.False(menu.IsOpen);
             var commands = menu.Items.OfType<MenuItem>().ToDictionary(i => (string)i.Header);
             Assert.True(commands["Open Segment"].IsEnabled);
+            foreach (var label in new[] { "Copy", "Cut", "Properties…", "Duplicate", "Delete", "Scale…", "Transpose…", "Batch Edit…", "Flip Vertical" })
+                Assert.True(commands[label].IsEnabled, label);
+            Assert.Equal(2, commands["Flip Horizontal"].Items.Count);
+            Assert.DoesNotContain("Quantize…", commands.Keys);
+            Assert.DoesNotContain("Humanize…", commands.Keys);
+            Assert.False(commands["Split Here"].IsEnabled);
             Assert.Equal(true, Invoke(window, "TryDeselectAllShortcut", Key.A, ModifierKeys.Control | ModifierKeys.Shift, false, surface));
             Assert.Empty(strip.Selection.Ids);
             Assert.False(view.SelectionTools.IsActive);
@@ -243,6 +253,24 @@ public static partial class TimelineObjectListIntegrationTests
             var frameView = new TimelineViewport(0, 8192, 0, 1, surface.ActualWidth,
                 surface.LaneHeight, surface.LaneHeight);
             Point At(long tick) => new(frameView.TickToX(tick), 36);
+            void HoverStrip()
+            {
+                Invoke(surface, "UpdatePointerPositionText", At(1920), frameView);
+                Assert.Equal("(1920)", coordinates.Text);
+                Assert.Equal(Visibility.Visible, readout.Visibility);
+            }
+            Assert.Equal(Visibility.Collapsed, readout.Visibility);
+            HoverStrip();
+            Invoke(surface, "OnMouseLeave", new MouseEventArgs(Mouse.PrimaryDevice, 0));
+            Assert.Equal(Visibility.Collapsed, readout.Visibility);
+            var pianoView = new TimelineViewport(0, 8192, 0, 128, piano.ActualWidth - 52,
+                piano.ActualHeight - 24, piano.LaneHeight);
+            Invoke(piano, "UpdatePointerPositionText", new Point(52, 25), pianoView);
+            Assert.Equal("(0, 127)", coordinates.Text);
+            Assert.Equal(Visibility.Visible, readout.Visibility);
+            Invoke(piano, "ResetPointerPositionText");
+            Assert.Equal(Visibility.Collapsed, readout.Visibility);
+
             void ContextAt(long tick)
             {
                 Invoke(surface, "PrepareDelayedContextMenuQuery", At(tick), ModifierKeys.None, false, true);
@@ -290,12 +318,24 @@ public static partial class TimelineObjectListIntegrationTests
             Assert.Empty(surface.SelectionSnapshot.Ids);
 
             ContextAt(100);
+            void CheckCuts(bool hit)
+            {
+                Invoke(window, "OnSegmentStripContextMenuOpened", menu, new RoutedEventArgs(ContextMenu.OpenedEvent, menu));
+                var byText = menu.Items.OfType<MenuItem>().ToDictionary(i => (string)i.Header);
+                Assert.Equal(hit, byText["Split Here"].IsEnabled);
+                var cursorCut = Assert.Single(byText.Values, item => ((string)item.Header).StartsWith("Split at Edit Cursor", StringComparison.Ordinal));
+                Assert.True(cursorCut.IsEnabled);
+                Assert.Contains("Tick 147", (string)cursorCut.Header);
+                Assert.Equal(147, strip.EditCursorTick);
+            }
+            CheckCuts(true);
             Assert.Equal(id, strip.Selection.Primary);
             long selected = strip.Selection.Revision;
             ContextAt(120);
             ContextAt(5700);
             Assert.Equal(selected, strip.Selection.Revision);
             Assert.Equal(id, strip.Selection.Primary);
+            CheckCuts(false);
             Assert.False(surface.ContextTargetHasObject);
             Invoke(surface, "PrepareDelayedContextMenuQuery", At(160), ModifierKeys.None, false, true);
             strip.Deselect();
@@ -326,9 +366,11 @@ public static partial class TimelineObjectListIntegrationTests
             strip.SelectAll();
             Arrange();
             Assert.Equal(true, Invoke(window, "TryToggleSelectionTools"));
+            HoverStrip();
             Invoke(toggle, "OnClick");
             Arrange();
             Assert.False(strip.IsPresented);
+            Assert.Equal(Visibility.Collapsed, readout.Visibility);
             Assert.Null(strip.Snapshot);
             Assert.Empty(strip.Selection.Ids);
             Assert.Equal(note, Assert.Single(view.Selection.Ids));

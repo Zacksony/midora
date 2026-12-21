@@ -86,7 +86,7 @@ commit document + presentation baselines
 
 状态：Accepted；2026-09-20 重新实施，待真实 WPF UAT。
 
-`settings/project-presentation.json` 的当前 writer 使用 schema 4，新增独立 `workspaceNavigation` section。该 section 只保存确定性的 Tab key/order、ActiveTab 和已批准的页面/视口标量；不保存 VM、WPF 控件、Selection、Undo/Redo、任务、焦点、菜单、缓存、编译结果或音频资源。外层 Project Format 4、音乐 source、canonical、Project Modified 和音频/MIDI 语义不变。
+`settings/project-presentation.json` 在 B3 阶段使用 schema 4（当前 writer 见 ADR-PRESENTATION-TRACK-001），新增独立 `workspaceNavigation` section。该 section 只保存确定性的 Tab key/order、ActiveTab 和已批准的页面/视口标量；不保存 VM、WPF 控件、Selection、Undo/Redo、任务、焦点、菜单、缓存、编译结果或音频资源。外层 Project Format 4、音乐 source、canonical、Project Modified 和音频/MIDI 语义不变。
 
 读取继续支持 schema 1/2/3。根级 presentation 或导航 section 损坏只隔离 presentation；无效 owner、重复 key、非法范围或无效活动项不得创建幽灵 Workspace，活动项统一回退 Arrangement 并给出状态提示。Arrangement 始终位于首位。Settings 与 Diagnostics 的批准导航字段属于当前 Project presentation；无 Project 时不产生项目恢复状态。
 
@@ -95,3 +95,22 @@ commit document + presentation baselines
 导航 section 与既有 presentation 共用 64 MiB 总预算；预算不足时完整省略该 section 并保留音乐和可表达的其他 presentation，不静默截断数组。确定性保存、旧 schema 读取、坏 section 隔离和失效 owner 回退均属于 B3 自动门；真实 WPF 冷启动、长会话和 50/100/200 Tab 资源门仍需单独运行。
 
 本 ADR 取代本文中“B3 尚未保存 Tabs/活动页”的当前状态描述，但保留 Format 3 的历史章节、旧 reader/golden 以及旧软件丢弃新 presentation 字段的兼容边界。
+
+<a id="adr-presentation-track-001"></a>
+
+## ADR-PRESENTATION-TRACK-001：实际轨侧栏和单段上栏（schema 5）
+
+2026-12-20 UTC · Accepted，按 D-TRACK08.i、08.j、D-STATE03 及本轮同步授权。只替换当前视图版本，不改音乐文件格式。前文“当前 writer”按其历史节点理解。
+
+| 文件 | 当前读取 | Save／Save Copy |
+|---|---|---|
+| Project Format 1／2 | 默认视图；按原规则 detached 迁移 | Format 4，视图 5；升级原路径仍要确认和永久副本 |
+| Format 3／4，视图 1／2／3 | 各自旧字段；不造导航，默认 Arrangement | 同上。仅格式升级需要迁移保护 |
+| Format 3／4，视图 4 | 保留 B3 的导航和 B2 状态；左栏开、上栏关，未记录不算损坏 | 同上 |
+| Format 4，视图 5 | 继续读 B3 导航并恢复新字段 | 同上；从未用过也总是 5 |
+| 仅认识 4 的旧读者遇到 5 | 只保证音乐可读；可警告、回退整份视图。旧读者再保存会丢掉新旧视图偏好 | 不做降级双写 |
+
+- 两个必需根数组 `trackSidebars` 和 `segmentStrips`，各自是完整验证、恢复、预算和省略单元。空数组表示没有记录。引用正式实际 Track／Segment 的稳定 ID，而非共享组、行号、页签或轨道名。各按 ID 升序、唯一、上限 131,072；布尔值、有限实数、整数严格区分。见 SRS §16.7.5。它们是工作区值快照的扩展；不改 1～4 schema/DTO 的读取白名单，不复用 B3 页键存放仅单段有效的字段。
+- Tracks 只取持久偏好，非临时可见性，宽度为 164～600 DIP。段条按独立 Segment 保存画布 64～240 DIP（不含底栏）、显隐、全曲左端、跨度 16～2^50、独立全曲蓝线。左端＋跨度须可表示；蓝线无需落在可见范围。没有初始化过的上栏不写伪造值；显式折叠保留已有数值。选区、命令区域、焦点、临时展开、拖动、浮动工具覆盖不落盘。
+- 捕获时使用 registry 同一纯值快照，按 B1 现有实际轨 profile、Segment 本地视图合并；另一分区缺少 owner 记录时只补默认基底，不激活 Tab。去除失效 owner，不通过恢复凭空建立音乐对象。挂起页不得反写未改字段。运行时仍按 64 MiB／131,072 条计费，已计费的同一 owner 不重复登记，新增上栏单独计费。容量不足整区拒绝并提示，不以部分遍历的顺序决定幸存项。
+- 文件侧仍为独立 64 MiB UTF-8 上限，按 B2 原顺序接纳完整区块，B3 导航后追加侧栏、上栏；放不下填写空数组并准确报告省略区块，不截尾、不静默。不可读根／版本／哈希回退整份视图，子区错误只回退该区，均不更改音乐脏状态。打开与恢复不写回；取消和写入失败保留原包。旧冻结 schema 不改字节，新增独立 v5 视图 hash。

@@ -46,11 +46,23 @@ internal sealed partial class MusicStructureCodec
     private MidoraId Id(MidoraId? id) => new(L(id?.Value ?? 0));
     private MidoraId? OptionalId(MidoraId? id) => Flag(id.HasValue) ? Id(id) : null;
 
-    private MusicArrangement Arrangement(MusicType type, MidoraId primary, long anchor, MusicArrangement? value)
+    private void ArrangementHeader(MusicType type, MidoraId primary, long anchor)
     {
         _items = 1;
-        bool whole = type is MusicType.LogicalTrack or MusicType.PureMidiTrack;
         Require(I(1) == 1 && I((int)type) == (int)type && Id(primary) == primary && L(anchor) == anchor);
+    }
+
+    private MusicLaneCopy ParameterContract(MusicLaneCopy? item)
+    {
+        var definition = Id(item?.Definition);
+        var id = Id(item?.Parameter);
+        return new MusicLaneCopy(definition, id, Flag(item?.Contract != null) ? ParameterValue(id, item?.Contract) : null);
+    }
+
+    private MusicArrangement Arrangement(MusicType type, MidoraId primary, long anchor, MusicArrangement? value)
+    {
+        ArrangementHeader(type, primary, anchor);
+        bool whole = type is MusicType.LogicalTrack or MusicType.PureMidiTrack;
         var instruments = ArrayOf(value?.Instruments, item =>
         {
             var id = Id(item?.Id);
@@ -64,12 +76,7 @@ internal sealed partial class MusicStructureCodec
             return new MusicRootCopy(Id(item?.Id), new(Name(route?.Name), Code(route?.RoutingMode ?? default),
                 Byte(route?.FixedZeroBasedPort ?? 0), Byte(route?.FixedZeroBasedChannel ?? 0), Code(route?.ChannelMode ?? default)));
         });
-        var parameters = ArrayOf(value?.Parameters, item =>
-        {
-            var definition = Id(item?.Definition);
-            var id = Id(item?.Parameter);
-            return new MusicLaneCopy(definition, id, Flag(item?.Contract != null) ? ParameterValue(id, item?.Contract) : null);
-        });
+        var parameters = ArrayOf(value?.Parameters, ParameterContract);
         // Validate point domains during the existing stream pass on *both*
         // sides, before Cut can publish and without loading a second point set.
         // Only an explicitly missing source parameter has no domain.

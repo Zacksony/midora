@@ -164,6 +164,15 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
     internal long WorkspaceSelectionRefreshCount { get; private set; }
     internal int WorkspaceSelectionHistoryStateCount => _workspaceSelectionHistory.Count;
 
+    private WorkspaceViewModel[] _workspaceRoster = [];
+    private bool _restoringWorkspaceRoster;
+
+    private void PublishWorkspaceRoster()
+    {
+        // Neither an editor selection nor an onion snapshot can exist on a cold tab.
+        Volatile.Write(ref _workspaceRoster, Workspaces.Where(w => w is not LazyWorkspaceViewModel).ToArray());
+    }
+
     public DesktopSessionController() : this(new ApplicationPreferencesStore().Load().Preferences) { }
 
     internal DesktopSessionController(ApplicationPreferences initial, Action<uint>? offerOwnerForeground = null)
@@ -171,10 +180,13 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         _applicationPreferences = initial;
         _creation = new(_packages);
         _opening = new(_packages) { OfferOwnerForeground = offerOwnerForeground };
-        // UI collection notifications publish an immutable roster for Onion refreshes.
+        // UI collection notifications publish an immutable roster for background reads.
         // A compile completion can overlap tab creation in a headless host; bindings
         // can also remove a tab re-entrantly during a presentation notification.
-        Workspaces.CollectionChanged += (_, _) => PublishOnionWorkspaceRoster();
+        Workspaces.CollectionChanged += (_, _) =>
+        {
+            if (!_restoringWorkspaceRoster) PublishWorkspaceRoster();
+        };
     }
 
     public bool HasProject => _modelRefreshIdleCompletion is null && _context is not null;
@@ -1395,14 +1407,16 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
             throw new InvalidOperationException(
                 "Project editing is locked while playback is active.");
         }
-        long? frozenSelectionRevision = retainedSelectionIds is null ? null : selectionWorkspace?.Selection.Revision;
+        long? frozenSelectionRevision = retainedSelectionIds is null && command is not SegmentStripEditCommand ? null : selectionWorkspace?.Selection.Revision;
         if (retainedSelectionIds is not null && selectionWorkspace is not null
             && !retainedSelectionIds.IsSubsetOf(selectionWorkspace.Selection.SharedIds))
             throw new InvalidOperationException("Retained objects must belong to the frozen Workspace selection.");
-        var removals = retainedSelectionIds is null && selectionWorkspace?.Selection.SharedIds.Count > 0
-            && (!selectCommandResult || command is not ITimelineSelectionResultEditCommand)
-            && selectionWorkspace is TimelineWorkspaceViewModel { IsSegment: true } or InstrumentWorkspaceViewModel
-            ? new WorkspaceSelectionRemovals(selectionWorkspace.Selection) : null;
+        var removals = command is SegmentStripEditCommand { ChangesMidiContent: true } edit
+            ? WorkspaceSelectionRemovals.ForStrip(edit, Volatile.Read(ref _workspaceRoster))
+            : retainedSelectionIds is null && selectionWorkspace?.Selection.SharedIds.Count > 0
+              && (!selectCommandResult || command is not ITimelineSelectionResultEditCommand)
+              && selectionWorkspace is TimelineWorkspaceViewModel { IsSegment: true } or InstrumentWorkspaceViewModel
+              ? new WorkspaceSelectionRemovals(selectionWorkspace.Selection) : null;
         StagedProjectEdit staged = document.PrepareEdit(
             command,
             cancellationToken,
@@ -1445,7 +1459,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
             {
                 removals?.Prepare(cancellationToken);
                 _stagedWorkspaceSelectionProjections.Add(staged,
-                    new(selectionWorkspace?.Selection, null, removals?.Revision, Removals: removals,
+                    new(selectionWorkspace?.Selection, null, frozenSelectionRevision ?? selectionWorkspace?.Selection.Revision, Removals: removals,
                         SegmentEdit: command as SegmentStripEditCommand));
             }
             cancellationToken.ThrowIfCancellationRequested();
@@ -1553,7 +1567,8 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
             throw new InvalidOperationException(
                 "The prepared Timeline edit has no frozen Workspace selection projection.");
         }
-        if (preparedSelectionPublication?.ExpectedSelection is WorkspaceSelection expectedSelection
+        if (preparedSelectionPublication?.Removals?.IsCurrent == false
+            || preparedSelectionPublication?.ExpectedSelection is WorkspaceSelection expectedSelection
             && (!ReferenceEquals(expectedSelection, workspace.Selection)
                 || preparedSelectionPublication.ExpectedRevision is long revision && revision != workspace.Selection.Revision))
         {
@@ -2652,6 +2667,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
             catch (Exception exception) { (failures ??= []).Add(exception); }
         }
         WorkspaceViewModel[] previousWorkspaces = Workspaces.ToArray();
+        bool viewsRestored;
         try
         {
             try
@@ -2669,7 +2685,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
                 _displayCurrentTick = next.Playback?.CurrentTick ?? 0;
                 _trackHeaders = new();
                 StartEditorStateSession(next);
-                RestoreWorkspacePresentation(next);
+                viewsRestored = RestoreWorkspacePresentation(next);
                 Subscribe(next);
             }
             finally
@@ -2691,7 +2707,8 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
             _timeSignatureMap = new(Project!);
             ArrangementEditorSettings.Reset(arrangement: true, Project!.TicksPerQuarterNote);
             ArrangementEditorSettings.ConfigureProject(Project, referenceTick: 0);
-            SetStatusMessage(null);
+            SetStatusMessage(viewsRestored ? null
+                : "Editor view preferences could not be restored. Default views are in use; music is unaffected.");
             RefreshAll();
             OpenArrangement();
             RestoreWorkspaceNavigation(next);

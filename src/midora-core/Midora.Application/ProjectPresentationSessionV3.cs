@@ -191,7 +191,7 @@ public sealed class ProjectPresentationSessionV3
             .SelectMany(track => track.Segments.Select(segment => segment.Id))
             .Concat(project.PureMidiTracks.SelectMany(track => track.Segments.Select(segment => segment.Id)))
             .ToHashSet();
-        HashSet<MidoraId> instrumentIds = project.EventInstruments.Select(item => item.Id).ToHashSet();
+        var instruments = project.EventInstruments.ToDictionary(item => item.Id);
 
         bool IsValidKey(ProjectPresentationNavigationKeyV4 key)
         {
@@ -202,7 +202,7 @@ public sealed class ProjectPresentationSessionV3
             return key.ObjectId is MidoraId id && id != default && (key.Kind switch
             {
                 ProjectPresentationNavigationKindV4.SegmentEditor => segmentIds.Contains(id),
-                ProjectPresentationNavigationKindV4.EventInstrumentEditor => instrumentIds.Contains(id),
+                ProjectPresentationNavigationKindV4.EventInstrumentEditor => instruments.ContainsKey(id),
                 _ => false
             });
         }
@@ -210,11 +210,12 @@ public sealed class ProjectPresentationSessionV3
         ProjectPresentationNavigationKeyV4 arrangement =
             new(ProjectPresentationNavigationKindV4.Arrangement);
         List<ProjectPresentationNavigationKeyV4> tabs = [];
+        HashSet<ProjectPresentationNavigationKeyV4> tabSet = [];
         foreach (ProjectPresentationNavigationKeyV4 key in source.Tabs ?? [])
         {
-            if (IsValidKey(key) && !tabs.Contains(key)) tabs.Add(key);
+            if (IsValidKey(key) && tabSet.Add(key)) tabs.Add(key);
         }
-        if (!tabs.Contains(arrangement)) tabs.Insert(0, arrangement);
+        if (tabSet.Add(arrangement)) tabs.Insert(0, arrangement);
         else if (tabs[0] != arrangement)
         {
             tabs.Remove(arrangement);
@@ -222,21 +223,22 @@ public sealed class ProjectPresentationSessionV3
         }
 
         ProjectPresentationNavigationKeyV4 active =
-            IsValidKey(source.ActiveTab) && tabs.Contains(source.ActiveTab)
+            IsValidKey(source.ActiveTab) && tabSet.Contains(source.ActiveTab)
                 ? source.ActiveTab : arrangement;
-        HashSet<ProjectPresentationNavigationKeyV4> tabSet = tabs.ToHashSet();
+        HashSet<ProjectPresentationNavigationKeyV4> viewKeys = [];
         List<ProjectPresentationNavigationViewV4> views = [];
         foreach (ProjectPresentationNavigationViewV4 view in source.Views ?? [])
         {
-            if (!tabSet.Contains(view.Key) || views.Any(item => item.Key == view.Key)) continue;
+            if (!tabSet.Contains(view.Key) || viewKeys.Contains(view.Key)) continue;
             if (view.SecondaryId is { } secondary)
             {
                 if (view.Key.Kind != ProjectPresentationNavigationKindV4.EventInstrumentEditor
                     || view.Key.ObjectId is not MidoraId instrumentId
-                    || project.EventInstruments.FirstOrDefault(item => item.Id == instrumentId)
-                        ?.SubVoices.Any(item => item.Id == secondary) != true)
+                    || !instruments.TryGetValue(instrumentId, out var instrument)
+                    || !instrument.SubVoices.Any(item => item.Id == secondary))
                     continue;
             }
+            viewKeys.Add(view.Key);
             views.Add(view);
         }
         return new(tabs, active, views);

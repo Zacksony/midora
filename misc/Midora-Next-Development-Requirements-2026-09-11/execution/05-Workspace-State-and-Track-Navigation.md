@@ -1,6 +1,6 @@
 # 工作区恢复、同轨道共享与 Tracks 导航：B1 详细计划及 B2/B3 边界
 
-初稿：2026-09-14；B1/B2 实施：2026-09-18；B2 人工验收归档：2026-09-20；B3 任务细化：2026-09-20。实施前源码基线：`caf8cec81e8d5b019df870fa871a46e464522d01`。状态：**B1、B2 已实施并通过用户验收；B3 已实施；TRACK-a 与 [TRACK-b](05d-TRACK-b-Implementation.md) 已实施，第一轮联验已通过，左侧显隐和宽度在会话中按轨共享，段条及新持久化待做** 。B2 的独立任务、UAT-B2-01～06 及证据见 [06-B2 执行文档](06-Workspace-State-Persistence-B2.md)；B3 的任务、决策项、自动门和 UAT 见 [06b-B3 执行文档](06b-Workspace-State-Restore-B3.md)。详见 [B1 实施记录](../../Midora-B1-Workspace-State-Implementation-2026-09-18.md)。 R30 见 [05a 行为决策](05a-Segment-Tracks-TRACK.md#track-final) 和 [05b 实施验收](05b-TRACK-Delivery-and-Acceptance.md#sequence)（2026-12-19）；以下 B1 预留说明为当时的阶段边界。
+初稿：2026-09-14；B1/B2 实施：2026-09-18；B2 人工验收归档：2026-09-20；B3 任务细化：2026-09-20。实施前源码基线：`caf8cec81e8d5b019df870fa871a46e464522d01`。状态：**B1、B2 已实施并通过用户验收；B3 已实施；TRACK-a～g 已实施，三轮人工验收均通过（2026-12-21）** 。B2 的独立任务、UAT-B2-01～06 及证据见 [06-B2 执行文档](06-Workspace-State-Persistence-B2.md)；B3 的任务、决策项、自动门和 UAT 见 [06b-B3 执行文档](06b-Workspace-State-Restore-B3.md)。详见 [B1 实施记录](../../Midora-B1-Workspace-State-Implementation-2026-09-18.md)。 R30 见 [05a 行为决策](05a-Segment-Tracks-TRACK.md#track-final) 和 [05b 实施验收](05b-TRACK-Delivery-and-Acceptance.md#sequence)（2026-12-19）；以下 B1 预留说明为当时的阶段边界。
 
 入口：[执行总计划](00-Execution-Plan.md)。需求／源码依据：[03](../03-Multi-Instance-and-Workspace-State.md)、[01 的 R30](../01-Interaction-and-Display.md)；唯一决定与原答：[04](../04-Decisions-and-Preparation.md) D-STATE01～03、D-TRACK01～09，包含 Q2 D-STATE03.d/e。本文件不重复问答，不改变已经批准的白名单。
 
@@ -244,7 +244,7 @@ Tracks 面板开关/尺寸已获后续批准，但 R30 尚未实现：只预留�
 - UAT-B2-01：只改已接入视图/两级 Mute/Solo，不加音乐星，显式 Save 后手动打开可恢复、始终 Stopped；未保存的纯视图变化关闭不提示。
 - UAT-B2-02：提供损坏 presentation 的测试副本，合法分区和音乐仍可用，坏区有提示并回退；加上 Save Copy/保存失败/迁移副本的代表性场景。
 - UAT-B3-01～06：多个 Tabs/顺序/活动子页/侧栏/位置自动恢复，后台页懒加载；切页焦点正确；失效 owner、损坏 section、兼容、长会话和性能由自动证据与人工批次共同覆盖，具体步骤见 [06b §7](06b-Workspace-State-Restore-B3.md#7-人工验收批次)。
-- TRACK：[第一轮，侧栏与导航](05b-TRACK-Delivery-and-Acceptance.md#uat-1)、[第二轮，段条与手柄](05b-TRACK-Delivery-and-Acceptance.md#uat-2)、[第三轮，命令与重开](05b-TRACK-Delivery-and-Acceptance.md#uat-3)。原 02.d 在第三轮验，不重复验收。均未执行。
+- TRACK：[第一轮，侧栏与导航](05b-TRACK-Delivery-and-Acceptance.md#uat-1)、[第二轮，段条与手柄](05b-TRACK-Delivery-and-Acceptance.md#uat-2)、[第三轮，命令与重开](05b-TRACK-Delivery-and-Acceptance.md#uat-3)。三轮均已通过；02.d 已随第三轮验收。
 
 ## 10. 进入门与前序文档验证（历史记录）
 

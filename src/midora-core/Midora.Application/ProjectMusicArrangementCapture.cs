@@ -56,6 +56,8 @@ public static partial class ProjectObjectClipboard
         }
         if (found != ids.Count || primaryIndex < 0)
             throw new InvalidOperationException("The Arrangement selection is incomplete.");
+        if (source.StripTrack != default && (whole || selected.Count != 1 || selected[0].Track.TrackId != source.StripTrack))
+            throw new InvalidOperationException(MusicArrangement.StripOnly);
 
         List<MusicTrackCopy> tracks = [];
         // Directory order is first use in the Arrangement, never hash iteration

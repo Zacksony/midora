@@ -630,10 +630,9 @@ public static partial class ProjectDomainEditCommands
                 foreach (IGrouping<MidiSegment, MidiSegmentDirectNoteTransform> group in
                     notes.Where(static value => value.Discard).GroupBy(static value => value.Segment))
                 {
-                    restoreDiscarded.Add(
-                        group.Key,
-                        group.Key.Notes.RemoveRangeForExactCollision(
-                            group.Select(static value => value.Note).ToArray()));
+                    var discarded = group.Select(static value => value.Note).ToArray();
+                    TimelineRemovalCapture.Removed(discarded, static note => note.Id);
+                    restoreDiscarded.Add(group.Key, group.Key.Notes.RemoveRangeForExactCollision(discarded));
                 }
                 foreach (MidiSegmentWindowTransform value in windows)
                     SetMidiSegmentWindow(value.Entry.Segment, value.Replacement);

@@ -30,11 +30,15 @@ $groups = @(
     }
     @{
         Name = 'Desktop'; Project = 'src/midora-desktop/Midora.Desktop.Tests'
-        Required = @('EditSelectionCorrectnessTests',
+        Required = @('EditSelectionCorrectnessTests','SegmentStripCommandTests',
+            'SegmentStripPersistenceTests.ActiveSiblingAndColdCopyRetainPerTrackAndPerSegmentValues',
+            'ClipboardSelectionRoutingTests.StripClipboardUsesOnlyItsOwnTrackSelectionAndUnsnappedPlacement',
+            'ClipboardSelectionRoutingTests.StripClipboardAcrossProjectsReviewsLossAndRechecksFrozenDestination',
             'SelectionPresentationLifecycleTests.CollisionSelectionSurvivesDeferredViewsAndRejectsOldMarquee',
             'WpfInteractionRegressionTests.FirstEditBookmarksLargePersistentSelectionWithoutCopyingEveryId',
             'WpfInteractionRegressionTests.SelectionHistoryCapturesThePostRebuildSelectionForRedo')
-        Full = @('SelectionPresentationLifecycleTests','TimelineObjectSelectionTests',
+        Full = @('SelectionPresentationLifecycleTests','TimelineObjectSelectionTests','SegmentStripEditTests',
+            'SegmentStripPersistenceTests','SegmentStripTests','SegmentTrackNavigationTests','WorkspaceNavigationRoundTripTests',
             'WpfInteractionRegressionTests','PureMidiPagedPresentationTests','SelectionUiFailureReproductionTests',
             'ClipboardSelectionRoutingTests','Stage4DesktopSelectionIntegrationTests',
             'TimelineGenerationIntegrationTests','TimelineTypedSelectionSourceMappingTests',
@@ -46,6 +50,7 @@ $groups = @(
             'PagedTimelineCacheConcurrencyTests')
         Full = @(
             'BoundedDirectMidiNoteEditTests','BoundedDirectMidiEventEditTests','BoundedDirectMidiAppendTests',
+            'InstrumentChangeTests.SplitFreshMidiRootsCannotReviveMovedGroupsOnTheLeft',
             'BoundedDirectMidiSplitJoinTests','BoundedDirectMidiSegmentTransformTests','BoundedEditRoundTripTests',
             'BoundedLogicalNoteCommandTests','BoundedPointCommandTests','BoundedEditStorageTests',
             'ProjectAdvancedTimelineEditCommandsTests','ProjectAdvancedTimelineEditIntegrationTests',
@@ -60,12 +65,23 @@ $groups = @(
             'ConductorBatchEditCommandsTests','BoundedBulkProgressRepairTests')
     }
 )
+if ($Suite -eq 'Full') {
+    $groups += @{
+        Name = 'Compiler'; Project = 'src/midora-core/Midora.Compiler.Tests'
+        Required = @('PureMidiSegmentDirectoryTests'); Full = @()
+    }
+}
 # A suite may grow. Removing a release case or a complete group needs review.
 $minimums = @{
     'EditSelectionCorrectnessTests' = 37
+    'PureMidiSegmentDirectoryTests' = 6
+    'SegmentStripCommandTests' = 11
+    'SegmentStripPersistenceTests.ActiveSiblingAndColdCopyRetainPerTrackAndPerSegmentValues' = 2
     'WpfInteractionRegressionTests.FirstEditBookmarksLargePersistentSelectionWithoutCopyingEveryId' = 2
     'MixedTimelineSelectionCommandsTests' = 22
     'ExactTimelineCollisionPolicyTests' = 14
+    'ClipboardSelectionRoutingTests.StripClipboardUsesOnlyItsOwnTrackSelectionAndUnsnappedPlacement' = 4
+    'ClipboardSelectionRoutingTests.StripClipboardAcrossProjectsReviewsLossAndRechecksFrozenDestination' = 2
     'SelectionPresentationLifecycleTests.CollisionSelectionSurvivesDeferredViewsAndRejectsOldMarquee' = 2
     'PagedTimelineCacheConcurrencyTests' = 8
     'CompressedMidoraIdSetTests' = 13
@@ -81,6 +97,9 @@ function Test-Group($group, [string] $directory, [switch] $UseMidi) {
     Write-Host ("Testing " + $group.Name)
     $arguments = @('test', $group.Project, '-c', 'Release', '-m:1', '-nr:false', '-v:q',
         '--no-build', '-e', 'MIDORA_INTERACTIVE_TESTS=0', '-e', 'MIDORA_REALTIME_AUDIO_TESTS=0',
+        # Heavy TRACK variants are separate, guarded performance runs.
+        '-e', 'MIDORA_TEST_TRACK_SPLIT=0', '-e', 'MIDORA_TEST_TRACK_NAVIGATION=0',
+        '-e', 'MIDORA_TEST_TRACK_TRANSFER=0', '-e', 'MIDORA_TEST_TRACK_COPY_ONLY=0',
         '--filter', $filter, '--logger', "trx;LogFileName=$($group.Name).trx", '--results-directory', $directory)
     if ($UseMidi) { $arguments += @('-e', "MIDORA_UI_SAMPLE_MIDI_PATH=$Midi") }
     & dotnet @arguments | Out-Host
@@ -168,6 +187,9 @@ try {
         $layers = @{
             'Midora.Desktop.Presentation' = "src/midora-desktop/Midora.Desktop.Presentation.Tests/$bin"
             'Midora.Application' = 'src/midora-core/Midora.Application.Tests/bin/Release/net10.0'
+        }
+        if ($Suite -eq 'Full') {
+            $layers['Midora.Compiler'] = 'src/midora-core/Midora.Compiler.Tests/bin/Release/net10.0'
         }
         foreach ($name in $layers.Keys) {
             $loaded = (Get-FileHash -LiteralPath (Join-Path $layers[$name] "$name.dll")).Hash

@@ -2,7 +2,7 @@
 
 日期：2026-09-11。源码审计基线：`0bb96707d78af10c2c4f6ed8e6117849c26da970`。
 
-状态（2026-12-20 更新）：**Q1 95 项、Q2 9 项均已回答并归并；A1～A4b 及已归档追加修订获验收；B1、B2 已实施并通过人工验收；B3 已实施；C1a～C1d 已实施，工程门保留未验证项，C2a 仅在独立开发宿主启用多窗口，C2b、C2c 已实现正式音乐传输服务和编辑事务，C2d 隔离候选已通过两项人工验收；C3a～C3f 已在隔离候选接通，UAT-C3 两项通过；C3g、C3h 各三项人工验收均通过；C4a～C4e 已实施，普通版 UAT-C4-01.a～d 全部通过，VM-07 未测、非阻塞且保留补测** 。阶段 D 从 [R04／OPEN](execution/06i-Unified-File-Opening-OPEN.md) 开始，[5 项已答](04-Decisions-and-Preparation.md#open-questions)，OPEN-a／b 已实施，UAT-OPEN-01.a～e 全部通过。[R30／TRACK](execution/05a-Segment-Tracks-TRACK.md) 保留 Segment Tab，上层可管理本轨多段，[09 分割两项已归并](04-Decisions-and-Preparation.md#track-final-questions)，当前无待答项，[七阶段、三轮验收](execution/05b-TRACK-Delivery-and-Acceptance.md#sequence)，[TRACK-a 已实施](execution/05c-TRACK-a-Implementation.md)，[TRACK-b 已实施](execution/05d-TRACK-b-Implementation.md)，[第一轮联验](execution/05b-TRACK-Delivery-and-Acceptance.md#uat-1) 8 项已通过。当前证据以 [执行索引](execution/00-Execution-Plan.md) 为准，以下 2026-09-11 源码线索保留历史上下文。
+状态（2026-12-21 更新）：**Q1 95 项、Q2 9 项均已回答并归并；A1～A4b 及已归档追加修订获验收；B1、B2 已实施并通过人工验收；B3 已实施；C1a～C1d 已实施，工程门保留未验证项，C2a 仅在独立开发宿主启用多窗口，C2b、C2c 已实现正式音乐传输服务和编辑事务，C2d 隔离候选已通过两项人工验收；C3a～C3f 已在隔离候选接通，UAT-C3 两项通过；C3g、C3h 各三项人工验收均通过；C4a～C4e 已实施，普通版 UAT-C4-01.a～d 全部通过，VM-07 未测、非阻塞且保留补测** 。阶段 D 从 [R04／OPEN](execution/06i-Unified-File-Opening-OPEN.md) 开始，[5 项已答](04-Decisions-and-Preparation.md#open-questions)，OPEN-a／b 已实施，UAT-OPEN-01.a～e 全部通过。[R30／TRACK](execution/05a-Segment-Tracks-TRACK.md) 保留 Segment Tab，上层可管理本轨多段，[09 分割两项已归并](04-Decisions-and-Preparation.md#track-final-questions)，[七阶段](execution/05b-TRACK-Delivery-and-Acceptance.md#sequence)已实施，三轮人工验收及[段条坐标追加复验](execution/05b-TRACK-Delivery-and-Acceptance.md#strip-coordinates)均通过。当前证据以 [执行索引](execution/00-Execution-Plan.md) 为准，以下 2026-09-11 源码线索保留历史上下文。
 
 > 当前交接：[B3 §10.7～10.8](execution/06b-Workspace-State-Restore-B3.md) 区分用户确认、自动复验和原地替换补验。[C1a/b/c/d 实测](../Midora-C1-Foundation-Verification-2026-12-14.md) 包括跨根定位、项目写保护、外改与替换失败、共享设置与额度、独立 Worker。[C1d 持久音乐槽与综合验证](execution/06c-Multi-Instance-Foundation-C1.md) 已交付内部服务。[C2 细分](execution/06d-Multi-Instance-and-Basic-Clipboard-C2.md) 按 [D-MI07.a](04-Decisions-and-Preparation.md#d-mi07-a) 方案 A 开发；[C2a 窗口验证](../Midora-C2a-Window-Verification-2026-12-14.md) 与 [C2b 音乐传输验证](../Midora-C2b-Music-Verification-2026-12-14.md) 已记录；[C2c 事务验证](../Midora-C2c-Clipboard-Transactions-Verification-2026-12-14.md) 已完成内部命令接入；[C2d 候选验证](../Midora-C2d-Candidate-Verification-2026-12-14.md) 已交付，[UAT-C2](execution/06d-Multi-Instance-and-Basic-Clipboard-C2.md#uat-c2) 两项均已通过，含重复打开时的前台定位补验。C2d 当时的日常入口仍保持单实例。 [C3 细分](execution/06e-Complex-Clipboard-and-TPQN-C3.md) 承接复杂对象与跨 TPQN，[8 项已答](04-Decisions-and-Preparation.md#c3-questions)。
 
@@ -76,7 +76,7 @@
 | R27 | P0 | Bank / Program 名称选择、显式Instrument Changes包装点、500ms试听及Initial State统一选择器 | **核心独立切片** ；Q1已定，不从MIDI导入生成／投影包装 | 02、04 |
 | R28 | P1 | 三类Lanes每目标一Tab；Vel./适用Inst.常驻；重排、溢出菜单、独立纵轴 | 应在R06前；普通Tab可隐藏，全部target目录及增量精确计数已确认 | 02 |
 | R29 | P2 | 三类事件视图增加水平保持 / 垂直跳变线 | 2026-09-17 D-STEP05：除 Vel./Inst. 外全部 Lane，Appearance 全局开关；位置辅助线不声明所有 MIDI 消息都是持续状态 | 02 |
-| R30 | P3 | Segment Tab 内的 Tracks 侧栏、洋葱皮、可编辑同轨段条与结束手柄 | [05a §15](execution/05a-Segment-Tracks-TRACK.md#track-final) 09 已归并，[05b 实施与验收](execution/05b-TRACK-Delivery-and-Acceptance.md#sequence)，a 已实施，b～g 待做 | 01 |
+| R30 | P3 | Segment Tab 内的 Tracks 侧栏、洋葱皮、可编辑同轨段条与结束手柄 | [05a §15](execution/05a-Segment-Tracks-TRACK.md#track-final) 09 已归并，[05b 实施与验收](execution/05b-TRACK-Delivery-and-Acceptance.md#sequence)，a～g 已实施，三轮及追加复验均通过 | 01 |
 | R31 | P2 | 编译时 Compile 按钮文字右侧显示百分比 | 当前只有阶段状态；需可靠且低开销的进度来源 | 01、04 |
 | R32 | P2 | All Tracks初开自动选择≥3px/key且最接近显示全128键的缩放 | 已修订下限；首次有效布局计算，小窗口保留下限并允许垂直滚动 | 01、04 |
 
@@ -159,7 +159,7 @@ C1 未通过不得仅删除 Mutex 发布“多实例支持”。
 - [R04／OPEN](execution/06i-Unified-File-Opening-OPEN.md)：阶段 D 首项。先统一菜单与带文件启动，再接主窗口文件拖入；沿用 C4 选窗和同文件定位。[D-OPEN02.a～e](04-Decisions-and-Preparation.md#open-questions) 已确认，[OPEN-a／b 工程记录](execution/06i-Unified-File-Opening-OPEN.md#open-a-report) 已归档，[UAT-OPEN-01.a～e](execution/06i-Unified-File-Opening-OPEN.md#uat-open) 五项均通过。其余 D 主题仍按各自前置条件安排。
 - R03：发布前原生窗口专项，可可靠回退／不做；Win10只能安排用户可提供的VM，不能写实机通过。R08：局部图标已由D-UI01.a/04指定，其余等用户准备。R09：已获补键授权，实施前冻结冲突检查后的键表，不改旧键位、不扩可配置系统。
 - R10/11：Q1／Q2行为／默认／衔接已定，连续跟随纳入Arrangement／Conductor，但琴键染色仍仅两类Segment及All Tracks；先做各自冷／热缓存性能对比。不能用小样本替代大型MIDI，也不以像素读取代替Gate正确性。
-- [R30／TRACK](execution/05a-Segment-Tracks-TRACK.md#track-final)：保留同轨多 Segment Tab。上方默认隐藏，支持同轨整段变换，下方只编辑本段。Arrangement 不加导航入口。[D-TRACK09.a／b](04-Decisions-and-Preparation.md#track-final-questions) 已答：按蓝线可切同轨另一段，只选新右段。 [TRACK-a](execution/05c-TRACK-a-Implementation.md) 与 [TRACK-b](execution/05d-TRACK-b-Implementation.md) 已实施，第一轮 8 项联验已通过。
+- [R30／TRACK](execution/05a-Segment-Tracks-TRACK.md#track-final)：保留同轨多 Segment Tab。上方默认隐藏，支持同轨整段变换，下方只编辑本段。Arrangement 不加导航入口。[D-TRACK09.a／b](04-Decisions-and-Preparation.md#track-final-questions) 已答：按蓝线可切同轨另一段，只选新右段。 [TRACK-a～g](execution/05b-TRACK-Delivery-and-Acceptance.md#handoff) 已实施，三轮联验和[段条坐标追加复验](execution/05b-TRACK-Delivery-and-Acceptance.md#strip-coordinates)均已通过。
 - R02：正式发布且稳定后再做，已定轻动效、总关闭、亚克力默认关、就绪动效默认开；无缓存等待区静态棋盘占位，已有粗内容保留且粗→细无动画；非近期任务。
 
 ## 6. 每轮交付和共同验收门

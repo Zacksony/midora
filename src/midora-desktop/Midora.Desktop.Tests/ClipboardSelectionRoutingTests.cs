@@ -6,7 +6,7 @@ using Xunit;
 namespace Midora.Desktop.Tests;
 
 [Collection(DesktopSharedPresentationStateCollection.Name)]
-public sealed partial class ClipboardSelectionRoutingTests
+public sealed partial class ClipboardSelectionRoutingTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     [Theory]
     [InlineData(false, false)]

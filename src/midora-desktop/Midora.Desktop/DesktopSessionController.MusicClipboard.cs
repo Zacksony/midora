@@ -32,6 +32,8 @@ public sealed partial class DesktopSessionController
         bool deletionConfirmed = false, Func<bool>? validate = null, MusicCommandContext? origin = null)
     {
         var owner = new MusicEditor(this, workspace, source, validate, origin);
+        if (owner.IsStrip && (single.HasValue || partition != null || source.Owner != owner.StripTarget!.Primary))
+            throw new InvalidOperationException(MusicCommandContext.Changed);
         if (origin is { Place: MusicCommandContext.Site.Header } && single != source.Owner)
             throw new InvalidOperationException(MusicCommandContext.Changed);
         bool notes = source.Family is Kind.DirectMidiNotes or Kind.LogicalNotes
@@ -50,7 +52,7 @@ public sealed partial class DesktopSessionController
             token.ThrowIfCancellationRequested();
             return request.Publish(slot, token, progress, edit =>
             {
-                if (source.Family is Kind.LogicalTrack or Kind.PureMidiTrack or Kind.EventInstrument)
+                if (owner.IsStrip || source.Family is Kind.LogicalTrack or Kind.PureMidiTrack or Kind.EventInstrument)
                 {
                     owner.AttachRoots(edit, [], token);
                     return;
@@ -72,7 +74,7 @@ public sealed partial class DesktopSessionController
             });
         }, token);
         MusicPublication outcome = receipt.Complete(Document, owner.Execute);
-        if (outcome.Outcome == MusicOutcome.Cut && !owner.IsTrack)
+        if (outcome.Outcome == MusicOutcome.Cut && !owner.IsTrack && !owner.IsStrip)
         {
             try { RefreshWorkspaceSelection(workspace); }
             catch (Exception ex) { return outcome with { Reason = ex }; }
@@ -87,6 +89,8 @@ public sealed partial class DesktopSessionController
         MusicPrompts? prompts = null, Func<bool>? validate = null, MusicCommandContext? origin = null)
     {
         var owner = new MusicEditor(this, workspace, target, validate, origin);
+        if (owner.IsStrip && (target != origin!.Value.Fixed || pasteHereTick != origin.Value.Tick))
+            throw new InvalidOperationException(MusicCommandContext.Changed);
         var request = new MusicPasteRequest(owner.Document, target, observed,
             MusicPasteTick(workspace, pasteHereTick), IsPlaybackActive, templateLane, mode);
         var token = owner.Task.CancellationToken;
@@ -106,6 +110,11 @@ public sealed partial class DesktopSessionController
         }
         using var paste = await Task.Run(() => request.Prepare(slot, token, progress, (edit, command) =>
         {
+            if (owner.IsStrip)
+            {
+                owner.AttachStrip(edit, edit.PreparedSelection!.ResultSelectionIds, token);
+                return;
+            }
             var projection = ClipboardSelectionProjection.Prepare(owner.Document.Project, command,
                 edit.PreparedSelection!.ResultSelectionIds, workspace.Selection, token);
             owner.Attach(edit, projection);
@@ -123,13 +132,14 @@ public sealed partial class DesktopSessionController
             token.ThrowIfCancellationRequested();
             throw new InvalidOperationException("Paste was not confirmed.");
         }
+        if (owner.IsStrip) await Task.Run(paste.VerifyPublication, token);
         owner.Seal(editing: true);
         try
         {
             owner.Task.Report("Committing music…", 0.98);
             var result = paste.Commit(Document, owner.Execute);
             owner.Task.Report("Refreshing editor…", 0.99);
-            if (!owner.IsTrack) RefreshWorkspaceSelection(workspace);
+            if (!owner.IsTrack && !owner.IsStrip) RefreshWorkspaceSelection(workspace);
             return result;
         }
         catch (Exception ex) when (owner.Committed)
@@ -152,6 +162,8 @@ public sealed partial class DesktopSessionController
         private readonly Func<bool>? _validate;
         private readonly MusicCommandContext? _origin;
         internal bool IsTrack => _endpoint.Family is Kind.LogicalTrack or Kind.PureMidiTrack;
+        internal SegmentStripTarget? StripTarget { get; }
+        internal bool IsStrip => StripTarget != null;
         internal MusicEditor(DesktopSessionController session, WorkspaceViewModel workspace, MusicEndpoint endpoint,
             Func<bool>? validate, MusicCommandContext? origin)
         {
@@ -163,14 +175,25 @@ public sealed partial class DesktopSessionController
             _endpoint = endpoint;
             Document = session.Document ?? throw new InvalidOperationException("No project is open.");
             Task = session.ActiveForegroundTask ?? throw new InvalidOperationException("Missing clipboard task.");
-            Ids = workspace.Selection.SharedIds;
-            _revision = workspace.Selection.Revision;
+            if (endpoint.StripTrack != default || origin is { Place: MusicCommandContext.Site.SegmentStrip })
+            {
+                if (workspace is not TimelineWorkspaceViewModel { IsSegment: true } page ||
+                    origin is not { Place: MusicCommandContext.Site.SegmentStrip } strip ||
+                    (endpoint with { Owner = strip.Fixed.Owner }) != strip.Fixed ||
+                    SegmentStripTarget.Capture(page.Strip) is not { } invocation)
+                    throw new InvalidOperationException(MusicCommandContext.Changed);
+                StripTarget = invocation;
+            }
+            Ids = StripTarget?.Ids ?? workspace.Selection.SharedIds;
+            _revision = StripTarget?.Revision ?? workspace.Selection.Revision;
             Check(editing: false);
         }
 
         internal void Check(bool editing)
         {
-            bool validOwner = _workspace switch
+            bool validOwner = StripTarget is { } strip
+                ? strip.IsCurrent(_workspace, Document.PublicationRevision) && _origin!.Value.Matches(Document, _workspace)
+                : _workspace switch
             {
                 TimelineWorkspaceViewModel { IsSegment: true, ShowTracks: true } when IsTrack =>
                     _validate != null && _origin is { Place: MusicCommandContext.Site.Header } header &&
@@ -193,7 +216,7 @@ public sealed partial class DesktopSessionController
             if (!validOwner || _validate?.Invoke() == false || !ReferenceEquals(Document, _session.Document)
                 || !ReferenceEquals(Task, _session.ActiveForegroundTask)
                 || !ReferenceEquals(_session.ActiveWorkspace, _workspace)
-                || !_session.Workspaces.Contains(_workspace) || _workspace.Selection.Revision != _revision
+                || !_session.Workspaces.Contains(_workspace) || !IsStrip && _workspace.Selection.Revision != _revision
                 || editing && _session.IsPlaybackActive)
                 throw new InvalidOperationException("The project, editor or selection changed during the clipboard operation.");
         }
@@ -207,8 +230,35 @@ public sealed partial class DesktopSessionController
         internal void Attach(StagedProjectEdit edit, PreparedWorkspaceSelectionProjection projection) =>
             _session._stagedWorkspaceSelectionProjections.Add(edit, new(_workspace.Selection, projection, _revision));
 
+        internal void AttachStrip(StagedProjectEdit edit, IEnumerable<MidoraId> roots, CancellationToken token)
+        {
+            var builder = CompressedMidoraIdSet.CreateBuilder();
+            MidoraId? first = null;
+            int count = 0;
+            foreach (var root in roots)
+            {
+                if ((count++ & 255) == 0) token.ThrowIfCancellationRequested();
+                first ??= root;
+                builder.Add(root);
+            }
+            var ids = builder.Build();
+            var page = (TimelineWorkspaceViewModel)_workspace;
+            var before = StripTarget!.Snapshot;
+            _session._stagedWorkspaceSelectionProjections.Add(edit, new(null, null, SelectRoot: () =>
+            {
+                if (page.IsDisposed || !ReferenceEquals(_session.ActiveWorkspace, page) || !page.Strip.IsPresented) return;
+                if (ids.Count == 0) page.Strip.Deselect();
+                else page.Strip.SelectCreated(ids, first, before);
+            }));
+        }
+
         internal void AttachRoots(StagedProjectEdit edit, IReadOnlyList<MidoraId> roots, CancellationToken token)
         {
+            if (IsStrip)
+            {
+                AttachStrip(edit, roots, token);
+                return;
+            }
             // Track headers and the browser are independent selections, never
             // insert their IDs into the set of selected Arrangement Segments.
             bool header = _endpoint.Family is Kind.LogicalTrack or Kind.PureMidiTrack;

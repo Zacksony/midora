@@ -451,7 +451,7 @@ public sealed class MidoraProjectPackageV1
         try
         {
             ValidateSupportedProject(project, cancellationToken);
-            preparedPresentation = ProjectPresentationCodecV4.PrepareForSave(presentation, project);
+            preparedPresentation = ProjectPresentationCodecV4.PrepareForSave(presentation, project, cancellationToken);
             if (preparedPresentation.OmittedSections.Count != 0)
             {
                 saveDiagnostics.Add(new(
@@ -973,6 +973,9 @@ public sealed class MidoraProjectPackageV1
             {
                 try
                 {
+                    if (!index.TryGetValue(MidoraPackagePathsV1.ProjectPresentation, out var declaration)
+                        || declaration.SchemaVersion is not int presentationVersion)
+                        throw new InvalidDataException("Missing project presentation declaration.");
                     byte[]? presentationBytes = await TryReadValidatedAsync(
                         MidoraPackagePathsV1.ProjectPresentation,
                         "project-presentation-json",
@@ -980,7 +983,7 @@ public sealed class MidoraProjectPackageV1
                         index,
                         path,
                         cancellationToken,
-                        expectedSchemaVersion: index[MidoraPackagePathsV1.ProjectPresentation].SchemaVersion!.Value).ConfigureAwait(false);
+                        expectedSchemaVersion: presentationVersion).ConfigureAwait(false);
                     if (presentationBytes is null)
                     {
                         throw new InvalidDataException("project-presentation.json is missing.");
@@ -989,7 +992,7 @@ public sealed class MidoraProjectPackageV1
                         ProjectPresentationCodecV3.ParseWithRecovery(
                             presentationBytes,
                             project,
-                            index[MidoraPackagePathsV1.ProjectPresentation].SchemaVersion);
+                            presentationVersion);
                     presentation = parsedPresentation.State;
                     if (parsedPresentation.Recovered)
                     {
@@ -2035,6 +2038,9 @@ public sealed class MidoraProjectPackageV1
         {
             throw StructureFailure(targetPath, packagePath, "Package file kind or schemaVersion is inconsistent.");
         }
+        if (packagePath == MidoraPackagePathsV1.ProjectPresentation
+            && archiveEntry.Length > ProjectPresentationCodecV4.MaximumSerializedBytes)
+            throw new InvalidDataException("Project presentation exceeds the byte budget.");
         byte[] bytes = await ReadEntryAsync(archiveEntry, cancellationToken).ConfigureAwait(false);
         string actualHash = Convert.ToHexStringLower(SHA256.HashData(bytes));
         if (!string.Equals(actualHash, manifestEntry.Sha256, StringComparison.Ordinal))

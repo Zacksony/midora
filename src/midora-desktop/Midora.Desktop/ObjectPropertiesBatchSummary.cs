@@ -93,7 +93,7 @@ internal static partial class ObjectPropertiesProjection
             }
             if (count == ids.Count && count != 0)
             {
-                Replace($"{count} Segments", "Logical and MIDI Segments share one transactional property editor.", fields);
+                Replace(count == 1 ? "Segment" : $"{count} Segments", "Logical and MIDI Segments share one transactional property editor.", fields);
                 return;
             }
         }

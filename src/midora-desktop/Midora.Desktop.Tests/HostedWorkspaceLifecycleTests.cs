@@ -18,9 +18,9 @@ using Xunit;
 namespace Midora.Desktop.Tests;
 
 /// <summary>
-/// Runs on the theme test's single Application/STA. No window is shown and no
-/// desktop input is synthesized: the native host deliberately omits WS_VISIBLE.
-/// Logical focus is tested separately from foreground OS keyboard activation.
+/// Runs in the interactive theme test's single STA. Uses an unloaded owner
+/// to verify template lifetimes, then a real, active window and modal drafts
+/// to check logical and keyboard focus. No desktop input is synthesized.
 /// </summary>
 public static class HostedWorkspaceLifecycleTests
 {
@@ -135,16 +135,21 @@ public static class HostedWorkspaceLifecycleTests
             Assert.False(closingTarget.RestoreFocus(session.ActiveWorkspace));
             Assert.Equal(revision, session.Document.PublicationRevision);
             Assert.Equal(history, session.Document.History.Count);
+            var firstId = first.Id;
             VerifyWorkspaceReopen(session, content, firstWorkspace, Path.Combine(directory, "reopen.midora"));
+            host.RootVisual = null;
+            PumpUntil(() => !content.IsLoaded);
+            content.Resources.MergedDictionaries.Remove(window.Resources);
+            VerifyActiveDialogReturns(window, session, content, session.OpenSegment(firstId));
         }
         finally
         {
             if (host is not null) { host.RootVisual = null; Pump(); host.Dispose(); }
             content.DataContext = null;
-            Complete(session.DisposeAsync().AsTask());
             playbackTimer.Stop();
             typeof(MainWindow).GetField("_closeApproved", Private)!.SetValue(window, true);
             window.Close();
+            Complete(window.ShutdownCleanup);
             Pump();
             string allowed = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "test-artifacts")) + Path.DirectorySeparatorChar;
             if (!directory.StartsWith(allowed, StringComparison.OrdinalIgnoreCase))
@@ -339,12 +344,69 @@ public static class HostedWorkspaceLifecycleTests
         Assert.True(source.IsLoaded);
         Assert.Same(source, target.Resolve(session.ActiveWorkspace));
         Assert.Same(source, GetCommandHint(window));
+        Invoke(window, "EnterRegion", source, false);
         FocusManager.SetFocusedElement(shell, null);
+        Assert.False(window.IsActive);
         Invoke(window, "RestoreModalCommandFocus", workspace, source);
         Pump();
-        // Invisible hosts cannot claim foreground keyboard activation. WPF's
-        // logical focus still records the exact live source chosen by Focus().
-        Assert.Same(source, FocusManager.GetFocusedElement(FocusManager.GetFocusScope(source)));
+        Assert.Null(FocusManager.GetFocusedElement(FocusManager.GetFocusScope(source)));
+    }
+
+    private static void VerifyActiveDialogReturns(MainWindow window, DesktopSessionController session,
+        FrameworkElement shell, TimelineWorkspaceViewModel workspace)
+    {
+        InteractiveDesktop.Require();
+        // The owner must remain loaded throughout ShowDialog. Its real region,
+        // not just a weak navigation hint, controls where shortcuts go next.
+        window.Content = shell;
+        window.Show();
+        window.Activate();
+        PumpUntil(() => window.IsActive && shell.IsLoaded);
+        Layout(shell);
+        var note = session.Project!.Tracks[0].Segments[0].Notes[0].Id;
+        workspace.Selection.Replace(note);
+        session.RefreshWorkspaceSelection(workspace);
+        long revision = session.Document!.PublicationRevision;
+        int history = session.Document.History.Count;
+        var piano = Piano(shell, workspace);
+        Check(piano, new ObjectPropertiesDialog(session, workspace));
+        Check(piano, new BatchEditDialog(BatchEditPresetKind.Note));
+        workspace.Strip.Expanded = true;
+        Layout(shell);
+        var strip = Assert.Single(Descendants<TimelineSurface>(shell), s => s.IsVisible
+            && s.SurfaceMode == TimelineSurfaceMode.SegmentStrip && ReferenceEquals(s.DataContext, workspace));
+        workspace.Strip.SelectAll();
+        var target = Assert.IsType<SegmentStripTarget>(SegmentStripTarget.Capture(workspace.Strip));
+        var properties = ObjectPropertiesProjection.ReadMultiSelection(session.Project, target.Properties, default, null);
+        Check(strip, new ObjectPropertiesDialog(session, workspace, properties, target.UpdateProperties));
+        Assert.Equal(note, Assert.Single(workspace.Selection.Ids));
+        Assert.Equal(2, workspace.Strip.Selection.Ids.Count);
+        Assert.Equal(revision, session.Document.PublicationRevision);
+        Assert.Equal(history, session.Document.History.Count);
+
+        void Check(TimelineSurface source, Window dialog)
+        {
+            Assert.True(source.Focus());
+            Pump();
+            Assert.Same(source, GetCommandHint(window));
+            Assert.Same(source, typeof(MainWindow).GetProperty("CommandSurface", Private)!.GetValue(window));
+            bool loaded = false;
+            dialog.Loaded += (_, _) => dialog.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+            {
+                loaded = dialog.IsVisible && ReferenceEquals(dialog.Owner, window);
+                dialog.Close();
+            }));
+            Assert.Equal(false, Invoke(window, "ShowModalDialog", dialog));
+            Assert.True(loaded);
+            // Make the deferred restoration do the work, even when Windows
+            // itself restored the previously focused child on activation.
+            Keyboard.ClearFocus();
+            FocusManager.SetFocusedElement(FocusManager.GetFocusScope(source), null);
+            Pump();
+            Assert.Same(source, FocusManager.GetFocusedElement(FocusManager.GetFocusScope(source)));
+            Assert.Same(source, Keyboard.FocusedElement);
+            Assert.Same(source, typeof(MainWindow).GetProperty("CommandSurface", Private)!.GetValue(window));
+        }
     }
 
     private static HwndSource CreateHost(string name) => new(new HwndSourceParameters(name)

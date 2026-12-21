@@ -81,7 +81,7 @@ public sealed partial class ClipboardSelectionRoutingTests
             var workspace = session.ActiveWorkspace!;
             request.Copy(session.Document!, workspace, cut, false, out var endpoint).Require();
             var result = await InTask(session, () => session.CopyMusicAsync(slot, workspace, endpoint, cut,
-                single: request.Single, deletionConfirmed: true, validate: () => request.Matches(session.Document, session.ActiveWorkspace)));
+                single: request.Single, deletionConfirmed: true, validate: () => request.Matches(session.Document, session.ActiveWorkspace), origin: request));
             Assert.Equal(cut ? MusicOutcome.Cut : MusicOutcome.Copied, result.Outcome);
         }
 
@@ -92,7 +92,7 @@ public sealed partial class ClipboardSelectionRoutingTests
             request.Paste(session.Document!, current, false, out var endpoint, mode).Require();
             var result = await InTask(session, () => session.PasteMusicAsync(slot, session.ActiveWorkspace!, endpoint,
                 current, request.Tick, mode: mode, prompts: questions,
-                validate: () => request.Matches(session.Document, session.ActiveWorkspace)));
+                validate: () => request.Matches(session.Document, session.ActiveWorkspace), origin: request));
             Assert.True(result.Changed);
         }
     }

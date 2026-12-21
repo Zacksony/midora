@@ -108,7 +108,8 @@ public partial class MainWindow : Window
         double PointMinimum = 0,
         double PointMaximum = 127,
         CompressedMidoraIdSet? RetainedIds = null,
-        long? FrozenSelectionRevision = null);
+        long? FrozenSelectionRevision = null,
+        SegmentStripTarget? StripTarget = null);
 
     public MainWindow() : this(MusicSlot.Current) { }
 
@@ -5852,10 +5853,14 @@ public partial class MainWindow : Window
     private void OnFlipSelectionHorizontalClick(object sender, RoutedEventArgs e) =>
         ExecuteHorizontalFlip(SegmentSelectionTransformScope.ExposedContentOnly);
 
-    private async void ExecuteHorizontalFlip(SegmentSelectionTransformScope segmentScope)
+    private async void ExecuteHorizontalFlip(SegmentSelectionTransformScope segmentScope) =>
+        await FlipSelectionHorizontalAsync(segmentScope, _timelineSelectionOperationContext);
+
+    private async Task FlipSelectionHorizontalAsync(SegmentSelectionTransformScope segmentScope,
+        TimelineSelectionOperationContext? operation)
     {
         using IDisposable? objectListFocus = PreserveObjectListCommandFocus();
-        if (_timelineSelectionOperationContext is not { Ids.Count: > 0 } context
+        if (operation is not { Ids.Count: > 0 } context
             || _session.ActiveWorkspace is not WorkspaceViewModel workspace) return;
         await ExecuteSelectionOperationAsync(context, "Flip Selection Horizontally", context.Kind switch
         {
@@ -5899,10 +5904,13 @@ public partial class MainWindow : Window
         }, workspace, _lastTimelineCommandSurface);
     }
 
-    private async void OnFlipSelectionVerticalClick(object sender, RoutedEventArgs e)
+    private async void OnFlipSelectionVerticalClick(object sender, RoutedEventArgs e) =>
+        await FlipSelectionVerticalAsync(_timelineSelectionOperationContext);
+
+    private async Task FlipSelectionVerticalAsync(TimelineSelectionOperationContext? operation)
     {
         using IDisposable? objectListFocus = PreserveObjectListCommandFocus();
-        if (_timelineSelectionOperationContext is not { Ids.Count: > 0 } context
+        if (operation is not { Ids.Count: > 0 } context
             || _session.ActiveWorkspace is not WorkspaceViewModel workspace) return;
         await ExecuteSelectionOperationAsync(context, "Flip Selection Vertically", context.Kind switch
         {
@@ -5927,10 +5935,13 @@ public partial class MainWindow : Window
         }, workspace, _lastTimelineCommandSurface);
     }
 
-    private async void OnScaleSelectionClick(object sender, RoutedEventArgs e)
+    private async void OnScaleSelectionClick(object sender, RoutedEventArgs e) =>
+        await ScaleSelectionAsync(_timelineSelectionOperationContext);
+
+    private async Task ScaleSelectionAsync(TimelineSelectionOperationContext? operation)
     {
         using IDisposable? objectListFocus = PreserveObjectListCommandFocus();
-        if (_timelineSelectionOperationContext is not { Ids.Count: > 0 } context
+        if (operation is not { Ids.Count: > 0 } context
             || _session.Project is not MidoraProject project
             || _session.ActiveWorkspace is not WorkspaceViewModel workspace)
         {
@@ -5943,7 +5954,11 @@ public partial class MainWindow : Window
             var read = await ReadSelectionInputAsync((readProject, token) => GetTimelineSelectionSpan(readProject, context, token));
             if (!read.Completed) return;
             currentLength = read.Value;
-            _selectionSpanCache = (new(document), revision, context, currentLength);
+            if (context.StripTarget is { } target)
+            {
+                if (!target.IsCurrent(_session.ActiveWorkspace, document.PublicationRevision)) return;
+            }
+            else _selectionSpanCache = (new(document), revision, context, currentLength);
         }
         if (currentLength <= 0)
         {
@@ -6012,10 +6027,13 @@ public partial class MainWindow : Window
         }, workspace, _lastTimelineCommandSurface);
     }
 
-    private async void OnTransposeSelectionClick(object sender, RoutedEventArgs e)
+    private async void OnTransposeSelectionClick(object sender, RoutedEventArgs e) =>
+        await TransposeSelectionAsync(_timelineSelectionOperationContext);
+
+    private async Task TransposeSelectionAsync(TimelineSelectionOperationContext? operation)
     {
         using IDisposable? objectListFocus = PreserveObjectListCommandFocus();
-        if (_timelineSelectionOperationContext is not { Ids.Count: > 0 } context
+        if (operation is not { Ids.Count: > 0 } context
             || _session.ActiveWorkspace is not WorkspaceViewModel workspace) return;
         TransposeSelectionDialog dialog = new() { Owner = this };
         if (ShowModalDialog(dialog) != true) return;
@@ -6047,10 +6065,13 @@ public partial class MainWindow : Window
         }, workspace, _lastTimelineCommandSurface);
     }
 
-    private async void OnBatchEditSelectionClick(object sender, RoutedEventArgs e)
+    private async void OnBatchEditSelectionClick(object sender, RoutedEventArgs e) =>
+        await BatchEditSelectionAsync(_timelineSelectionOperationContext);
+
+    private async Task BatchEditSelectionAsync(TimelineSelectionOperationContext? operation)
     {
         using IDisposable? objectListFocus = PreserveObjectListCommandFocus();
-        if (_timelineSelectionOperationContext is not { Ids.Count: > 0 } context
+        if (operation is not { Ids.Count: > 0 } context
             || _session.ActiveWorkspace is not WorkspaceViewModel workspace) return;
         bool pointContext = context.Kind is TimelineSelectionObjectKind.LogicalParameterPoints
             or TimelineSelectionObjectKind.DirectMidiEventPoints
@@ -6498,6 +6519,16 @@ public partial class MainWindow : Window
         string title, IProjectEditCommand command, WorkspaceViewModel workspace,
         TimelineSurface? sourceSurface = null)
     {
+        if (context.StripTarget is { } strip)
+        {
+            if (!strip.IsCurrent(_session.ActiveWorkspace, _session.Document?.PublicationRevision)
+                || ActiveArea != EditorArea.SegmentStrip || !_session.CanEditProject)
+            {
+                (command as IDisposable)?.Dispose();
+                return Task.FromResult(false);
+            }
+            return ExecuteStagedProjectOperationAsync(title, strip.Wrap(command), workspace, CommandSurface);
+        }
         if (context.FrozenSelectionRevision is long revision && workspace.Selection.Revision != revision)
         {
             (command as IDisposable)?.Dispose();

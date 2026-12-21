@@ -132,7 +132,7 @@ public sealed partial class TimelineSurface
     {
         if (sender is ContextMenu menu) menu.Closed -= OnReadyContextMenuClosed;
         ContextTargetPosition = null;
-        StripContextItemId = null;
+        ClearStripContext();
         ContextTargetHasObject = null;
         _suppressAutomaticContextMenuOpening = false;
     }

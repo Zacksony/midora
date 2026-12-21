@@ -83,17 +83,28 @@ public sealed class WorkspaceStateB1Tests(ITestOutputHelper output)
         await using var session = await CreateSession(false);
         var project = session.Project!; var ids = SegmentIds(session, false);
         var a = session.OpenSegment(ids[0]); a.TickSpan = 1700; a.StartTick = 91;
+        a.TracksWidth = 301;
+        a.Strip.Expanded = true;
+        a.Strip.EditCursorTick = 2477;
+        var local = a.Strip.View;
         var target = session.OpenSegment(ids[2]); target.TickSpan = 3400;
+        target.TracksWidth = 441;
         session.Execute(ProjectDomainEditCommands.MoveSegment(ids[0], project.Tracks[1].Id, 6000));
         session.ActiveWorkspace = a;
         Assert.Equal(3400, a.TickSpan); Assert.Equal(91, a.StartTick);
+        Assert.Equal(441, a.TracksWidth);
+        Assert.Equal(local, a.Strip.View);
         session.Undo(); Assert.Equal(1700, a.TickSpan); Assert.Equal(91, a.StartTick);
+        Assert.Equal(301, a.TracksWidth);
+        Assert.Equal(local, a.Strip.View);
         session.Redo(); Assert.Equal(3400, a.TickSpan);
         session.Execute(ProjectDomainEditCommands.DeleteSegment(ids[0], true));
         Assert.True(a.IsDisposed);
         Assert.DoesNotContain(session.EditorStates.Freeze().Views, x => x.Key.Id == ids[0]);
         session.Undo(); Assert.DoesNotContain(session.Workspaces, x => x.ObjectId == ids[0]);
         var reopened = session.OpenSegment(ids[0]); Assert.Equal(0, reopened.StartTick); Assert.Equal(3400, reopened.TickSpan);
+        Assert.Equal(441, reopened.TracksWidth);
+        Assert.Null(reopened.Strip.View);
     }
 
     [Theory]
@@ -103,15 +114,26 @@ public sealed class WorkspaceStateB1Tests(ITestOutputHelper output)
         await using var session = await CreateSession(false);
         var track = session.Project!.Tracks[0];
         var a = session.OpenSegment(track.Segments[0].Id); a.TickSpan = 1830; a.EditorSettings.SnapEnabled = false;
+        a.TracksWidth = 366;
+        a.ShowTracks = false;
+        a.Strip.Expanded = true;
         session.Execute(shared ? ProjectDomainEditCommands.DuplicateLogicalTrackAndShareState(track.Id, "Copy")
             : ProjectDomainEditCommands.DuplicateLogicalTrack(track.Id, "Copy"));
         var copy = session.Project.Tracks.Single(t => t.Name == "Copy");
         var b = session.OpenSegment(copy.Segments[0].Id);
         Assert.Equal(1830, b.TickSpan); Assert.False(b.EditorSettings.SnapEnabled);
+        Assert.False(b.ShowTracks);
+        Assert.Equal(366, b.TracksWidth);
+        Assert.Null(b.Strip.View);
+        b.ShowTracks = true;
+        b.TracksWidth = 411;
         b.TickSpan = 3830;
         session.EditorStates.CopyProfiles(new Dictionary<MidoraId, MidoraId> { [track.Id] = copy.Id });
         Assert.Equal(3830, b.TickSpan);
         session.ActiveWorkspace = a; Assert.Equal(1830, a.TickSpan);
+        Assert.False(a.ShowTracks);
+        Assert.Equal(366, a.TracksWidth);
+        Assert.True(a.Strip.Expanded);
     }
 
     [Theory]
@@ -124,6 +146,9 @@ public sealed class WorkspaceStateB1Tests(ITestOutputHelper output)
         var targetId = session.Project.PureMidiTracks[0].Id;
         var source = session.OpenSegment(sourceId); source.StartTick = 330; source.FirstLane = 21;
         source.TickSpan = 1200;
+        source.Strip.Expanded = true;
+        source.Strip.EditCursorTick = 4003;
+        var strip = source.Strip.View;
         var sourceKey = new EditorStateOwner(EditorStateOwnerKind.Segment, sourceId);
         session.EditorStates.SetLanes(sourceKey, new(LaneTabKey.Velocity, [new(LaneTabKey.Velocity, false, .2, .7)]));
         using var plan = SegmentConversionService.AnalyzeTransfer(session.Document!, [sourceId], sourceId, targetId, 0, copy);
@@ -135,6 +160,7 @@ public sealed class WorkspaceStateB1Tests(ITestOutputHelper output)
         Assert.NotEqual(sourceId, newId);
         Assert.Equal(copy ? 0 : 1, notices);
         var target = session.OpenSegment(newId);
+        Assert.Equal(copy ? null : strip, target.Strip.View);
         Assert.Equal(copy ? 0 : 330, target.StartTick);
         Assert.Equal(copy ? 48 : 21, target.FirstLane);
         Assert.Equal(PianoEditorDefaults.SegmentTickSpan(session.Project.TicksPerQuarterNote), target.TickSpan);
@@ -148,6 +174,7 @@ public sealed class WorkspaceStateB1Tests(ITestOutputHelper output)
         Assert.DoesNotContain(session.Workspaces, x => x.ObjectId == sourceId);
         var restored = session.OpenSegment(sourceId);
         Assert.Equal(451, restored.StartTick); Assert.Equal(1200, restored.TickSpan);
+        Assert.Equal(strip, restored.Strip.View);
         session.Redo(); Assert.Equal(3, notices);
         Assert.Equal(451, session.OpenSegment(newId).StartTick);
     }

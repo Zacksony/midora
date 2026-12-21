@@ -56,8 +56,12 @@ internal sealed class MusicPasteRequest
         CheckDestination();
         progress?.Report(new(TimelineEditPreparationPhase.ReadingSelection, 0, 0)
             { Detail = "Verifying music clipboard" });
+        if (_target.StripTrack != default) slot.CheckStripSource(_observed, scope.Token).Require();
         using var data = ReadGeneration(slot, scope.Token);
         CheckDestination();
+        if (_target.StripTrack != default &&
+            data is not MusicStructureStaging { Arrangement: { Whole: false, Tracks: [{ Offset: 0 }] } })
+            throw new InvalidOperationException(MusicArrangement.StripOnly);
         var allocation = (data as MusicMarkerStaging)?.Plan(_document.Project.NextStableId);
         MidoraId[]? roots = data is MusicEventStaging { Descriptor.Type: MusicType.ParameterLane }
             ? [new(_document.Project.NextStableId)] : null;
@@ -90,6 +94,7 @@ internal sealed class MusicPasteRequest
         // project root. Standalone edits use the actual collision survivor IDs.
         MusicTimingReview? review = data is MusicStructureStaging ? timing?.Snapshot() : null;
         if (review != null) Confirm(review);
+        CheckStripGeneration(slot);
         double prepared = capture != null && timing!.Scale.Mode == MusicTimingMode.PreserveBeats ? 0.35 : 0.2;
         var edit = _document.PrepareEdit(command, scope.Token, scope.ProgressInRange(prepared, 0.97 - prepared));
         try
@@ -118,7 +123,7 @@ internal sealed class MusicPasteRequest
             scope.Checkpoint(1, 1, TimelineEditPreparationPhase.Ready);
             CheckDestination();
             return new(_document, edit, result, timing == null ? (data as MusicTimelineStaging)?.NonzeroReleaseVelocitiesLost ?? 0 : 0,
-                cancel, review);
+                cancel, review, _target.StripTrack == default ? null : () => CheckStripGeneration(slot));
         }
         catch { edit.Dispose(); throw; }
 
@@ -132,6 +137,12 @@ internal sealed class MusicPasteRequest
             scope.Token.ThrowIfCancellationRequested();
             CheckDestination();
         }
+    }
+
+    private void CheckStripGeneration(MusicSlot slot)
+    {
+        if (_target.StripTrack != default && slot.Query() != _observed)
+            throw new InvalidOperationException("The music clipboard changed. Retry paste.");
     }
 
     private MusicStaging ReadGeneration(MusicSlot slot, CancellationToken token)
@@ -267,9 +278,21 @@ internal readonly record struct MusicPasteResult(MusicPasteEffect Effect, IReadO
 }
 
 internal sealed class PreparedMusicPaste(ProjectDocumentSession document, StagedProjectEdit edit,
-    MusicPasteResult result, int nonzeroReleaseVelocitiesLost, CancellationToken cancellation, MusicTimingReview? timing = null) : IDisposable
+    MusicPasteResult result, int nonzeroReleaseVelocitiesLost, CancellationToken cancellation, MusicTimingReview? timing = null,
+    Action? verifyGeneration = null) : IDisposable
 {
     private StagedProjectEdit? _edit = edit;
+    // The last fresh read is the linearization point of this immutable paste.
+    // Never hold the cross-process gate over dispatcher work or history commit.
+    // UI callers preflight it on the task thread, direct callers check in Commit.
+    private Action? _verifyGeneration = verifyGeneration;
+    internal void VerifyPublication()
+    {
+        cancellation.ThrowIfCancellationRequested();
+        _verifyGeneration?.Invoke();
+        _verifyGeneration = null;
+    }
+
     internal int NonzeroReleaseVelocitiesLost => nonzeroReleaseVelocitiesLost;
     internal MusicTimingReview? Timing => timing;
     internal MusicPasteEffect Effect => result.Effect;
@@ -281,7 +304,7 @@ internal sealed class PreparedMusicPaste(ProjectDocumentSession document, Staged
     {
         using var staged = Interlocked.Exchange(ref _edit, null)
             ?? throw new ObjectDisposedException(nameof(PreparedMusicPaste));
-        cancellation.ThrowIfCancellationRequested();
+        VerifyPublication();
         if (!ReferenceEquals(document, current) || !document.IsMusicRevision(staged.ExpectedPublicationRevision))
             throw new InvalidOperationException("The destination project was closed or changed. Nothing was pasted.");
         return execute is null ? document.ExecutePrepared(staged) : execute(staged);

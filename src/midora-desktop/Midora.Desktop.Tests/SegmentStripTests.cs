@@ -304,9 +304,14 @@ public sealed class SegmentStripTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task LazyTargetRestoresOnceThenRespectsExplicitNavigationAndRevealsStripOnlyForDoubleClick(bool explicitTick)
+    [InlineData(false, null)]
+    [InlineData(true, null)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    public async Task LazyTargetRestoresOnceThenRespectsExplicitNavigationAndRevealsStripOnlyForDoubleClick(
+        bool explicitTick, bool? remembered)
     {
         var dir = Directory.CreateTempSubdirectory();
         try
@@ -318,8 +323,13 @@ public sealed class SegmentStripTests(ITestOutputHelper output)
                 session.Execute(ProjectDomainEditCommands.CreateMidiSegment(track.Id, 15000, 50000, 91));
                 var target = session.OpenSegment(track.Segments[1].Id);
                 target.StartTick = 4040;
-                target.Strip.Expanded = true;
-                target.Strip.EditCursorTick = 200;
+                if (remembered is bool visible)
+                {
+                    target.Strip.Expanded = true;
+                    target.Strip.EditCursorTick = 200;
+                    target.Strip.StartTick = 118;
+                    target.Strip.Expanded = visible;
+                }
                 session.OpenSegment(track.Segments[0].Id);
                 await session.SaveProjectAsync(path);
                 await session.CloseProjectAsync();
@@ -339,13 +349,14 @@ public sealed class SegmentStripTests(ITestOutputHelper output)
             Assert.Equal(trackId, targetView.TracksOwnerId);
             // The menu preserves the restored visibility. A double-click explicitly
             // opens and locates the strip on the page we just materialized.
-            Assert.Equal(explicitTick, targetView.Strip.IsPresented);
+            Assert.Equal(explicitTick || remembered == true, targetView.Strip.IsPresented);
+            Assert.Equal(remembered.HasValue ? 200L : explicitTick ? 38000L : (long?)null, targetView.Strip.EditCursorTick);
+            if (!explicitTick && remembered.HasValue) Assert.Equal(118, targetView.Strip.StartTick);
             Assert.Null(editor.Strip.Snapshot);
             if (explicitTick)
             {
                 Assert.Equal(23091, targetView.EditCursorTick);
                 Assert.Equal(Math.Max(0, 23091 - targetView.TickSpan / 2), targetView.StartTick);
-                Assert.Equal(38000, targetView.Strip.EditCursorTick);
                 Assert.Equal(targetView.Strip.Guide!.Value.LocateStart(targetView.Strip.TickSpan), targetView.Strip.StartTick);
             }
             else Assert.Equal(4040, targetView.StartTick);

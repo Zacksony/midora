@@ -99,7 +99,7 @@
 | INV-088 | Midora 产品 SemVer、Project file format、component schema、Mapping ABI、IPC/cache generation 与用户 Project Version 是独立版本轴。产品版本只有一个构建源。自 `1.0.0-dev` 冻结点起，后续新 1.x 软件必须持续读取有效 Format 1；Format 1 的 JSON/protobuf/content-pack wire 与字段语义不得原地改变，不能表示的新持久化语义必须进入新格式、独立 reader 和 detached migration。 |
 | INV-089 | Event Instrument Definition 的 `Pre-Roll Ticks` 固定为 `0..Template Length`、默认 0。仅 Logical Segment Instance 使用：对 Logical Note anchor `A`、偏移 `O`，Instance/template origin=`A-O`，Logical Gate Start/End 仍为 `A`/`A+effective Gate Length`，Mapping `gateLength` 不含 `O`。Initial State、实际 tick 参数、Overlap、Usage 连通区间和 Unit 占用从 origin 起算；origin 早于所属 Segment 有效起点或发生 tick 溢出必须 Error，不得 Clamp、丢弃前缀、自动扩展或跨 Segment。standalone Instrument/SubVoice Preview 与 Pitch Ruler audition 按 `O=0`；中途冷启动不补发范围前 NoteOn，也不做音频预滚。全部正式消费者只消费已应用该语义的 canonical。 |
 | INV-090 | Event Instrument Pre-Roll 是 Format 1 无法表达的新语义，冻结 Project Format 2 使用 manifest schema v2 与 Event Instrument protobuf v2 wrapper，其中 `pre_roll_ticks` 为必填 field 4。冻结 V1 reader/descriptor/golden 不变；V1 打开必须 detached 迁移并为每个 Definition 显式设置 0。Format 3/4 writer 复用该 protobuf v2 语义，不得修改 Format 1/2 wire。 |
-| INV-091 | Format 3/4 均要求唯一 `settings/project-presentation.json` / `project-presentation-json`；历史 schema 3 reader 保留，当前 writer 使用 schema 4，继续读取 schema 1/2/3。schema 4 在 Onion/All-Tracks、B1 workspace profile、Segment/SubVoice 局部视图/Lane 记忆和 Track/Usage/Root Mute/Solo 外增加 B3 `workspaceNavigation`；presentation 不属于 Project Source Data，不参与编译、canonical fingerprint、音频缓存或音乐 Project Modified；Mute/Solo 和导航只形成 presentation dirty。根级损坏隔离为默认，分区损坏只回退对应 section，打开不自动修复，显式 Save 才写回并独立 Warning。旧软件读音乐但可丢弃 schema 4 新字段。Format 1/2/3 reader/schema/descriptor/golden 必须持续保留。 |
+| INV-091 | Format 3/4 均要求唯一 `settings/project-presentation.json` / `project-presentation-json`；当前 writer 写视图 5，继续读取 schema 1/2/3/4。schema 4 在 Onion/All-Tracks、B1 workspace profile、Segment/SubVoice 局部视图/Lane 记忆和 Track/Usage/Root Mute/Solo 外增加 B3 `workspaceNavigation`；presentation 不属于 Project Source Data，不参与编译、canonical fingerprint、音频缓存或音乐 Project Modified；Mute/Solo 和导航只形成 presentation dirty。根级损坏隔离为默认，分区损坏只回退对应 section，打开不自动修复，显式 Save 才写回并独立 Warning。视图 5 再加入实际轨侧栏与 Segment 段条；只读到 4 的旧版本可保留音乐、丢弃整份视图。Format 1/2/3 reader/schema/descriptor/golden 必须持续保留。 |
 | INV-092 | Format 1/2/3 打开使用 detached migration，打开阶段绝不写来源。迁移会话普通 Save 必须先向用户显示并冻结来源/目标 Format、来源 identity 与可见永久原字节副本路径；只有严格重开验证的 Format 4 临时包及逐字节一致副本均安全后才可原子替换原路径。取消、identity 改变、确认路径被不同内容抢占或任意前置失败均不得改变来源；Save Copy 写 Format 4 但不清除 migration-dirty。 |
 | INV-093 | Midora 自建正式数据只写 `<ProgramRoot>\Data\{Preferences,Recent,Catalogs,Presets,Diagnostics,SharedClipboard}`，可重建工作数据只写 `<ProgramRoot>\.tmp\{AudioCache,SessionContent,CompilerRuns,AudioWorkerExchange,SharedClipboard}`。ProgramRoot 是 executable base directory，必须是本机 ready fixed drive 上的普通非 reparse-point 可写目录，并在主窗口创建前通过 create/write/flush/atomic-replace/exclusive-lock/delete 能力探测；失败时 fail closed，不得 fallback 或探测/迁移旧 `%LOCALAPPDATA%\Midora`。 |
 | INV-094 | 不同 ProgramRoot 共享数据域相互隔离，不得据此分割同文件写资格。`.tmp` 不设置 Hidden；只删除具有当前版本 owner manifest、root 直接子项、非 reparse point 且活动 lock 已释放的目录。未知或无法证明所有权的内容必须保留。Project/MIDI/SoundFont/导出文件仍是用户显式选择的外部路径，不复制进 portable data tree。 |
@@ -134,13 +134,14 @@
 | INV-122 | 三宿主除 Vel./Inst. 外全部 Lane 的辅助阶梯线，由程序级 Appearance 全局开关控制、默认启用。只连接自身 owner/target 显式点与自身前驱，正式同 Tick order 不以 ID 替代；不补 Initial/default、不跨 owner，不参与命中或编辑。包含 Bank-PC/协议命令/opaque，opaque 沿用点的固定 y、不解释 payload，线不声明 MIDI 状态持续；Value Curve/Envelope 不变。crop 外弱化，SubVoice 线止于模板末尾；设备列聚合与范围缓存必须有界、异步、可取消，迟到任务不得串目标或覆盖新修订，点/选择优先。不设逐 Lane 开关，不进入 Project/Undo/Modified，不因此重建 Worker。 |
 
 | INV-123 | B1 编辑器会话状态按正式 Track profile 与 Segment 局部描述划分；SubVoice 以 Definition + SubVoice ID 独立，不与 Usage/Root/其他 Track 共享。只共享偏好，不共享 TPQN/拍号/参考时间解析上下文。关闭页签只留有界纯值，不留 VM/音乐页/选择/任务；删除 owner 释放其自身描述，Undo 不自动复活或重开。新状态不进入音乐 Modified/Undo/canonical、Onion revision 或现行文件 schema；显式 Arrangement 导航优先于局部位置恢复。迟到 Lane 目录须校验 owner/代次，未知不能当删除，普通状态同步不扫描音乐对象。 |
-| INV-124 | B3 当前 `settings/project-presentation.json` writer 使用 schema 4，继续读取 schema 1/2/3；`workspaceNavigation` 只保存有序 Workspace key、ActiveTab 和批准的页面/viewport 纯值，不保存 VM、选择、Undo/Redo、任务、焦点、菜单、缓存、编译结果或音频资源。Arrangement 始终首位；失效 owner、重复/非法 key 或失效 ActiveTab 不创建幽灵 Workspace，活动项回退 Arrangement 并给出独立状态提示。打开只物化 Arrangement 与 Active Workspace，其余 Tab 以有限轻量描述懒激活；隐藏页不预热大型内容，Active Compiled 只沿既有可取消后台链路准备。导航 section 参加 64 MiB presentation 总预算，超限完整省略而不静默截断。导航恢复不改变音乐 source、canonical、Project Modified、Undo、MIDI/WAV 或音频语义。 |
+| INV-124 | 当前 `settings/project-presentation.json` writer 使用 schema 5，继续读 1/2/3 和带 B3 导航的 4；`workspaceNavigation` 只保存有序 Workspace key、ActiveTab 和批准的页面/viewport 纯值，不保存 VM、选择、Undo/Redo、任务、焦点、菜单、缓存、编译结果或音频资源。Arrangement 始终首位；失效 owner、重复/非法 key 或失效 ActiveTab 不创建幽灵 Workspace，活动项回退 Arrangement 并给出独立状态提示。打开只物化 Arrangement 与 Active Workspace，其余 Tab 以有限轻量描述懒激活；隐藏页不预热大型内容，Active Compiled 只沿既有可取消后台链路准备。导航 section 参加 64 MiB presentation 总预算，超限完整省略而不静默截断。导航恢复不改变音乐 source、canonical、Project Modified、Undo、MIDI/WAV 或音频语义。 |
 | INV-125 | 文件实际身份与名字共同保护唯一可写会话，冲突定位不授予写权。普通外改须经 §16.22 冲突处理；迁移保护优先。 |
 | INV-126 | 同根配置防丢更新，Recent 合并；音频任务按实例冻结，其他实例空闲后接收。reusable 合计受限，临时目录跨进程清理不得误删。 |
 | INV-127 | §20.6 同根同用户持久音乐单槽，独立版本/数值/能力校验；可靠原子发布、读者保护、非当前且无人使用才回收。损坏重置须按 §20.6.3 单独确认、复核归属及占用、保留原证据后才发布空代；未知或不确定时拒绝。 |
 | INV-128 | Cut 发布后才删源；Paste 独立原子提交与 Undo。跨项目依赖显式重映射，不能按名称或数字 ID 猜绑定，不能降低 ABI 或资源限制。 |
 | INV-129 | 跨 TPQN 的逻辑整轨、Segment、事件乐器和内部结构按 §20.6.11 换算并预审。完整核验后以原始边界一次投影，按身份去重依赖，保留表达式与初始值；新模板碰撞、时间读取等风险确认后才可提交。独立 SubVoice 所需的最小扩长与新增必须在同一事务（§10.14.5），不改既有 Loop。 |
 | INV-130 | 外部单文件按扩展名选择唯一读取器（`.midora`／`.zip` 项目，`.mid`／`.midi` SMF），其他拒绝；格式仍须严格验证。启动用新进程，主窗拖入及窗口内打开只替换本窗；同项目只定位。手选先选文件，真正切换时执行 Stop 和未保存保护。拒绝不排队，导入不能覆盖 MIDI 来源。 |
+| INV-131 | 段条永远只属于本页实际轨。上下选择分离，命令只使用活动区域。按右击切割不越过命中段，按蓝线切割不再次吸附；均限严格内点，成功只选实际新右段，撤销不复活隐藏选择或已关闭页。上方只贴来自单一实际轨的整段包，最早段对齐上方蓝线或右击位置，不跨轨和跨区。视图 5 的 trackSidebars 属于实际轨，segmentStrips 属于各段，按 §16.7.5 分别恢复；选择、焦点、临时展开和工具显隐覆盖一律不保存。 |
 
 ## 22.2 常用主题定位
 | 需要查找的主题 | 主要章节 |
@@ -150,6 +151,7 @@
 | Project、保存入口、修改状态 | 第 3 章 |
 | 多实例、写资格、音乐单槽与跨项目依赖 | §3.3、§16.17/22/34、§20.6、INV-019/125～128 |
 | 文件启动、系统打开方式、拖入与项目切换 | §3.3、§16.17、§19.2/3/10/11、§20.5、§23.11、INV-019/054/078/125/130 |
+| Segment 页 Tracks、Segments、上下选区、两种切割及单轨剪贴、独立视图 5 | §3.11、§11.10.6、§16.7.5／33、§18.2.11、§20.4.8/12、§20.6.7/11/14、§20.7.10.3、INV-131 |
 | 跨 TPQN 逻辑粘贴、模板及时间映射预审、声部扩长 | §10.14.5、§20.6.11/14、INV-127～129 |
 | Project Format 1/2/3/4、presentation、旧格式原路径升级、ProgramRoot portable storage | 第 3、16、17、19～21 章；关联组件见 §16.35 |
 | tick、TPQ、Tempo、拍号、Marker | 第 4 章 |

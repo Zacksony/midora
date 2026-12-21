@@ -38,6 +38,10 @@ pwsh -NoProfile -File eng/Testing/Test-EditCorrectness.ps1 -Repeat 2
 | EC-08 | 可选 9KX2 / [独立探针](../EditCorrectnessProbe/Program.cs) | 复现实际 Release 命令、属性和后续操作，见下。不用性能探针中的结果选择包装来代替普通桌面移动。 |
 | EC-09 | Full 且显式指定 9KX2 / PagedViews | 固定运行 5 项离屏视图测试：WPF 源瓦片、原视口百万音符框选上色、翻转后的小选区、跨缓存的大框选、Arrangement 与编辑器分页对象。未指定样本的测试组排除 OptIn，避免缺少样本时提前返回被误计为成功。 |
 | EC-10 | Quick / [分页对象与编译快照并发](../../src/midora-core/Midora.Application.Tests/PagedTimelineCacheConcurrencyTests.cs) | 模拟 Undo 恢复共享根后首次读与 GC 清扫重叠；对比下标、ID、枚举及结构移位后的序号；检查不足一页的追加只发布一次、弱引用可回收、逻辑音符/SubVoice/曲线的编译镜像不被后续编辑改写。暂停枚举及外部页读取时，另一线程仍可取得快照；缓存未命中保持 Pending，不得读盘、返回伪空集合或登记对象。 |
+| EC-11 | Quick / [上方段条命令](../../src/midora-desktop/Midora.Desktop.Tests/SegmentStripCommandTests.cs)；Full 另测手势及 MIDI 包装 | 蓝线与命中切点、上下层独立选择、精确右段与历史、跨页越界修剪、同代包装边界、第二次扫描取消后重试及撤销，逻辑密集与稀疏选区按所有者校验，段条命令最低 11 项。 |
+| EC-12 | Quick / [上方整段剪贴](../../src/midora-desktop/Midora.Desktop.Tests/ClipboardSelectionRoutingTests.SegmentStrip.cs)；Full 另测实际多轨、剪切、过期与前缀读取 | 独立蓝线和原始位置、上下选区、保拍和原 Tick、损失取消、同代复验。隔离音乐槽不更改系统剪贴板。实窗门另见 [--verify-track](README.md)。 |
+| EC-13 | Quick / [同轨多页与冷恢复](../../src/midora-desktop/Midora.Desktop.Tests/SegmentStripPersistenceTests.cs)；Full 另测导航与上方段条 | 同轨侧栏与水平缩放共享、段条独立、冷页另存不覆盖最新值；验证重开 canonical、SMF、监听与原件。视图格式损坏、预算及旧版互读另见 [TRACK-g](../../misc/Midora-Next-Development-Requirements-2026-09-11/execution/05i-TRACK-g-Implementation.md) |
+| EC-14 | Full / [多段编译目录](../../src/midora-core/Midora.Compiler.Tests/PureMidiSegmentDirectoryTests.cs) | 非相接、首尾相接、同 Root 多轨、区间裁剪和起点还原；校验分页／内存、全量／增量、事件顺序和片段来源，最低 6 项。 |
 
 ### EC-08：固定样本与判据
 

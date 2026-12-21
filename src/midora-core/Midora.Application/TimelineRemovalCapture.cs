@@ -26,6 +26,8 @@ internal abstract class TimelineRemovalCapture
     }
 
     internal static void Removed(MidoraId id) => _current?.Record(id);
+    internal static void Removed(MidoraId owner, MidoraId id) => _current?.Record(owner, id);
+    protected virtual void Record(MidoraId owner, MidoraId id) => Record(id);
 
     internal static void Removed<T>(IReadOnlyCollection<T> values, Func<T, MidoraId> id)
     {

@@ -7,7 +7,7 @@ using Midora.Domain;
 
 namespace Midora.Persistence.Tests;
 
-public sealed class ProjectPresentationSchema2Tests
+public sealed partial class ProjectPresentationSchema2Tests
 {
     [Theory]
     [InlineData(OnionSourceMode.Custom)]
@@ -18,8 +18,8 @@ public sealed class ProjectPresentationSchema2Tests
         using var project = CreateProject();
         var state = State(project, mode);
         byte[] bytes = ProjectPresentationCodecV3.Serialize(state, project);
-        Assert.Equal(4, JsonNode.Parse(bytes)!["schemaVersion"]!.GetValue<int>());
-        var parsed = ProjectPresentationCodecV3.Parse(bytes, project, 4);
+        Assert.Equal(5, JsonNode.Parse(bytes)!["schemaVersion"]!.GetValue<int>());
+        var parsed = ProjectPresentationCodecV3.Parse(bytes, project, 5);
         Assert.Equal(bytes, ProjectPresentationCodecV3.Serialize(parsed, project));
         AssertState(state, parsed, mode);
         using var directory = new TestDirectory();
@@ -34,31 +34,44 @@ public sealed class ProjectPresentationSchema2Tests
         AssertState(state, copy.Presentation, mode);
     }
 
-    [Fact]
-    public async Task Schema1IsReadAsCustomAndSavedAsSchema4WithoutChangingMusic()
+    [Theory]
+    [InlineData(1, OnionSourceMode.Custom)]
+    [InlineData(2, OnionSourceMode.Next)]
+    public async Task LegacyOnionSourcesSaveAsSchema5WithoutChangingMusic(int version, OnionSourceMode expected)
     {
         using var project = CreateProject();
         var state = State(project, OnionSourceMode.Next);
         JsonObject legacy = JsonNode.Parse(ProjectPresentationCodecV3.Serialize(state, project))!.AsObject();
-        legacy["schemaVersion"] = 1;
+        legacy["schemaVersion"] = version;
         legacy.Remove("workspaceState");
         legacy.Remove("workspaceNavigation");
-        foreach (string name in new[] { "trackOnionPresets", "subVoiceOnionPresets" })
-            foreach (var preset in legacy[name]!.AsArray()) preset!.AsObject().Remove("sourceMode");
+        RemoveTrackPreferences(legacy);
+        if (version == 1)
+        {
+            foreach (string name in new[] { "trackOnionPresets", "subVoiceOnionPresets" })
+                foreach (var preset in legacy[name]!.AsArray()) preset!.AsObject().Remove("sourceMode");
+        }
         byte[] bytes = Encoding.UTF8.GetBytes(legacy.ToJsonString());
-        AssertState(state, ProjectPresentationCodecV3.Parse(bytes, project, 1), OnionSourceMode.Custom);
+        AssertState(state, ProjectPresentationCodecV3.Parse(bytes, project, version), expected);
         using var directory = new TestDirectory();
         string path = Path.Combine(directory.Path, "legacy.midora");
         var packages = new MidoraProjectPackageV1("1.0.0-dev-test");
         await packages.SaveCopyAsync(project, state, path);
-        RewritePresentation(path, bytes, 1);
+        RewritePresentation(path, bytes, version);
         await using var opened = await packages.OpenAsync(path);
         Assert.False(opened.IsModified); Assert.False(opened.RequiresFormatUpgrade);
-        AssertState(state, opened.Presentation, OnionSourceMode.Custom);
+        AssertState(state, opened.Presentation, expected);
+        var navigation = opened.Presentation.Navigation!;
+        Assert.Equal(new ProjectPresentationNavigationKeyV4(ProjectPresentationNavigationKindV4.Arrangement),
+            Assert.Single(navigation.Tabs));
+        Assert.Equal(navigation.Tabs[0], navigation.ActiveTab);
+        Assert.Empty(navigation.Views);
+        Assert.Empty(opened.Presentation.WorkspaceState!.TrackSidebars);
+        Assert.Empty(opened.Presentation.WorkspaceState.SegmentStrips);
         string upgraded = Path.Combine(directory.Path, "new.midora");
         await packages.SaveCopyAsync(opened.Project, opened.Presentation, upgraded);
         using var archive = ZipFile.OpenRead(upgraded);
-        Assert.Equal(4, JsonNode.Parse(ReadEntry(archive, MidoraPackagePathsV1.ProjectPresentation))!["schemaVersion"]!.GetValue<int>());
+        Assert.Equal(5, JsonNode.Parse(ReadEntry(archive, MidoraPackagePathsV1.ProjectPresentation))!["schemaVersion"]!.GetValue<int>());
         Assert.Equal(project.Tracks.Select(t => t.Id), opened.Project.Tracks.Select(t => t.Id));
         Assert.Empty(opened.Diagnostics);
     }
@@ -79,7 +92,7 @@ public sealed class ProjectPresentationSchema2Tests
         var state = State(project, OnionSourceMode.Previous);
         JsonObject payload = JsonNode.Parse(ProjectPresentationCodecV3.Serialize(state, project))!.AsObject();
         JsonObject preset = payload["trackOnionPresets"]![0]!.AsObject();
-        int declared = 4;
+        int declared = 5;
         switch (corruption)
         {
             case "future-version": payload["schemaVersion"] = declared = 99; break;
@@ -88,8 +101,8 @@ public sealed class ProjectPresentationSchema2Tests
             case "missing-mode": preset.Remove("sourceMode"); break;
             case "null-mode": preset["sourceMode"] = null; break;
             case "unknown-field": preset["unsupported"] = true; break;
-            case "string-version": payload["schemaVersion"] = "4"; break;
-            case "legacy-unknown-field": payload["schemaVersion"] = declared = 1; payload.Remove("workspaceState"); payload.Remove("workspaceNavigation"); break;
+            case "string-version": payload["schemaVersion"] = "5"; break;
+            case "legacy-unknown-field": payload["schemaVersion"] = declared = 1; payload.Remove("workspaceState"); payload.Remove("workspaceNavigation"); RemoveTrackPreferences(payload); break;
         }
         string json = payload.ToJsonString();
         if (corruption == "duplicate-mode") json = json.Replace("\"sourceMode\":\"previous\"", "\"sourceMode\":\"previous\",\"sourceMode\":\"custom\"");
@@ -155,6 +168,7 @@ public sealed class ProjectPresentationSchema2Tests
         JsonObject legacy = JsonNode.Parse(ProjectPresentationCodecV3.Serialize(source, project))!.AsObject();
         legacy["schemaVersion"] = 3;
         legacy.Remove("workspaceNavigation");
+        RemoveTrackPreferences(legacy);
         byte[] bytes = Encoding.UTF8.GetBytes(legacy.ToJsonString());
         ProjectPresentationStateV3 restored = ProjectPresentationCodecV3.Parse(bytes, project, 3);
         ProjectPresentationEditorProfileV4 profile = Assert.Single(restored.WorkspaceState!.Profiles);
@@ -197,7 +211,7 @@ public sealed class ProjectPresentationSchema2Tests
                 [new(arrangement, StartTick: 384, TickSpan: 4096, FirstLane: 2, LaneHeight: 14)])
         };
 
-        byte[] bytes = ProjectPresentationCodecV3.Serialize(source, project);
+        byte[] bytes = Legacy4(source, project);
         ProjectPresentationStateV3 restored = ProjectPresentationCodecV3.Parse(bytes, project, 4);
 
         Assert.Single(restored.WorkspaceState!.Profiles);
@@ -223,7 +237,7 @@ public sealed class ProjectPresentationSchema2Tests
                 instrument,
                 [new(arrangement, StartTick: 96, TickSpan: 192), new(instrument, Page: 1)])
         };
-        JsonObject payload = JsonNode.Parse(ProjectPresentationCodecV3.Serialize(source, project))!.AsObject();
+        JsonObject payload = JsonNode.Parse(Legacy4(source, project))!.AsObject();
         JsonObject invalid = new()
         {
             ["kind"] = "segmentEditor",
@@ -292,7 +306,7 @@ public sealed class ProjectPresentationSchema2Tests
         string source = Path.Combine(directory.Path, "source.midora");
         var packages = new MidoraProjectPackageV1("1.0.0-dev-test");
         await packages.SaveCopyAsync(project, state, source);
-        var payload = JsonNode.Parse(ProjectPresentationCodecV3.Serialize(state, project))!;
+        var payload = JsonNode.Parse(Legacy4(state, project))!;
         var nav = payload["workspaceNavigation"]!.AsObject();
         var tab = nav["tabs"]![1]!;
         var view = nav["views"]![0]!;
@@ -386,7 +400,7 @@ public sealed class ProjectPresentationSchema2Tests
         {
             Navigation = new([arrangement, all], all, [new(all, StartTick: 96)])
         };
-        var payload = JsonNode.Parse(ProjectPresentationCodecV3.Serialize(state, project))!;
+        var payload = JsonNode.Parse(Legacy4(state, project))!;
         var owner = section == "onionAndAllTracks" ? payload : payload["workspaceState"]!;
         owner[array]!.AsArray().Add(null);
         var result = ProjectPresentationCodecV3.ParseWithRecovery(
@@ -414,6 +428,7 @@ public sealed class ProjectPresentationSchema2Tests
         JsonObject payload = JsonNode.Parse(ProjectPresentationCodecV3.Serialize(source, project))!.AsObject();
         payload["schemaVersion"] = 3;
         payload.Remove("workspaceNavigation");
+        RemoveTrackPreferences(payload);
         payload["workspaceState"]!["profiles"]![0]!["owner"]!["id"] = long.MaxValue;
         ProjectPresentationParseResultV4 result = ProjectPresentationCodecV3.ParseWithRecovery(
             Encoding.UTF8.GetBytes(payload.ToJsonString()), project, 3);
@@ -476,6 +491,20 @@ public sealed class ProjectPresentationSchema2Tests
         var index = JsonNode.Parse(ReadEntry(archive, "project.json"))!["arrangementTracks"]![0]!.AsObject();
         Assert.True(index.ContainsKey("sharedGroupId")); Assert.Null(index["sharedGroupId"]);
         Assert.Equal(OnionSourceMode.Next, Assert.Single(opened.Presentation.TrackOnionPresets).SourceMode);
+    }
+
+    private static void RemoveTrackPreferences(JsonObject value)
+    {
+        value.Remove("trackSidebars");
+        value.Remove("segmentStrips");
+    }
+
+    private static byte[] Legacy4(ProjectPresentationStateV3 state, MidoraProject project)
+    {
+        var value = JsonNode.Parse(ProjectPresentationCodecV3.Serialize(state, project))!.AsObject();
+        value["schemaVersion"] = 4;
+        RemoveTrackPreferences(value);
+        return Encoding.UTF8.GetBytes(value.ToJsonString());
     }
 
     private static void AssertState(ProjectPresentationStateV3 expected, ProjectPresentationStateV3 actual, OnionSourceMode mode)

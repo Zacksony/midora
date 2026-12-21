@@ -26,7 +26,7 @@ public sealed class PersistenceContractV2Tests
         Assert.Equal(3, PersistenceContractV3.FileFormatVersion);
         Assert.Equal(3, PersistenceContractV3.ManifestSchemaVersion);
         Assert.Equal(3, PersistenceContractV3.ProjectPresentationSchemaVersion);
-        Assert.Equal(4, PersistenceContractV4.ProjectPresentationSchemaVersion);
+        Assert.Equal(5, PersistenceContractV4.ProjectPresentationSchemaVersion);
     }
 
     [Fact]
@@ -140,8 +140,42 @@ public sealed class PersistenceContractV2Tests
         byte[] packageBytes = await File.ReadAllBytesAsync(path);
         Assert.Equal(packageBytes, await File.ReadAllBytesAsync(equivalentPath));
         string packageHash = Convert.ToHexStringLower(SHA256.HashData(packageBytes));
-        Assert.True(packageHash == "93cecb8215bd264c0002961c345f882a4db8f11153cd87c4ab4e74bba8d9b0d0",
-            $"Actual Format 4 / presentation schema 4 package hash: {packageHash}");
+        Assert.True(packageHash == "851a8a147c6a499b24c4fde928ca2b64e5932877efd636c102a1a25b9426fc0b",
+            $"Actual Format 4 / presentation schema 5 package hash: {packageHash}");
+
+        string frozen4 = temporary.PathFor("format-4-presentation-4.midora");
+        using (var current = ZipFile.OpenRead(path))
+        using (var previous = ZipFile.Open(frozen4, ZipArchiveMode.Create))
+        {
+            byte[] presentation = AsLegacyPresentation(current, 4);
+            byte[] bytes = ReadEntry(current, "manifest.json");
+            var files = JsonNode.Parse(bytes)!["files"]!.AsArray();
+            var entry = files.Single(file => file!["path"]!.GetValue<string>() == MidoraPackagePathsV1.ProjectPresentation)!;
+            string oldHash = entry["sha256"]!.GetValue<string>();
+            string manifest = Encoding.UTF8.GetString(bytes)
+                .Replace(oldHash, Convert.ToHexStringLower(SHA256.HashData(presentation)), StringComparison.Ordinal)
+                .Replace("\"schemaVersion\": 5", "\"schemaVersion\": 4", StringComparison.Ordinal);
+            foreach (var item in current.Entries)
+            {
+                var copy = previous.CreateEntry(item.FullName, CompressionLevel.Optimal);
+                copy.LastWriteTime = item.LastWriteTime;
+                using var output = copy.Open();
+                output.Write(item.FullName switch
+                {
+                    "manifest.json" => Encoding.UTF8.GetBytes(manifest),
+                    MidoraPackagePathsV1.ProjectPresentation => presentation,
+                    _ => ReadEntry(current, item.FullName)
+                });
+            }
+        }
+        string frozenHash = Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(frozen4)));
+        Assert.True(frozenHash == "93cecb8215bd264c0002961c345f882a4db8f11153cd87c4ab4e74bba8d9b0d0",
+            $"Actual Format 4 / presentation schema 4 package hash: {frozenHash}");
+        await using var previousOpened = await packages.OpenAsync(frozen4);
+        Assert.Empty(previousOpened.Diagnostics);
+        Assert.False(previousOpened.RequiresFormatUpgrade);
+        Assert.False(previousOpened.IsPresentationModified);
+        Assert.Empty(previousOpened.Presentation.WorkspaceState!.SegmentStrips);
 
         using (ZipArchive archive = ZipFile.OpenRead(path))
         {
@@ -155,7 +189,7 @@ public sealed class PersistenceContractV2Tests
                 manifest.Files,
                 item => item.Kind == "project-presentation-json");
             Assert.Equal(MidoraPackagePathsV1.ProjectPresentation, presentationEntry.Path);
-            Assert.Equal(4, presentationEntry.SchemaVersion);
+            Assert.Equal(5, presentationEntry.SchemaVersion);
             ManifestFileEntryJsonV1 instrumentEntry = Assert.Single(
                 manifest.Files,
                 item => item.Kind == "event-instrument-pb");
@@ -180,6 +214,7 @@ public sealed class PersistenceContractV2Tests
         using (var legacy = ZipFile.Open(legacyPath, ZipArchiveMode.Create))
         {
             var v4 = ManifestCodecV4.Parse(ReadEntry(current, "manifest.json"));
+            byte[] presentation = AsLegacyPresentation(current, 3);
             var v3 = new ManifestJsonV3 { Magic = v4.Magic, FileFormatVersion = 3, MinimumReadableVersion = 3,
                 ManifestSchemaVersion = 3, CreatedWithSoftwareVersion = v4.CreatedWithSoftwareVersion,
                 LastSavedWithSoftwareVersion = v4.LastSavedWithSoftwareVersion,
@@ -191,7 +226,9 @@ public sealed class PersistenceContractV2Tests
                         SchemaVersion = file.Kind == "project-presentation-json"
                             ? PersistenceContractV3.ProjectPresentationSchemaVersion
                             : file.SchemaVersion,
-                        Sha256 = file.Sha256
+                    Sha256 = file.Kind == "project-presentation-json"
+                        ? Convert.ToHexStringLower(SHA256.HashData(presentation))
+                        : file.Sha256
                     }).ToArray() };
             foreach (var entry in current.Entries.Where(entry => entry.FullName != PersistenceContractV4.InstrumentChangesPath))
             {
@@ -200,18 +237,16 @@ public sealed class PersistenceContractV2Tests
                 byte[] entryBytes = ReadEntry(current, entry.FullName);
                 if (entry.FullName == "manifest.json") entryBytes = ManifestCodecV3.Serialize(v3);
                 else if (entry.FullName == MidoraPackagePathsV1.ProjectPresentation)
-                {
-                    JsonObject presentation = JsonNode.Parse(entryBytes)!.AsObject();
-                    presentation["schemaVersion"] = PersistenceContractV3.ProjectPresentationSchemaVersion;
-                    presentation.Remove("workspaceNavigation");
-                    entryBytes = Encoding.UTF8.GetBytes(presentation.ToJsonString());
-                }
+                    entryBytes = presentation;
                 output.Write(entryBytes);
             }
         }
         Assert.NotEmpty(await File.ReadAllBytesAsync(legacyPath));
         await using var legacyOpened = await packages.OpenAsync(legacyPath);
         Assert.Equal(3, legacyOpened.SourceFileFormatVersion); Assert.True(legacyOpened.RequiresFormatUpgrade);
+        Assert.True(legacyOpened.IsPresentationModified); // Format 3 migration itself marks presentation for rewrite.
+        Assert.DoesNotContain(legacyOpened.Diagnostics, item => item.Code.StartsWith(
+            "MIDORA-PERSIST-PRESENTATION-", StringComparison.Ordinal));
         Assert.Empty(legacyOpened.Project.EventInstruments.SelectMany(i => i.SubVoices).SelectMany(v => v.InstrumentChanges.Values));
 
         byte[] frozen = await File.ReadAllBytesAsync(legacyPath);
@@ -474,6 +509,27 @@ public sealed class PersistenceContractV2Tests
                 Path.Combine(directory, name))));
             Assert.Equal(expected[name], actual);
         }
+    }
+
+    [Fact]
+    public void Presentation5HasItsOwnFrozenSchemaWithoutChangingFormat4()
+    {
+        string directory = Path.Combine(AppContext.BaseDirectory, "Schemas", "Json");
+        const string name = "project-presentation-v5.schema.json";
+        string actual = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Path.Combine(directory, name))));
+        Assert.Equal(actual + "  " + name, Assert.Single(File.ReadAllLines(
+            Path.Combine(directory, "project-presentation-v5.schema-set.sha256"))));
+    }
+
+    private static byte[] AsLegacyPresentation(ZipArchive current, int schemaVersion)
+    {
+        var value = JsonNode.Parse(ReadEntry(current, MidoraPackagePathsV1.ProjectPresentation))!.AsObject();
+        value["schemaVersion"] = schemaVersion;
+        value.Remove("segmentStrips");
+        value.Remove("trackSidebars");
+        if (schemaVersion < 4) value.Remove("workspaceNavigation");
+        return Encoding.UTF8.GetBytes(value.ToJsonString(
+            new System.Text.Json.JsonSerializerOptions { WriteIndented = true, NewLine = "\n" }) + "\n");
     }
 
     private static MidoraProject CreateProject(long preRollTicks)

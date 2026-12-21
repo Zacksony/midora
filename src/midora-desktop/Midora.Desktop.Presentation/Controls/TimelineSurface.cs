@@ -637,7 +637,11 @@ public sealed partial class TimelineSurface : Control
         nameof(PointerPositionText),
         typeof(string),
         typeof(TimelineSurface),
-        new FrameworkPropertyMetadata(string.Empty));
+        new FrameworkPropertyMetadata(string.Empty, (sender, _) =>
+        {
+            var surface = (TimelineSurface)sender;
+            surface.PointerPositionTextChanged?.Invoke(surface, EventArgs.Empty);
+        }));
 
     public static readonly DependencyProperty PointerPositionTextProperty = PointerPositionTextPropertyKey.DependencyProperty;
 
@@ -1251,6 +1255,7 @@ public sealed partial class TimelineSurface : Control
     public event EventHandler<TimelineEventPointEditEventArgs>? EventPointEditCompleted;
     public event EventHandler<TimelineEventPointTraceEventArgs>? EventPointTraceCompleted;
     public event EventHandler? ViewportChanged;
+    public event EventHandler? PointerPositionTextChanged;
     public event RoutedEventHandler AltGestureConsumed
     {
         add => AddHandler(AltGestureConsumedEvent, value);
@@ -2343,7 +2348,7 @@ public sealed partial class TimelineSurface : Control
         _gestureToken = checked(_gestureToken + 1);
         Point point = InteractionPosition(e);
         ContextTargetPosition = null;
-        StripContextItemId = null;
+        ClearStripContext();
         ContextTargetHasObject = null;
         if (BeginTemplateMarkerDrag(e)) { e.Handled = true; return; }
         if (SurfaceMode == TimelineSurfaceMode.PianoRoll
@@ -3040,6 +3045,12 @@ public sealed partial class TimelineSurface : Control
         _delayedContextMenuHit = null;
         _delayedContextMenuSelectionSnapshot = SelectionSnapshot;
         _delayedContextMenuTick = tick;
+        if (SurfaceMode == TimelineSurfaceMode.SegmentStrip)
+        {
+            StripContextTick = tick;
+            StripContextSnappedTick = TrySnapPointerTick(tick, out long snapped) ? snapped : null;
+            StripContextCursor = EditCursorTick;
+        }
         _delayedContextMenuLane = lane;
         _delayedContextMenuModifiers = modifiers;
         ContextTargetPosition = point;
@@ -3279,7 +3290,7 @@ public sealed partial class TimelineSurface : Control
         }
         IsContextTargetPending = false;
         ContextTargetPosition = null;
-        StripContextItemId = null;
+        ClearStripContext();
         ContextTargetHasObject = null;
         CompleteDelayedContextMenuRequest(cancelQuery: true);
         _suppressAutomaticContextMenuOpening = false;
@@ -4261,8 +4272,7 @@ public sealed partial class TimelineSurface : Control
         }
         _hoverLaneHeader = null;
         _hoverSharedGroupId = null;
-        if (!IsMouseCaptured
-            || SurfaceMode is TimelineSurfaceMode.Arrangement or TimelineSurfaceMode.PianoRoll)
+        if (!IsMouseCaptured || RendersSegments || SurfaceMode == TimelineSurfaceMode.PianoRoll)
         {
             ResetPointerPositionText();
         }
@@ -10604,16 +10614,12 @@ public sealed partial class TimelineSurface : Control
             && point.Y >= rulerHeight
             && point.Y < TimelineBodyBottom;
 
-        if (SurfaceMode == TimelineSurfaceMode.Arrangement)
+        if (RendersSegments)
         {
-            bool hasTick = inTimelineContent && TrySnapPointerTick(
-                viewport.XToTick(point.X - laneHeaderWidth), out _);
             SetValue(
                 PointerPositionTextPropertyKey,
-                hasTick
-                    ? string.Create(
-                        CultureInfo.InvariantCulture,
-                        $"({SnapAbsolute(viewport.XToTick(point.X - laneHeaderWidth))})")
+                inTimelineContent && TrySnapPointerTick(viewport.XToTick(point.X - laneHeaderWidth), out long projectTick)
+                    ? string.Create(CultureInfo.InvariantCulture, $"({projectTick})")
                     : string.Empty);
             return;
         }

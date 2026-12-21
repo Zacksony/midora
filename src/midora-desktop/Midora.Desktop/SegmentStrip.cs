@@ -24,6 +24,7 @@ public sealed class SegmentStrip : ObservableObject
     private long _startTick;
     private long _tickSpan = PianoEditorDefaults.TickSpan;
     private long? _editCursorTick;
+    private string _pointerPositionText = string.Empty;
     private long _playbackTick;
     private long _timelineExtentEndTick = 1;
     private MidoraId? _track;
@@ -40,6 +41,9 @@ public sealed class SegmentStrip : ObservableObject
     private SegmentEditContext? _editing;
     public SegmentEditContext? Editing => _editing;
     internal long Publication { get; set; } = -1;
+    // Lighter than an editor/snapshot, and unlike the history bookmark it
+    // expires even when a tab is only suspended and then reactivated.
+    internal object? PresentationToken { get; private set; }
 
     private void UpdateEditing()
     {
@@ -66,6 +70,7 @@ public sealed class SegmentStrip : ObservableObject
     public long TimelineExtentEndTick => _timelineExtentEndTick;
     public SegmentStripGuide? Guide => _guide;
     public bool IsPresented => Snapshot is not null;
+    public string PointerPositionText { get => _pointerPositionText; internal set => Set(ref _pointerPositionText, value); }
     public long PlaybackTick { get => _playbackTick; internal set => Set(ref _playbackTick, value); }
 
     public bool Expanded
@@ -186,6 +191,7 @@ public sealed class SegmentStrip : ObservableObject
             Suspend();
             return;
         }
+        PresentationToken ??= new object();
         bool wasVisible = IsPresented;
         Set(ref _snapshot, projection, nameof(Snapshot));
         UpdateGuide();
@@ -212,6 +218,8 @@ public sealed class SegmentStrip : ObservableObject
 
     private void HideProjection()
     {
+        PointerPositionText = string.Empty;
+        PresentationToken = null;
         Set(ref _guide, null, nameof(Guide));
         if (Set(ref _snapshot, null, nameof(Snapshot))) Raise(nameof(IsPresented));
     }

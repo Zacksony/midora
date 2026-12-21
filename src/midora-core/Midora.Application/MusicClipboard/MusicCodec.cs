@@ -198,6 +198,20 @@ internal static partial class MusicCodec
         return layout;
     }
 
+    private static void DescribePage(Span<byte> descriptor, Section section, int ordinal,
+        int first, int count, int length, long position)
+    {
+        descriptor.Clear();
+        Put(descriptor, section.Tag);
+        Put(descriptor[4..], ordinal);
+        Put(descriptor[8..], first);
+        Put(descriptor[12..], count);
+        Put(descriptor[16..], 1); // Uncompressed
+        Put(descriptor[20..], length);
+        Put(descriptor[24..], length);
+        Put(descriptor[28..], position + Entry);
+    }
+
     private static byte[] Transfer(Stream stream, MusicLayout layout, MusicSource? source,
         MusicStaging? staging, CancellationToken cancel, Action? firstPage, Action<int>? pageRead = null)
     {
@@ -229,15 +243,7 @@ internal static partial class MusicCodec
                     cancel.ThrowIfCancellationRequested();
                     int count = Math.Min(section.Capacity, section.Count - first);
                     Span<byte> bytes = page.AsSpan(0, count * section.Width);
-                    descriptor.Clear();
-                    Put(descriptor, section.Tag);
-                    Put(descriptor[4..], ordinal++);
-                    Put(descriptor[8..], first);
-                    Put(descriptor[12..], count);
-                    Put(descriptor[16..], 1); // Uncompressed
-                    Put(descriptor[20..], bytes.Length);
-                    Put(descriptor[24..], bytes.Length);
-                    Put(descriptor[28..], stream.Position + Entry);
+                    DescribePage(descriptor, section, ordinal++, first, count, bytes.Length, stream.Position);
                     if (writing)
                     {
                         bytes.Clear();

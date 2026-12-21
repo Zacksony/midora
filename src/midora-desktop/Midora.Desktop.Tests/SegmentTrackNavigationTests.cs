@@ -114,8 +114,10 @@ public sealed class SegmentTrackNavigationTests(ITestOutputHelper output)
         Assert.Equal(midi.Segments[0].Id, session.NavigateFromTracks(a, midi.Id)!.ObjectId);
     }
 
-    [Fact]
-    public async Task ReopenedLazyTargetRestoresOnceBeforeExplicitLocation()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ReopenedLazyTargetRestoresOnceBeforeExplicitLocation(bool customized)
     {
         var dir = Directory.CreateTempSubdirectory();
         try
@@ -126,8 +128,11 @@ public sealed class SegmentTrackNavigationTests(ITestOutputHelper output)
                 var p = session.Project!;
                 var b = session.OpenSegment(p.PureMidiTracks[0].Segments[0].Id);
                 b.EditCursorTick = 80;
-                b.ShowTracks = false;
-                b.TracksWidth = 400;
+                if (customized)
+                {
+                    b.ShowTracks = false;
+                    b.TracksWidth = 400;
+                }
                 session.OpenSegment(p.Tracks[0].Segments[0].Id);
                 await session.SaveProjectAsync(path);
                 await session.CloseProjectAsync();
@@ -139,11 +144,13 @@ public sealed class SegmentTrackNavigationTests(ITestOutputHelper output)
             source.EditCursorTick = 781;
             var target = reopened.NavigateFromTracks(source, reopened.Project!.PureMidiTracks[0].Id)!;
             Assert.Equal(lazy.Key, target.Key);
-            Assert.True(target.TracksPreferred);
-            Assert.NotEqual(400, target.TracksWidth);
+            Assert.True(target.ShowTracks);
+            Assert.Equal(!customized, target.TracksPreferred);
+            Assert.Equal(customized ? 400 : Presentation.Controls.TimelineSurface.ArrangementLaneHeaderWidth, target.TracksWidth);
             Assert.Equal(781, target.EditCursorTick);
             target.EditCursorTick = 782;
             reopened.NavigateBack();
+            Assert.Equal(!customized, target.ShowTracks);
             reopened.NavigateForward();
             Assert.Same(target, reopened.ActiveWorkspace);
             Assert.Equal(782, target.EditCursorTick);
@@ -382,6 +389,24 @@ public sealed class SegmentTrackNavigationTests(ITestOutputHelper output)
                 bytes = GC.GetAllocatedBytesForCurrentThread() - bytes;
                 Assert.True(correct);
                 output.WriteLine($"TRACK-c strip {count}: create {create:F3} ms, visible {us/2000:F3} us, {bytes} B / 2000");
+
+                // The blue cursor may point far outside the current viewport.
+                // Seams and holes are not nearest-neighbour navigation.
+                bytes = GC.GetAllocatedBytesForCurrentThread();
+                time = Stopwatch.GetTimestamp();
+                for (int i = 0; i < 10_000; i++)
+                {
+                    int j = 1 + i * 4999 % 9999;
+                    long tick = 50000 + j * 20;
+                    correct &= strip.TryGetStripInterior(tick + 7, out var hit) && hit == last.Segments[j].Id
+                        && !strip.TryGetStripInterior(tick, out _) && !strip.TryGetStripInterior(tick + 10, out _)
+                        && !strip.TryGetStripInterior(tick + 15, out _);
+                }
+                us = Stopwatch.GetElapsedTime(time).TotalMicroseconds;
+                bytes = GC.GetAllocatedBytesForCurrentThread() - bytes;
+                Assert.True(correct);
+                Assert.InRange(bytes, 0, 4096);
+                output.WriteLine($"TRACK-e cut {count}: {us / 40000:F3} us, {bytes} B / 40000");
             }
             var source = parent.ProjectSegmentStrip(last.Id, first.Id)!;
             Assert.True(source.TryGetSegmentWindow(first.Id, out var owner));

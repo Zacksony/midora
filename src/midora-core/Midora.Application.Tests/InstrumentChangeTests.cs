@@ -81,6 +81,47 @@ public sealed partial class InstrumentChangeTests
         finally { (edit as IDisposable)?.Dispose(); }
     }
 
+    [Theory]
+    [InlineData(5)]
+    [InlineData(5000)]
+    public void SplitFreshMidiRootsCannotReviveMovedGroupsOnTheLeft(int count)
+    {
+        using var project = new MidoraProject(480);
+        var id = AddMidi(project);
+        var owner = Midi(project);
+        var bank = new DirectMidiChannelEvent(project) { Tick = 150, Kind = DirectMidiChannelEventKind.ControlChange, Data1 = 0, Data2 = 4, Order = 1 };
+        var lsb = new DirectMidiChannelEvent(project) { Tick = 150, Kind = DirectMidiChannelEventKind.ControlChange, Data1 = 32, Data2 = 5, Order = 2 };
+        var program = new DirectMidiChannelEvent(project) { Tick = 150, Kind = DirectMidiChannelEventKind.ProgramChange, Data1 = 6, Order = 3 };
+        owner.ChannelEvents.AddRange([new(project) { Tick = 0, Kind = DirectMidiChannelEventKind.ControlChange, Data1 = 11, Data2 = 65 }, bank, lsb, program]);
+        owner.OpaqueEvents.AddRange(Enumerable.Range(0, count).Select(i => new OpaqueMidiEvent(project)
+            { Tick = i + 149, Kind = OpaqueMidiEventKind.Meta, MetaType = 1, Payload = [42], Order = i + 10 }));
+        var group = new InstrumentChange(project.AllocateStableId(), bank.Id, lsb.Id, program.Id);
+        owner.InstrumentChanges = owner.InstrumentChanges.Add(group, true);
+        Assert.True(InstrumentChangeResolver.TryRead(owner, group, out _));
+        var split = InstrumentChangeMaintenance.Wrap(project, ProjectDomainEditCommands.SplitMidiSegment(id, 150).Prepare(project));
+        try
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                split.Apply(project);
+                var segments = project.PureMidiTracks[0].Segments;
+                Assert.Empty(segments[0].InstrumentChanges.Values);
+                Assert.True(segments[0].ChannelEvents.Generation > owner.ChannelEvents.Generation);
+                Assert.True(segments[0].Notes.Generation > owner.Notes.Generation);
+                Assert.True(segments[0].OpaqueEvents.Generation > owner.OpaqueEvents.Generation);
+                Assert.Equal(group, Assert.Single(segments[1].InstrumentChanges.Values));
+                Assert.True(InstrumentChangeResolver.TryRead(segments[1], group, out _));
+                Assert.Single(segments[0].OpaqueEvents);
+                Assert.Equal(count - 1, segments[1].OpaqueEvents.Count);
+                Assert.Equal(150, segments[1].OpaqueEvents[0].Tick);
+                split.Undo(project);
+                Assert.Equal(group, Assert.Single(Midi(project).InstrumentChanges.Values));
+                Assert.Equal(count, Midi(project).OpaqueEvents.Count);
+            }
+        }
+        finally { (split as IDisposable)?.Dispose(); }
+    }
+
     [Fact]
     public void MidiSplitKeepsEachGroupWithItsMembersAndUndoRestoresIdentity()
     {

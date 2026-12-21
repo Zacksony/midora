@@ -130,14 +130,11 @@ public partial class MainWindow
         if (args.OriginalSource is not TimelineSurface surface || surface.DataContext is not WorkspaceViewModel workspace
             || !ReferenceEquals(_session.ActiveWorkspace, workspace)) return;
         EnterRegion(surface);
-        if (surface.SurfaceMode == TimelineSurfaceMode.SegmentStrip)
-        {
-            if (args.Action == TimelineSelectionAction.DeselectAll && TryGetStripEditor(surface, out var segment))
-                segment.Strip.Deselect();
-            return;
-        }
+        bool strip = surface.SurfaceMode == TimelineSurfaceMode.SegmentStrip;
         long version = _regionVersion;
-        var selectionRevision = workspace.Selection.Revision;
+        long Revision() => strip && workspace is TimelineWorkspaceViewModel page
+            ? page.Strip.Selection.Revision : workspace.Selection.Revision;
+        var selectionRevision = Revision();
         var source = surface.Snapshot;
         ContextMenu menu = new() { PlacementTarget = surface, Placement = PlacementMode.RelativePoint,
             HorizontalOffset = args.Position.X, VerticalOffset = args.Position.Y, Tag = args.Action };
@@ -147,13 +144,15 @@ public partial class MainWindow
         {
             if (args.Action == TimelineSelectionAction.DeselectAll)
             {
-                OnDeselectAllTimelineObjectsClick(surface, args);
+                if (strip && workspace is TimelineWorkspaceViewModel page) page.Strip.Deselect();
+                else OnDeselectAllTimelineObjectsClick(surface, args);
                 surface.Focus();
                 return;
             }
             bool mixed = workspace.Selection.Ids.Count > 1 && workspace.Selection.HomogeneousTimelineSource is null
                 && TryGetTimelineObjectOwner(workspace, out _);
-            if (mixed)
+            if (strip) OnSegmentStripContextMenuOpened(menu, new RoutedEventArgs(ContextMenu.OpenedEvent, menu));
+            else if (mixed)
             {
                 menu.Items.Add(new MenuItem { Header = "Reading selection…", IsEnabled = false });
                 menu.IsOpen = true;
@@ -161,7 +160,7 @@ public partial class MainWindow
                 if (!menu.IsOpen) return;
             }
             else OnTimelineContextMenuOpened(menu, new RoutedEventArgs(ContextMenu.OpenedEvent, menu));
-            if (version != _regionVersion || workspace.Selection.Revision != selectionRevision || !ReferenceEquals(surface.Snapshot, source)
+            if (version != _regionVersion || Revision() != selectionRevision || !ReferenceEquals(surface.Snapshot, source)
                 || !ReferenceEquals(_session.ActiveWorkspace, workspace)) { menu.IsOpen = false; return; }
             string label = TimelineSelectionActions.All[(int)args.Action].Label;
             if (args.Action == TimelineSelectionAction.Delete

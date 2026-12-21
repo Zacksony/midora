@@ -3,7 +3,9 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
+using Midora.Application;
 using Midora.Desktop.Presentation.Controls;
+using Midora.Desktop.Presentation.Interaction;
 using Midora.Desktop.Presentation.Rendering;
 using Midora.Domain;
 
@@ -73,6 +75,13 @@ public partial class MainWindow
             default: view.Strip.Locate(); break;
         }
         FocusCommandElement(surface);
+    }
+
+    private void OnStripPointerPositionChanged(object? sender, EventArgs args)
+    {
+        if (sender is TimelineSurface { DataContext: TimelineWorkspaceViewModel { Strip: { IsPresented: true } strip } } surface
+            && ReferenceEquals(surface.Snapshot, strip.Snapshot))
+            strip.PointerPositionText = surface.PointerPositionText;
     }
 
     private void OnSegmentStripRuler(object? sender, TimelineRulerEventArgs args)
@@ -179,37 +188,140 @@ public partial class MainWindow
         if (sender is not ContextMenu { PlacementTarget: TimelineSurface surface } menu
             || surface.IsContextTargetPending) return;
         menu.Items.Clear();
-        if (!TryGetStripEditor(surface, out var view)) { menu.IsOpen = false; return; }
+        if (!TryGetStripEditor(surface, out var view) || SegmentStripTarget.Capture(view.Strip) is not { } target
+            || surface.StripContextTick.HasValue && surface.StripContextCursor != target.Cursor)
+        {
+            menu.IsOpen = false;
+            return;
+        }
         EnterRegion(surface);
-        var strip = view.Strip;
-        var snapshot = strip.Snapshot!;
         var version = _regionVersion;
-        var revision = strip.Selection.Revision;
-        var publication = _session.Document?.PublicationRevision;
-        var target = surface.StripContextItemId ?? strip.Selection.Primary;
-
-        void Add(string label, string gesture, Action? command)
+        bool CanInvoke() => version == _regionVersion && ReferenceEquals(surface, CommandElement)
+            && TryGetStripEditor(surface, out var current) && ReferenceEquals(view, current)
+            && target.IsCurrent(current, _session.Document?.PublicationRevision);
+        MenuItem Add(string label, string gesture, Action? command, MenuItem? parent = null)
         {
             MenuItem item = new() { Header = label, InputGestureText = gesture, IsEnabled = command != null };
             SetTimelineCommandIcon(item);
             if (command != null)
-            {
-                item.Click += (_, _) =>
-                {
-                    if (version != _regionVersion || !ReferenceEquals(surface, CommandElement)
-                        || !TryGetStripEditor(surface, out var current) || !ReferenceEquals(view, current)
-                        || !ReferenceEquals(snapshot, strip.Snapshot) || strip.Selection.Revision != revision
-                        || publication != _session.Document?.PublicationRevision) return;
-                    command();
-                };
-            }
-            menu.Items.Add(item);
+                item.Click += (_, _) => { if (CanInvoke()) command(); };
+            (parent?.Items ?? menu.Items).Add(item);
+            return item;
         }
 
-        Add("Open Segment", "", target is { } id ? () => OpenFromStrip(view, snapshot, id, null) : null);
-        menu.Items.Add(new Separator());
-        Add("Select All", "Ctrl+A", strip.SelectAll);
-        Add("Deselect All", DeselectAllGesture, strip.Selection.Ids.Count > 0 ? strip.Deselect : null);
+        bool editable = _session.CanEditProject && surface.CanEdit;
+        bool selected = target.Ids.Count > 0;
+        var hit = surface.StripContextItemId;
+        if (menu.Tag is not TimelineSelectionAction)
+        {
+            Add("Open Segment", "", (hit ?? target.Primary) is { } id
+                ? () => OpenFromStrip(view, target.Snapshot, id, null) : null);
+            menu.Items.Add(new Separator());
+            var here = target.AtHit(hit, surface.StripContextSnappedTick);
+            var cursor = target.AtCursor();
+            Add("Split Here", "", editable && here is { } cut
+                ? () => RunStripCommand(surface, target, StripAction.Split, cut) : null);
+            Add("Split at Edit Cursor" + (cursor is { } at ? $" · {at.Caption}" : ""), "",
+                editable && cursor is { } split
+                    ? () => RunStripCommand(surface, target, StripAction.Split, split) : null);
+            menu.Items.Add(new Separator());
+        }
+        MenuItem Music(string label, string gesture, RoutedEventHandler handler)
+        {
+            var item = Add(label, gesture, null);
+            item.Click += handler;
+            return item;
+        }
+        var cutItem = selected ? Music("Cut", "Ctrl+X", OnCutClick) : null;
+        var copyItem = selected ? Music("Copy", "Ctrl+C", OnCopyClick) : null;
+        if (menu.Tag is TimelineSelectionAction)
+        {
+            if (MusicContext(surface) is { } context) BindCopyItems(context, view, cutItem, copyItem);
+        }
+        else
+        {
+            var pasteItem = Music("Paste", "Ctrl+V", OnPasteClick);
+            var pasteHere = surface.StripContextTick.HasValue ? Music("Paste Here", "", OnPasteClick) : null;
+            BindMusicMenu(cutItem, copyItem, pasteItem, surface, pasteHere, surface.StripContextTick,
+                captured: MusicContext(surface), explicitOnly: true);
+            menu.Items.Add(new Separator());
+        }
+        if (selected)
+        {
+            Action? Edit(StripAction action) => editable ? () => RunStripCommand(surface, target, action) : null;
+            Add("Duplicate", "Ctrl+D", Edit(StripAction.Duplicate));
+            Add("Delete", "Delete", Edit(StripAction.Delete));
+            menu.Items.Add(new Separator());
+            var horizontal = Add("Flip Horizontal", "", null);
+            horizontal.IsEnabled = editable;
+            Add("Exposed Content Only", "", Edit(StripAction.FlipContent), horizontal);
+            Add("Exposed Content and Segments", "", Edit(StripAction.FlipSegments), horizontal);
+            Add("Flip Vertical", "", Edit(StripAction.Vertical));
+            Add("Scale…", "Ctrl+Q", Edit(StripAction.Scale));
+            Add("Transpose…", "Ctrl+T", Edit(StripAction.Transpose));
+            Add("Batch Edit…", "Ctrl+E", Edit(StripAction.Batch));
+            Add("Properties…", "Ctrl+P", Edit(StripAction.Properties));
+            menu.Items.Add(new Separator());
+        }
+        Add("Select All", "Ctrl+A", view.Strip.SelectAll);
+        Add("Deselect All", DeselectAllGesture, selected ? view.Strip.Deselect : null);
+    }
+
+    private enum StripAction { Properties, Delete, Duplicate, Split, FlipContent, FlipSegments, Vertical, Scale, Transpose, Batch }
+
+    private static StripAction? StripShortcut(Key key) => key switch
+    {
+        Key.P => StripAction.Properties, Key.D => StripAction.Duplicate, Key.Delete => StripAction.Delete,
+        Key.Q => StripAction.Scale, Key.T => StripAction.Transpose, Key.E => StripAction.Batch,
+        _ => null
+    };
+
+    private async void RunStripCommand(TimelineSurface surface, SegmentStripTarget target,
+        StripAction action, SegmentStripCut? cut = null)
+    {
+        bool Current() => _session.CanEditProject && surface.CanEdit && ReferenceEquals(CommandSurface, surface)
+            && target.IsCurrent(_session.ActiveWorkspace, _session.Document?.PublicationRevision);
+        if (!Current() || !TryGetStripEditor(surface, out var page)
+            || action != StripAction.Split && target.Ids.Count == 0) return;
+        try
+        {
+            // Same formal selection as Arrangement; the capture has already restricted it to one actual row.
+            var context = new TimelineSelectionOperationContext(TimelineSelectionObjectKind.MixedSegments,
+                target.Ids, StripTarget: target);
+            switch (action)
+            {
+                case StripAction.Properties:
+                    var read = await ReadSelectionInputAsync((project, token) =>
+                        ObjectPropertiesProjection.ReadMultiSelection(project, target.Properties, token, SelectionReadProgress.Value));
+                    if (!read.Completed || !Current()) return;
+                    ObjectPropertiesDialog dialog = new(_session, page, read.Value, target.UpdateProperties) { Owner = this };
+                    ShowModalDialog(dialog);
+                    break;
+                case StripAction.Delete:
+                    if (target.Ids.Count > 1 && (MessageDialog.Show(this, $"Delete {target.Ids.Count} selected Segments?",
+                        "Delete Segments", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes || !Current()))
+                        return;
+                    await ExecuteSegmentGestureAsync(page, surface, target.Delete());
+                    break;
+                case StripAction.Duplicate:
+                    await ExecuteSegmentGestureAsync(page, surface, target.Duplicate());
+                    break;
+                case StripAction.Split when cut is { } position:
+                    await ExecuteSegmentGestureAsync(page, surface, target.Split(position));
+                    break;
+                case StripAction.FlipContent or StripAction.FlipSegments:
+                    await FlipSelectionHorizontalAsync(action == StripAction.FlipContent
+                        ? SegmentSelectionTransformScope.ExposedContentOnly
+                        : SegmentSelectionTransformScope.ExposedContentAndSegments, context);
+                    break;
+                case StripAction.Vertical: await FlipSelectionVerticalAsync(context); break;
+                case StripAction.Scale: await ScaleSelectionAsync(context); break;
+                case StripAction.Transpose: await TransposeSelectionAsync(context); break;
+                case StripAction.Batch: await BatchEditSelectionAsync(context); break;
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { ShowError("Edit Segments", ex.Message); }
     }
 
     private void OnSegmentStripContextMenuClosed(object sender, RoutedEventArgs args)

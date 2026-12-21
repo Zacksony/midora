@@ -885,7 +885,7 @@ public static partial class ProjectDomainEditCommands
     {
         long leftLength = checked(projectSplitTick - source.ProjectStartTick);
         long splitContentTick = checked(source.ContentOffsetTick + leftLength);
-        MidiSegment left = new(project, source.Id)
+        MidiSegment left = new(project, source)
         {
             ProjectStartTick = source.ProjectStartTick,
             LengthTicks = leftLength,
@@ -906,24 +906,37 @@ public static partial class ProjectDomainEditCommands
             .Where(value => value.StartTick < splitContentTick).Select(value => value with
             { LengthTicks = Math.Min(value.LengthTicks, checked(splitContentTick - value.StartTick)) }));
         AdoptBoundedDirectMidiNotes(project, right, progress.Read(notes)
-            .Where(value => value.StartTick >= splitContentTick));
+            .Where(value => MovedToRight(value.Id, value.StartTick)));
         AdoptBoundedDirectMidiEvents(project, left, progress.Read(events)
             .Where(value => value.Tick < splitContentTick));
         AdoptBoundedDirectMidiEvents(project, right, progress.Read(events)
-            .Where(value => value.Tick >= splitContentTick));
+            .Where(value => MovedToRight(value.Id, value.Tick)));
         AdoptBoundedOpaqueMidiEvents(project, left, progress.Read(opaque)
             .Where(value => value.Tick < splitContentTick));
         AdoptBoundedOpaqueMidiEvents(project, right, progress.Read(opaque)
-            .Where(value => value.Tick >= splitContentTick));
+            .Where(value => MovedToRight(value.Id, value.Tick)));
 
         foreach (var group in source.InstrumentChanges.Values)
         {
             BulkEditPreparationContext.Current?.Token.ThrowIfCancellationRequested();
             if (InstrumentChangeResolver.TryRead(left, group, out _)) left.InstrumentChanges = left.InstrumentChanges.Add(group, true);
-            else if (InstrumentChangeResolver.TryRead(right, group, out _)) right.InstrumentChanges = right.InstrumentChanges.Add(group, true);
+            else
+            {
+                TimelineRemovalCapture.Removed(group.Id);
+                if (InstrumentChangeResolver.TryRead(right, group, out _)) right.InstrumentChanges = right.InstrumentChanges.Add(group, true);
+            }
         }
 
         return new(left, right);
+
+        // Keep stable IDs, but remove them from the old owner's selection as
+        // they leave its stream. Never materialize either half just to prune it.
+        bool MovedToRight(MidoraId id, long tick)
+        {
+            if (tick < splitContentTick) return false;
+            TimelineRemovalCapture.Removed(id);
+            return true;
+        }
     }
 
     private static void EnsureNoMidiSegmentOverlap(

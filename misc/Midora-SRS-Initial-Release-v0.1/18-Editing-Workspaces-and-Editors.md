@@ -277,6 +277,12 @@ MIDI Segment、Logical Segment、SubVoice 除 Vel.／Inst. 外的全部 Lane 默
 
 密集点可按设备列聚合 first/last/min/max，但原点、命中和正式顺序不得删改。使用范围指纹、前驱依赖及有界异步摘要／瓦片，不得在 UI 帧内扫描整个 owner 或另建全量点数组；仅改前驱时也须使依赖它的可见线更新。点／选择工作优先，开关不重建音乐索引；关闭线、换目标／修订、卸载时取消过期任务，迟到结果不得串 owner 或恢复旧线。开关统一保存于程序级 Appearance（§17.2.2），对当前及后续全部适用 Lane 生效，不提供逐 Lane 工具栏开关，不进入 Project、Undo、Modified 或 canonical。
 
+### 18.2.11 Segment 页的 Tracks 与 Segments
+
+Logical／MIDI Segment 页仍只编辑一个 Segment 的内容。Tracks 侧栏默认显示，按真实轨导航、监听及切换洋葱皮，不将侧栏的操作选轨用作段条目标。可收起的上方 Segments 默认隐藏，按全曲 Tick 只显示本页所属实际轨的全部段，独立水平视口、蓝线、选区和手动工具；与下方共用主卷帘工具及网格，不读 Lane 网格。下方仍按本段局部坐标编辑。收起清除上层选择与浮动工具，不改音乐和下方选择。 侧栏按实际轨、段条按 Segment 独立恢复；段条蓝线是唯一获准随该区保存的编辑指针，不影响播放指针。见 §16.7.5。
+
+段条直接编辑沿用 Arrangement 的建段、移动、复制拖动、裁剪和擦除。空位建段可截至下个段开始前的正空隙；上方单段右界及下方本段结束手柄在原始拖动到达或吸附越过时恰停在同轨下一段起点。多段、左界、移动、复制不使用此例外。下方手柄不代理上方多选。Select 单击段条定位蓝线，双击非当前段可打开并定位对应页。整段命令见 §20.4.8、§20.7.10.3；不创建跨段 Note／Event／List 选区。
+
 ---
 ## 18.3 Event Instrument Editor 总体框架
 ### 18.3.1 布局
@@ -760,5 +766,5 @@ All Tracks 在 Raw/Compiled 下均显示绝对播放指针，并遵守全局 Fol
 
 来源查询、分页读取、密集列聚合和 Logical compiled FIFO 索引均在有界后台执行；WPF 线程不得为绘制全量枚举音符。来源分块局部失效，洋葱皮使用独立缓存身份，不污染已验收的普通 Note/Selection/Velocity/Event 缓存。允许每 Key 一行的只读占用缓存，垂直缩放/滚动复用；不得使其成为领域数据或编辑命中来源。Raw/Compiled 可复用未改变的 Pure MIDI 来源快照与相同内容块缓存。缓存必须有明确预算及取消、Workspace/Project 关闭后的释放时机。
 
-配置复用 §16.7.5 的 Format 4 presentation schema 3：目标、手选来源、sourceMode、enable、opacity、默认 Raw/Compiled，以及 B2 批准的 workspace profile/local view/lane/monitoring 状态，随显式 Save / Save Copy 保存，不增加 Undo、不设置音乐 Modified、不引发关闭保存提示。来源顺序在保存快照中按当前正式顺序过滤、排序。删除来源时，仍存活目标的来源引用在会话中 dormant，Undo 恢复同身份时重新生效；保存过滤仍悬空的来源引用但不破坏该会话恢复。删除目标自身时立即释放其配置，不保留目标自身的 dormant profile，音乐 Undo 不复活该配置或自动重开 Tab。Duplicate Track/SubVoice 复制该目标配置，Definition 深复制重映射内部 SubVoice 引用；视图配置本身不随音乐 Undo 回退。损坏隔离沿用 §16.33，不阻止音乐加载。schema 3 的 workspace 分区按独立预算保存，损坏或超预算时完整省略该分区并报告，不静默截断。
+配置复用 §16.7.5 的 Format 4 presentation schema 5（保留 schema 3 的洋葱皮与工作区分区）：目标、手选来源、sourceMode、enable、opacity、默认 Raw/Compiled，以及 B2 批准的 workspace profile/local view/lane/monitoring 状态，随显式 Save / Save Copy 保存，不增加 Undo、不设置音乐 Modified、不引发关闭保存提示。来源顺序在保存快照中按当前正式顺序过滤、排序。删除来源时，仍存活目标的来源引用在会话中 dormant，Undo 恢复同身份时重新生效；保存过滤仍悬空的来源引用但不破坏该会话恢复。删除目标自身时立即释放其配置，不保留目标自身的 dormant profile，音乐 Undo 不复活该配置或自动重开 Tab。Duplicate Track/SubVoice 复制该目标配置，Definition 深复制重映射内部 SubVoice 引用；视图配置本身不随音乐 Undo 回退。损坏隔离沿用 §16.33，不阻止音乐加载。自 schema 3 起，workspace 分区按独立预算保存，损坏或超预算时完整省略该分区并报告，不静默截断。
 ---

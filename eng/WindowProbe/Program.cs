@@ -30,6 +30,7 @@ internal static class Program
             return 2;
         }
 
+        if (args is ["--verify-track"]) return Verification.TrackAsync().GetAwaiter().GetResult();
         if (args is ["--verify"] or ["--verify-audio", _])
             return Verification.RunAsync(args.Length == 2 ? args[1] : null).GetAwaiter().GetResult();
 
@@ -49,7 +50,7 @@ internal static class Program
 }
 
 // Test-only process. WPF creates a real HWND; no simulated mouse/keyboard input.
-internal static class Participant
+internal static partial class Participant
 {
     // Only the isolated verifier understands this rendezvous. The actual File
     // command launches an ordinary child without any probe or project arguments.
@@ -164,6 +165,13 @@ internal static class Participant
             {
                 switch (request)
                 {
+                    case "strip-source":
+                    case "strip-target":
+                    case "strip-paste":
+                    case "strip-history":
+                    case "strip-reopen":
+                        await StripAsync(window, session, request);
+                        break;
                     case "cancel-close":
                     {
                         var current = session.Document ?? throw new InvalidOperationException("No document.");

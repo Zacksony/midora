@@ -30,7 +30,8 @@ internal readonly record struct EditorSettingsValues(
 [Flags]
 internal enum EditorProfileFields
 {
-    None = 0, Piano = 1, Event = 2, Zoom = 4, Tool = 8, Shape = 16, Lanes = 32, List = 64, Tracks = 128,
+    None = 0, Piano = 1, Event = 2, Zoom = 4, Tool = 8, Shape = 16, Lanes = 32, List = 64,
+    TracksVisible = 128, TracksWidth = 256, Tracks = TracksVisible | TracksWidth,
     All = Piano | Event | Zoom | Tool | Shape | Lanes | List | Tracks
 }
 
@@ -39,6 +40,10 @@ internal readonly record struct TrackEditorProfile(
     TimelineToolMode Tool, TimelineValueTraceShape Shape, bool LanesVisible, double LanesHeight,
     bool ListVisible, double ListWidth, bool TracksVisible = true, double TracksWidth = TimelineSurface.ArrangementLaneHeaderWidth)
 {
+    // A surviving v5 sidebar is not proof of a remembered B2 zoom. Keep
+    // navigation's fallback until the first editor actually binds the track.
+    internal bool SidebarOnly { get; init; }
+
     internal static TrackEditorProfile Default(int tpqn, bool subVoice)
     {
         var settings = new TimelineEditorSettings();
@@ -51,6 +56,7 @@ internal readonly record struct TrackEditorProfile(
 
     internal TrackEditorProfile Merge(TrackEditorProfile other, EditorProfileFields fields) => this with
     {
+        SidebarOnly = fields == EditorProfileFields.All ? other.SidebarOnly : SidebarOnly,
         Piano = (fields & EditorProfileFields.Piano) != 0 ? other.Piano : Piano,
         Event = (fields & EditorProfileFields.Event) != 0 ? other.Event : Event,
         TickSpan = (fields & EditorProfileFields.Zoom) != 0 ? other.TickSpan : TickSpan,
@@ -61,8 +67,8 @@ internal readonly record struct TrackEditorProfile(
         LanesHeight = (fields & EditorProfileFields.Lanes) != 0 ? other.LanesHeight : LanesHeight,
         ListVisible = (fields & EditorProfileFields.List) != 0 ? other.ListVisible : ListVisible,
         ListWidth = (fields & EditorProfileFields.List) != 0 ? other.ListWidth : ListWidth,
-        TracksVisible = (fields & EditorProfileFields.Tracks) != 0 ? other.TracksVisible : TracksVisible,
-        TracksWidth = (fields & EditorProfileFields.Tracks) != 0 ? other.TracksWidth : TracksWidth
+        TracksVisible = (fields & EditorProfileFields.TracksVisible) != 0 ? other.TracksVisible : TracksVisible,
+        TracksWidth = (fields & EditorProfileFields.TracksWidth) != 0 ? other.TracksWidth : TracksWidth
     };
 }
 
@@ -88,10 +94,12 @@ internal sealed record WorkspaceStateSnapshot(long Revision,
 internal sealed class WorkspaceStateRegistry : IDisposable
 {
     // Conservative accounting includes dictionary capacity and immutable-array overhead.
-    internal const long MaximumChargedBytes = 64L * 1024 * 1024;
-    internal const int MaximumEntries = 131_072;
-    internal const int MaximumLaneTargets = 65_536;
-    internal const int ProfileCharge = 768, ViewCharge = 192, StripCharge = 64, LaneCharge = 192, TargetCharge = 128;
+    internal const long MaximumChargedBytes = ProjectPresentationWorkspaceLimits.MaximumChargedBytes;
+    internal const int MaximumEntries = ProjectPresentationWorkspaceLimits.MaximumEntries;
+    internal const int MaximumLaneTargets = ProjectPresentationWorkspaceLimits.MaximumLaneTargets;
+    internal const int ProfileCharge = ProjectPresentationWorkspaceLimits.ProfileCharge,
+        ViewCharge = ProjectPresentationWorkspaceLimits.ViewCharge, StripCharge = ProjectPresentationWorkspaceLimits.StripCharge,
+        LaneCharge = ProjectPresentationWorkspaceLimits.LaneCharge, TargetCharge = ProjectPresentationWorkspaceLimits.TargetCharge;
     // Charge only the optional record: old projects and SubVoices do not
     // lose registry capacity just because the strip can now be opened.
     private static int Cost(EditorLocalView view) => ViewCharge + (view.Strip is null ? 0 : StripCharge);
@@ -199,6 +207,7 @@ internal sealed class WorkspaceStateRegistry : IDisposable
         ArgumentNullException.ThrowIfNull(monitoring);
         WorkspaceStateSnapshot snapshot = Freeze();
         ProjectPresentationEditorProfileV4[] profiles = snapshot.Profiles
+            .Where(pair => !pair.Value.Value.SidebarOnly)
             .Select(pair => new ProjectPresentationEditorProfileV4(
                 ToPresentationOwner(pair.Key),
                 ToPresentationSettings(pair.Value.Value.Piano),
@@ -228,10 +237,24 @@ internal sealed class WorkspaceStateRegistry : IDisposable
                 pair.Value.ExplicitMidiTargets.Select(target => new ProjectPresentationLaneKeyV4(
                     3, null, (int)target.Kind, target.Data1)).ToArray()))
             .ToArray();
-        return new(profiles, views, lanes, monitoring);
+        return new(profiles, views, lanes, monitoring)
+        {
+            TrackSidebars = snapshot.Profiles
+                .Where(pair => pair.Key.Kind == EditorStateOwnerKind.Track)
+                .Select(pair => new ProjectPresentationTrackSidebarV5(
+                    pair.Key.Id, pair.Value.Value.TracksVisible, pair.Value.Value.TracksWidth)).ToArray(),
+            SegmentStrips = snapshot.Views
+                .Where(pair => pair.Key.Kind == EditorStateOwnerKind.Segment && pair.Value.Strip is not null)
+                .Select(pair =>
+                {
+                    var strip = pair.Value.Strip!;
+                    return new ProjectPresentationSegmentStripV5(pair.Key.Id, strip.Expanded, strip.Height,
+                        strip.StartTick, strip.TickSpan, strip.EditCursor);
+                }).ToArray()
+        };
     }
 
-    internal bool TryRestorePresentationState(ProjectPresentationWorkspaceStateV4 state)
+    internal bool TryRestorePresentationState(ProjectPresentationWorkspaceStateV4 state, int tpqn)
     {
         ArgumentNullException.ThrowIfNull(state);
         try
@@ -250,26 +273,47 @@ internal sealed class WorkspaceStateRegistry : IDisposable
                 new(value.Operation.Numerator, value.Operation.Denominator, value.Operation.Label, value.Operation.IsBar),
                 value.Snap, value.Grid, value.Length, value.Velocity);
 
+            var sidebars = state.TrackSidebars.ToDictionary(x => x.TrackId);
+            var strips = state.SegmentStrips.ToDictionary(x => x.SegmentId);
+            var profiles = ImmutableArray.CreateBuilder<KeyValuePair<EditorStateOwner, VersionedEditorProfile>>(state.Profiles.Count);
+            var views = ImmutableArray.CreateBuilder<KeyValuePair<EditorStateOwner, EditorLocalView>>(state.Views.Count);
+            foreach (var value in state.Profiles)
+            {
+                var key = ToOwner(value.Owner);
+                var profile = new TrackEditorProfile(
+                    FromSettings(value.Piano), FromSettings(value.Event),
+                    value.TickSpan, value.KeyHeight,
+                    (TimelineToolMode)value.Tool, (TimelineValueTraceShape)value.Shape,
+                    value.LanesVisible, value.LanesHeight, value.ListVisible, value.ListWidth);
+                if (key.Kind == EditorStateOwnerKind.Track && sidebars.Remove(key.Id, out var sidebar))
+                    profile = profile with { TracksVisible = sidebar.Visible, TracksWidth = sidebar.Width };
+                profiles.Add(new(key, new(0, profile)));
+            }
+            if (sidebars.Count != 0)
+            {
+                // Recovered/omitted base section: the surviving TRACK values
+                // must not require opening the track's first Segment.
+                var fallback = TrackEditorProfile.Default(tpqn, subVoice: false);
+                foreach (var sidebar in sidebars.Values)
+                    profiles.Add(new(new(EditorStateOwnerKind.Track, sidebar.TrackId),
+                        new(0, fallback with { SidebarOnly = true, TracksVisible = sidebar.Visible, TracksWidth = sidebar.Width })));
+            }
+
+            static SegmentStripView FromStrip(ProjectPresentationSegmentStripV5 item) =>
+                new(item.Expanded, item.Height, item.StartTick, item.TickSpan, item.EditCursorTick);
+            foreach (var value in state.Views)
+            {
+                var key = ToOwner(value.Owner);
+                var strip = key.Kind == EditorStateOwnerKind.Segment && strips.Remove(key.Id, out var item)
+                    ? FromStrip(item) : null;
+                views.Add(new(key, new(value.StartTick, value.FirstLane, value.FirstRow, strip)));
+            }
+            foreach (var strip in strips.Values)
+                views.Add(new(new(EditorStateOwnerKind.Segment, strip.SegmentId),
+                    new(0, PianoEditorDefaults.SegmentFirstLane, 0, FromStrip(strip))));
+
             WorkspaceStateSnapshot snapshot = new(
-                Revision,
-                [.. state.Profiles.Select(value =>
-                    new KeyValuePair<EditorStateOwner, VersionedEditorProfile>(
-                        ToOwner(value.Owner),
-                        new(0, new(
-                            FromSettings(value.Piano),
-                            FromSettings(value.Event),
-                            value.TickSpan,
-                            value.KeyHeight,
-                            (TimelineToolMode)value.Tool,
-                            (TimelineValueTraceShape)value.Shape,
-                            value.LanesVisible,
-                            value.LanesHeight,
-                            value.ListVisible,
-                            value.ListWidth))))],
-                [.. state.Views.Select(value =>
-                    new KeyValuePair<EditorStateOwner, EditorLocalView>(
-                        ToOwner(value.Owner),
-                        new(value.StartTick, value.FirstLane, value.FirstRow)))],
+                Revision, profiles.DrainToImmutable(), views.DrainToImmutable(),
                 [.. state.Lanes.Select(value =>
                 {
                     LaneTabKey FromKey(ProjectPresentationLaneKeyV4 key) =>
@@ -325,6 +369,8 @@ internal sealed class WorkspaceStateRegistry : IDisposable
                 || !Enum.IsDefined(v.Tool) || !Enum.IsDefined(v.Shape)
                 || !double.IsFinite(v.LanesHeight) || v.LanesHeight is < TimelineLowerEditorLayout.MinimumHeight or > TimelineLowerEditorLayout.MaximumHeight
                 || !double.IsFinite(v.ListWidth) || v.ListWidth is < 240 or > 700
+                || !double.IsFinite(v.TracksWidth) || v.TracksWidth is < TimelineWorkspaceViewModel.MinimumTracksWidth
+                    or > TimelineWorkspaceViewModel.MaximumTracksWidth
                 || candidate._profiles.ContainsKey(pair.Key) || !candidate.SetProfile(pair.Key, v)) return false;
         }
         foreach (var pair in snapshot.Views)

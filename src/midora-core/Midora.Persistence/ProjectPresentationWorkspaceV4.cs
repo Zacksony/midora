@@ -83,6 +83,11 @@ public sealed record ProjectPresentationWorkspaceStateV4(
     IReadOnlyList<ProjectPresentationLaneMemoryV4> Lanes,
     ProjectPresentationMonitoringV4 Monitoring)
 {
+    // Projected to independent root sections in schema 5, not fields in the
+    // frozen schema 3 workspaceState object. Keep one atomic workspace snapshot.
+    public IReadOnlyList<ProjectPresentationTrackSidebarV5> TrackSidebars { get; init; } = [];
+    public IReadOnlyList<ProjectPresentationSegmentStripV5> SegmentStrips { get; init; } = [];
+
     public static ProjectPresentationWorkspaceStateV4 Empty { get; } = new([], [], [], ProjectPresentationMonitoringV4.Empty);
 }
 

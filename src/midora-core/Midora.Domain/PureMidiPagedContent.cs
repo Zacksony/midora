@@ -2131,9 +2131,10 @@ public sealed class DirectMidiNoteCollection : IList<DirectMidiNote>, IReadOnlyL
     private bool _batchIncludesAllMaterializedSource;
     private DirectMidiNoteQuerySnapshot? _compilationSnapshot;
 
-    internal DirectMidiNoteCollection(MidoraProject project)
+    internal DirectMidiNoteCollection(MidoraProject project, long initialGeneration = 0)
     {
         _project = project;
+        _generation = initialGeneration;
         _added = new(value =>
         {
             DirectMidiNote item = FromValue(_project, value);
@@ -3750,9 +3751,10 @@ public sealed class DirectMidiChannelEventCollection : IList<DirectMidiChannelEv
     private bool _batchIncludesAllMaterializedSource;
     private DirectMidiChannelEventQuerySnapshot? _compilationSnapshot;
 
-    internal DirectMidiChannelEventCollection(MidoraProject project)
+    internal DirectMidiChannelEventCollection(MidoraProject project, long initialGeneration = 0)
     {
         _project = project;
+        _generation = initialGeneration;
         _added = new(value =>
         {
             DirectMidiChannelEvent item = FromValue(_project, value);
@@ -5304,9 +5306,10 @@ public sealed class OpaqueMidiEventCollection : IList<OpaqueMidiEvent>, IReadOnl
     private bool _batchIncludesAllMaterializedSource;
     private OpaqueMidiEventQuerySnapshot? _compilationSnapshot;
 
-    internal OpaqueMidiEventCollection(MidoraProject project)
+    internal OpaqueMidiEventCollection(MidoraProject project, long initialGeneration = 0)
     {
         _project = project;
+        _generation = initialGeneration;
         _added = new(value =>
         {
             OpaqueMidiEvent item = FromValue(_project, value);

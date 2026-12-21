@@ -121,20 +121,21 @@ public sealed partial class DesktopSessionController
     {
         List<ProjectPresentationNavigationKeyV4> tabs = [];
         List<ProjectPresentationNavigationViewV4> views = [];
+        HashSet<ProjectPresentationNavigationKeyV4> known = [];
         foreach (WorkspaceViewModel workspace in Workspaces)
         {
             ProjectPresentationNavigationKeyV4 key;
             try { key = ToPresentationKey(workspace.Key); }
             catch (InvalidDataException) { continue; }
-            if (!tabs.Contains(key)) tabs.Add(key);
+            if (known.Add(key)) tabs.Add(key);
             views.Add(ViewFor(key, workspace));
         }
         ProjectPresentationNavigationKeyV4 arrangement = new(ProjectPresentationNavigationKindV4.Arrangement);
-        if (!tabs.Contains(arrangement)) tabs.Insert(0, arrangement);
+        if (known.Add(arrangement)) tabs.Insert(0, arrangement);
         ProjectPresentationNavigationKeyV4 active = ActiveWorkspace is { } current
             ? ToPresentationKey(current.Key)
             : arrangement;
-        if (!tabs.Contains(active)) active = arrangement;
+        if (!known.Contains(active)) active = arrangement;
         return new(tabs, active, views);
     }
 
@@ -170,6 +171,8 @@ public sealed partial class DesktopSessionController
                 "workspaceState.views" => "Local editor views were reset.",
                 "workspaceState.lanes" => "Event lane settings were reset.",
                 "workspaceState.monitoring" => "Mute and solo settings were reset.",
+                "trackSidebars" => "Track sidebars were reset to visible at the default width.",
+                "segmentStrips" => "Segments panels were reset to collapsed with no remembered position.",
                 "workspaceState" => "Editor and monitoring settings were reset.",
                 "onionAndAllTracks" => "Some onion skin or All Tracks settings could not be restored.",
                 _ => "Some saved view settings were not available."
@@ -198,17 +201,20 @@ public sealed partial class DesktopSessionController
             ?? ProjectPresentationNavigationStateV4.Empty;
 
         List<(WorkspaceKey Key, ProjectPresentationNavigationViewV4? View)> requested = [];
+        // At the 4096-tab limit, do not search every other tab or view
+        // for each cold descriptor. The file's tab vector still owns order.
+        HashSet<WorkspaceKey> keys = [];
+        var views = new Dictionary<ProjectPresentationNavigationKeyV4, ProjectPresentationNavigationViewV4>();
+        foreach (var view in state.Views) views.TryAdd(view.Key, view);
         bool invalid = false;
         foreach (ProjectPresentationNavigationKeyV4 presentationKey in state.Tabs)
         {
             WorkspaceKey? key = FromPresentationKey(presentationKey);
             if (key is null) { invalid = true; continue; }
-            ProjectPresentationNavigationViewV4? view = state.Views.FirstOrDefault(item => item.Key == presentationKey);
-            if (requested.Any(item => item.Key == key.Value)) continue;
-            requested.Add((key.Value, view));
+            if (keys.Add(key.Value)) requested.Add((key.Value, views.GetValueOrDefault(presentationKey)));
         }
         WorkspaceKey arrangementKey = WorkspaceKey.ForType(WorkspaceKind.Arrangement);
-        if (!requested.Any(item => item.Key == arrangementKey))
+        if (keys.Add(arrangementKey))
         {
             requested.Insert(0, (arrangementKey, null));
             invalid = true;
@@ -216,7 +222,7 @@ public sealed partial class DesktopSessionController
 
         ProjectPresentationNavigationKeyV4 activePresentation = state.ActiveTab;
         WorkspaceKey? activeKey = FromPresentationKey(activePresentation);
-        if (activeKey is null || !requested.Any(item => item.Key == activeKey.Value))
+        if (activeKey is null || !keys.Contains(activeKey.Value))
         {
             activeKey = arrangementKey;
             invalid = true;
@@ -252,8 +258,19 @@ public sealed partial class DesktopSessionController
             if (restored.Contains(workspace)) continue;
             workspace.Dispose();
         }
-        Workspaces.Clear();
-        foreach (WorkspaceViewModel workspace in restored) Workspaces.Add(workspace);
+        // Avoid copying each prefix of a potentially 4096-tab directory.
+        // Publish the actual live editors once, even on notification failure.
+        _restoringWorkspaceRoster = true;
+        try
+        {
+            Workspaces.Clear();
+            foreach (WorkspaceViewModel workspace in restored) Workspaces.Add(workspace);
+        }
+        finally
+        {
+            _restoringWorkspaceRoster = false;
+            PublishWorkspaceRoster();
+        }
         RefreshOnionPresentations();
 
         ApplyNavigationView(arrangement, requested.First(item => item.Key == arrangementKey).View);
@@ -305,13 +322,14 @@ public sealed partial class DesktopSessionController
         switch (workspace)
         {
             case TimelineWorkspaceViewModel timeline:
+                bool useTabProfile = !timeline.IsSegment || timeline.EditorState?.BoundRememberedProfile != true;
                 if (view.StartTick is long start) timeline.StartTick = start;
-                if (view.TickSpan is long span) timeline.TickSpan = span;
+                if (useTabProfile && view.TickSpan is long span) timeline.TickSpan = span;
                 if ((timeline.IsArrangement ? view.FirstRow ?? view.FirstLane : view.FirstLane) is int lane)
                     timeline.FirstLane = lane;
-                if (view.LaneHeight is double height) timeline.LaneHeight = height;
-                if (view.LowerEditorVisible is bool visible && timeline.IsSegment) timeline.IsLowerEditorVisible = visible;
-                if (view.LowerEditorHeight is double lower)
+                if (useTabProfile && view.LaneHeight is double height) timeline.LaneHeight = height;
+                if (useTabProfile && view.LowerEditorVisible is bool visible && timeline.IsSegment) timeline.IsLowerEditorVisible = visible;
+                if (useTabProfile && view.LowerEditorHeight is double lower)
                 {
                     if (timeline.IsConductor) timeline.BottomEditorRowHeight = new GridLength(lower);
                     else if (timeline.IsSegment) timeline.RestoreLowerEditorHeight(Math.Clamp(

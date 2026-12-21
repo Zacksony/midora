@@ -72,12 +72,19 @@ public static partial class TimelineObjectListIntegrationTests
             Assert.False(window.EditCut.IsEnabled || window.EditCopy.IsEnabled || window.EditDuplicate.IsEnabled);
             Assert.Same(selectedNotes, workspace.Selection.SharedIds);
             Assert.Empty(session.Document!.History);
+            // No visual tree owns these controls. The production command region
+            // deliberately holds only weak references; keep the test surfaces
+            // alive through the same asynchronous boundary as a real visual tree.
+            GC.Collect();
+            Assert.Same(cc, ((WeakReference<FrameworkElement>)Field(window, "_regionElement")!).TryGetTarget(out var target)
+                ? target : null);
             Assert.Same(workspace.LaneEditorSettings, Invoke(window, "GetFocusedEditorSettings"));
             Invoke(window, "EnterRegion", velocity, false);
             Assert.Equal(true, Invoke(window, "AllowsRegionSelection", workspace, Key.C));
             Assert.Same(workspace.LaneEditorSettings, Invoke(window, "GetFocusedEditorSettings"));
             Invoke(window, "EnterRegion", piano, false);
             Assert.Same(workspace.EditorSettings, Invoke(window, "GetFocusedEditorSettings"));
+            GC.KeepAlive(velocity);
             Assert.Equal(true, Invoke(window, "AllowsRegionSelection", workspace, Key.Delete));
             Assert.Same(selectedNotes, workspace.Selection.SharedIds);
 
@@ -294,6 +301,8 @@ public static partial class TimelineObjectListIntegrationTests
             Assert.Equal(Visibility.Collapsed, window.ResetMusicMenu.Visibility);
             Assert.True(slot.Query().Empty);
             Assert.Null(PresentationSource.FromVisual(window));
+            GC.KeepAlive(arrangementSurface);
+            GC.KeepAlive(browser);
 
             void InspectEdit()
             {

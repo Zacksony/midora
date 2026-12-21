@@ -16,6 +16,7 @@ internal sealed partial record MusicArrangement(MusicType Type, MidoraId Primary
     MusicTrackCopy[] Tracks, MusicInstrumentCopy[] Instruments, MusicRootCopy[] Roots,
     MusicLaneCopy[] Parameters)
 {
+    internal const string StripOnly = "Paste Segments from a single source track here. Use Arrangement for multiple tracks.";
     internal bool Whole => Type is MusicType.LogicalTrack or MusicType.PureMidiTrack;
     internal IEnumerable<ArrangementSegmentClipboardSnapshot> Segments => Tracks.SelectMany(t => t.Segments);
     internal static bool Header(Kind kind) => kind is Kind.LogicalTrack or Kind.PureMidiTrack;

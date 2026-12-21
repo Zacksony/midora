@@ -115,18 +115,18 @@ public sealed partial class DesktopSessionController
             });
     }
 
-    private void RestoreWorkspacePresentation(ProjectContext context)
+    private bool RestoreWorkspacePresentation(ProjectContext context)
     {
         ProjectPresentationWorkspaceStateV4 state =
             context.Persistence.Presentation.Current.WorkspaceState
             ?? ProjectPresentationWorkspaceStateV4.Empty;
-        _ = EditorStates.TryRestorePresentationState(state);
+        bool restored = EditorStates.TryRestorePresentationState(state, context.Compilation.Project.TicksPerQuarterNote);
 
         _mutedTrackIds.Clear();
         _soloTrackIds.Clear();
         _mutedSharedGroupIds.Clear();
         _soloSharedGroupIds.Clear();
-        if (Project is not { } project) return;
+        if (Project is not { } project) return restored;
 
         HashSet<MidoraId> trackIds = project.ArrangementTracks
             .Select(track => track.TrackId).ToHashSet();
@@ -138,10 +138,11 @@ public sealed partial class DesktopSessionController
         _mutedSharedGroupIds.UnionWith(monitoring.MutedGroupIds.Where(groupIds.Contains));
         _soloSharedGroupIds.UnionWith(monitoring.SoloGroupIds.Where(groupIds.Contains));
 
-        if (context.Playback is not { } playback) return;
+        if (context.Playback is not { } playback) return restored;
         foreach (MidoraId trackId in _mutedTrackIds) playback.SetTrackMuted(trackId, true);
         foreach (MidoraId trackId in _soloTrackIds) playback.SetTrackSolo(trackId, true);
         foreach (MidoraId groupId in _mutedSharedGroupIds) playback.SetSharedGroupMuted(groupId, true);
         foreach (MidoraId groupId in _soloSharedGroupIds) playback.SetSharedGroupSolo(groupId, true);
+        return restored;
     }
 }

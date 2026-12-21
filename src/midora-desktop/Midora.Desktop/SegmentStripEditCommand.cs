@@ -21,6 +21,20 @@ internal sealed class SegmentStripEditCommand : IProgressReportingProjectEditCom
     private readonly long _start;
     private readonly long _length;
     private readonly MidoraId? _erase;
+    private readonly SegmentStripTarget? _target;
+    private readonly IProjectEditCommand? _operation;
+    private readonly StripEditResult _result;
+    private readonly SegmentStripCut? _cut;
+
+    internal SegmentStripEditCommand(SegmentStripTarget target, IProjectEditCommand operation,
+        StripEditResult result, SegmentStripCut? cut = null)
+        : this(target.Context, target.Snapshot, target.Revision, 0, 0, null)
+    {
+        _target = target;
+        _operation = operation;
+        _result = result;
+        _cut = cut;
+    }
 
     internal SegmentStripEditCommand(SegmentDragPlan drag, long rawDelta)
     {
@@ -54,7 +68,7 @@ internal sealed class SegmentStripEditCommand : IProgressReportingProjectEditCom
         long selectionRevision, MidoraId target) => source.TryGetItem(target, out _)
         ? new(context, source, selectionRevision, 0, 0, target) : null;
 
-    public string Name => _erase.HasValue ? "Erase Segment" : _drag switch
+    public string Name => _operation is not null ? _operation.Name : _erase.HasValue ? "Erase Segment" : _drag switch
     {
         null => "Create Segment",
         { Copy: true } => "Copy Segments",
@@ -62,7 +76,14 @@ internal sealed class SegmentStripEditCommand : IProgressReportingProjectEditCom
         _ => "Resize Segments"
     };
 
+    internal bool ChangesMidiContent => _context.Midi && _target is not null
+        && (_cut.HasValue || _result == StripEditResult.Keep);
+
+    internal bool AffectsMidiSelection(MidoraId owner) =>
+        _cut is { } split ? split.Window.SegmentId == owner : _target?.Ids.Contains(owner) == true;
+
     internal bool IsCurrent(WorkspaceViewModel? active, long? publication) =>
+        _target is not null ? _target.IsCurrent(active, publication) :
         active is TimelineWorkspaceViewModel { IsSegment: true, IsDisposed: false, IsPresentationSuspended: false } page
         && publication == _context.Publication && ReferenceEquals(_context, page.Strip.Editing)
         && (_before is null || ReferenceEquals(_before, page.Strip.Snapshot)
@@ -75,10 +96,10 @@ internal sealed class SegmentStripEditCommand : IProgressReportingProjectEditCom
         IProgress<TimelineEditPreparationProgress>? progress)
     {
         token.ThrowIfCancellationRequested();
-        var anchor = _drag?.Anchor ?? _context.Owner;
+        var anchor = _drag?.Anchor ?? _cut?.Window ?? _context.Owner;
         var trackId = _context.TrackId;
         bool midi = _context.Midi;
-        var selected = _drag?.Selection?.IdSet;
+        var selected = _drag?.Selection?.IdSet ?? (_cut is null ? _target?.Ids : null);
         int found = 0;
         bool hasOwner = false, hasAnchor = false, hasErase = false;
         long next = long.MaxValue;
@@ -103,7 +124,9 @@ internal sealed class SegmentStripEditCommand : IProgressReportingProjectEditCom
             throw StaleTarget();
 
         IProjectEditCommand command;
-        if (_erase is { } target)
+        if (_operation is not null)
+            command = _operation;
+        else if (_erase is { } target)
             command = midi ? ProjectDomainEditCommands.DeleteMidiSegments([target])
                 : ProjectDomainEditCommands.DeleteSegments([target]);
         else if (_drag is null)
@@ -143,8 +166,8 @@ internal sealed class SegmentStripEditCommand : IProgressReportingProjectEditCom
     internal void PublishResult(MidoraProject project, SegmentStrip strip)
     {
         if (_before is null || !strip.IsPresented) return;
-        if (_erase.HasValue) { strip.Deselect(); return; }
-        if (_drag is not null && !_drag.Copy) return;
+        if (_erase.HasValue || _result == StripEditResult.Clear) { strip.Deselect(); return; }
+        if (_drag is not null && !_drag.Copy || _operation is not null && _result == StripEditResult.Keep) return;
         // A copy can allocate thousands of child identities. Resolve only new
         // roots in this row, before the history layer captures its after-state.
         var builder = CompressedMidoraIdSet.CreateBuilder();
@@ -152,6 +175,7 @@ internal sealed class SegmentStripEditCommand : IProgressReportingProjectEditCom
         foreach (var row in TrackWindows(project))
         {
             if (_before.TryGetItem(row.Id, out _)) continue;
+            if (_cut is { } cut && row.Start != cut.Tick) continue;
             first ??= row.Id;
             builder.Add(row.Id);
         }

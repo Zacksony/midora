@@ -53,7 +53,9 @@ public partial class MainWindow
     // without a typed source or cached partition needs background classification.
     private bool? AllowsRegionSelection(WorkspaceViewModel workspace, Key key)
     {
-        if (ActiveArea == EditorArea.SegmentStrip) return false;
+        if (ActiveArea == EditorArea.SegmentStrip)
+            return (StripShortcut(key).HasValue || key is Key.C or Key.X) && workspace is TimelineWorkspaceViewModel view
+                && view.Strip is { IsPresented: true, Editing: not null, Selection.Ids.Count: > 0 };
         if (ActiveArea == EditorArea.Browser)
             return key is Key.X or Key.C or Key.Delete or Key.D && CommandElement is ListBox { SelectedItem: not null };
         if (HeaderRegion)
@@ -98,11 +100,6 @@ public partial class MainWindow
     {
         if (EditMenu.IsSubmenuOpen) return false;
         bool ctrl = Keyboard.Modifiers == ModifierKeys.Control;
-        if (ctrl && e.Key == Key.V && ActiveArea == EditorArea.SegmentStrip)
-        {
-            e.Handled = true;
-            return true;
-        }
         if (CommandElement is InstrumentChangeLane inst &&
             (e.Key == Key.Escape || e.Key == Key.A || ctrl && e.Key == Key.V))
             return inst.HandleShortcut(e);
@@ -130,6 +127,13 @@ public partial class MainWindow
                 allowed = AllowsRegionSelection(workspace, key);
             }
             if (allowed != true) return;
+            if (ActiveArea == EditorArea.SegmentStrip && StripShortcut(key) is { } stripAction)
+            {
+                if (CommandSurface is { } surface && TryGetStripEditor(surface, out var page)
+                    && SegmentStripTarget.Capture(page.Strip) is { } target)
+                    RunStripCommand(surface, target, stripAction);
+                return;
+            }
             if (ActiveArea == EditorArea.InstrumentChanges && GetCachedObjectListSelection(workspace)?.IsMixed != true)
             {
                 string? action = key switch

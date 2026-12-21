@@ -21,6 +21,9 @@ internal sealed class EditorWorkspaceStateBinding : IDisposable
     }
     internal EditorStateOwner? LocalOwner => _localOwner;
     internal EditorStateOwner? ProfileOwner => _profileOwner;
+    // The B3 copy in an individual tab is only a fallback when binding a
+    // track for the first time. It may predate another tab's zoom/Lanes.
+    internal bool BoundRememberedProfile { get; private set; }
 
     internal IDisposable BeginRebuild()
     {
@@ -58,9 +61,13 @@ internal sealed class EditorWorkspaceStateBinding : IDisposable
         _workspace.CaptureLaneViewState();
         if (changedProfile) Suspend();
         _profileOwner = profile; _localOwner = local;
-        if (!_registry.TryGetProfile(profile, out var value))
+        bool exists = _registry.TryGetProfile(profile, out var value);
+        BoundRememberedProfile = exists && !value.Value.SidebarOnly;
+        if (!BoundRememberedProfile)
         {
-            var defaults = TrackEditorProfile.Default(tpqn, profile.Kind == EditorStateOwnerKind.SubVoice);
+            var defaults = exists
+                ? value.Value with { SidebarOnly = false }
+                : TrackEditorProfile.Default(tpqn, profile.Kind == EditorStateOwnerKind.SubVoice);
             _registry.SetProfile(profile, defaults);
             value = new(0, defaults);
         }
@@ -110,7 +117,8 @@ internal sealed class EditorWorkspaceStateBinding : IDisposable
             nameof(TimelineWorkspaceViewModel.ToolMode) => EditorProfileFields.Tool,
             nameof(WorkspaceViewModel.ValueTraceShape) => EditorProfileFields.Shape,
             nameof(TimelineWorkspaceViewModel.IsLowerEditorVisible) or nameof(TimelineWorkspaceViewModel.BottomEditorRowHeight) => EditorProfileFields.Lanes,
-            nameof(TimelineWorkspaceViewModel.TracksPreferred) or nameof(TimelineWorkspaceViewModel.TracksWidth) => EditorProfileFields.Tracks,
+            nameof(TimelineWorkspaceViewModel.TracksPreferred) => EditorProfileFields.TracksVisible,
+            nameof(TimelineWorkspaceViewModel.TracksWidth) => EditorProfileFields.TracksWidth,
             _ => EditorProfileFields.None
         };
         if (fields != EditorProfileFields.None) PublishProfile(fields);
@@ -137,6 +145,9 @@ internal sealed class EditorWorkspaceStateBinding : IDisposable
     private void PublishProfile(EditorProfileFields fields)
     {
         if (_applying != 0 || _disposed || _workspace.IsDisposed || _profileOwner is not { } owner) return;
+        // GridSplitter may complete a deferred binding after another editor
+        // has taken over the same track. Its old column is no longer authoritative.
+        if (_workspace.IsPresentationSuspended && (fields & EditorProfileFields.Tracks) != 0) return;
         ++_applying;
         try { _registry.SetProfile(owner, CaptureProfile(), fields); }
         finally { --_applying; }

@@ -55,7 +55,9 @@ internal readonly record struct MusicCommandContext(Guid Session, long Publicati
     }
 
     internal MidoraId ParameterId { get; init; }
-    internal enum Site { Roll, Arrangement, Header, Browser, Structure, Instrument, Conductor, Inst, Opaque, Curve, WholeLane }
+    internal enum Site { Roll, Arrangement, Header, Browser, Structure, Instrument, Conductor, Inst, Opaque, Curve, WholeLane, SegmentStrip }
+    private object? StripLifetime { get; init; }
+    private long StripCursor { get; init; }
     internal Site Place { get; init; }
     internal WorkspaceKey Key { get; init; }
     internal long HeaderSelection { get; init; }
@@ -76,6 +78,15 @@ internal readonly record struct MusicCommandContext(Guid Session, long Publicati
             case Site.Conductor when view is TimelineWorkspaceViewModel { IsConductor: true }:
                 endpoint = MusicEndpoint.Conductor;
                 break;
+            case Site.SegmentStrip when view is TimelineWorkspaceViewModel
+                { IsSegment: true, IsPresentationSuspended: false, Strip: var strip }
+                && strip is { IsPresented: true, PresentationToken: { } lifetime, Editing: { } edit, EditCursorTick: long cursor }
+                && edit.Publication == doc.PublicationRevision:
+                return new(doc.MusicSessionId, doc.PublicationRevision, strip.Selection.Revision, owner, cursor)
+                {
+                    Place = place, Key = view.Key, StripLifetime = lifetime, StripCursor = cursor,
+                    Fixed = new(Kind.ArrangementSegments, edit.TrackId) { StripTrack = edit.TrackId }
+                };
             case Site.Arrangement when view is TimelineWorkspaceViewModel { IsArrangement: true } arrangement:
                 var track = doc.Project.ArrangementTracks.Count == 0 ? default
                     : MainWindow.ResolveArrangementSegmentPasteTrack(doc.Project, arrangement);
@@ -173,7 +184,10 @@ internal readonly record struct MusicCommandContext(Guid Session, long Publicati
     internal bool Matches(ProjectDocumentSession? doc, WorkspaceViewModel? workspace)
     {
         if (workspace is not { IsDisposed: false } || workspace.Key != Key || doc?.MusicSessionId != Session ||
-            doc.PublicationRevision != Publication || workspace.Selection.Revision != Selection) return false;
+            doc.PublicationRevision != Publication) return false;
+        if (Place == Site.SegmentStrip)
+            return For(doc, workspace, Site.SegmentStrip) is { } actual && (actual with { Tick = Tick }) == this;
+        if (workspace.Selection.Revision != Selection) return false;
         if (Place is Site.Roll or Site.Curve) return Capture(doc, workspace, Lane, Tick) == this;
         if (Place is Site.Inst or Site.Opaque or Site.WholeLane or Site.Arrangement
             && ActiveIndex != Index(workspace)) return false;
@@ -202,12 +216,13 @@ internal readonly record struct MusicCommandContext(Guid Session, long Publicati
     {
         source = default;
         if (!Matches(document, workspace)) return new(Changed);
-        int count = workspace.Selection.SharedIds.Count;
+        var selection = Place == Site.SegmentStrip ? ((TimelineWorkspaceViewModel)workspace).Strip.Selection : workspace.Selection;
+        int count = selection.SharedIds.Count;
         if (!RequiresClassification)
         {
             if (Place == Site.Instrument) return new("Select an instrument object first.");
             source = Fixed;
-            if (Place == Site.Arrangement) source = source with { Owner = workspace.Selection.Primary.GetValueOrDefault() };
+            if (Place is Site.Arrangement or Site.SegmentStrip) source = source with { Owner = selection.Primary.GetValueOrDefault() };
             if (Place is Site.Header or Site.Browser or Site.Structure or Site.WholeLane)
             {
                 if (!Single.HasValue) return new("Select an object to copy.");

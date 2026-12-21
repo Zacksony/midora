@@ -6,15 +6,17 @@ using Midora.Domain;
 namespace Midora.Persistence;
 
 /// <summary>
-/// Presentation schema 4. The reader is deliberately section-oriented: a bad
+/// Presentation schemas 3–5. The reader is deliberately section-oriented: a bad
 /// workspace section is isolated from valid Onion/All-Tracks data and from the
 /// Project source package.
 /// </summary>
-internal static class ProjectPresentationCodecV4
+internal static partial class ProjectPresentationCodecV4
 {
-    internal const int SchemaVersion = 4;
-    private const int MaximumSectionEntries = 131_072;
-    private const int MaximumLaneTargets = 65_536;
+    internal const int SchemaVersion = PersistenceContractV4.ProjectPresentationSchemaVersion;
+    private const int FirstNavigationSchema = 4;
+    private const int FirstTrackSchema = 5;
+    private const int MaximumSectionEntries = ProjectPresentationWorkspaceLimits.MaximumEntries;
+    private const int MaximumLaneTargets = ProjectPresentationWorkspaceLimits.MaximumLaneTargets;
     private const int MaximumLabelLength = 64;
     internal const int MaximumNavigationTabs = 4_096;
     internal const int MaximumNavigationViews = 4_096;
@@ -31,52 +33,20 @@ internal static class ProjectPresentationCodecV4
         ProjectPresentationStateV3 canonical = ProjectPresentationCodecV3.ValidateAndCanonicalize(
             state,
             project);
-        ProjectPresentationWorkspaceStateV4 workspace = canonical.WorkspaceState
-            ?? ProjectPresentationWorkspaceStateV4.Empty;
-        ProjectPresentationNavigationStateV4 navigation = canonical.Navigation
-            ?? ProjectPresentationNavigationStateV4.Empty;
-        ProjectPresentationJsonV4 dto = new()
-        {
-            SchemaVersion = SchemaVersion,
-            AllTracksMode = canonical.AllTracksMode switch
-            {
-                ProjectPresentationAllTracksModeV3.Raw => "raw",
-                ProjectPresentationAllTracksModeV3.Compiled => "compiled",
-                _ => throw new InvalidDataException("Unknown all-tracks presentation mode.")
-            },
-            TrackOnionPresets = canonical.TrackOnionPresets.Select(value =>
-                new TrackOnionPresetJsonV2
-                {
-                    TargetTrackId = new(value.TargetTrackId.Value),
-                    Enabled = value.Enabled,
-                    Opacity = value.Opacity,
-                    SourceMode = ProjectPresentationCodecV2.FormatMode(value.SourceMode),
-                    SourceTrackIds = value.SourceTrackIds.Select(id => new StableIdJsonV1(id.Value)).ToArray()
-                }).ToArray(),
-            SubVoiceOnionPresets = canonical.SubVoiceOnionPresets.Select(value =>
-                new SubVoiceOnionPresetJsonV2
-                {
-                    EventInstrumentId = new(value.EventInstrumentId.Value),
-                    TargetSubVoiceId = new(value.TargetSubVoiceId.Value),
-                    Enabled = value.Enabled,
-                    Opacity = value.Opacity,
-                    SourceMode = ProjectPresentationCodecV2.FormatMode(value.SourceMode),
-                    SourceSubVoiceIds = value.SourceSubVoiceIds.Select(id => new StableIdJsonV1(id.Value)).ToArray()
-                }).ToArray(),
-            WorkspaceState = ToDto(workspace),
-            WorkspaceNavigation = ToDto(navigation)
-        };
-        return StrictJsonV1.SerializeWithFinalLf(
-            dto,
-            ProjectPresentationJsonContextV4.Default.ProjectPresentationJsonV4);
+        return TrySerialize(canonical, MaximumSerializedBytes, default)
+            ?? throw new InvalidDataException("The project presentation exceeds its byte budget.");
     }
 
     internal static ProjectPresentationSerializationResultV4 PrepareForSave(
         ProjectPresentationStateV3 state,
-        MidoraProject project)
+        MidoraProject project,
+        CancellationToken cancellation = default,
+        int byteBudget = MaximumSerializedBytes)
     {
         ArgumentNullException.ThrowIfNull(state);
         ArgumentNullException.ThrowIfNull(project);
+        if (byteBudget is <= 0 or > MaximumSerializedBytes) throw new ArgumentOutOfRangeException(nameof(byteBudget));
+        cancellation.ThrowIfCancellationRequested();
 
         List<string> omitted = [];
         ProjectPresentationStateV3 baseState;
@@ -100,81 +70,51 @@ internal static class ProjectPresentationCodecV4
                 project);
         }
 
-        ProjectPresentationWorkspaceStateV4 workspace = PrepareWorkspaceForSave(
-            state.WorkspaceState,
-            project,
-            omitted);
-        ProjectPresentationNavigationStateV4 navigation = PrepareNavigationForSave(
-            state.Navigation,
-            project,
-            omitted);
+        var context = new WorkspaceValidationContext(project);
+        var workspace = PrepareWorkspace(state.WorkspaceState, context, omitted);
+        var navigation = PrepareNavigationForSave(state.Navigation, context, omitted);
         ProjectPresentationStateV3 prepared = baseState with
         {
             WorkspaceState = workspace,
             Navigation = navigation
         };
-        byte[] bytes = SerializeWithBudget(prepared, omitted);
-        return new(prepared, bytes, omitted.Distinct(StringComparer.Ordinal).ToArray());
+        return SerializeWithBudget(prepared, omitted, byteBudget, cancellation);
     }
 
-    private static ProjectPresentationWorkspaceStateV4 PrepareWorkspaceForSave(
+    private static ProjectPresentationWorkspaceStateV4 PrepareWorkspace(
         ProjectPresentationWorkspaceStateV4? value,
-        MidoraProject project,
-        ICollection<string> omitted)
+        WorkspaceValidationContext context,
+        ICollection<string>? omitted)
     {
         value ??= ProjectPresentationWorkspaceStateV4.Empty;
-        List<ProjectPresentationEditorProfileV4> profiles = [];
-        List<ProjectPresentationEditorLocalViewV4> views = [];
-        List<ProjectPresentationLaneMemoryV4> lanes = [];
-        ProjectPresentationMonitoringV4 monitoring = ProjectPresentationMonitoringV4.Empty;
-
-        TryWorkspaceSection(
-            "workspaceState.profiles",
-            () => ValidateWorkspaceProfiles(value.Profiles, project),
-            profiles,
-            omitted);
-        TryWorkspaceSection(
-            "workspaceState.views",
-            () => ValidateWorkspaceViews(value.Views, project),
-            views,
-            omitted);
-        TryWorkspaceSection(
-            "workspaceState.lanes",
-            () => ValidateWorkspaceLanes(value.Lanes, project),
-            lanes,
-            omitted);
+        var profiles = RecoverSection("workspaceState.profiles", () => ValidateWorkspaceProfiles(value.Profiles, context), omitted);
+        var views = RecoverSection("workspaceState.views", () => ValidateWorkspaceViews(value.Views, context), omitted);
+        var lanes = RecoverSection("workspaceState.lanes", () => ValidateWorkspaceLanes(value.Lanes, context), omitted);
+        ProjectPresentationMonitoringV4 monitoring;
         try
         {
-            monitoring = ValidateMonitoring(value.Monitoring, project);
+            monitoring = ValidateMonitoring(value.Monitoring, context);
         }
-        catch (Exception exception) when (IsRecoverablePresentationValidationFailure(exception))
+        catch (Exception exception) when (omitted is not null && IsRecoverablePresentationValidationFailure(exception))
         {
             omitted.Add("workspaceState.monitoring");
+            monitoring = ProjectPresentationMonitoringV4.Empty;
         }
-        return new(profiles, views, lanes, monitoring);
-
-        static void TryWorkspaceSection<T>(
-            string name,
-            Func<IReadOnlyList<T>> validate,
-            List<T> destination,
-            ICollection<string> omitted)
+        return FitWorkspace(new(profiles, views, lanes, monitoring)
         {
-            try { destination.AddRange(validate()); }
-            catch (Exception exception) when (IsRecoverablePresentationValidationFailure(exception))
-            {
-                omitted.Add(name);
-            }
-        }
+            TrackSidebars = RecoverSection(Sidebars, () => ValidateSidebars(value.TrackSidebars, context), omitted),
+            SegmentStrips = RecoverSection(Strips, () => ValidateStrips(value.SegmentStrips, context), omitted)
+        }, omitted);
     }
 
     private static ProjectPresentationNavigationStateV4 PrepareNavigationForSave(
         ProjectPresentationNavigationStateV4? value,
-        MidoraProject project,
+        WorkspaceValidationContext context,
         ICollection<string> omitted)
     {
         try
         {
-            return ValidateNavigation(value, project);
+            return ValidateNavigation(value, context);
         }
         catch (Exception exception) when (IsRecoverablePresentationValidationFailure(exception))
         {
@@ -185,14 +125,13 @@ internal static class ProjectPresentationCodecV4
 
     private static ProjectPresentationEditorProfileV4[] ValidateWorkspaceProfiles(
         IReadOnlyList<ProjectPresentationEditorProfileV4>? values,
-        MidoraProject project)
+        WorkspaceValidationContext context)
     {
         if (values is null || values.Count > MaximumSectionEntries)
             throw new InvalidDataException("Workspace profile section exceeds its entry budget.");
-        WorkspaceValidationContext context = CreateWorkspaceValidationContext(project);
         HashSet<ProjectPresentationWorkspaceOwnerV4> owners = [];
         return values.Select(item => ValidateProfile(
-                item, project, context.TrackIds, context.SegmentIds, context.Instruments, owners))
+                item, context, owners))
             .OrderBy(item => item.Owner.Kind)
             .ThenBy(item => item.Owner.InstrumentId)
             .ThenBy(item => item.Owner.Id)
@@ -201,14 +140,13 @@ internal static class ProjectPresentationCodecV4
 
     private static ProjectPresentationEditorLocalViewV4[] ValidateWorkspaceViews(
         IReadOnlyList<ProjectPresentationEditorLocalViewV4>? values,
-        MidoraProject project)
+        WorkspaceValidationContext context)
     {
         if (values is null || values.Count > MaximumSectionEntries)
             throw new InvalidDataException("Workspace view section exceeds its entry budget.");
-        WorkspaceValidationContext context = CreateWorkspaceValidationContext(project);
         HashSet<ProjectPresentationWorkspaceOwnerV4> owners = [];
         return values.Select(item => ValidateView(
-                item, context.TrackIds, context.SegmentIds, context.Instruments, owners))
+                item, context, owners))
             .OrderBy(item => item.Owner.Kind)
             .ThenBy(item => item.Owner.InstrumentId)
             .ThenBy(item => item.Owner.Id)
@@ -217,130 +155,126 @@ internal static class ProjectPresentationCodecV4
 
     private static ProjectPresentationLaneMemoryV4[] ValidateWorkspaceLanes(
         IReadOnlyList<ProjectPresentationLaneMemoryV4>? values,
-        MidoraProject project)
+        WorkspaceValidationContext context)
     {
         if (values is null || values.Count > MaximumSectionEntries)
             throw new InvalidDataException("Workspace lane section exceeds its entry budget.");
-        WorkspaceValidationContext context = CreateWorkspaceValidationContext(project);
         HashSet<ProjectPresentationWorkspaceOwnerV4> owners = [];
         return values.Select(item => ValidateLanes(
-                item, context.TrackIds, context.SegmentIds, context.Instruments, owners))
+                item, context, owners))
             .OrderBy(item => item.Owner.Kind)
             .ThenBy(item => item.Owner.InstrumentId)
             .ThenBy(item => item.Owner.Id)
             .ToArray();
     }
 
-    private static WorkspaceValidationContext CreateWorkspaceValidationContext(MidoraProject project) =>
-        new(
-            project.ArrangementTracks.Select(value => value.TrackId).ToHashSet(),
-            project.Tracks
-                .SelectMany(track => track.Segments.Select(segment => segment.Id))
-                .Concat(project.PureMidiTracks.SelectMany(track => track.Segments.Select(segment => segment.Id)))
-                .ToHashSet(),
-            project.EventInstruments.ToDictionary(value => value.Id));
-
-    private sealed record WorkspaceValidationContext(
-        IReadOnlySet<MidoraId> TrackIds,
-        IReadOnlySet<MidoraId> SegmentIds,
-        IReadOnlyDictionary<MidoraId, EventInstrument> Instruments);
-
-    private static byte[] SerializeWithBudget(
-        ProjectPresentationStateV3 prepared,
-        ICollection<string> omitted)
+    // Shared throughout one validation pass. No content collections or
+    // long-lived references; a default view need not index any Segments.
+    private sealed class WorkspaceValidationContext(MidoraProject project)
     {
-        // Admit complete sections in a deterministic order. A section that
-        // does not fit is omitted as a whole, never truncated. Onion/All
-        // Tracks is one logical section because its mode and source lists are
-        // interpreted together.
-        ProjectPresentationStateV3 acceptedState = prepared with
-        {
-            AllTracksMode = ProjectPresentationAllTracksModeV3.Raw,
-            TrackOnionPresets = [],
-            SubVoiceOnionPresets = [],
-            WorkspaceState = ProjectPresentationWorkspaceStateV4.Empty,
-            Navigation = ProjectPresentationNavigationStateV4.Empty
-        };
-        byte[] current = SerializeStrict(acceptedState);
-        if (current.Length > MaximumSerializedBytes)
-            throw new InvalidDataException("The minimal project presentation exceeds its byte budget.");
-
-        ProjectPresentationStateV3 candidateWithOnion = acceptedState with
-        {
-            AllTracksMode = prepared.AllTracksMode,
-            TrackOnionPresets = prepared.TrackOnionPresets,
-            SubVoiceOnionPresets = prepared.SubVoiceOnionPresets
-        };
-        byte[] onionBytes = SerializeStrict(candidateWithOnion);
-        if (onionBytes.Length <= MaximumSerializedBytes)
-        {
-            acceptedState = candidateWithOnion;
-            current = onionBytes;
-        }
-        else
-        {
-            omitted.Add("onionAndAllTracks");
-        }
-
-        ProjectPresentationWorkspaceStateV4 accepted = ProjectPresentationWorkspaceStateV4.Empty;
-        foreach (string section in new[]
-                 {
-                     "workspaceState.profiles",
-                     "workspaceState.views",
-                     "workspaceState.lanes",
-                     "workspaceState.monitoring"
-                 })
-        {
-            ProjectPresentationWorkspaceStateV4 candidate = AddWorkspaceSection(
-                accepted,
-                prepared.WorkspaceState ?? ProjectPresentationWorkspaceStateV4.Empty,
-                section);
-            byte[] candidateBytes = SerializeStrict(acceptedState with { WorkspaceState = candidate });
-            if (candidateBytes.Length <= MaximumSerializedBytes)
-            {
-                accepted = candidate;
-                acceptedState = acceptedState with { WorkspaceState = candidate };
-                current = candidateBytes;
-            }
-            else
-            {
-                omitted.Add(section);
-            }
-        }
-        byte[] navigationBytes = SerializeStrict(acceptedState with
-        {
-            Navigation = prepared.Navigation ?? ProjectPresentationNavigationStateV4.Empty
-        });
-        if (navigationBytes.Length <= MaximumSerializedBytes)
-        {
-            current = navigationBytes;
-        }
-        else
-        {
-            omitted.Add("workspaceNavigation");
-        }
-        return current;
+        private HashSet<MidoraId>? _tracks, _segments, _groups;
+        private Dictionary<MidoraId, EventInstrument>? _instruments;
+        internal IReadOnlySet<MidoraId> TrackIds => _tracks ??=
+            project.ArrangementTracks.Select(entry => entry.TrackId).ToHashSet();
+        internal IReadOnlySet<MidoraId> GroupIds => _groups ??=
+            project.EventInstrumentUsages.Select(item => item.Id)
+                .Concat(project.MidiChannelRoots.Select(item => item.Id)).ToHashSet();
+        internal IReadOnlySet<MidoraId> SegmentIds => _segments ??=
+            project.Tracks.SelectMany(track => track.Segments.Select(segment => segment.Id))
+                .Concat(project.PureMidiTracks.SelectMany(track => track.Segments.Select(segment => segment.Id)))
+                .ToHashSet();
+        internal IReadOnlyDictionary<MidoraId, EventInstrument> Instruments => _instruments ??=
+            project.EventInstruments.ToDictionary(value => value.Id);
     }
 
-    private static ProjectPresentationWorkspaceStateV4 AddWorkspaceSection(
-        ProjectPresentationWorkspaceStateV4 accepted,
-        ProjectPresentationWorkspaceStateV4 source,
-        string section) => section switch
-        {
-            "workspaceState.profiles" => accepted with { Profiles = source.Profiles },
-            "workspaceState.views" => accepted with { Views = source.Views },
-            "workspaceState.lanes" => accepted with { Lanes = source.Lanes },
-            "workspaceState.monitoring" => accepted with { Monitoring = source.Monitoring },
-            _ => throw new InvalidDataException("Unknown presentation workspace section.")
-        };
+    private static ProjectPresentationSerializationResultV4 SerializeWithBudget(
+        ProjectPresentationStateV3 prepared, List<string> omitted, int byteBudget, CancellationToken cancellation)
+    {
+        // Normal path: one encode. Only retry individual, complete sections
+        // when the actual UTF-8 stream (including its final LF) does not fit.
+        if (TrySerialize(prepared, byteBudget, cancellation) is { } full)
+            return new(prepared, full, omitted.ToArray());
 
-    private static byte[] SerializeStrict(ProjectPresentationStateV3 state)
+        var accepted = ProjectPresentationStateV3.Empty;
+        byte[] current = TrySerialize(accepted, byteBudget, cancellation)
+            ?? throw new InvalidDataException("The minimal project presentation exceeds its byte budget.");
+        void Admit(string section, ProjectPresentationStateV3 candidate)
+        {
+            if (TrySerialize(candidate, byteBudget, cancellation) is { } bytes)
+            {
+                accepted = candidate;
+                current = bytes;
+            }
+            else omitted.Add(section);
+        }
+
+        Admit("onionAndAllTracks", prepared with
+        {
+            WorkspaceState = ProjectPresentationWorkspaceStateV4.Empty,
+            Navigation = ProjectPresentationNavigationStateV4.Empty
+        });
+        var source = prepared.WorkspaceState!;
+        void AdmitWorkspace(string name, ProjectPresentationWorkspaceStateV4 candidate) =>
+            Admit(name, accepted with { WorkspaceState = candidate });
+        AdmitWorkspace("workspaceState.profiles", accepted.WorkspaceState! with { Profiles = source.Profiles });
+        AdmitWorkspace("workspaceState.views", accepted.WorkspaceState! with { Views = source.Views });
+        AdmitWorkspace("workspaceState.lanes", accepted.WorkspaceState! with { Lanes = source.Lanes });
+        AdmitWorkspace("workspaceState.monitoring", accepted.WorkspaceState! with { Monitoring = source.Monitoring });
+        Admit("workspaceNavigation", accepted with { Navigation = prepared.Navigation });
+        AdmitWorkspace(Sidebars, accepted.WorkspaceState! with { TrackSidebars = source.TrackSidebars });
+        AdmitWorkspace(Strips, accepted.WorkspaceState! with { SegmentStrips = source.SegmentStrips });
+        return new(accepted, current, omitted.ToArray());
+    }
+
+    private sealed class BudgetExceededException : Exception;
+
+    private sealed class BoundedJsonStream(int limit, CancellationToken cancellation) : MemoryStream
+    {
+        private void Check(int size)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if (size > limit - Position) throw new BudgetExceededException();
+        }
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            Check(buffer.Length);
+            base.Write(buffer);
+        }
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            Check(count);
+            base.Write(buffer, offset, count);
+        }
+
+        public override void WriteByte(byte value)
+        {
+            Check(1);
+            base.WriteByte(value);
+        }
+    }
+
+    private static byte[]? TrySerialize(ProjectPresentationStateV3 state, int limit, CancellationToken cancellation)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        try
+        {
+            using var output = new BoundedJsonStream(limit, cancellation);
+            JsonSerializer.Serialize(output, ToDto(state), ProjectPresentationJsonContextV4.Default.ProjectPresentationJsonV5);
+            output.WriteByte((byte)'\n');
+            return output.ToArray();
+        }
+        catch (BudgetExceededException) { return null; }
+    }
+
+    private static ProjectPresentationJsonV5 ToDto(ProjectPresentationStateV3 state)
     {
         ProjectPresentationWorkspaceStateV4 workspace = state.WorkspaceState
             ?? ProjectPresentationWorkspaceStateV4.Empty;
         ProjectPresentationNavigationStateV4 navigation = state.Navigation
             ?? ProjectPresentationNavigationStateV4.Empty;
-        ProjectPresentationJsonV4 dto = new()
+        return new ProjectPresentationJsonV5
         {
             SchemaVersion = SchemaVersion,
             AllTracksMode = state.AllTracksMode switch
@@ -367,11 +301,10 @@ internal static class ProjectPresentationCodecV4
                 SourceSubVoiceIds = value.SourceSubVoiceIds.Select(id => new StableIdJsonV1(id.Value)).ToArray()
             }).ToArray(),
             WorkspaceState = ToDto(workspace),
-            WorkspaceNavigation = ToDto(navigation)
+            WorkspaceNavigation = ToDto(navigation),
+            TrackSidebars = workspace.TrackSidebars.Select(TrackSidebarJsonV5.From).ToArray(),
+            SegmentStrips = workspace.SegmentStrips.Select(SegmentStripJsonV5.From).ToArray()
         };
-        return StrictJsonV1.SerializeWithFinalLf(
-            dto,
-            ProjectPresentationJsonContextV4.Default.ProjectPresentationJsonV4);
     }
 
     internal static ProjectPresentationParseResultV4 Read(
@@ -380,6 +313,7 @@ internal static class ProjectPresentationCodecV4
         int schemaVersion)
     {
         EnsureKnownRootProperties(root, schemaVersion);
+        var context = new WorkspaceValidationContext(project);
 
         List<string> recovered = [];
         ProjectPresentationAllTracksModeV3 mode = ProjectPresentationAllTracksModeV3.Raw;
@@ -407,7 +341,7 @@ internal static class ProjectPresentationCodecV4
             try
             {
                 StrictJsonV1.ValidateNoDuplicateProperties(workspaceElement, "$.workspaceState");
-                workspace = ReadWorkspace(workspaceElement, project, recovered);
+                workspace = ReadWorkspace(workspaceElement, recovered);
             }
             catch (InvalidDataException)
             {
@@ -417,7 +351,7 @@ internal static class ProjectPresentationCodecV4
         }
 
         ProjectPresentationNavigationStateV4 navigation = ProjectPresentationNavigationStateV4.Empty;
-        if (schemaVersion == SchemaVersion)
+        if (schemaVersion >= FirstNavigationSchema)
         {
             if (!root.TryGetProperty("workspaceNavigation", out JsonElement navigationElement)
                 || navigationElement.ValueKind != JsonValueKind.Object)
@@ -428,7 +362,7 @@ internal static class ProjectPresentationCodecV4
             {
                 try
                 {
-                    navigation = ReadNavigation(navigationElement, project, recovered);
+                    navigation = ReadNavigation(navigationElement, context, recovered);
                 }
                 catch (Exception exception) when (exception is JsonException || IsRecoverablePresentationValidationFailure(exception))
                 {
@@ -458,20 +392,26 @@ internal static class ProjectPresentationCodecV4
         }
 
         ProjectPresentationWorkspaceStateV4 canonicalWorkspace;
-        try
+        if (schemaVersion >= FirstTrackSchema)
         {
-            canonicalWorkspace = ValidateWorkspace(workspace, project);
+            workspace = ReadTrackSections(root, workspace, recovered);
+            canonicalWorkspace = PrepareWorkspace(workspace, context, recovered);
         }
-        catch (InvalidDataException)
+        else
         {
-            recovered.Add("workspaceState");
-            canonicalWorkspace = ProjectPresentationWorkspaceStateV4.Empty;
+            // Preserve schemas 3/4's existing recovery boundary.
+            try { canonicalWorkspace = PrepareWorkspace(workspace, context, null); }
+            catch (Exception error) when (IsRecoverablePresentationValidationFailure(error))
+            {
+                recovered.Add("workspaceState");
+                canonicalWorkspace = ProjectPresentationWorkspaceStateV4.Empty;
+            }
         }
 
         ProjectPresentationNavigationStateV4 canonicalNavigation;
         try
         {
-            canonicalNavigation = ValidateNavigation(navigation, project);
+            canonicalNavigation = ValidateNavigation(navigation, context);
         }
         catch (Exception exception) when (IsRecoverablePresentationValidationFailure(exception))
         {
@@ -492,45 +432,7 @@ internal static class ProjectPresentationCodecV4
         MidoraProject project)
     {
         ArgumentNullException.ThrowIfNull(project);
-        value ??= ProjectPresentationWorkspaceStateV4.Empty;
-        if (value.Profiles is null || value.Views is null || value.Lanes is null || value.Monitoring is null)
-            throw new InvalidDataException("Presentation workspace sections cannot be null.");
-        if (value.Profiles.Count > MaximumSectionEntries
-            || value.Views.Count > MaximumSectionEntries
-            || value.Lanes.Count > MaximumSectionEntries)
-            throw new InvalidDataException("Presentation workspace section exceeds its entry budget.");
-
-        HashSet<MidoraId> trackIds = project.ArrangementTracks.Select(value => value.TrackId).ToHashSet();
-        HashSet<MidoraId> segmentIds = project.Tracks
-            .SelectMany(track => track.Segments.Select(segment => segment.Id))
-            .Concat(project.PureMidiTracks.SelectMany(track => track.Segments.Select(segment => segment.Id)))
-            .ToHashSet();
-        Dictionary<MidoraId, EventInstrument> instruments = project.EventInstruments.ToDictionary(value => value.Id);
-
-        HashSet<ProjectPresentationWorkspaceOwnerV4> profileOwners = [];
-        ProjectPresentationEditorProfileV4[] profiles = value.Profiles
-            .Select(item => ValidateProfile(item, project, trackIds, segmentIds, instruments, profileOwners))
-            .OrderBy(item => item.Owner.Kind)
-            .ThenBy(item => item.Owner.InstrumentId)
-            .ThenBy(item => item.Owner.Id)
-            .ToArray();
-        HashSet<ProjectPresentationWorkspaceOwnerV4> viewOwners = [];
-        ProjectPresentationEditorLocalViewV4[] views = value.Views
-            .Select(item => ValidateView(item, trackIds, segmentIds, instruments, viewOwners))
-            .OrderBy(item => item.Owner.Kind)
-            .ThenBy(item => item.Owner.InstrumentId)
-            .ThenBy(item => item.Owner.Id)
-            .ToArray();
-        HashSet<ProjectPresentationWorkspaceOwnerV4> laneOwners = [];
-        ProjectPresentationLaneMemoryV4[] lanes = value.Lanes
-            .Select(item => ValidateLanes(item, trackIds, segmentIds, instruments, laneOwners))
-            .OrderBy(item => item.Owner.Kind)
-            .ThenBy(item => item.Owner.InstrumentId)
-            .ThenBy(item => item.Owner.Id)
-            .ToArray();
-
-        ProjectPresentationMonitoringV4 monitoring = ValidateMonitoring(value.Monitoring, project);
-        return new(profiles, views, lanes, monitoring);
+        return PrepareWorkspace(value, new WorkspaceValidationContext(project), null);
     }
 
     private static WorkspaceStateJsonV4 ToDto(ProjectPresentationWorkspaceStateV4 value) => new()
@@ -666,7 +568,6 @@ internal static class ProjectPresentationCodecV4
 
     private static ProjectPresentationWorkspaceStateV4 ReadWorkspace(
         JsonElement element,
-        MidoraProject project,
         List<string> recovered)
     {
         EnsureKnownWorkspaceProperties(element);
@@ -725,7 +626,7 @@ internal static class ProjectPresentationCodecV4
 
     private static ProjectPresentationNavigationStateV4 ReadNavigation(
         JsonElement element,
-        MidoraProject project,
+        WorkspaceValidationContext context,
         ICollection<string> recovered)
     {
         EnsureKnownNavigationProperties(element);
@@ -746,7 +647,7 @@ internal static class ProjectPresentationCodecV4
         HashSet<ProjectPresentationNavigationKeyV4> tabSet = [];
         foreach (JsonElement item in tabs.EnumerateArray())
         {
-            if (!TryReadNavigationKey(item, project, out ProjectPresentationNavigationKeyV4 key)
+            if (!TryReadNavigationKey(item, context, out ProjectPresentationNavigationKeyV4 key)
                 || !tabSet.Add(key))
             {
                 recovered.Add("workspaceNavigation.tabs");
@@ -769,7 +670,7 @@ internal static class ProjectPresentationCodecV4
             recovered.Add("workspaceNavigation.tabs");
         }
 
-        if (!TryReadNavigationKey(activeTab, project, out ProjectPresentationNavigationKeyV4 active)
+        if (!TryReadNavigationKey(activeTab, context, out ProjectPresentationNavigationKeyV4 active)
             || !tabSet.Contains(active))
         {
             recovered.Add("workspaceNavigation.activeTab");
@@ -780,7 +681,7 @@ internal static class ProjectPresentationCodecV4
         List<ProjectPresentationNavigationViewV4> validViews = [];
         foreach (JsonElement item in views.EnumerateArray())
         {
-            if (!TryReadNavigationView(item, project, tabSet, out ProjectPresentationNavigationViewV4 view)
+            if (!TryReadNavigationView(item, context, tabSet, out ProjectPresentationNavigationViewV4 view)
                 || !seenViews.Add(view.Key))
             {
                 recovered.Add("workspaceNavigation.views");
@@ -793,7 +694,7 @@ internal static class ProjectPresentationCodecV4
 
     private static bool TryReadNavigationKey(
         JsonElement element,
-        MidoraProject project,
+        WorkspaceValidationContext context,
         out ProjectPresentationNavigationKeyV4 key)
     {
         try
@@ -802,7 +703,7 @@ internal static class ProjectPresentationCodecV4
             NavigationKeyJsonV4? value = element.Deserialize(ProjectPresentationJsonContextV4.Default.NavigationKeyJsonV4);
             if (value is null) throw new InvalidDataException("A workspace navigation key cannot be null.");
             key = FromDto(value);
-            ValidateNavigationKey(key, project);
+            ValidateNavigationKey(key, context);
             return true;
         }
         catch (Exception exception) when (exception is JsonException || IsRecoverablePresentationValidationFailure(exception))
@@ -814,7 +715,7 @@ internal static class ProjectPresentationCodecV4
 
     private static bool TryReadNavigationView(
         JsonElement element,
-        MidoraProject project,
+        WorkspaceValidationContext context,
         IReadOnlySet<ProjectPresentationNavigationKeyV4> tabs,
         out ProjectPresentationNavigationViewV4 view)
     {
@@ -827,7 +728,7 @@ internal static class ProjectPresentationCodecV4
             view = FromDto(value);
             if (!tabs.Contains(view.Key))
                 throw new InvalidDataException("A workspace navigation view is not present in the tab list.");
-            ValidateNavigationView(view, project);
+            ValidateNavigationView(view, context);
             return true;
         }
         catch (Exception exception) when (exception is JsonException || IsRecoverablePresentationValidationFailure(exception))
@@ -878,6 +779,12 @@ internal static class ProjectPresentationCodecV4
         MidoraProject project)
     {
         ArgumentNullException.ThrowIfNull(project);
+        return ValidateNavigation(value, new WorkspaceValidationContext(project));
+    }
+
+    private static ProjectPresentationNavigationStateV4 ValidateNavigation(
+        ProjectPresentationNavigationStateV4? value, WorkspaceValidationContext context)
+    {
         value ??= ProjectPresentationNavigationStateV4.Empty;
         if (value.Tabs is null || value.Views is null)
             throw new InvalidDataException("Workspace navigation sections cannot be null.");
@@ -889,23 +796,25 @@ internal static class ProjectPresentationCodecV4
         HashSet<ProjectPresentationNavigationKeyV4> tabs = [];
         foreach (ProjectPresentationNavigationKeyV4 key in value.Tabs)
         {
-            ValidateNavigationKey(key, project);
+            ValidateNavigationKey(key, context);
             if (!tabs.Add(key)) throw new InvalidDataException("Workspace navigation contains duplicate tabs.");
         }
-        ValidateNavigationKey(value.ActiveTab, project);
+        ValidateNavigationKey(value.ActiveTab, context);
         if (!tabs.Contains(value.ActiveTab))
             throw new InvalidDataException("The active workspace tab is not present in the tab list.");
 
         HashSet<ProjectPresentationNavigationKeyV4> views = [];
         foreach (ProjectPresentationNavigationViewV4 view in value.Views)
         {
-            ValidateNavigationKey(view.Key, project);
+            ValidateNavigationKey(view.Key, context);
             if (!views.Add(view.Key)) throw new InvalidDataException("Workspace navigation contains duplicate views.");
-            ValidateNavigationView(view, project);
+            ValidateNavigationView(view, context);
         }
 
         ProjectPresentationNavigationKeyV4 arrangement =
             new(ProjectPresentationNavigationKindV4.Arrangement);
+        if (!tabs.Contains(arrangement) && tabs.Count == MaximumNavigationTabs)
+            throw new InvalidDataException("Workspace navigation has no room for the required Arrangement tab.");
         ProjectPresentationNavigationKeyV4[] canonicalTabs = new[] { arrangement }
             .Concat(value.Tabs.Where(key => key != arrangement))
             .ToArray();
@@ -918,7 +827,7 @@ internal static class ProjectPresentationCodecV4
 
     private static void ValidateNavigationKey(
         ProjectPresentationNavigationKeyV4 key,
-        MidoraProject project)
+        WorkspaceValidationContext context)
     {
         if (!Enum.IsDefined(key.Kind)) throw new InvalidDataException("Unknown workspace navigation kind.");
         bool objectKind = key.Kind is ProjectPresentationNavigationKindV4.SegmentEditor
@@ -928,21 +837,20 @@ internal static class ProjectPresentationCodecV4
         if (key.Kind == ProjectPresentationNavigationKindV4.SegmentEditor)
         {
             if (key.ObjectId is not MidoraId segmentId
-                || (!project.Tracks.SelectMany(track => track.Segments).Any(segment => segment.Id == segmentId)
-                    && !project.PureMidiTracks.SelectMany(track => track.Segments).Any(segment => segment.Id == segmentId)))
+                || !context.SegmentIds.Contains(segmentId))
                 throw new InvalidDataException("A remembered segment workspace no longer exists.");
         }
         else if (key.Kind == ProjectPresentationNavigationKindV4.EventInstrumentEditor)
         {
             if (key.ObjectId is not MidoraId instrumentId
-                || !project.EventInstruments.Any(instrument => instrument.Id == instrumentId))
+                || !context.Instruments.ContainsKey(instrumentId))
                 throw new InvalidDataException("A remembered Event Instrument workspace no longer exists.");
         }
     }
 
     private static void ValidateNavigationView(
         ProjectPresentationNavigationViewV4 value,
-        MidoraProject project)
+        WorkspaceValidationContext context)
     {
         if (value.Page is < 0) throw new InvalidDataException("Workspace navigation page cannot be negative.");
         if (value.PrimaryFilter is < 0 or > 4095
@@ -970,10 +878,36 @@ internal static class ProjectPresentationCodecV4
                 throw new InvalidDataException("Workspace navigation secondary ID cannot be empty.");
             if (value.Key.Kind != ProjectPresentationNavigationKindV4.EventInstrumentEditor
                 || value.Key.ObjectId is not MidoraId instrumentId
-                || project.EventInstruments.FirstOrDefault(item => item.Id == instrumentId)
-                    ?.SubVoices.Any(item => item.Id == secondary) != true)
+                || !context.Instruments.TryGetValue(instrumentId, out var instrument)
+                || !instrument.SubVoices.Any(item => item.Id == secondary))
                 throw new InvalidDataException("Workspace navigation secondary owner is invalid.");
         }
+    }
+
+    // The JSON byte budget alone is not an allocation bound: a short
+    // "null" or "0" can expand to a sizeable element in a generated array.
+    // Enforce the same limits as semantic validation before allocating DTOs.
+    private static bool HasBoundedWorkspaceShape(string section, JsonElement element)
+    {
+        if (section == "monitoring")
+        {
+            if (element.ValueKind != JsonValueKind.Object) return false;
+            foreach (var item in element.EnumerateObject())
+                if (item.Value.ValueKind != JsonValueKind.Array || item.Value.GetArrayLength() > MaximumSectionEntries)
+                    return false;
+            return true;
+        }
+
+        if (element.ValueKind != JsonValueKind.Array || element.GetArrayLength() > MaximumSectionEntries)
+            return false;
+        if (section != "lanes") return true;
+        foreach (var lane in element.EnumerateArray())
+            if (lane.ValueKind != JsonValueKind.Object ||
+                !lane.TryGetProperty("targets"u8, out var targets) || targets.ValueKind != JsonValueKind.Array ||
+                !lane.TryGetProperty("explicitMidiTargets"u8, out var direct) || direct.ValueKind != JsonValueKind.Array ||
+                (long)targets.GetArrayLength() + direct.GetArrayLength() > MaximumLaneTargets)
+                return false;
+        return true;
     }
 
     private static bool TryDeserialize<T>(
@@ -983,7 +917,8 @@ internal static class ProjectPresentationCodecV4
         out T? value)
     {
         value = default;
-        if (!parent.TryGetProperty(property, out JsonElement element)) return false;
+        if (!parent.TryGetProperty(property, out JsonElement element) ||
+            !HasBoundedWorkspaceShape(property, element)) return false;
         try
         {
             value = JsonSerializer.Deserialize(element, typeInfo);
@@ -1053,13 +988,10 @@ internal static class ProjectPresentationCodecV4
 
     private static ProjectPresentationEditorProfileV4 ValidateProfile(
         ProjectPresentationEditorProfileV4 value,
-        MidoraProject project,
-        IReadOnlySet<MidoraId> trackIds,
-        IReadOnlySet<MidoraId> segmentIds,
-        IReadOnlyDictionary<MidoraId, EventInstrument> instruments,
+        WorkspaceValidationContext context,
         ISet<ProjectPresentationWorkspaceOwnerV4> owners)
     {
-        ValidateOwner(value.Owner, trackIds, segmentIds, instruments, requireProfile: true);
+        ValidateOwner(value.Owner, context, requireProfile: true);
         if (!owners.Add(value.Owner)) throw new InvalidDataException("Duplicate workspace profile owner.");
         ValidateSettings(value.Piano); ValidateSettings(value.Event);
         if (value.TickSpan <= 0 || !double.IsFinite(value.KeyHeight) || value.KeyHeight is < .25 or > 128
@@ -1072,12 +1004,10 @@ internal static class ProjectPresentationCodecV4
 
     private static ProjectPresentationEditorLocalViewV4 ValidateView(
         ProjectPresentationEditorLocalViewV4 value,
-        IReadOnlySet<MidoraId> trackIds,
-        IReadOnlySet<MidoraId> segmentIds,
-        IReadOnlyDictionary<MidoraId, EventInstrument> instruments,
+        WorkspaceValidationContext context,
         ISet<ProjectPresentationWorkspaceOwnerV4> owners)
     {
-        ValidateOwner(value.Owner, trackIds, segmentIds, instruments, requireProfile: false);
+        ValidateOwner(value.Owner, context, requireProfile: false);
         if (!owners.Add(value.Owner) || value.StartTick < 0 || value.FirstLane is < 0 or > 127 || value.FirstRow < 0)
             throw new InvalidDataException("Workspace local view is invalid or duplicated.");
         return value;
@@ -1085,16 +1015,14 @@ internal static class ProjectPresentationCodecV4
 
     private static ProjectPresentationLaneMemoryV4 ValidateLanes(
         ProjectPresentationLaneMemoryV4 value,
-        IReadOnlySet<MidoraId> trackIds,
-        IReadOnlySet<MidoraId> segmentIds,
-        IReadOnlyDictionary<MidoraId, EventInstrument> instruments,
+        WorkspaceValidationContext context,
         ISet<ProjectPresentationWorkspaceOwnerV4> owners)
     {
-        ValidateOwner(value.Owner, trackIds, segmentIds, instruments, requireProfile: false);
+        ValidateOwner(value.Owner, context, requireProfile: false);
         if (value.Owner.Kind == ProjectPresentationWorkspaceOwnerKindV4.Track
             || !owners.Add(value.Owner)
             || value.Targets is null || value.ExplicitMidiTargets is null
-            || value.Targets.Count + value.ExplicitMidiTargets.Count > MaximumLaneTargets)
+            || (long)value.Targets.Count + value.ExplicitMidiTargets.Count > MaximumLaneTargets)
             throw new InvalidDataException("Workspace lane memory is invalid or duplicated.");
         ValidateLaneKey(value.Active);
         HashSet<ProjectPresentationLaneKeyV4> targets = [];
@@ -1117,9 +1045,7 @@ internal static class ProjectPresentationCodecV4
 
     private static void ValidateOwner(
         ProjectPresentationWorkspaceOwnerV4 owner,
-        IReadOnlySet<MidoraId> trackIds,
-        IReadOnlySet<MidoraId> segmentIds,
-        IReadOnlyDictionary<MidoraId, EventInstrument> instruments,
+        WorkspaceValidationContext context,
         bool requireProfile)
     {
         if (!Enum.IsDefined(owner.Kind) || owner.Id.Value <= 0)
@@ -1127,17 +1053,17 @@ internal static class ProjectPresentationCodecV4
         switch (owner.Kind)
         {
             case ProjectPresentationWorkspaceOwnerKindV4.Track:
-                if (owner.InstrumentId is not null || !trackIds.Contains(owner.Id))
+                if (!requireProfile || owner.InstrumentId is not null || !context.TrackIds.Contains(owner.Id))
                     throw new InvalidDataException("Workspace Track owner is missing.");
                 break;
             case ProjectPresentationWorkspaceOwnerKindV4.Segment:
-                if (owner.InstrumentId is not null || !segmentIds.Contains(owner.Id))
+                if (owner.InstrumentId is not null || !context.SegmentIds.Contains(owner.Id))
                     throw new InvalidDataException("Workspace Segment owner is missing.");
                 if (requireProfile) throw new InvalidDataException("Segments do not own shared profiles.");
                 break;
             case ProjectPresentationWorkspaceOwnerKindV4.SubVoice:
                 if (owner.InstrumentId is not { } instrumentId
-                    || !instruments.TryGetValue(instrumentId, out EventInstrument? instrument)
+                    || !context.Instruments.TryGetValue(instrumentId, out EventInstrument? instrument)
                     || !instrument.SubVoices.Any(value => value.Id == owner.Id))
                     throw new InvalidDataException("Workspace SubVoice owner is missing.");
                 break;
@@ -1172,11 +1098,11 @@ internal static class ProjectPresentationCodecV4
 
     private static ProjectPresentationMonitoringV4 ValidateMonitoring(
         ProjectPresentationMonitoringV4 value,
-        MidoraProject project)
+        WorkspaceValidationContext context)
     {
-        IReadOnlySet<MidoraId> tracks = project.ArrangementTracks.Select(item => item.TrackId).ToHashSet();
-        IReadOnlySet<MidoraId> groups = project.EventInstrumentUsages.Select(item => item.Id)
-            .Concat(project.MidiChannelRoots.Select(item => item.Id)).ToHashSet();
+        ArgumentNullException.ThrowIfNull(value);
+        var tracks = context.TrackIds;
+        var groups = context.GroupIds;
         return new(
             ValidateIds(value.MutedTrackIds, tracks, "muted Track"),
             ValidateIds(value.SoloTrackIds, tracks, "solo Track"),
@@ -1250,14 +1176,14 @@ internal static class ProjectPresentationCodecV4
 
     private static void EnsureKnownRootProperties(JsonElement root, int schemaVersion)
     {
-        string[] known = schemaVersion == SchemaVersion
-            ? ["schemaVersion", "allTracksMode", "trackOnionPresets", "subVoiceOnionPresets", "workspaceState", "workspaceNavigation"]
-            : ["schemaVersion", "allTracksMode", "trackOnionPresets", "subVoiceOnionPresets", "workspaceState"];
+        string[] known = ["schemaVersion", "allTracksMode", "trackOnionPresets", "subVoiceOnionPresets", "workspaceState"];
+        if (schemaVersion >= FirstNavigationSchema) known = [.. known, "workspaceNavigation"];
+        if (schemaVersion >= FirstTrackSchema) known = [.. known, Sidebars, Strips];
         EnsureKnownProperties(root, known, "project-presentation.json");
-        // B2 and B3 have their own recovery boundaries. All other data,
+        // B2, B3 and TRACK have their own recovery boundaries. All other data,
         // including duplicate top-level names, remains strict at the root.
         foreach (JsonProperty property in root.EnumerateObject())
-            if (property.Name is not ("workspaceState" or "workspaceNavigation"))
+            if (property.Name is not ("workspaceState" or "workspaceNavigation" or Sidebars or Strips))
                 StrictJsonV1.ValidateNoDuplicateProperties(property.Value, "$." + property.Name);
     }
 
@@ -1282,7 +1208,7 @@ internal static class ProjectPresentationCodecV4
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-internal sealed class ProjectPresentationJsonV4
+internal sealed class ProjectPresentationJsonV5
 {
     [JsonPropertyOrder(0)] public required int SchemaVersion { get; init; }
     [JsonPropertyOrder(1)] public required string AllTracksMode { get; init; }
@@ -1290,6 +1216,8 @@ internal sealed class ProjectPresentationJsonV4
     [JsonPropertyOrder(3)] public required SubVoiceOnionPresetJsonV2[] SubVoiceOnionPresets { get; init; }
     [JsonPropertyOrder(4)] public required WorkspaceStateJsonV4 WorkspaceState { get; init; }
     [JsonPropertyOrder(5)] public required WorkspaceNavigationJsonV4 WorkspaceNavigation { get; init; }
+    [JsonPropertyOrder(6)] public required TrackSidebarJsonV5[] TrackSidebars { get; init; }
+    [JsonPropertyOrder(7)] public required SegmentStripJsonV5[] SegmentStrips { get; init; }
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -1428,9 +1356,12 @@ internal sealed class MonitoringJsonV4
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     WriteIndented = true,
+    NewLine = "\n",
     DefaultIgnoreCondition = JsonIgnoreCondition.Never,
     UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow)]
-[JsonSerializable(typeof(ProjectPresentationJsonV4))]
+[JsonSerializable(typeof(ProjectPresentationJsonV5))]
+[JsonSerializable(typeof(TrackSidebarJsonV5[]))]
+[JsonSerializable(typeof(SegmentStripJsonV5[]))]
 [JsonSerializable(typeof(ProfileJsonV4[]))]
 [JsonSerializable(typeof(ViewJsonV4[]))]
 [JsonSerializable(typeof(LaneMemoryJsonV4[]))]

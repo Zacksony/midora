@@ -746,64 +746,61 @@ public sealed partial class MidoraCompiler
 
         private void BuildAnalysis(CancellationToken cancellationToken)
         {
-            foreach (PureMidiRootPlan rootPlan in _plan.Roots)
+            foreach (PureMidiRootPlan root in _plan.Roots)
             {
-                foreach ((PureMidiTrackPlan _, MidiSegment segment) in
-                    EnumerateAnalysisSegments(rootPlan))
+                cancellationToken.ThrowIfCancellationRequested();
+                if (root.Intervals.Length == 0) continue;
+                // BuildRootIntervals merges touching ranges across all selected
+                // tracks. A contributing Segment belongs to one component only.
+                // Group its analysis as we visit it instead of sorting and
+                // scanning every sibling again for each individual interval.
+                var groups = new (HashSet<long>? Targets, Dictionary<MidoraId, long[]>? Notes)[root.Intervals.Length];
+                foreach (var (_, segment, index) in EnumerateIntervalMembers(root))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    _channelAnalysis.TryAdd(
-                        segment.Id,
-                        BuildSegmentChannelAnalysis(segment, cancellationToken));
+                    var channel = BuildSegmentChannelAnalysis(segment, cancellationToken);
+                    _channelAnalysis.TryAdd(segment.Id, channel);
+                    ref var group = ref groups[index];
+                    if (channel.UsedTargets.Length != 0)
+                        (group.Targets ??= []).UnionWith(channel.UsedTargets);
+                    if (channel.RawBoundaryNoteKeys.Any(static count => count != 0))
+                        (group.Notes ??= [])[segment.Id] = channel.RawBoundaryNoteKeys;
                 }
-            }
-
-            foreach (PureMidiRootPlan rootPlan in _plan.Roots)
-            {
-                foreach (PureMidiRootInterval interval in rootPlan.Intervals)
+                for (int i = 0; i < groups.Length; i++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    HashSet<long> targets = [];
-                    Dictionary<MidoraId, long[]> rawBoundaryNotes = [];
-                    foreach ((PureMidiTrackPlan _, MidiSegment segment) in
-                        EnumerateAnalysisSegments(rootPlan))
-                    {
-                        long segmentEnd = checked(segment.ProjectStartTick + segment.LengthTicks);
-                        if (segment.ProjectStartTick >= interval.EndTick
-                            || segmentEnd <= interval.StartTick)
-                        {
-                            continue;
-                        }
-                        SegmentChannelAnalysis segmentAnalysis = _channelAnalysis[segment.Id];
-                        targets.UnionWith(segmentAnalysis.UsedTargets);
-                        long[] activeKeys = segmentAnalysis.RawBoundaryNoteKeys;
-                        if (activeKeys.Any(value => value != 0)) rawBoundaryNotes[segment.Id] = activeKeys;
-                    }
-                    _analysis.Add(
-                        (rootPlan.Root.Id, interval.GroupId),
-                        new(targets.Order().ToArray(), rawBoundaryNotes));
+                    var (targets, notes) = groups[i];
+                    _analysis.Add((root.Root.Id, root.Intervals[i].GroupId),
+                        new(targets is null ? [] : targets.Order().ToArray(), notes ?? []));
                 }
             }
         }
 
         private IEnumerable<(PureMidiTrackPlan TrackPlan, MidiSegment Segment)>
-            EnumerateAnalysisSegments(PureMidiRootPlan rootPlan)
+            EnumerateAnalysisSegments(PureMidiRootPlan rootPlan) =>
+            EnumerateIntervalMembers(rootPlan).Select(static item => (item.TrackPlan, item.Segment));
+
+        private IEnumerable<(PureMidiTrackPlan TrackPlan, MidiSegment Segment, int Index)>
+            EnumerateIntervalMembers(PureMidiRootPlan rootPlan)
         {
+            var intervals = rootPlan.Intervals;
+            if (intervals.Length == 0) yield break;
             foreach (PureMidiTrackPlan trackPlan in rootPlan.Tracks)
             {
+                // Use the full track, NOT trackPlan.Segments. The latter may
+                // omit an already-ended sibling needed for mid-range state.
+                int index = 0;
                 foreach (MidiSegment segment in trackPlan.Track.Segments
                     .Where(IsRepresentableMidiSegment)
                     .Where(value => value.ProjectStartTick < _compiledEndTick)
                     .OrderBy(value => value.ProjectStartTick)
                     .ThenBy(value => value.Id))
                 {
-                    long segmentEnd = checked(segment.ProjectStartTick + segment.LengthTicks);
-                    if (rootPlan.Intervals.Any(interval =>
-                        segment.ProjectStartTick < Math.Min(interval.EndTick, _compiledEndTick)
-                        && segmentEnd > interval.StartTick))
-                    {
-                        yield return (trackPlan, segment);
-                    }
+                    while (index < intervals.Length && intervals[index].EndTick <= segment.ProjectStartTick)
+                        index++;
+                    if (index == intervals.Length) break;
+                    if (checked(segment.ProjectStartTick + segment.LengthTicks) > intervals[index].StartTick)
+                        yield return (trackPlan, segment, index);
                 }
             }
         }

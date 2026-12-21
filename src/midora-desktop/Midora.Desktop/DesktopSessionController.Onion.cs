@@ -7,9 +7,6 @@ namespace Midora.Desktop;
 
 public sealed partial class DesktopSessionController
 {
-    private WorkspaceViewModel[] _onionWorkspaceRoster = [];
-    private void PublishOnionWorkspaceRoster()
-        => Volatile.Write(ref _onionWorkspaceRoster, Workspaces.ToArray());
 
     internal sealed record OnionControls(MidoraId TargetId, MidoraId? InstrumentId, bool Enabled, double Opacity,
         IReadOnlyList<MidoraId> Sources, OnionSourceMode SourceMode, MidoraId? Previous, MidoraId? Next);
@@ -138,10 +135,13 @@ public sealed partial class DesktopSessionController
         var project = context.Compilation.Project;
         var presentation = context.Persistence.Presentation;
         var state = presentation.Current;
-        foreach (var workspace in Volatile.Read(ref _onionWorkspaceRoster))
+        var roster = Volatile.Read(ref _workspaceRoster);
+        foreach (var workspace in roster)
         {
             if (!ReferenceEquals(context, _context)) return;
-            if (!Workspaces.Contains(workspace)) continue;
+            // A property notification above may have removed a later tab.
+            var current = Volatile.Read(ref _workspaceRoster);
+            if (!ReferenceEquals(roster, current) && !current.Contains(workspace)) continue;
             if (workspace.IsDisposed || workspace.IsPresentationSuspended)
             {
                 workspace.LastOnionRevision = (-1, -1, null);

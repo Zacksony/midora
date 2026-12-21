@@ -1109,6 +1109,15 @@ public sealed partial class TimelineRenderingTests(ITestOutputHelper output)
                 [new Point(TimelineSurface.ArrangementLaneHeaderWidth - 1, 42), viewport]);
             Assert.Empty(arrangement.PointerPositionText);
 
+            TimelineSurface strip = ArrangeSurface(TimelineSurfaceMode.SegmentStrip);
+            updatePointer.Invoke(strip, [new Point(120, 42), viewport]);
+            Assert.Equal("(300)", strip.PointerPositionText);
+            strip.OperationStepTicks = 96;
+            updatePointer.Invoke(strip, [new Point(120, 42), viewport]);
+            Assert.Equal("(288)", strip.PointerPositionText);
+            updatePointer.Invoke(strip, [new Point(120, 12), viewport]);
+            Assert.Empty(strip.PointerPositionText);
+
             TimelineSurface pianoRoll = ArrangeSurface(TimelineSurfaceMode.PianoRoll);
             updatePointer.Invoke(pianoRoll, [new Point(52 + 120, 24 + 35), viewport]);
             Assert.Equal("(300, 104)", pianoRoll.PointerPositionText);

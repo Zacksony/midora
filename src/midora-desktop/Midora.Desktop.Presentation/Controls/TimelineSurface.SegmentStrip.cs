@@ -60,13 +60,22 @@ public sealed partial class TimelineSurface
     private (TimelineItemEventArgs Item, Point Origin)? _stripDoubleClick;
     private bool _stripDrag;
     internal MidoraId? StripContextItemId { get; private set; }
+    internal long? StripContextTick { get; private set; }
+    internal long? StripContextSnappedTick { get; private set; }
+    internal long? StripContextCursor { get; private set; }
+
+    private void ClearStripContext()
+    {
+        StripContextItemId = null;
+        StripContextTick = StripContextSnappedTick = StripContextCursor = null;
+    }
 
     private void ResetStripInteraction()
     {
         _stripDoubleClick = null;
         _stripDrag = false;
         _marqueeSource = _contextSource = _actionPressSource = null;
-        StripContextItemId = null;
+        ClearStripContext();
         _visibleSegmentPreviewFallbackFrames.Clear();
         _segmentPreviewDetailTiles.Clear();
         _segmentPreviewDetailedBounds.Clear();

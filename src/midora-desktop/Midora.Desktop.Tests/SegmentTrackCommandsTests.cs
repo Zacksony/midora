@@ -110,6 +110,7 @@ public sealed class SegmentTrackCommandsTests(ITestOutputHelper output)
     internal sealed class IndexedNotes(int count) : IIndexedImmutableTimelineValueSource<LogicalNoteSnapshotValue>
     {
         internal int Reads;
+        internal int OrdinalLookups;
         private (int Page, LogicalNoteSnapshotValue[] Values) _cache = (-1, []);
         public int Count => count;
         public int PageCapacity => 4096;
@@ -124,6 +125,7 @@ public sealed class SegmentTrackCommandsTests(ITestOutputHelper output)
         public bool TryFindOrdinalById(MidoraId id, out int ordinal)
         {
             Interlocked.Increment(ref Reads);
+            Interlocked.Increment(ref OrdinalLookups);
             ordinal = (int)(id.Value - 1000);
             return (uint)ordinal < count;
         }
