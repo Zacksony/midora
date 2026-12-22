@@ -46,6 +46,7 @@ internal sealed partial class PagedTimelineObjectList<T, TValue> where T : class
             return;
         }
 
+        PublishLaneChanges(mutation);
         // Ordinary construction is a value-only append. Extend compact address
         // and spatial trees with the new leaves; do not store every appended
         // value again in the generic COW ID delta or rebuild the old ID index.

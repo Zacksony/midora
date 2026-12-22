@@ -26,14 +26,15 @@ public static class TimelineTempoTileRasterizer
         long end = TimelineTickMath.RasterQueryEnd((left + width) / pixelsPerTick, start);
         var columns = new TempoColumn[width];
         int count = 0;
-        source.Visit(start, end, 0, 1, item =>
+        foreach (TempoChange point in source.QueryTempoForRaster(start, end, cancellationToken))
         {
             if ((count++ & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
-            int x = (int)Math.Floor(item.StartTick * pixelsPerTick - left);
-            if ((uint)x >= (uint)width) return;
-            bool selected = selection?.Contains(item.Id) ?? item.State.HasFlag(TimelineItemState.Selected);
-            columns[x].Add(item.Value, selected, selection?.Primary == item.Id);
-        }, cancellationToken);
+            int x = (int)Math.Floor(point.Tick * pixelsPerTick - left);
+            if ((uint)x >= (uint)width) continue;
+            // Tempo has no baked selection. The live overlay owns it.
+            bool selected = selection?.Contains(point.Id) ?? false;
+            columns[x].Add(source.NormalizeTempo(point), selected, selection?.Primary == point.Id);
+        }
 
         byte[] pixels = new byte[checked(width * height * 4)];
         double radiusX = Math.Max(1, TimelineEventPointTileRasterizer.PointRadius * dpiX);

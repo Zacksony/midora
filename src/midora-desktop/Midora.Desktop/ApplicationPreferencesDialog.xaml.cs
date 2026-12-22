@@ -7,7 +7,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using Microsoft.Win32;
 using Midora.Application;
 using Midora.Audio;
 using Midora.Common;
@@ -98,6 +97,9 @@ public partial class ApplicationPreferencesDialog : Window
         StopCursorBox.SelectedItem = preferences.Playback.StopCursorBehavior;
         LanguageBox.SelectedItem = preferences.Appearance.Language;
         EventLaneLinesBox.IsChecked = preferences.Appearance.ShowEventLaneLines;
+        VelocityLightBox.IsChecked = preferences.Appearance.UsePianoVelocityBrightness;
+        MinimumLightBox.Text = preferences.Appearance.PianoMinimumBrightness.ToString(CultureInfo.InvariantCulture);
+        MaximumLightBox.Text = preferences.Appearance.PianoMaximumBrightness.ToString(CultureInfo.InvariantCulture);
         RealtimeAudioPreferences realtime = preferences.RealtimeAudio;
         DeviceChoice current = realtime.PlaybackOutputDeviceId is null
             ? DeviceChoice.SystemDefault
@@ -136,17 +138,16 @@ public partial class ApplicationPreferencesDialog : Window
 
     private void OnAddSoundFontsClick(object sender, RoutedEventArgs e)
     {
-        OpenFileDialog dialog = new()
+        FilePicker dialog = new(FilePickerPurpose.AddSoundFont, PickerKind.Open)
         {
             Title = "Add SoundFonts",
             Filter = "SoundFonts (*.sf2;*.sfz)|*.sf2;*.sfz|SoundFont 2 (*.sf2)|*.sf2|SFZ Instrument (*.sfz)|*.sfz|All files (*.*)|*.*",
-            CheckFileExists = true,
             Multiselect = true,
-            InitialDirectory = _soundFonts.Count == 0
+            FallbackDirectory = _soundFonts.Count == 0
                 ? null
                 : Path.GetDirectoryName(_soundFonts[^1].Path)
         };
-        if (dialog.ShowDialog(this) == true)
+        if (dialog.Pick(this))
         {
             _suppressSoundFontCatalogRefresh = true;
             try
@@ -364,6 +365,22 @@ public partial class ApplicationPreferencesDialog : Window
             return;
         }
 
+        bool useVelocity = VelocityLightBox.IsChecked == true;
+        int minimum = _initial.Appearance.PianoMinimumBrightness;
+        int maximum = _initial.Appearance.PianoMaximumBrightness;
+        if (useVelocity)
+        {
+            if (!TryInt(MinimumLightBox.Text, "Minimum brightness (%)", 10, 100, out minimum)
+                || !TryInt(MaximumLightBox.Text, "Maximum brightness (%)", minimum, 100, out maximum))
+                return;
+        }
+        else if (int.TryParse(MinimumLightBox.Text, out int low) && int.TryParse(MaximumLightBox.Text, out int high)
+            && low >= 10 && low <= high && high <= 100)
+        {
+            minimum = low;
+            maximum = high;
+        }
+
         try
         {
             long quotaBytes = decimal.ToInt64(decimal.Round(
@@ -388,7 +405,10 @@ public partial class ApplicationPreferencesDialog : Window
                     LanguageBox.SelectedItem as string
                         ?? AppearancePreferences.EnglishLanguage)
                 {
-                    ShowEventLaneLines = EventLaneLinesBox.IsChecked == true
+                    ShowEventLaneLines = EventLaneLinesBox.IsChecked == true,
+                    UsePianoVelocityBrightness = useVelocity,
+                    PianoMinimumBrightness = minimum,
+                    PianoMaximumBrightness = maximum
                 },
                 SoundFonts = _soundFonts
                     .Select(value => value.ToPreference())

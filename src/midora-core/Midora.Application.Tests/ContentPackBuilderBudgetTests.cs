@@ -10,6 +10,37 @@ public sealed class ContentPackBuilderBudgetTests : IDisposable
 
     public ContentPackBuilderBudgetTests() => Directory.CreateDirectory(_directory);
 
+    [Fact]
+    public void NotePeaksArePerKeyAndNeverSkipEditsOrMissingMetadata()
+    {
+        var path = PathFor("peaks.mpk");
+        using var writer = new PureMidiContentPackWriter(path);
+        for (int i = 0; i < 1024; i++)
+            writer.AddNote(new(1), new(new(100 + i), i, 1, 63 + i % 2, i == 0 ? 100 : i % 2 == 0 ? 9 : 123, 127, 2 * i, 2 * i + 1));
+        using var pack = writer.Complete();
+        Assert.Equal(1, Read(pack, 100, null));
+        Assert.Equal(0, pack.PageCacheMissCount);
+        using var reopened = PureMidiContentPack.Open(path);
+        Assert.True(Read(reopened, 100, null) >= 1024);
+        Assert.Equal(1, Read(reopened, 100, null));
+        Assert.True(Read(reopened, 9, new HashSet<MidoraId> { new(100) }) > 1);
+        Assert.Equal(1, Read(reopened, 100, null));
+
+        static int Read(PureMidiContentPack pack, int expected, IReadOnlySet<MidoraId>? exclusions)
+        {
+            var source = Assert.IsAssignableFrom<IPureMidiContentOverviewSource>(pack.GetSegmentSource(new(1)));
+            var values = new TimelineNoteVelocityColumns(2, 63, 65);
+            var projection = new TimelineRasterColumnProjection(0, 2048, 0, 0, .0001, 2)
+                { NoteMasksOnly = true, NoteVelocities = values };
+            Assert.True(source.TryAccumulateNoteRasterColumns(projection, 63, 64,
+                new TimelineRasterColumnSummary[2], exclusions, out int work));
+            Assert.Equal(expected, values.Row(63)[0]);
+            Assert.Equal(123, values.Row(64)[0]);
+            Assert.Equal(0, values.Row(64)[1]);
+            return work;
+        }
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(100)]

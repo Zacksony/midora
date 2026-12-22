@@ -238,6 +238,11 @@ public sealed class PureMidiContentPackWriter : IDisposable
         PureMidiContentPack result = decodedCache is null
             ? PureMidiContentPack.Open(_path)
             : PureMidiContentPack.Open(_path, decodedCache);
+        // These are not part of the pack format. Match the wire digest
+        // before carrying the just-encoded immutable display hints over.
+        for (int i = 0; i < Math.Min(_pages.Count, PureMidiContentPack.VelocitySummaryPageLimit); i++)
+            if (_pages[i].KeyPeaks is { } peaks)
+                result.SeedKeyPeaks(i, _pages[i].DecodedSha256, peaks);
         _completed = true;
         _pages.Clear();
         _pages.Capacity = 0;
@@ -467,8 +472,8 @@ public sealed class PureMidiContentPackWriter : IDisposable
                 decodedBuffer = ArrayPool<byte>.Shared.Rent(page.DecodedByteCount);
                 page.ChangeActualCapacity(decodedBuffer.LongLength);
             }
-            if (page.NoteEndpoints is not null || page.ChannelEndpoints is not null)
-                SerializeEndpoints(page, decodedBuffer);
+            byte[]? peaks = page.NoteEndpoints is not null || page.ChannelEndpoints is not null
+                ? SerializeEndpoints(page, decodedBuffer) : null;
             byte[] decodedSha256 = SHA256.HashData(
                 decodedBuffer.AsSpan(0, page.DecodedByteCount));
             page.CancellationToken.ThrowIfCancellationRequested();
@@ -485,7 +490,7 @@ public sealed class PureMidiContentPackWriter : IDisposable
                 brotli.Write(decodedBuffer.AsSpan(0, page.DecodedByteCount));
             }
             PooledBuffer stored = compressed.Detach();
-            return new(page, stored, decodedSha256);
+            return new(page, stored, decodedSha256, peaks);
         }
         finally
         {
@@ -493,7 +498,7 @@ public sealed class PureMidiContentPackWriter : IDisposable
         }
     }
 
-    private static void SerializeEndpoints(UnencodedPage page, byte[] destination)
+    private static byte[]? SerializeEndpoints(UnencodedPage page, byte[] destination)
     {
         if (page.NoteEndpoints is not null)
         {
@@ -521,10 +526,17 @@ public sealed class PureMidiContentPackWriter : IDisposable
         Span<byte> bytes = destination.AsSpan(0, page.DecodedByteCount);
         if (page.NoteEndpoints is not null)
         {
+            byte[]? peaks = page.Kind == PureMidiContentRecordKind.NoteOnEndpoint &&
+                page.RecordCount >= PureMidiContentPack.VelocitySummaryMinimumCount &&
+                page.MinimumRasterValue != page.MaximumRasterValue ? new byte[128] : null;
             for (int index = 0; index < page.RecordCount; index++)
             {
+                ref readonly var note = ref page.NoteEndpoints[index];
+                if (peaks is not null && (uint)note.Key < 128 && note.NoteOnVelocity > peaks[note.Key])
+                    peaks[note.Key] = (byte)note.NoteOnVelocity;
                 WriteNote(bytes.Slice(index * 52, 52), page.NoteEndpoints[index]);
             }
+            return peaks;
         }
         else
         {
@@ -533,6 +545,7 @@ public sealed class PureMidiContentPackWriter : IDisposable
             {
                 WriteChannelEvent(bytes.Slice(index * 36, 36), values[index]);
             }
+            return null;
         }
     }
 
@@ -602,7 +615,8 @@ public sealed class PureMidiContentPackWriter : IDisposable
                 offset,
                 encoded.Stored.Count,
                 encoded.Source.DecodedByteCount,
-                encoded.DecodedSha256));
+                encoded.DecodedSha256,
+                _pages.Count < PureMidiContentPack.VelocitySummaryPageLimit ? encoded.KeyPeaks : null));
         }
         finally
         {
@@ -694,13 +708,14 @@ public sealed class PureMidiContentPackWriter : IDisposable
     private sealed class EncodedPage(
         UnencodedPage source,
         PooledBuffer stored,
-        byte[] decodedSha256) : IDisposable
+        byte[] decodedSha256, byte[]? keyPeaks) : IDisposable
     {
         private bool _disposed;
 
         public UnencodedPage Source { get; } = source;
         public PooledBuffer Stored { get; } = stored;
         public byte[] DecodedSha256 { get; } = decodedSha256;
+        public byte[]? KeyPeaks { get; } = keyPeaks;
 
         public void Dispose()
         {
@@ -1362,7 +1377,7 @@ public sealed class PureMidiContentPackWriter : IDisposable
         long Offset,
         int StoredByteCount,
         int DecodedByteCount,
-        byte[] DecodedSha256);
+        byte[] DecodedSha256, byte[]? KeyPeaks);
 }
 
 public sealed class PureMidiContentPackDecodedCache : IDisposable
@@ -1594,6 +1609,17 @@ public sealed class PureMidiContentPack : IDisposable
     private long _pageCacheMissCount;
     private volatile bool _disposed;
     internal bool IsClosed => _disposed;
+
+    // Runtime only: at most 1 MiB of key maxima per content pack.
+    internal const int VelocitySummaryPageLimit = 8192;
+    internal const int VelocitySummaryMinimumCount = 512;
+    internal void SeedKeyPeaks(int index, byte[] digest, byte[] maxima)
+    {
+        if ((uint)index < (uint)_pages.Length && index < VelocitySummaryPageLimit &&
+            _pages[index].Kind == PureMidiContentRecordKind.NoteOnEndpoint &&
+            _pages[index].DecodedSha256.AsSpan().SequenceEqual(digest))
+            Interlocked.CompareExchange(ref _pages[index].KeyPeaks, maxima, null);
+    }
 
     private PureMidiContentPack(
         string path,
@@ -1917,6 +1943,10 @@ public sealed class PureMidiContentPack : IDisposable
         ulong laneMaskHigh = 0;
         int minimumRasterValue = int.MaxValue;
         int maximumRasterValue = int.MinValue;
+        byte[]? peaks = descriptor.Kind == PureMidiContentRecordKind.NoteOnEndpoint &&
+            descriptor.Index < VelocitySummaryPageLimit && descriptor.RecordCount >= VelocitySummaryMinimumCount &&
+            descriptor.MinimumRasterValue != descriptor.MaximumRasterValue &&
+            Volatile.Read(ref descriptor.KeyPeaks) is null ? new byte[128] : null;
         // The directory interval is untrusted. Validate every address as
         // well as uniqueness; a dense page needs at most 8 KiB for this.
         long idSpan = descriptor.MaximumId.Value - descriptor.MinimumId.Value;
@@ -1946,6 +1976,8 @@ public sealed class PureMidiContentPack : IDisposable
                     if (descriptor.Kind == PureMidiContentRecordKind.NoteOnEndpoint)
                     {
                         Record(value.Id, value.StartTick, value.StartTick, value.Key, value.NoteOnVelocity);
+                        if (peaks is not null && peaks[value.Key] < value.NoteOnVelocity)
+                            peaks[value.Key] = (byte)value.NoteOnVelocity;
                         maximumActiveEndTick = Math.Max(maximumActiveEndTick, endTick);
                     }
                     else if (descriptor.Kind == PureMidiContentRecordKind.NoteOffEndpoint)
@@ -2002,6 +2034,7 @@ public sealed class PureMidiContentPack : IDisposable
         {
             throw new InvalidDataException("Pure MIDI content page metadata does not match its decoded records.");
         }
+        if (peaks is not null) Interlocked.CompareExchange(ref descriptor.KeyPeaks, peaks, null);
 
         void Record(MidoraId id, long startTick, long endTick, int key, int rasterValue)
         {
@@ -2573,7 +2606,7 @@ public sealed class PureMidiContentPack : IDisposable
                     page.MinimumTick, page.MaximumTick, page.MaximumActiveEndTick,
                     page.MinimumKey, page.MaximumKey, minimumKey, maximumKey,
                     page.LaneMaskLow, page.LaneMaskHigh, page.MinimumRasterValue / 127d,
-                    page.MaximumRasterValue / 127d, page.RecordCount))
+                    page.MaximumRasterValue / 127d, page.RecordCount, Volatile.Read(ref page.KeyPeaks)))
                 {
                     sourceWorkCount++;
                     continue;
@@ -3670,6 +3703,9 @@ public sealed class PureMidiContentPack : IDisposable
         long Offset,
         int StoredByteCount,
         int DecodedByteCount,
-        byte[] DecodedSha256);
+        byte[] DecodedSha256)
+    {
+        public byte[]? KeyPeaks;
+    }
 
 }

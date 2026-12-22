@@ -157,7 +157,10 @@ public sealed class ApplicationPreferencesStore
                 Appearance = new AppearancePreferences(
                     dto.Language ?? AppearancePreferences.Default.Language)
                 {
-                    ShowEventLaneLines = dto.ShowEventLaneLines ?? AppearancePreferences.Default.ShowEventLaneLines
+                    ShowEventLaneLines = dto.ShowEventLaneLines ?? AppearancePreferences.Default.ShowEventLaneLines,
+                    UsePianoVelocityBrightness = dto.UsePianoVelocityBrightness ?? AppearancePreferences.Default.UsePianoVelocityBrightness,
+                    PianoMinimumBrightness = dto.PianoMinimumBrightness ?? AppearancePreferences.Default.PianoMinimumBrightness,
+                    PianoMaximumBrightness = dto.PianoMaximumBrightness ?? AppearancePreferences.Default.PianoMaximumBrightness
                 },
                 InstrumentAudition = dto.InstrumentAudition ?? InstrumentAuditionPreferences.Default
             };
@@ -295,6 +298,9 @@ public sealed class ApplicationPreferencesStore
                 StopCursorBehavior = preferences.Playback.StopCursorBehavior.ToString(),
                 Language = preferences.Appearance.Language,
                 ShowEventLaneLines = preferences.Appearance.ShowEventLaneLines,
+            UsePianoVelocityBrightness = preferences.Appearance.UsePianoVelocityBrightness,
+            PianoMinimumBrightness = preferences.Appearance.PianoMinimumBrightness,
+            PianoMaximumBrightness = preferences.Appearance.PianoMaximumBrightness,
                 InstrumentAudition = preferences.InstrumentAudition,
                 SoundFonts = preferences.SoundFonts
                     .Select(value => new ApplicationSoundFontPreferenceJsonV1
@@ -476,6 +482,9 @@ internal sealed class ApplicationPreferencesJsonV1
 {
     [JsonPropertyOrder(21)]
     public bool? ShowEventLaneLines { get; set; }
+    [JsonPropertyOrder(22)] public bool? UsePianoVelocityBrightness { get; set; }
+    [JsonPropertyOrder(23)] public int? PianoMinimumBrightness { get; set; }
+    [JsonPropertyOrder(24)] public int? PianoMaximumBrightness { get; set; }
 
     [JsonPropertyOrder(20)]
     public InstrumentAuditionPreferences? InstrumentAudition { get; set; }

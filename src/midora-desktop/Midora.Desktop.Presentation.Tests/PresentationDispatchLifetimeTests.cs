@@ -140,7 +140,7 @@ public sealed class PresentationDispatchLifetimeTests
             .Invoke(surface, null);
         long generation = (long)typeof(TimelineSurface)
             .GetField("_segmentPreviewWarmupGeneration", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(surface)!;
-        typeof(TimelineSurface).GetMethod("ScheduleSegmentPreviewWarmupRetry", BindingFlags.Instance | BindingFlags.NonPublic)!
+        typeof(TimelineSurface).GetMethod("QueueSegmentPreviewWarmup", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(surface, [generation]);
         surface.RaiseEvent(new RoutedEventArgs(FrameworkElement.UnloadedEvent));
         return (new(surface), new(snapshot), new(project));

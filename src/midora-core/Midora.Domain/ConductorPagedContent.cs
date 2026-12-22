@@ -323,13 +323,28 @@ public sealed class ConductorQuerySnapshot<T> : IReadOnlyList<T> where T : class
         for (int first = LowerBoundTick(startTick); first < Count;)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!TryGetPageByOrdinal(first, PageCapacity, out var page)) yield break;
-            foreach (T value in page.Values)
+            // Read one immutable run at a time. An arbitrary ordinal may
+            // start in a short/split leaf, including a replacement overlay.
+            var leaf = Values.FindLeaf(first, out int offset);
+            if (leaf.Replacements.Count == 0)
             {
+                var run = leaf.BaseValues.ReadRun(offset);
+                for (int i = 0; i < run.Length; i++)
+                {
+                    T value = run.Span[i];
+                    if (ConductorRecord<T>.Tick(value) >= endTick) yield break;
+                    yield return value;
+                }
+                first += run.Length;
+                continue;
+            }
+            for (int i = offset; i < leaf.Count; i++)
+            {
+                T value = leaf.GetValue(i);
                 if (ConductorRecord<T>.Tick(value) >= endTick) yield break;
                 yield return value;
             }
-            first += page.Count;
+            first += leaf.Count - offset;
         }
     }
     public bool TryQueryTickRangeCached(long startTick, long endTick, Action<T> visitor)

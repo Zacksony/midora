@@ -3689,7 +3689,9 @@ public sealed partial class TimelineRenderingTests(ITestOutputHelper output)
             long coarseContentWidth = TimelineSegmentPreviewRasterizer.GetFixedPreviewContentWidth(
                 segmentLengthTicks,
                 768,
-                TimelineSegmentPreviewRasterizer.SelectWarmupLod(segmentLengthTicks, 768));
+                TimelineSegmentPreviewRasterizer.SelectFallbackLod(segmentLengthTicks, 768));
+            long coarseTiles = 1 + (coarseContentWidth - 1) / TimelineSegmentPreviewRasterizer.FixedPreviewTileSize;
+            Assert.InRange(coarseTiles, 5, TimelineSegmentPreviewRasterizer.MaximumFallbackTilesPerSegment);
             ManualResetEventSlim releaseSlowFallback = new(false);
             RecordingSegmentPreviewSource fastSource = new(coarseContentWidth, fingerprint: 11);
             RecordingSegmentPreviewSource slowSource = new(
@@ -3748,7 +3750,7 @@ public sealed partial class TimelineRenderingTests(ITestOutputHelper output)
                 for (int attempt = 0;
                     attempt < 200
                     && fastSource.CoarseQueryCount
-                        < TimelineSegmentPreviewRasterizer.MaximumWarmupTilesPerSegment;
+                        < coarseTiles;
                     attempt++)
                 {
                     _ = RenderVisual(surface);
@@ -3758,7 +3760,7 @@ public sealed partial class TimelineRenderingTests(ITestOutputHelper output)
 
                 Assert.True(
                     fastSource.CoarseQueryCount
-                        >= TimelineSegmentPreviewRasterizer.MaximumWarmupTilesPerSegment,
+                        >= coarseTiles,
                     "The fast Segment never completed its bounded fallback frame.");
                 for (int attempt = 0; attempt < 20; attempt++)
                 {

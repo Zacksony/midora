@@ -45,6 +45,9 @@ public sealed class DirectMidiChannelEventQuerySnapshot
     public int Count { get; }
     public long Generation { get; }
 
+    internal TimelineLaneRevisions<DirectMidiLaneKey> LaneRevisions { get; init; } = new();
+    public TimelineLaneRevision GetLaneRevision(DirectMidiLaneKey key) => LaneRevisions[key];
+
     private IReadOnlyDictionary<DirectMidiLaneKey, int>? _targetCounts;
     public IReadOnlyDictionary<DirectMidiLaneKey, int> GetTargetCounts(CancellationToken cancellationToken = default)
     {
@@ -395,6 +398,7 @@ public sealed class OpaqueMidiEventQuerySnapshot
 
     public int Count { get; }
     public long Generation { get; }
+    public TimelineLaneRevision LaneRevision { get; } = new();
 
     internal IEnumerable<OpaqueMidiEventSourceMatch> ResolveSourceMatches(IReadOnlySet<MidoraId> ids) =>
         _source is null ? [] : _sourceIdCache.Resolve(ids, _source);

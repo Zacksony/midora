@@ -15,7 +15,7 @@ public static class TimelineGridPresentation
     /// <summary>Labels use a global bar ordinal phase, never the viewport's left edge.</summary>
     public static void BuildBarRulerLines(long startTick, long endTick,
         ProjectTimeSignatureMap map, List<TimelineGridLine> destination,
-        long minimumTickSpacing, long projectTickOffset = 0)
+        long minimumTickSpacing, long projectTickOffset = 0, Func<ulong, long>? labelSpacing = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(startTick);
         ArgumentOutOfRangeException.ThrowIfLessThan(minimumTickSpacing, 1);
@@ -25,33 +25,58 @@ public static class TimelineGridPresentation
         Int128 first = Int128.Max(0, (Int128)startTick + projectTickOffset);
         Int128 end = Int128.Min((Int128)long.MaxValue + 1, (Int128)endTick + projectTickOffset);
         if (endTick <= startTick || end <= first) return;
-        ulong lastBar = map.GetBarBounds((long)(end - 1)).Bar;
-        // A map-wide stride remains stable while panning across a time-signature
-        // boundary. Powers of two also preserve existing labels while zooming out.
-        ulong wanted = (ulong)(1 + (minimumTickSpacing - 1) / map.MinimumFullBarLengthTicks);
-        ulong stride = 1;
-        while (stride < wanted) stride <<= 1;
-        // Abrupt signature changes can create arbitrarily short partial bars.
-        // Retain at most the first eligible ordinal in each globally anchored
-        // tick bucket. This bounds work by visible label slots without making
-        // one short bar suppress labels throughout the entire project.
-        Int128 bucketStart = first / minimumTickSpacing * minimumTickSpacing;
-        while (bucketStart < end)
+        // Search by global display slots, never by enumerating signature changes.
+        // A candidate's phase belongs to its own meter, even when the slot starts
+        // in the previous meter. Resolve collisions against preceding *candidates*
+        // (not preceding drawn labels), so panning/cropping cannot change phase.
+        Int128 slot = minimumTickSpacing;
+        Int128 bucket = Int128.Max(0, (first / slot - 2) * slot);
+        Int128 occupiedUntil = 0;
+        while (bucket < end)
         {
-            ulong firstBar = map.GetBarBounds((long)bucketStart).Bar;
-            UInt128 ordinal = ((UInt128)firstBar - 1 + stride - 1) / stride * stride + 1;
-            if (ordinal > lastBar) break;
-            long projectTick = map.GetTick(new((ulong)ordinal, 1, 0));
-            if (projectTick < bucketStart)
+            Int128 next = Int128.Min((Int128)long.MaxValue + 1, bucket + slot);
+            var left = map.GetBarBounds((long)bucket);
+            if (left.StartTick < bucket && left.EndTick >= next)
             {
-                ordinal += stride;
-                if (ordinal > lastBar) break;
-                projectTick = map.GetTick(new((ulong)ordinal, 1, 0));
+                // One very long bar can span many slots.
+                // The last slot is clipped at Int64.MaxValue + 1. The
+                // containing bar can end inside its unclipped extent.
+                bucket = Int128.Max(next, left.EndTick / slot * slot);
+                continue;
             }
-            Int128 local = (Int128)projectTick - projectTickOffset;
-            if (local >= startTick && local < endTick)
-                destination.Add(new((long)local, TimelineGridLineKind.Bar));
-            bucketStart = ((Int128)projectTick / minimumTickSpacing + 1) * minimumTickSpacing;
+            if (left.StartTick < bucket) left = map.GetBarBounds((long)left.EndTick);
+            var right = map.GetBarBounds((long)(next - 1));
+            if (TryCandidate(left, left.Bar, right.Bar, out var chosen)
+                || (right.Bar != left.Bar && TryCandidate(right, left.Bar, right.Bar, out chosen)))
+            {
+                long tick = chosen.StartTick;
+                Int128 local = (Int128)tick - projectTickOffset;
+                if (tick >= occupiedUntil && local >= startTick && local < endTick)
+                    destination.Add(new((long)local, TimelineGridLineKind.Bar));
+                // The longest UInt64 label at the ruler font fits in two slots.
+                occupiedUntil = Int128.Max(occupiedUntil, tick + RequiredSpacing(chosen.Bar));
+            }
+            bucket = next;
+        }
+
+        Int128 RequiredSpacing(ulong bar) => labelSpacing is null ? slot
+            : Int128.Clamp(labelSpacing(bar), slot, slot * 2);
+
+        bool TryCandidate(ProjectBarBounds meter, ulong low, ulong high, out ProjectBarBounds candidate)
+        {
+            ulong stride = Stride(meter);
+            ulong ordinal = ((low - 1 + (stride - 1)) / stride) * stride + 1;
+            candidate = default;
+            if (ordinal > high) return false;
+            candidate = ordinal == meter.Bar ? meter : map.GetBarBounds(map.GetTick(new(ordinal, 1, 0)));
+            return (ordinal - 1) % Stride(candidate) == 0;
+        }
+
+        ulong Stride(ProjectBarBounds bar)
+        {
+            long length = (long)bar.Numerator * bar.TicksPerBeat;
+            ulong wanted = (ulong)(1 + (RequiredSpacing(bar.Bar) - 1) / length);
+            return System.Numerics.BitOperations.RoundUpToPowerOf2(wanted);
         }
     }
 

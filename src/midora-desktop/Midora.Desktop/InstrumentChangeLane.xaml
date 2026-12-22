@@ -68,10 +68,13 @@
  <Grid Background="{DynamicResource Brush.Surface.0}">
   <Grid x:Name="PointHost" ClipToBounds="True">
    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="12"/></Grid.ColumnDefinitions>
-   <ui:TimelineSurface x:Name="Backdrop" SurfaceMode="Conductor" CanEdit="False" IsHitTestVisible="False" IsTimeRangeSelectionEnabled="False"
+   <ui:TimelineSurface x:Name="Backdrop" ExternalEditCursor="True" SurfaceMode="Conductor" CanEdit="False" IsHitTestVisible="False" IsTimeRangeSelectionEnabled="False"
      LaneHeaderWidthOverride="64" DisplayGridUsesBars="True" FirstLane="0"/>
    <local:InstrumentChangeLaneVisual x:Name="Points"/>
    <local:InstrumentChangeGestureVisual x:Name="GestureOverlay" IsHitTestVisible="False"/>
+   <ui:TimelinePlaybackCursorOverlay SurfaceMode="Conductor" LaneHeaderWidthOverride="64"
+       StartTick="{Binding StartTick, ElementName=Backdrop}" TickSpan="{Binding TickSpan, ElementName=Backdrop}"
+       PlaybackCursorTick="{Binding PlaybackCursorTick, ElementName=Backdrop}" EditCursorTick="{Binding EditCursorTick, ElementName=Backdrop}"/>
    <Border Grid.Column="1" Background="{DynamicResource Brush.Surface.1}"/>
   </Grid>
  </Grid>

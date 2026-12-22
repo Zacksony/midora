@@ -1,0 +1,28 @@
+<Project>
+  <!-- Preserve the source ICO. Normalize alpha only during packaging of the known
+       nine-frame artwork, for both the PE resource and WPF pack URI. -->
+  <PropertyGroup>
+    <_OriginalProductIcon>$(MSBuildThisFileDirectory)..\assets\midora.ico</_OriginalProductIcon>
+    <_ProductIconTask>$(MSBuildThisFileDirectory)Pack-ProductIcon.ps1</_ProductIconTask>
+    <_ProductIconTargets>$(MSBuildThisFileFullPath)</_ProductIconTargets>
+  </PropertyGroup>
+  <Target Name="PrepareProductIcon" BeforeTargets="PrepareForBuild"
+          Condition="'$(DesignTimeBuild)' != 'true'"
+          DependsOnTargets="PackProductIcon">
+    <PropertyGroup>
+      <ApplicationIcon>$(IntermediateOutputPath)product\midora.ico</ApplicationIcon>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(AssemblyName)' == 'Midora'">
+      <Resource Remove="..\..\..\assets\midora.ico" />
+      <Resource Include="$(ApplicationIcon)" Link="Assets\midora.ico" />
+    </ItemGroup>
+    <ItemGroup>
+      <FileWrites Include="$(ApplicationIcon)" />
+    </ItemGroup>
+  </Target>
+  <Target Name="PackProductIcon" Inputs="$(_OriginalProductIcon);$(_ProductIconTask);$(_ProductIconTargets)"
+          Outputs="$(IntermediateOutputPath)product\midora.ico">
+    <MakeDir Directories="$(IntermediateOutputPath)product" />
+    <Exec Command="powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;$(_ProductIconTask)&quot; -Source &quot;$(_OriginalProductIcon)&quot; -OutputFile &quot;$(IntermediateOutputPath)product\midora.ico&quot;" />
+  </Target>
+</Project>

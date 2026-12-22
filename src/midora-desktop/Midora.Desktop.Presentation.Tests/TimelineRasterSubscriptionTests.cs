@@ -10,6 +10,9 @@ using Xunit.Abstractions;
 
 namespace Midora.Desktop.Presentation.Tests;
 
+// Strip unload/reload asserts that the shared LRU survives every cycle.
+// An unrelated session-wide Clear must not be allowed between those frames.
+[Collection(nameof(SharedRasterSession))]
 public sealed class TimelineRasterSubscriptionTests(ITestOutputHelper output)
 {
     [Fact]

@@ -440,6 +440,46 @@ public sealed class PagedTimelineCollectionTests
     }
 
     [Fact]
+    public void PerKeyVelocityMatchesIndependentProjectionAcrossPagedSources()
+    {
+        const int width = 258;
+        using MidoraProject project = new(192);
+        Segment logical = new(project) { LengthTicks = 100_000 };
+        SubVoice voice = new(project);
+        MidiSegment midi = new(project) { LengthTicks = 100_000 };
+        var rng = new Random(27);
+        var source = Enumerable.Range(0, 20_000).Select(i =>
+            (Tick: i * 3L, Gate: i % 1231 == 0 ? 1500 : i % 5 + 1, Key: i % 128, Vel: rng.Next(1,128))).ToArray();
+        logical.Notes.AddRange(source.Select(n => new LogicalNote(project)
+            { StartTick = n.Tick, LengthTicks = n.Gate, Note = n.Key, Velocity = n.Vel }));
+        voice.Events.AddRange(source.Select(n => new TemplateEvent(project)
+            { Kind = TemplateEventKind.Note, Tick = n.Tick, LengthTicks = n.Gate, Number = n.Key, Value = n.Vel }));
+        midi.Notes.AddRange(source.Select(n => new DirectMidiNote(project)
+            { StartTick = n.Tick, LengthTicks = n.Gate, Key = n.Key, NoteOnVelocity = n.Vel }));
+        foreach (var (from, to, left, right, scale) in new[]
+            { (0,128,0,60000,.0001), (33,65,100,30000,.008), (60,80,14000,16000,.125) })
+        {
+            var p = new TimelineRasterColumnProjection(left, right, left, -1.5, scale, width) { NoteMasksOnly = true };
+            byte[][] expected = Enumerable.Range(0,128).Select(_ => new byte[width]).ToArray();
+            foreach (var n in source)
+                if (p.TryGetColumns(n.Tick, n.Tick + n.Gate, out int start, out int end))
+                    for (int i = start; i < end; i++)
+                        expected[n.Key][i] = Math.Max(expected[n.Key][i], (byte)n.Vel);
+
+            foreach (int variant in new[] { 0, 1, 2 })
+            {
+                var data = new TimelineNoteVelocityColumns(width, from, to);
+                var request = p with { NoteVelocities = data };
+                var columns = new TimelineRasterColumnSummary[width];
+                if (variant == 0) logical.Notes.CreateQuerySnapshot().AccumulateRasterColumns(request, from, to-1, columns);
+                else if (variant == 1) voice.Events.CreateQuerySnapshot().AccumulateNoteRasterColumns(request, from, to-1, columns);
+                else Assert.True(midi.Notes.CreateQuerySnapshot().TryAccumulateRasterColumns(request, from, to-1, columns, out _));
+                for (int key = from; key < to; key++) Assert.Equal(expected[key], data.Row(key).ToArray());
+            }
+        }
+    }
+
+    [Fact]
     public void NoteMaskOnlyFastPathMatchesPerNoteOccupancyAndBothEdges()
     {
         const int width = 258;
@@ -830,6 +870,39 @@ public sealed class PagedTimelineCollectionTests
         Assert.Equal(
             Enumerable.Range(0, 50_000).Select(index => index * 2L + 1),
             segment.Notes.Select(static value => value.StartTick));
+    }
+
+    [Fact]
+    public void StreamingSignalBlocksMatchSortedQueriesBeforeAndAfterLocalOverlays()
+    {
+        using var project = new MidoraProject(480);
+        var lane = new LogicalParameterLane(project);
+        var voice = new SubVoice(project);
+        var random = new Random(812);
+        lane.Points.AddRange(Enumerable.Range(0, 5001).Select(i =>
+            new CurvePoint(project, random.Next(4096), i % 128, CurveInterpolation.Step)));
+        voice.Events.AddRange(Enumerable.Range(0, 5001).Select(i =>
+            i % 3 != 0 ? TemplateEvent.ControlChange(project, random.Next(4096), 10, i % 128)
+                : TemplateEvent.Note(project, random.Next(4096), 48, i % 128, 80)));
+        var before = lane.Points.CreateQuerySnapshot();
+        var templates = voice.Events.CreateQuerySnapshot();
+        for (int i = 0; i < 50; i++)
+        {
+            int ordinal = random.Next(5001);
+            lane.Points[ordinal] = lane.Points[ordinal] with { Tick = i, Value = 127 };
+            voice.Events[ordinal].Tick = i;
+        }
+        var after = lane.Points.CreateQuerySnapshot();
+        var edited = voice.Events.CreateQuerySnapshot();
+        foreach (var (start, end) in new[] { (0, 5000), (0, 1), (12, 123), (222, 3555), (3000, 4021), (4096, 4200) })
+        {
+            foreach (var data in new[] { before, after })
+                Assert.Equal(data.QueryValues(start, end).OrderBy(p => p.Id.Value),
+                    data.QuerySignalCandidates(start, end).OrderBy(p => p.Id.Value));
+            foreach (var data in new[] { templates, edited })
+                Assert.Equal(data.QueryEvents(start, end).OrderBy(p => p.Id.Value),
+                    data.QuerySignalCandidates(start, end).OrderBy(p => p.Id.Value));
+        }
     }
 
     [Fact]

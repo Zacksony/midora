@@ -18,6 +18,10 @@ public sealed partial class TimelineSurface
     }
 
     private CancellationTokenSource? _stepSignalCancellation;
+    // A separate bounded queue prevents a heavy point/selection fingerprint
+    // or a low-priority neighbour from blocking every visible line. The
+    // semaphore is shared across surfaces; no dedicated thread per editor.
+    private static readonly SemaphoreSlim SignalWorkers = new(2, 2);
 
     private CancellationToken GetRasterRequestToken(TimelineRasterLayer layer)
     {
@@ -72,20 +76,25 @@ public sealed partial class TimelineSurface
         DrawingGroup signal = new();
         using (DrawingContext signalContext = signal.Open())
         {
-            foreach (long y in TimelineTickMath.InclusiveIndices(firstY, lastY))
             foreach (long x in TimelineTickMath.InclusiveIndices(firstX, lastX))
             {
-                long tileX = x, tileY = y;
-                var preparation = new TileFingerprintRequestKey(TimelineRasterLayer.EventSignal,
-                    snapshot.SemanticRevision, projection, -1, hx, vy, tileX, tileY, dx, dy);
-                if (!TryGetPreparedTileFingerprint(preparation, snapshot,
-                    () => TimelineStepSignalRasterizer.Fingerprint(source, ppt, tileX, rasterX, token), false, out ulong fingerprint)) continue;
-                var key = new TimelineRasterCacheKey(TimelineRasterLayer.EventSignal, projection,
-                    fingerprint, hx, vy, tileX, tileY, ColorToArgb(color), 0, 0, dx, dy);
-                if (TimelineRasterCache.Shared.TryGet(key, out var bitmap) && bitmap is not null)
-                    DrawEventPointTile(signalContext, viewport, new(key, bitmap), ppt, ppv, header, ruler, rasterX, rasterY);
-                else RequestRaster(key, cancellation => TimelineStepSignalRasterizer.Rasterize(source, ppt, ppv,
-                    tileX, tileY, rasterX, rasterY, color, cancellation), TimelineRasterRequestPriority.Normal);
+                var stripKey = new TimelineStepSignalRasterizer.StripKey(source.Revision, source.Identity, ppt, x, rasterX);
+                if (!TimelineStepSignalRasterizer.TryGetStrip(stripKey, out var strip))
+                {
+                    var preparation = new TileFingerprintRequestKey(TimelineRasterLayer.EventSignal,
+                        snapshot.SemanticRevision, projection, -1, hx, 0, x, 0, dx, 0);
+                    PrepareSignalStrip(snapshot, source, preparation, ppt, rasterX, token);
+                    continue;
+                }
+                foreach (long y in TimelineTickMath.InclusiveIndices(firstY, lastY))
+                {
+                    var key = new TimelineRasterCacheKey(TimelineRasterLayer.EventSignal, projection,
+                        strip.Fingerprint, hx, vy, x, y, ColorToArgb(color), 0, 0, dx, dy);
+                    if (TimelineRasterCache.Shared.TryGet(key, out var bitmap) && bitmap is not null)
+                        DrawEventPointTile(signalContext, viewport, new(key, bitmap), ppt, ppv, header, ruler, rasterX, rasterY);
+                    else RequestRaster(key, cancellation => TimelineStepSignalRasterizer.Paint(strip, ppv,
+                        y, rasterX, rasterY, color, cancellation), TimelineRasterRequestPriority.Visible);
+                }
             }
         }
         if (RangeStartTick is long rangeStart && RangeEndTick is long rangeEnd && rangeEnd > rangeStart)
@@ -103,5 +112,38 @@ public sealed partial class TimelineSurface
             context.PushClip(new RectangleGeometry(new Rect(left, ruler, right - left, Math.Max(0, ActualHeight - ruler))));
             context.PushOpacity(opacity); context.DrawDrawing(signal); context.Pop(); context.Pop();
         }
+    }
+
+    private void PrepareSignalStrip(TimelineRenderSnapshot snapshot, TimelineStepSignalSource source,
+        TileFingerprintRequestKey request, double ppt, double dpi, CancellationToken token)
+    {
+        if (_backgroundWorkSuspended || _pendingTileFingerprints.Count >= 128
+            || !_pendingTileFingerprints.Add(request)) return;
+        _ = Task.Run(async () =>
+        {
+            bool ready = false;
+            try
+            {
+                await SignalWorkers.WaitAsync(token).ConfigureAwait(false);
+                try
+                {
+                    TimelineStepSignalRasterizer.Prepare(source, ppt, request.TileX, dpi, token);
+                    ready = true;
+                }
+                finally { SignalWorkers.Release(); }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+            catch (Exception error)
+            {
+                System.Diagnostics.Trace.TraceWarning("Step-signal preparation failed: {0}", error);
+            }
+            if (token.IsCancellationRequested || Dispatcher.HasShutdownStarted) return;
+            CancelablePresentationDispatch.Post(Dispatcher, token, () =>
+            {
+                if (token.IsCancellationRequested || !ReferenceEquals(Snapshot, snapshot)) return;
+                _pendingTileFingerprints.Remove(request);
+                if (ready) QueueRasterInvalidation();
+            }, System.Windows.Threading.DispatcherPriority.Background);
+        });
     }
 }

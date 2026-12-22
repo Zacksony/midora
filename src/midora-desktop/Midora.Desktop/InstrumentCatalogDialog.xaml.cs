@@ -5,7 +5,6 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using Microsoft.Win32;
 using Midora.Application;
 
 namespace Midora.Desktop;
@@ -748,15 +747,15 @@ public partial class InstrumentCatalogDialog : Window
             ShowValidation("Select a Profile to export.");
             return;
         }
-        SaveFileDialog dialog = new()
+        FilePicker dialog = new(FilePickerPurpose.ExportCatalog, PickerKind.Save)
         {
             Title = "Export Instrument Catalog Profile",
             Filter = "Midora Instrument Catalog (*.midora-catalog.json)|*.midora-catalog.json|JSON (*.json)|*.json",
-            FileName = SanitizeExportFileName(profile.DisplayName) + ".midora-catalog.json",
-            AddExtension = true,
+            SuggestedName = SanitizeExportFileName(profile.DisplayName) + ".midora-catalog.json",
+            DefaultExt = ".midora-catalog.json",
             OverwritePrompt = true
         };
-        if (dialog.ShowDialog(this) != true)
+        if (!dialog.Pick(this))
         {
             return;
         }
@@ -780,14 +779,13 @@ public partial class InstrumentCatalogDialog : Window
         {
             return;
         }
-        OpenFileDialog dialog = new()
+        FilePicker dialog = new(FilePickerPurpose.ImportCatalog, PickerKind.Open)
         {
             Title = "Import Instrument Catalog Profile",
             Filter = "Midora Instrument Catalog (*.midora-catalog.json)|*.midora-catalog.json|JSON (*.json)|*.json|All files (*.*)|*.*",
-            CheckFileExists = true,
             Multiselect = false
         };
-        if (dialog.ShowDialog(this) != true)
+        if (!dialog.Pick(this))
         {
             return;
         }

@@ -175,9 +175,15 @@ public sealed record AppearancePreferences(string Language)
     public const string EnglishLanguage = "English";
     public static AppearancePreferences Default { get; } = new(EnglishLanguage);
     public bool ShowEventLaneLines { get; init; } = true;
+    public bool UsePianoVelocityBrightness { get; init; } = true;
+    public int PianoMinimumBrightness { get; init; } = 36;
+    public int PianoMaximumBrightness { get; init; } = 100;
 
     public void Validate()
     {
+        if (PianoMinimumBrightness is < 10 or > 100 || PianoMaximumBrightness > 100 ||
+            PianoMaximumBrightness < PianoMinimumBrightness)
+            throw new ArgumentException("Note brightness must be 10–100%, with minimum no greater than maximum.");
         if (!string.Equals(Language, EnglishLanguage, StringComparison.Ordinal))
         {
             throw new ArgumentException(

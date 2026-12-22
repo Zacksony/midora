@@ -109,6 +109,8 @@ public readonly record struct TimelineRenderItem(
     TimelineItemState State)
 {
     public long Length => checked(EndTick - StartTick);
+    internal int PianoVelocity => Math.Clamp((int)Math.Round(
+        Kind == TimelineItemKind.TemplateNote ? Value * 127d : Value), 1, 127);
     public double SecondaryValue { get; init; }
     public CurveInterpolation Interpolation { get; init; } = CurveInterpolation.Linear;
     public string Label { get; init; } = string.Empty;
@@ -126,6 +128,7 @@ public readonly record struct TimelineSegmentPreviewEvent(
 
 public interface ITimelineSegmentPreviewSource
 {
+    bool RequiresBackgroundFingerprint => false;
     bool HasNoteContent { get; }
     bool HasEventContent { get; }
     ulong NoteContentFingerprint { get; }
@@ -274,6 +277,20 @@ public sealed class TimelineSegmentPreview
 
     public MidoraId SegmentId { get; }
     internal long ContentOffsetTick { get; init; }
+    private sealed record RasterIdentity(long Length, string Key);
+    private RasterIdentity? _rasterIdentity;
+
+    // The offset and segment identity are immutable. Cache only the last
+    // duration, not a string for every layer, tile and scale on every draw.
+    internal string GetRasterIdentity(long length)
+    {
+        var identity = Volatile.Read(ref _rasterIdentity);
+        if (identity?.Length == length) return identity.Key;
+        identity = new(length, FormattableString.Invariant($"segment:{SegmentId.Value}:{ContentOffsetTick}:{length}"));
+        Volatile.Write(ref _rasterIdentity, identity);
+        return identity.Key;
+    }
+
     public IReadOnlyList<TimelineSegmentPreviewNote> Notes { get; }
     public IReadOnlyList<TimelineSegmentPreviewEvent> Events { get; }
     public bool HasNoteContent { get; }
@@ -281,6 +298,19 @@ public sealed class TimelineSegmentPreview
     public ulong NoteContentFingerprint { get; }
     public ulong EventContentFingerprint { get; }
     public ulong ContentFingerprint { get; }
+
+    // The materialized array is sorted. Use the same conservative query as
+    // the column builder (including t == 1 and both sides of a tile join).
+    // A paged source must never be touched here: this also runs on the UI.
+    internal bool MayHavePreviewEvents(long width, long tile)
+    {
+        if (_source is not null || !HasEventContent) return HasEventContent;
+        const int size = TimelineSegmentPreviewRasterizer.FixedPreviewTileSize;
+        long first = checked(tile * size);
+        int index = FirstEventAtOrAfter(Math.Max(0, (first - 1d) / width));
+        return index < _events.Length &&
+            _events[index].NormalizedTick < (first + Math.Min(size, width - first) + 1d) / width;
+    }
 
     internal void QueryNotes(
         double normalizedStart,
@@ -382,6 +412,28 @@ public sealed class TimelineSegmentPreview
         int first = FirstEventAtOrAfter(normalizedStart);
         int lastExclusive = FirstEventAtOrAfter(normalizedEnd);
         for (int index = first; index < lastExclusive; index++) visitor(_events[index]);
+    }
+
+    public static (long StartTick, long EndTick) ToContentRange(long start, long end, long length,
+        double normalizedStart, double normalizedEnd)
+    {
+        // A double representation of Int64.MaxValue rounds *up*. Saturate
+        // before conversion/addition, retaining the exact half-open end.
+        long Offset(double value) => value >= length ? end
+            : value <= 0 ? start : (long)Int128.Min(end, (Int128)start + (long)value);
+        return (Offset(Math.Floor(normalizedStart * length)), Offset(Math.Ceiling(normalizedEnd * length)));
+    }
+
+    internal bool TryGetPreparedFingerprint(bool events, long width, long tile, out ulong fingerprint)
+    {
+        var key = new SegmentPreviewTileFingerprintKey(events, BitConverter.DoubleToInt64Bits(width), tile);
+        if (_tileFingerprints.TryGetValue(key, out var ready) && ready.IsValueCreated)
+        {
+            fingerprint = ready.Value;
+            return true;
+        }
+        fingerprint = default;
+        return false;
     }
 
     internal ulong GetTileContentFingerprint(
@@ -2167,6 +2219,9 @@ public sealed partial class TimelineRenderSnapshot
             int lane = kind == TimelineRasterAggregateKind.PianoNotes ? item.Lane : 0;
             ulong low = lane is >= 0 and < 64 ? 1UL << lane : 0;
             ulong high = lane is >= 64 and < 128 ? 1UL << (lane - 64) : 0;
+            if (projection.NoteVelocities is { } velocities && lane is >= 0 and < 128
+                && projection.TryGetColumns(item.StartTick, item.EndTick, out int first, out int end))
+                velocities.Include(127 - lane, first, end, item.PianoVelocity);
             IncludeRasterColumns(
                 destination,
                 projection,
@@ -2776,6 +2831,7 @@ public static class TimelineContentFingerprint
             Add(ref hash, unchecked((ulong)item.StartTick));
             Add(ref hash, unchecked((ulong)item.EndTick));
             Add(ref hash, unchecked((ulong)item.Lane));
+            Add(ref hash, (ulong)item.PianoVelocity);
             TimelineItemState contentState = item.State
                 & ~(TimelineItemState.Selected | TimelineItemState.Primary);
             Add(ref hash, unchecked((ulong)contentState));

@@ -145,6 +145,14 @@ public sealed class ConductorRenderItemSource :
             : firstLane <= lane && lastLaneExclusive > lane;
     }
 
+    // The density renderer needs neither metadata nor the much larger
+    // hit-test record. Retain the same ordered snapshot and normalization.
+    internal IEnumerable<TempoChange> QueryTempoForRaster(long start, long end, CancellationToken token) =>
+        _data.Tempos.QueryTickRange(start, end, token);
+
+    internal double NormalizeTempo(TempoChange change) =>
+        ((double)change.BeatsPerMinute - _minimum) / _span;
+
     public bool TryGetTempoBefore(long tick, out TimelineRenderItem item)
     {
         if (_data.Tempos.TryGetBeforeTick(tick, out TempoChange value))
@@ -304,7 +312,7 @@ public sealed class ConductorRenderItemSource :
 
     private TimelineRenderItem Project(TempoChange value) => Item(value.Id, value.Tick, 0,
         Kind == ConductorProjectionKind.Tempo ? TimelineItemKind.TempoPoint : TimelineItemKind.ConductorEvent,
-        ((double)value.BeatsPerMinute - _minimum) / _span, 0, TempoAccentColor, string.Empty)
+        NormalizeTempo(value), 0, TempoAccentColor, string.Empty)
         with { SecondaryValue = (double)value.BeatsPerMinute };
     private TimelineRenderItem Project(TimeSignatureChange value) => Item(value.Id, value.Tick, 0,
         TimelineItemKind.ConductorEvent, 0, 1, 0xff62a6f6, string.Empty)

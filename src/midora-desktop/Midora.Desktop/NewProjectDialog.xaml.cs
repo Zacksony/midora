@@ -3,7 +3,6 @@ using System.IO;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Input;
-using Microsoft.Win32;
 using Midora.Application;
 
 namespace Midora.Desktop;
@@ -43,19 +42,18 @@ public partial class NewProjectDialog : Window
 
     private void OnBrowseClick(object sender, RoutedEventArgs e)
     {
-        SaveFileDialog dialog = new()
+        FilePicker dialog = new(FilePickerPurpose.CreateProject, PickerKind.Save)
         {
             Title = "Create Midora Project",
             OverwritePrompt = false,
             Filter = "Midora Project (*.midora)|*.midora",
-            AddExtension = true,
             DefaultExt = ".midora",
             InitialDirectory = _initialDirectory,
-            FileName = string.IsNullOrWhiteSpace(ProjectNameBox.Text)
+            SuggestedName = string.IsNullOrWhiteSpace(ProjectNameBox.Text)
                 ? "Untitled Project.midora"
                 : $"{ProjectNameBox.Text}.midora"
         };
-        if (dialog.ShowDialog(this) == true) PathBox.Text = dialog.FileName;
+        if (dialog.Pick(this)) PathBox.Text = dialog.FileName;
     }
 
     private void OnIntegerTextInput(object sender, TextCompositionEventArgs e) =>

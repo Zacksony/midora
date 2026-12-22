@@ -37,10 +37,17 @@ internal readonly record struct TimelineRasterCacheKey(
     uint WarningColor,
     uint OutlineColor,
     int DpiX,
-    int DpiY);
+    int DpiY,
+    PianoNoteLight NoteLight = default);
 
 public sealed class TimelineRasterBuffer
 {
+    internal TimelineRasterBuffer(TimelinePreviewEventColumns columns)
+    {
+        PreviewColumns = columns;
+        Pixels = [];
+    }
+
     public TimelineRasterBuffer(int width, int height, byte[] pixels, int candidateCount = 0)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width);
@@ -62,7 +69,8 @@ public sealed class TimelineRasterBuffer
     public int Stride => checked(Width * 4);
     public byte[] Pixels { get; }
     public int CandidateCount { get; }
-    public long ByteSize => Pixels.LongLength;
+    internal TimelinePreviewEventColumns? PreviewColumns { get; }
+    public long ByteSize => Pixels.LongLength + (PreviewColumns?.Bytes ?? 0);
 
     internal BitmapSource CreateFrozenBitmap()
     {
@@ -541,16 +549,9 @@ public readonly struct TimelinePianoTileRasterRequest
     public Color NormalColor { get; }
     public Color WarningColor { get; }
     public Color? NormalOutlineColor { get; }
+    public PianoNoteLight NoteLight { get; init; }
 
-    public TimelineRasterBuffer Rasterize() => TimelinePianoTileRasterizer.Rasterize(
-        Snapshot,
-        DevicePixelsPerTick,
-        DevicePixelsPerLane,
-        TileX,
-        TileY,
-        NormalColor,
-        WarningColor,
-        normalOutlineColor: NormalOutlineColor);
+    public TimelineRasterBuffer Rasterize() => Rasterize(CancellationToken.None);
 
     public TimelineRasterBuffer Rasterize(CancellationToken cancellationToken) =>
         Rasterize(cancellationToken, prefetch: false);
@@ -565,7 +566,7 @@ public readonly struct TimelinePianoTileRasterRequest
             NormalColor,
             WarningColor,
             normalOutlineColor: NormalOutlineColor,
-            cancellationToken: cancellationToken, prefetch: prefetch);
+            cancellationToken: cancellationToken, prefetch: prefetch, light: NoteLight);
 }
 
 public static class TimelinePianoTileRasterizer
@@ -728,7 +729,8 @@ public static class TimelinePianoTileRasterizer
         TimelineRenderSnapshot snapshot, double devicePixelsPerTick, double devicePixelsPerLane,
         long tileX, long tileY, Color normalColor, Color warningColor, Color? normalOutlineColor,
         CancellationToken cancellationToken, bool prefetch,
-        TimelineSelectionSnapshot? selection = null, bool selectionOnly = false, Color? outlineColor = null)
+        TimelineSelectionSnapshot? selection = null, bool selectionOnly = false, Color? outlineColor = null,
+        PianoNoteLight light = default)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         if (!TryGetTileBounds(
@@ -749,6 +751,9 @@ public static class TimelinePianoTileRasterizer
         byte[] pixels = new byte[RasterSize * RasterSize * 4];
         int candidateCount = 0;
         int inspected = 0;
+        var palette = light.Enabled && !selectionOnly
+            ? PianoVelocityPalette.Get(light, normalColor, normalOutlineColor ?? Darken(normalColor))
+            : null;
         if (!selectionOnly
             && selection is null
             && devicePixelsPerTick <= AggregatePixelsPerTickThreshold)
@@ -761,13 +766,17 @@ public static class TimelinePianoTileRasterizer
                 devicePixelsPerTick,
                 RasterSize) { NoteMasksOnly = true };
             if (snapshot.CanSharePianoColumns &&
-                TimelineRasterCache.Shared.TryGetPianoColumns(snapshot, projection, cancellationToken, out var shared, prefetch))
+                TimelineRasterCache.Shared.TryGetPianoColumns(snapshot, projection, cancellationToken, out var shared,
+                    prefetch, palette is not null))
             {
-                DrawAggregate(shared.Values);
+                DrawAggregate(shared.Values, shared.Velocities);
                 cancellationToken.ThrowIfCancellationRequested();
                 return new(RasterSize, RasterSize, pixels, shared.Work);
             }
             var summaries = new TimelineRasterColumnSummary[RasterSize];
+            if (palette is not null)
+                projection = projection with { NoteVelocities =
+                    new(RasterSize, 128 - lastLaneExclusive, 128 - firstLane) };
             if (snapshot.TryAccumulateRasterColumns(
                     TimelineRasterAggregateKind.PianoNotes,
                     projection,
@@ -777,7 +786,7 @@ public static class TimelinePianoTileRasterizer
                     out int sourceWorkCount,
                     cancellationToken))
             {
-                DrawAggregate(summaries);
+                DrawAggregate(summaries, projection.NoteVelocities);
                 cancellationToken.ThrowIfCancellationRequested();
                 return new(RasterSize, RasterSize, pixels, sourceWorkCount);
             }
@@ -815,7 +824,8 @@ public static class TimelinePianoTileRasterizer
         cancellationToken.ThrowIfCancellationRequested();
         return new(RasterSize, RasterSize, pixels, candidateCount);
 
-        void DrawAggregate(ReadOnlySpan<TimelineRasterColumnSummary> summaries)
+        void DrawAggregate(ReadOnlySpan<TimelineRasterColumnSummary> summaries,
+            TimelineNoteVelocityColumns? velocities)
         {
             Color outline = normalOutlineColor ?? Darken(normalColor);
             for (int lane = firstLane; lane < lastLaneExclusive; lane++)
@@ -830,19 +840,22 @@ public static class TimelinePianoTileRasterizer
                 int bottom = Math.Clamp(rawBottom, 0, RasterSize);
                 if (bottom <= top) continue;
 
+                ReadOnlySpan<byte> row = velocities is null ? default : velocities.Row(127 - lane);
                 int runStart = -1;
                 for (int column = 0; column <= summaries.Length; column++)
                 {
                     bool occupied = column < summaries.Length && (lane < 64
                         ? (summaries[column].LaneMaskLow & (1UL << lane)) != 0
                         : (summaries[column].LaneMaskHigh & (1UL << (lane - 64))) != 0);
-                    if (occupied)
+                    if (occupied && (runStart < 0 || row.IsEmpty || row[column] == row[runStart]))
                     {
                         if (runStart < 0) runStart = column;
                         continue;
                     }
                     if (runStart < 0) continue;
 
+                    int velocity = row.IsEmpty ? 0 : row[runStart];
+                    Color edge = palette?.Outline[velocity] ?? outline;
                     FillRectangle(
                         pixels,
                         RasterSize,
@@ -850,7 +863,7 @@ public static class TimelinePianoTileRasterizer
                         top,
                         column,
                         bottom,
-                        normalColor,
+                        palette?.Fill[velocity] ?? normalColor,
                         0.78);
                     DrawRectangleOutline(
                         pixels,
@@ -859,7 +872,7 @@ public static class TimelinePianoTileRasterizer
                         top,
                         column,
                         bottom,
-                        outline,
+                        edge,
                         0.82,
                         drawLeft: false,
                         drawTop: rawTop >= 0,
@@ -887,10 +900,10 @@ public static class TimelinePianoTileRasterizer
                             top,
                             boundaryColumn + 1,
                             bottom,
-                            outline,
+                            edge,
                             0.82);
                     }
-                    runStart = -1;
+                    runStart = occupied ? column : -1;
                 }
             }
         }
@@ -933,9 +946,8 @@ public static class TimelinePianoTileRasterizer
 
             bool warning = item.State.HasFlag(TimelineItemState.Invalid)
                 || item.State.HasFlag(TimelineItemState.Broken);
-            Color color = warning
-                ? warningColor
-                : normalColor;
+            int velocity = palette is null ? 0 : item.PianoVelocity;
+            Color color = warning ? warningColor : palette?.Fill[velocity] ?? normalColor;
             double opacity = selectionOnly
                 ? item.State.HasFlag(TimelineItemState.OutsideActiveRange) ? 0.7 : 0.94
                 : item.State.HasFlag(TimelineItemState.OutsideActiveRange) ? 0.35 : 0.78;
@@ -950,9 +962,8 @@ public static class TimelinePianoTileRasterizer
                 top,
                 right,
                 bottom,
-                outlineColor ?? (!warning && normalOutlineColor.HasValue
-                    ? normalOutlineColor.Value
-                    : Darken(color)),
+                outlineColor ?? (warning ? Darken(color) :
+                    palette?.Outline[velocity] ?? normalOutlineColor ?? Darken(color)),
                 selectionOnly ? 1 : 0.82,
                 drawLeft: rawLeft >= 0,
                 drawTop: rawTop >= 0,
@@ -1106,7 +1117,7 @@ public static class TimelineSegmentPreviewRasterizer
     public const int FixedPreviewLodLevelsPerOctave = 2;
     public const int MaximumFixedPreviewLod = 124;
     public const int MaximumWarmupTilesPerSegment = 4;
-    public const int MaximumFallbackTilesPerSegment = MaximumWarmupTilesPerSegment;
+    public const int MaximumFallbackTilesPerSegment = 2 * MaximumWarmupTilesPerSegment;
     public const int ContentWidth = 512;
     public const int Width = ContentWidth;
     public const int Height = 64;
@@ -1119,7 +1130,8 @@ public static class TimelineSegmentPreviewRasterizer
         long tileX,
         Color noteColor,
         Color eventColor,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool includeEvents = true)
     {
         ArgumentNullException.ThrowIfNull(preview);
         cancellationToken.ThrowIfCancellationRequested();
@@ -1179,6 +1191,9 @@ public static class TimelineSegmentPreviewRasterizer
                 0.72);
             if (rendered < int.MaxValue) rendered++;
         });
+
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!includeEvents) return new(tileWidth, Height, pixels, rendered);
 
         double[] eventHeights = new double[tileWidth];
         Array.Fill(eventHeights, -1);
@@ -1271,6 +1286,9 @@ public static class TimelineSegmentPreviewRasterizer
             / (double)ticksPerQuarterNote
             / GetFixedPreviewLodDivisor(lod);
     }
+
+    public static int SelectFallbackLod(long length, int tpqn) =>
+        Math.Max(0, SelectWarmupLod(length, tpqn) - FixedPreviewLodLevelsPerOctave);
 
     public static int SelectWarmupLod(
         long segmentLengthTicks,
@@ -1418,20 +1436,17 @@ public static class TimelineSegmentPreviewRasterizer
         (long tileLeft, long tileRight, long totalWidth) = GetTilePixelRange(
             deviceSegmentWidth,
             tileX);
-        SortedDictionary<long, double> columns = CollectEventColumns(
-            preview,
-            deviceSegmentWidth,
-            tileLeft,
-            tileRight,
-            totalWidth);
         ulong hash = FingerprintOffset;
-        foreach ((long worldColumn, double normalizedValue) in columns)
+        // The painter preserves sub-column position. A move within one
+        // source column can therefore change the projected device pixel.
+        preview.VisitEvents(Math.Max(0, (tileLeft - 1d) / deviceSegmentWidth),
+            Math.Min(Math.BitIncrement(1d), (tileRight + 1d) / deviceSegmentWidth), value =>
         {
-            AddFingerprint(ref hash, unchecked((ulong)worldColumn));
-            AddFingerprint(
-                ref hash,
-                unchecked((ulong)BitConverter.DoubleToInt64Bits(normalizedValue)));
-        }
+            long column = Math.Min(totalWidth - 1, (long)(value.NormalizedTick * deviceSegmentWidth));
+            if (column < tileLeft || column >= tileRight) return;
+            AddFingerprint(ref hash, BitConverter.DoubleToUInt64Bits(value.NormalizedTick));
+            AddFingerprint(ref hash, BitConverter.DoubleToUInt64Bits(value.NormalizedValue));
+        });
         return hash;
     }
 
@@ -1590,8 +1605,9 @@ public static class TimelineSegmentPreviewRasterizer
         long tileX)
     {
         long tileLeft = checked(tileX * TileSize);
-        long tileRight = checked(tileLeft + TileSize);
-        long totalWidth = Math.Max(1, checked((long)Math.Ceiling(deviceSegmentWidth)));
+        long tileRight = tileLeft > long.MaxValue - TileSize ? long.MaxValue : tileLeft + TileSize;
+        long totalWidth = deviceSegmentWidth >= long.MaxValue ? long.MaxValue :
+            Math.Max(1, (long)Math.Ceiling(deviceSegmentWidth));
         return (tileLeft, tileRight, totalWidth);
     }
 
@@ -1789,7 +1805,8 @@ public static class TimelineEventPointTileRasterizer
             }
         }
         Dictionary<(int X, int Y, bool Selected, bool Primary), TimelineRenderItem> points = [];
-        snapshot.VisitInto(startTick, endTick, 0, 1, Collect);
+        int visited = 0;
+        snapshot.VisitRasterRange(startTick, endTick, 0, 1, Collect);
         cancellationToken.ThrowIfCancellationRequested();
         foreach (TimelineRenderItem item in points.Values
             .OrderBy(value => value.StartTick)
@@ -1806,10 +1823,10 @@ public static class TimelineEventPointTileRasterizer
             }
 
             bool selected = selection?.Contains(item.Id)
-                ?? item.State.HasFlag(TimelineItemState.Selected);
+                ?? (item.State & TimelineItemState.Selected) != 0;
             bool primary = selection is not null
                 ? selection.Primary == item.Id
-                : item.State.HasFlag(TimelineItemState.Primary);
+                : (item.State & TimelineItemState.Primary) != 0;
             if (selected)
             {
                 FillEllipse(
@@ -1876,6 +1893,7 @@ public static class TimelineEventPointTileRasterizer
 
         void Collect(TimelineRenderItem item)
         {
+            if ((visited++ & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
             if (item.Kind is not (
                 TimelineItemKind.TempoPoint or TimelineItemKind.LogicalParameterPoint
                     or TimelineItemKind.DirectMidiEvent
@@ -1884,13 +1902,11 @@ public static class TimelineEventPointTileRasterizer
                 return;
             }
             bool selected = selection?.Contains(item.Id)
-                ?? item.State.HasFlag(TimelineItemState.Selected);
+                ?? (item.State & TimelineItemState.Selected) != 0;
             if (selectionOnly && !selected) return;
-            if ((points.Count & 255) == 0)
-                cancellationToken.ThrowIfCancellationRequested();
             bool primary = selection is not null
                 ? selection.Primary == item.Id
-                : item.State.HasFlag(TimelineItemState.Primary);
+                : (item.State & TimelineItemState.Primary) != 0;
             double worldY = (1 - Math.Clamp(item.Value, 0, 1)) * devicePixelsPerValue;
             int centerX = checked((int)Math.Round(
                 item.StartTick * devicePixelsPerTick - worldLeft,
@@ -2595,20 +2611,23 @@ internal sealed class TimelineRasterCache
     private readonly Dictionary<TimelineRasterCacheKey, PendingWork> _inFlight = [];
     private readonly Dictionary<SubscriptionKey, Completion> _subscriptions = [];
     private readonly LinkedList<TimelineRasterCacheKey> _lru = [];
-    // At most 32 recent 258-column strips (under 1 MiB), charged to the same
+    // At most 32 recent 258-column strips (under 2 MiB with velocity), charged to the same
     // byte budget as the bitmaps. Never retain the owning project/snapshot.
     private const int MaximumPianoStrips = 32;
     private readonly List<PianoStrip> _strips = [];
-    internal sealed record PianoColumns(TimelineRasterColumnSummary[] Values, int Work)
+    internal sealed record PianoColumns(TimelineRasterColumnSummary[] Values, int Work,
+        TimelineNoteVelocityColumns? Velocities)
     {
-        public long Bytes => 512L + Values.Length * System.Runtime.CompilerServices.Unsafe.SizeOf<TimelineRasterColumnSummary>();
+        public long Bytes => 512L + Values.Length * System.Runtime.CompilerServices.Unsafe.SizeOf<TimelineRasterColumnSummary>()
+            + (Velocities?.ByteSize ?? 0);
     }
 
     private sealed class PianoStrip(TimelineRenderSnapshot owner, TimelineRasterColumnProjection projection, PianoColumns columns)
     {
         private readonly WeakReference<TimelineRenderSnapshot> _owner = new(owner);
-        public bool Matches(TimelineRenderSnapshot snapshot, TimelineRasterColumnProjection request) =>
-            request == projection && _owner.TryGetTarget(out var target) && ReferenceEquals(target, snapshot);
+        public bool Matches(TimelineRenderSnapshot snapshot, TimelineRasterColumnProjection request, bool light) =>
+            (Columns.Velocities is not null) == light && request == projection &&
+            _owner.TryGetTarget(out var target) && ReferenceEquals(target, snapshot);
         public PianoColumns Columns { get; } = columns;
     }
     private readonly Queue<TimelineRasterCacheKey> _visibleQueue = [];
@@ -2619,11 +2638,13 @@ internal sealed class TimelineRasterCache
     private long _generation;
     private int _speculativeInFlight;
     private TaskCompletionSource? _visibleDrained;
+    private TaskCompletionSource? _previewCapacity;
     private int _runningSpeculative;
     private int _runningCount;
     private static long _nextConsumerId;
 
     public static TimelineRasterCache Shared { get; } = new();
+    internal long PreviewGeneration => Volatile.Read(ref _generation);
 
     internal static long CreateConsumerId() => Interlocked.Increment(ref _nextConsumerId);
 
@@ -2692,7 +2713,7 @@ internal sealed class TimelineRasterCache
     // paint can use a finished result but never waits for, or starts, one.
     internal bool TryGetPianoColumns(
         TimelineRenderSnapshot snapshot, TimelineRasterColumnProjection projection,
-        CancellationToken token, out PianoColumns columns, bool prefetch)
+        CancellationToken token, out PianoColumns columns, bool prefetch, bool light = false)
     {
         token.ThrowIfCancellationRequested();
         columns = null!;
@@ -2703,7 +2724,7 @@ internal sealed class TimelineRasterCache
         {
             foreach (var entry in _strips)
             {
-                if (!entry.Matches(snapshot, projection)) continue;
+                if (!entry.Matches(snapshot, projection, light)) continue;
                 columns = entry.Columns;
                 return true;
             }
@@ -2712,15 +2733,16 @@ internal sealed class TimelineRasterCache
         }
 
         var values = new TimelineRasterColumnSummary[projection.ColumnCount];
-        if (!snapshot.TryAccumulateRasterColumns(TimelineRasterAggregateKind.PianoNotes, projection,
+        var input = light ? projection with { NoteVelocities = new(projection.ColumnCount, 0, 128) } : projection;
+        if (!snapshot.TryAccumulateRasterColumns(TimelineRasterAggregateKind.PianoNotes, input,
             0, 128, values, out int work, token)) return false;
         token.ThrowIfCancellationRequested();
-        columns = new(values, work);
+        columns = new(values, work, input.NoteVelocities);
         lock (_gate)
         {
             if (_generation != generation) return true;
             foreach (var entry in _strips)
-                if (entry.Matches(snapshot, projection)) return true;
+                if (entry.Matches(snapshot, projection, light)) return true;
             if (_strips.Count == MaximumPianoStrips)
             {
                 _currentBytes -= _strips[0].Columns.Bytes;
@@ -2734,17 +2756,23 @@ internal sealed class TimelineRasterCache
     }
 
     public bool TryGet(TimelineRasterCacheKey key, out BitmapSource? bitmap)
+        => TryGetTile(key, out bitmap, out _) && bitmap is not null;
+
+    internal bool TryGetTile(TimelineRasterCacheKey key, out BitmapSource? bitmap,
+        out TimelinePreviewEventColumns? columns)
     {
         lock (_gate)
         {
             if (!_completed.TryGetValue(key, out CacheEntry? entry))
             {
                 bitmap = null;
+                columns = null;
                 return false;
             }
             _lru.Remove(entry.Node);
             _lru.AddFirst(entry.Node);
             bitmap = entry.Bitmap;
+            columns = entry.Columns;
             return true;
         }
     }
@@ -2778,6 +2806,44 @@ internal sealed class TimelineRasterCache
         ArgumentNullException.ThrowIfNull(factory);
         ArgumentNullException.ThrowIfNull(dispatcher);
         ArgumentNullException.ThrowIfNull(completion);
+        return RequestCore(key, factory, dispatcher, completion, cancellationToken, priority, consumerId, null);
+    }
+
+    // No Dispatcher delivery for the two layers of a preview. A waiter
+    // owns one revocable subscription, never a raster thread or a cache lock.
+    internal async ValueTask<bool> PreparePreviewAsync(TimelineRasterCacheKey key,
+        Func<CancellationToken, TimelineRasterBuffer> factory, CancellationToken cancellationToken,
+        TimelineRasterRequestPriority priority = TimelineRasterRequestPriority.Visible,
+        long? generation = null)
+    {
+        long expected = generation ?? PreviewGeneration;
+        cancellationToken.ThrowIfCancellationRequested();
+        var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        long consumer = CreateConsumerId();
+        while (!RequestCore(key, factory, null, null, cancellationToken,
+            priority, consumer, ready, expected))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Task capacity;
+            lock (_gate)
+            {
+                if (_generation != expected) return false;
+                if (_inFlight.Count < MaximumInFlight &&
+                    (priority == TimelineRasterRequestPriority.Visible || _speculativeInFlight < MaximumSpeculativeInFlight))
+                    continue;
+                _previewCapacity ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+                capacity = _previewCapacity.Task;
+            }
+            await capacity.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        return await ready.Task.ConfigureAwait(false);
+    }
+
+    private bool RequestCore(TimelineRasterCacheKey key,
+        Func<CancellationToken, TimelineRasterBuffer> factory, Dispatcher? dispatcher, Action? completion,
+        CancellationToken cancellationToken, TimelineRasterRequestPriority priority, long consumerId,
+        TaskCompletionSource<bool>? preview, long expectedGeneration = 0)
+    {
         if (cancellationToken.IsCancellationRequested) return false;
 
         // Legacy callers remain independent. Surface callers supply one stable,
@@ -2790,6 +2856,7 @@ internal sealed class TimelineRasterCache
         lock (_gate)
         {
             if (cancellationToken.IsCancellationRequested) return false;
+            if (preview is not null && expectedGeneration != _generation) return false;
             if (_subscriptions.ContainsKey(subscriptionKey))
             {
                 if (_inFlight.TryGetValue(key, out PendingWork? existing))
@@ -2797,7 +2864,7 @@ internal sealed class TimelineRasterCache
             }
             else if (_completed.ContainsKey(key))
             {
-                readyCompletion = AddCompletionLocked(subscriptionKey, null, dispatcher, completion);
+                readyCompletion = AddCompletionLocked(subscriptionKey, null, dispatcher, completion, preview);
             }
             else if (_inFlight.TryGetValue(key, out PendingWork? pending))
             {
@@ -2808,12 +2875,12 @@ internal sealed class TimelineRasterCache
                         key,
                         factory,
                         priority);
-                    AddCompletionLocked(subscriptionKey, pending, dispatcher, completion);
+                    AddCompletionLocked(subscriptionKey, pending, dispatcher, completion, preview);
                     signalWorker = true;
                 }
                 else
                 {
-                    AddCompletionLocked(subscriptionKey, pending, dispatcher, completion);
+                    AddCompletionLocked(subscriptionKey, pending, dispatcher, completion, preview);
                 }
                 signalWorker |= PromoteLocked(key, pending, priority);
             }
@@ -2829,7 +2896,7 @@ internal sealed class TimelineRasterCache
                     key,
                     factory,
                     priority);
-                AddCompletionLocked(subscriptionKey, created, dispatcher, completion);
+                AddCompletionLocked(subscriptionKey, created, dispatcher, completion, preview);
                 signalWorker = true;
             }
         }
@@ -2859,7 +2926,10 @@ internal sealed class TimelineRasterCache
         if (work.Running || priority <= work.Priority) return false;
         if (work.Priority != TimelineRasterRequestPriority.Visible
             && priority == TimelineRasterRequestPriority.Visible)
+        {
             _speculativeInFlight--;
+            SignalPreviewCapacityLocked();
+        }
         work.Priority = priority;
         EnqueueLocked(key, priority);
         return true;
@@ -2868,17 +2938,18 @@ internal sealed class TimelineRasterCache
     private Completion AddCompletionLocked(
         SubscriptionKey key,
         PendingWork? work,
-        Dispatcher dispatcher,
-        Action completion)
+        Dispatcher? dispatcher,
+        Action? completion,
+        TaskCompletionSource<bool>? preview)
     {
-        Completion consumer = new(key, _generation, dispatcher, completion, work);
+        Completion consumer = new(key, _generation, dispatcher, completion, work, preview);
         _subscriptions.Add(key, consumer);
         work?.Completions.Add(key, consumer);
         if (key.Token.CanBeCanceled)
         {
             CancellationTokenRegistration registration = key.Token.UnsafeRegister(
                 _ => CancelSubscription(consumer), null);
-            if (consumer.Action is null) _ = registration.Unregister();
+            if (consumer.Action is null && consumer.Preview is null) _ = registration.Unregister();
             else consumer.Registration = registration;
         }
         return consumer;
@@ -2910,6 +2981,8 @@ internal sealed class TimelineRasterCache
             && ReferenceEquals(current, consumer))
             _subscriptions.Remove(consumer.Key);
         consumer.Work?.Completions.Remove(consumer.Key);
+        consumer.Preview?.TrySetResult(false);
+        consumer.Preview = null;
         consumer.Work = null;
         consumer.Action = null;
         consumer.Dispatcher = null;
@@ -2925,6 +2998,7 @@ internal sealed class TimelineRasterCache
         if (!_inFlight.TryGetValue(key, out PendingWork? current)
             || !ReferenceEquals(current, work)) return;
         _inFlight.Remove(key);
+        SignalPreviewCapacityLocked();
         foreach (Completion completion in work.Completions.Values.ToArray())
             RemoveSubscriptionLocked(completion);
         if (work.Priority != TimelineRasterRequestPriority.Visible)
@@ -2988,6 +3062,7 @@ internal sealed class TimelineRasterCache
         PendingWork work)
     {
         BitmapSource? bitmap = null;
+        TimelinePreviewEventColumns? columns = null;
         long bytes = 0;
         try
         {
@@ -3013,7 +3088,8 @@ internal sealed class TimelineRasterCache
                 }
                 if (hasLiveConsumer)
                 {
-                    bitmap = buffer.CreateFrozenBitmap();
+                    columns = buffer.PreviewColumns;
+                    if (columns is null) bitmap = buffer.CreateFrozenBitmap();
                     bytes = buffer.ByteSize;
                 }
             }
@@ -3038,17 +3114,18 @@ internal sealed class TimelineRasterCache
                 && ReferenceEquals(pending, work))
             {
                 _inFlight.Remove(key);
+                SignalPreviewCapacityLocked();
                 if (work.Priority != TimelineRasterRequestPriority.Visible)
                     _speculativeInFlight = Math.Max(0, _speculativeInFlight - 1);
                 SignalVisibleDrainedLocked();
-                if (bitmap is not null
+                if ((bitmap is not null || columns is not null)
                     && work.Generation == _generation
                     && !work.ExecutionCancellation.IsCancellationRequested
                     && callbacks.Length > 0
                     && bytes <= MaximumBytes)
                 {
                     LinkedListNode<TimelineRasterCacheKey> node = _lru.AddFirst(key);
-                    _completed[key] = new(bitmap, bytes, node);
+                    _completed[key] = new(bitmap, columns, bytes, node);
                     _currentBytes = checked(_currentBytes + bytes);
                     TrimLocked();
                 }
@@ -3142,11 +3219,25 @@ internal sealed class TimelineRasterCache
         }
     }
 
+    private void SignalPreviewCapacityLocked()
+    {
+        _previewCapacity?.TrySetResult();
+        _previewCapacity = null;
+    }
+
     private void QueueCompletion(Completion completion)
     {
         Dispatcher? dispatcher;
         lock (_gate)
         {
+            if (completion.Preview is { } ready)
+            {
+                ready.TrySetResult(completion.Generation == _generation &&
+                    !completion.Key.Token.IsCancellationRequested && _completed.ContainsKey(completion.Key.Key));
+                completion.Preview = null;
+                RemoveSubscriptionLocked(completion);
+                return;
+            }
             if (completion.Action is null) return;
             if (completion.Generation != _generation
                 || completion.Key.Token.IsCancellationRequested)
@@ -3228,7 +3319,8 @@ internal sealed class TimelineRasterCache
         && (_normalQueue.Count != 0 || _backgroundQueue.Count != 0);
 
     private sealed record CacheEntry(
-        BitmapSource Bitmap,
+        BitmapSource? Bitmap,
+        TimelinePreviewEventColumns? Columns,
         long Bytes,
         LinkedListNode<TimelineRasterCacheKey> Node);
 
@@ -3240,10 +3332,12 @@ internal sealed class TimelineRasterCache
     private sealed class Completion(
         SubscriptionKey key,
         long generation,
-        Dispatcher dispatcher,
-        Action action,
-        PendingWork? work)
+        Dispatcher? dispatcher,
+        Action? action,
+        PendingWork? work,
+        TaskCompletionSource<bool>? preview)
     {
+        public TaskCompletionSource<bool>? Preview { get; set; } = preview;
         public SubscriptionKey Key { get; } = key;
         public long Generation { get; } = generation;
         public Dispatcher? Dispatcher { get; set; } = dispatcher;

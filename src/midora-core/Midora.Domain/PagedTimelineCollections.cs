@@ -148,12 +148,14 @@ public readonly record struct TimelineRasterColumnProjection
     public double DevicePixelsPerTick { get; }
     public int ColumnCount { get; }
 
-    /// <summary>Piano occupancy and start/end masks only. Never use for velocity or value extrema.</summary>
+    /// <summary>Piano occupancy and start/end masks. Whole-column extrema may
+    /// be skipped. An optional per-key maximum overrides mask-only shortcuts.</summary>
     public bool NoteMasksOnly { get; init; }
+    public TimelineNoteVelocityColumns? NoteVelocities { get; init; }
 
     internal bool MasksAlreadyCovered(
         ReadOnlySpan<TimelineRasterColumnSummary> columns,
-        long firstStart, long lastStart, long maximumEnd, ulong low, ulong high)
+        long firstStart, long lastStart, long maximumEnd, ulong low, ulong high, double maximumVelocity)
     {
         if (!NoteMasksOnly) return false;
         int first = Math.Max(0, Boundary(Math.Max(StartTick, firstStart)));
@@ -170,6 +172,8 @@ public readonly record struct TimelineRasterColumnProjection
             ref readonly var summary = ref columns[column];
             if ((low & summary.LaneMaskLow & summary.StartLaneMaskLow & summary.EndLaneMaskLow) != low
                 || (high & summary.LaneMaskHigh & summary.StartLaneMaskHigh & summary.EndLaneMaskHigh) != high)
+                return false;
+            if (NoteVelocities is { } velocities && !velocities.Covers(column, low, high, maximumVelocity))
                 return false;
         }
         return true;
@@ -209,7 +213,7 @@ public readonly record struct TimelineRasterColumnProjection
         Span<TimelineRasterColumnSummary> destination,
         long firstStart, long lastStart, long maximumEnd,
         int firstKey, int lastKey, int minimumKey, int maximumKey,
-        ulong low, ulong high, double minimumValue, double maximumValue, int count)
+        ulong low, ulong high, double minimumValue, double maximumValue, int count, byte[]? perKey = null)
     {
         if (!TryGetSingleColumn(firstStart, lastStart, maximumEnd, out int column)) return false;
         if (firstKey < minimumKey || lastKey > maximumKey)
@@ -219,6 +223,19 @@ public readonly record struct TimelineRasterColumnProjection
             if (!NoteMasksOnly) return false;
             low &= KeyMask(0, minimumKey, maximumKey);
             high &= KeyMask(64, minimumKey, maximumKey);
+        }
+        if (NoteVelocities is { } velocities)
+        {
+            // A page/branch maximum is only per-key when the page has
+            // one key (before clipping), or every note has that velocity.
+            if (firstKey == lastKey || minimumValue == maximumValue)
+                velocities.Include(column, column + 1, low, high, maximumValue);
+            else if (perKey is not null)
+            {
+                for (int key = Math.Max(firstKey, minimumKey); key <= Math.Min(lastKey, maximumKey); key++)
+                    if (perKey[key] != 0) velocities.Include(key, column, column + 1, perKey[key]);
+            }
+            else return false;
         }
         PagedTimelineRasterProjection.IncludeSingleColumn(
             ref destination[column], low, high, minimumValue, maximumValue, count);
@@ -278,6 +295,11 @@ public sealed class LogicalNoteQuerySnapshot : ITimelineObjectSource<LogicalNote
         int minimumNote = 0,
         int maximumNote = 127) =>
         _values.Query(startTick, endTick, minimumNote, maximumNote);
+
+    /// <summary>Unordered candidates for order-independent visual aggregation only.</summary>
+    public IEnumerable<LogicalNoteSnapshotValue> QueryPreviewCandidates(long start, long end) =>
+        // An invalid pitch still needs an edge-clamped diagnostic preview.
+        _values.EnumerateRangeValues(start, end, int.MinValue, int.MaxValue);
 
     public IEnumerable<LogicalNoteSnapshotValue> EnumerateAll() => _values.EnumerateAll();
     /// <summary>Bounded-block candidate stream for an explicitly opened object list.
@@ -451,6 +473,8 @@ public sealed class TemplateEventQuerySnapshot : ITimelineObjectSource<TemplateE
     public IReadOnlyList<long> DiscoveryKeys => _values.DiscoveryKeys;
     public int NoteCount => _values.DiscoveryCounts.GetValueOrDefault(long.MinValue);
     public IReadOnlyDictionary<long, int> DiscoveryCounts => _values.DiscoveryCounts;
+    public TimelineLaneRevision GetLaneRevision(MidiValueTarget target) =>
+        _values.DiscoveryRevisions![TemplateEventMidiTargets.EncodeDiscoveryKey(target)];
 
     public ulong GetNoteRangeFingerprint(
         long startTick,
@@ -537,6 +561,7 @@ public sealed class CurvePointQuerySnapshot : ITimelineObjectSource<CurvePointSn
         _values.EnumerateRangeValues(start, end, int.MinValue, int.MaxValue);
     private readonly PagedTimelineValueSnapshot<CurvePointSnapshotValue> _values;
     internal PagedTimelineValueSnapshot<CurvePointSnapshotValue> Values => _values;
+    public TimelineLaneRevision LaneRevision => _values.LaneRevision;
 
     internal CurvePointQuerySnapshot(PagedTimelineValueSnapshot<CurvePointSnapshotValue> values) =>
         _values = values;
@@ -866,6 +891,7 @@ internal sealed partial class PagedTimelineObjectList<T, TValue> : IList<T>
     private readonly Func<TValue, ulong>? _getCategoryMask;
     private readonly Func<TValue, double>? _getRasterValue;
     private readonly Func<TValue, IEnumerable<long>>? _getDiscoveryKeys;
+    private TimelineLaneRevisions<long>? _discoveryRevisions;
     private readonly Action<T, Action<T>?> _setChangeSink;
     private readonly Func<TValue, T>? _materialize;
     private readonly List<Page> _pages = [];
@@ -933,6 +959,7 @@ internal sealed partial class PagedTimelineObjectList<T, TValue> : IList<T>
         _getCategoryMask = getCategoryMask;
         _getRasterValue = getRasterValue;
         _getDiscoveryKeys = getDiscoveryKeys;
+        if (getDiscoveryKeys is not null) _discoveryRevisions = new();
         _materialize = materialize;
     }
 
@@ -1572,7 +1599,8 @@ internal sealed partial class PagedTimelineObjectList<T, TValue> : IList<T>
                 _getRasterValue,
                 _discoveryKeyPageCounts)
             {
-                EditableRoot = CaptureEditableRoot()
+                EditableRoot = CaptureEditableRoot(),
+                DiscoveryRevisions = _discoveryRevisions
             };
             _publishedSnapshotGeneration = _generation;
             return _publishedSnapshot;
@@ -1663,9 +1691,32 @@ internal sealed partial class PagedTimelineObjectList<T, TValue> : IList<T>
         }
     }
 
+    private void MarkLaneChange(ref HashSet<long>? changed, TValue value)
+    {
+        if (_getDiscoveryKeys is null || value is TemplateEventSnapshotValue { Kind: TemplateEventKind.Note }) return;
+        foreach (long key in _getDiscoveryKeys(value)) (changed ??= []).Add(key);
+    }
+
+    private void PublishLaneChanges(PersistentTimelineSequence<TValue>.Mutation mutation)
+    {
+        if (_discoveryRevisions is null) return;
+        HashSet<long>? changed = null;
+        if (mutation.Inserted is { } added)
+            for (int i = 0; i < added.Count; ++i) MarkLaneChange(ref changed, added[i]);
+        if (mutation.Deleted is { } deleted)
+            foreach (int i in deleted) MarkLaneChange(ref changed, _publishedSequence![i]);
+        foreach (var replacement in mutation.ValueReplacements)
+        {
+            MarkLaneChange(ref changed, replacement.Expected);
+            MarkLaneChange(ref changed, replacement.Replacement);
+        }
+        if (changed is not null) _discoveryRevisions = _discoveryRevisions.Changed(changed);
+    }
+
     private void ApplyPublishedMutationCore(
         PersistentTimelineSequence<TValue>.Mutation mutation)
     {
+        PublishLaneChanges(mutation);
         bool useValueOverlay = CanPublishThroughValueOverlay(mutation);
         if (useValueOverlay)
         {
@@ -1976,6 +2027,7 @@ internal sealed partial class PagedTimelineObjectList<T, TValue> : IList<T>
         lock (_snapshotPublicationSync)
         {
             _publishedSequence = PersistentTimelineSequence<TValue>.Empty(_getFingerprint);
+            if (_discoveryRevisions is not null) _discoveryRevisions = new();
             _publishedLeafPages = _publishedLeafPages.Clear();
             _spatialIndex = PagedTimelineSpatialBlockIndex<TValue>.Empty;
             _discoveryKeyPageCounts = _discoveryKeyPageCounts.Clear();
@@ -2414,6 +2466,10 @@ internal sealed class PagedTimelineValuePage<TValue>
     public PagedTimelineSpatialBlockMetadata[] SpatialBlocks { get; }
     public long[] DiscoveryKeys { get; }
     public IReadOnlyDictionary<long, int> DiscoveryCounts { get; }
+
+    internal TValue SpatialValue(int index) => Values[_spatialOrder[index]];
+    internal bool AllCategories => _getCategoryMask is null;
+    internal ulong CategoryMaskOf(TValue value) => _getCategoryMask?.Invoke(value) ?? ulong.MaxValue;
 
     public void AppendSpatialRangeValues(
         List<PagedTimelineOrderedValue<TValue>> destination,
@@ -2900,6 +2956,7 @@ internal static class PagedTimelineRasterProjection
         {
             return;
         }
+        projection.NoteVelocities?.Include(first, lastExclusive, laneMaskLow, laneMaskHigh, maximumValue);
         for (int column = first; column < lastExclusive; column++)
         {
             destination[column].Include(
@@ -3173,6 +3230,8 @@ internal sealed class PersistentTimelineIdDeltaMap<TValue>
 internal sealed partial class PagedTimelineValueSnapshot<TValue>
 {
     internal object? EditableRoot { get; init; }
+    internal TimelineLaneRevisions<long>? DiscoveryRevisions { get; init; }
+    internal TimelineLaneRevision LaneRevision { get; } = new();
     public bool UsesExternalStorage => _sequence.UsesExternalStorage;
 
     public void Prefetch(TimelineObjectRangeQuery query, CancellationToken cancellationToken)
@@ -3329,6 +3388,9 @@ internal sealed partial class PagedTimelineValueSnapshot<TValue>
         => _sequence.Enumerate();
 
     public TValue GetByOrdinal(int ordinal) => _sequence[ordinal];
+
+    internal PersistentTimelineSequence<TValue>.Leaf FindLeaf(int ordinal, out int offset) =>
+        _sequence.FindLeaf(ordinal, out offset);
     public void PrepareOrdinalLookup(CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
@@ -3481,18 +3543,29 @@ internal sealed partial class PagedTimelineValueSnapshot<TValue>
     internal IEnumerable<TValue> EnumerateRangeValues(long start, long end, int minimumLane, int maximumLane,
         ulong requiredCategoryMask = ulong.MaxValue)
     {
-        List<PagedTimelineOrderedValue<TValue>> buffer = [];
-        foreach (TValue value in Enumerate(_spatialIndex, true)) yield return value;
+        foreach (TValue value in Enumerate(_spatialIndex, !_spatialValueOverlay.IsEmpty)) yield return value;
         foreach (TValue value in Enumerate(_spatialOverlayIndex, false)) yield return value;
         IEnumerable<TValue> Enumerate(PagedTimelineSpatialBlockIndex<TValue> index, bool exclude)
         {
             foreach (var candidate in index.Query(start, end, minimumLane, maximumLane, requiredCategoryMask))
             {
-                buffer.Clear();
-                candidate.Page.AppendSpatialRangeValues(buffer, 0, candidate.Block, start, end,
-                    minimumLane, maximumLane, requiredCategoryMask);
-                foreach (var entry in buffer)
-                    if (!exclude || !_spatialValueOverlay.TryGetValue(_getId(entry.Value), out _)) yield return entry.Value;
+                var block = candidate.Block;
+                bool whole = block.MinimumStartTick >= start && block.MaximumStartTick < end
+                    && block.MinimumLane >= minimumLane && block.MaximumLane <= maximumLane
+                    && candidate.Page.AllCategories && requiredCategoryMask != 0;
+                for (int i = block.First; i < block.First + block.Count; i++)
+                {
+                    TValue value = candidate.Page.SpatialValue(i);
+                    if (!whole)
+                    {
+                        if (_getStart(value) >= end) break;
+                        int lane = _getLane(value);
+                        if (lane < minimumLane || lane > maximumLane || _getEnd(value) <= start ||
+                            (candidate.Page.CategoryMaskOf(value) & requiredCategoryMask) == 0)
+                            continue;
+                    }
+                    if (!exclude || !_spatialValueOverlay.TryGetValue(_getId(value), out _)) yield return value;
+                }
             }
         }
     }
@@ -3982,7 +4055,7 @@ internal sealed partial class PagedTimelineSpatialBlockIndex<TValue>
             cancellationToken.ThrowIfCancellationRequested();
             var block = edge.Entry.Block;
             if (projection.MasksAlreadyCovered(destination, block.MinimumStartTick, block.MaximumStartTick,
-                block.MaximumEndTick, block.LaneMaskLow, block.LaneMaskHigh)) continue;
+                block.MaximumEndTick, block.LaneMaskLow, block.LaneMaskHigh, block.MaximumRasterValue)) continue;
             work += edge.Entry.Page.AccumulateSpatialBlockRasterColumns(
                 block, projection, minimumLane, maximumLane, requiredCategoryMask, destination, cancellationToken);
         }

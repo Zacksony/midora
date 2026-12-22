@@ -3,7 +3,7 @@ using System.Collections.ObjectModel;
 using System.IO;
 using System.Windows;
 using System.Windows.Input;
-using Microsoft.Win32;
+using Midora.Application;
 using Midora.MidiExport;
 using Midora.Domain;
 
@@ -64,15 +64,12 @@ public partial class MidiExportDialog : Window
 
     private void OnBrowseClick(object sender, RoutedEventArgs e)
     {
-        OpenFolderDialog dialog = new()
+        FilePicker dialog = new(FilePickerPurpose.MidiExport, PickerKind.Folder)
         {
             Title = "Select MIDI Export Directory",
-            Multiselect = false,
-            InitialDirectory = Directory.Exists(OutputDirectoryBox.Text)
-                ? OutputDirectoryBox.Text
-                : null
+            FallbackDirectory = OutputDirectoryBox.Text
         };
-        if (dialog.ShowDialog(this) == true) OutputDirectoryBox.Text = dialog.FolderName;
+        if (dialog.Pick(this)) OutputDirectoryBox.Text = dialog.FileName;
     }
 
     private void OnModeChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)

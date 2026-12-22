@@ -51,10 +51,10 @@
             OperationStepTicks="{Binding OperationStepTicks}" OperationUsesBars="{Binding EditorSettings.EffectiveOperationUsesBars}"
             DisplayGridUsesBars="True" TimeSignatureMap="{Binding EditorSettings.TimeSignatureMap}"
             ValueAxisMinimum="{Binding TempoAxisMinimum}" ValueAxisMaximum="{Binding TempoAxisMaximum}" ValueAxisIntegral="False"
-            EditCursorTick="{Binding EditCursorTick}" PlaybackCursorTick="{Binding PlaybackCursorTick}"
+            ExternalEditCursor="True" EditCursorTick="{Binding EditCursorTick}" PlaybackCursorTick="{Binding PlaybackCursorTick}"
             CanEdit="{Binding DataContext.CanEditProject, RelativeSource={RelativeSource AncestorType=Window}}"
             IsTimeRangeSelectionEnabled="False"/>
-        <ui:TimelinePlaybackCursorOverlay x:Name="TempoPlaybackCursor" StartTick="{Binding StartTick}" TickSpan="{Binding TickSpan}" SurfaceMode="EventLanes" LaneHeaderWidthOverride="{Binding LaneHeaderWidthOverride, ElementName=TempoTimeline}" PlaybackCursorTick="{Binding PlaybackCursorTick}"/>
+        <ui:TimelinePlaybackCursorOverlay x:Name="TempoPlaybackCursor" StartTick="{Binding StartTick}" TickSpan="{Binding TickSpan}" SurfaceMode="EventLanes" LaneHeaderWidthOverride="{Binding LaneHeaderWidthOverride, ElementName=TempoTimeline}" EditCursorTick="{Binding EditCursorTick}" PlaybackCursorTick="{Binding PlaybackCursorTick}"/>
         <ScrollBar local:CommandAnchor.Editor="{Binding ElementName=TempoTimeline}" Grid.Column="1" Width="12" Orientation="Vertical" IsEnabled="{Binding CanScrollValues, ElementName=TempoTimeline}" Maximum="{Binding ValueScrollMaximum, ElementName=TempoTimeline}" Value="{Binding ValueScrollOffset, ElementName=TempoTimeline, Mode=TwoWay}" ViewportSize="{Binding ValueScrollViewportSize, ElementName=TempoTimeline}"/>
       </Grid>
       <GridSplitter Grid.Row="2" Height="5" HorizontalAlignment="Stretch" ResizeDirection="Rows" ResizeBehavior="PreviousAndNext"/>
@@ -65,9 +65,9 @@
           ToolMode="{Binding ToolMode}" GridVisible="{Binding GridVisible}" GridStepTicks="{Binding GridStepTicks}"
           OperationStepTicks="{Binding OperationStepTicks}" OperationUsesBars="{Binding EditorSettings.EffectiveOperationUsesBars}"
           DisplayGridUsesBars="True" TimeSignatureMap="{Binding EditorSettings.TimeSignatureMap}"
-          EditCursorTick="{Binding EditCursorTick}" PlaybackCursorTick="{Binding PlaybackCursorTick}"
+          ExternalEditCursor="True" EditCursorTick="{Binding EditCursorTick}" PlaybackCursorTick="{Binding PlaybackCursorTick}"
           CanEdit="{Binding DataContext.CanEditProject, RelativeSource={RelativeSource AncestorType=Window}}"/>
-      <ui:TimelinePlaybackCursorOverlay x:Name="MetaPlaybackCursor" Grid.Row="3" Margin="0,0,12,0" StartTick="{Binding StartTick}" TickSpan="{Binding TickSpan}" SurfaceMode="Conductor" LaneHeaderWidthOverride="{Binding LaneHeaderWidthOverride, ElementName=MetaTimeline}" PlaybackCursorTick="{Binding PlaybackCursorTick}"/>
+      <ui:TimelinePlaybackCursorOverlay x:Name="MetaPlaybackCursor" Grid.Row="3" Margin="0,0,12,0" StartTick="{Binding StartTick}" TickSpan="{Binding TickSpan}" SurfaceMode="Conductor" LaneHeaderWidthOverride="{Binding LaneHeaderWidthOverride, ElementName=MetaTimeline}" EditCursorTick="{Binding EditCursorTick}" PlaybackCursorTick="{Binding PlaybackCursorTick}"/>
       <ui:TimelineOverviewSurface local:CommandAnchor.Editor="{Binding ElementName=TempoTimeline}" x:Name="Overview" Grid.Row="4" Snapshot="{Binding ConductorTempoSnapshot}" StartTick="{Binding StartTick, Mode=TwoWay}" TickSpan="{Binding TickSpan}" ExtentEndTick="{Binding TimelineExtentEndTick}" PlaybackCursorTick="{Binding PlaybackCursorTick}" EditCursorTick="{Binding EditCursorTick}"/>
     </Grid>
   </Grid>

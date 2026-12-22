@@ -388,7 +388,7 @@ internal sealed class DirectMidiNoteOverlayIndex
         }
 
         if (projection.MasksAlreadyCovered(destination, node.MinimumStartTick, node.MaximumStartTick,
-            node.MaximumEndTick, node.LaneMaskLow, node.LaneMaskHigh)) return;
+            node.MaximumEndTick, node.LaneMaskLow, node.LaneMaskHigh, node.MaximumVelocity / 127d)) return;
         if (projection.TryIncludeSingleColumn(destination,
             node.MinimumStartTick, node.MaximumStartTick, node.MaximumEndTick,
             node.MinimumKey, node.MaximumKey, minimumKey, maximumKey,
@@ -415,7 +415,7 @@ internal sealed class DirectMidiNoteOverlayIndex
             ulong low = value.Key < 64 ? 1UL << value.Key : 0;
             ulong high = value.Key >= 64 ? 1UL << (value.Key - 64) : 0;
             if (!projection.MasksAlreadyCovered(destination,
-                value.StartTick, value.StartTick, EndTick(value), low, high))
+                value.StartTick, value.StartTick, EndTick(value), low, high, value.NoteOnVelocity / 127d))
             {
                 PagedTimelineRasterProjection.IncludeExact(
                     destination, projection, value.StartTick, EndTick(value),

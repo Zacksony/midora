@@ -8,6 +8,38 @@ namespace Midora.Application.Tests;
 public sealed class ApplicationPreferencesStoreTests
 {
     [Fact]
+    public void PianoVelocityAppearanceRoundTripsWithoutChangingAudioAndDefaultsOnForExistingFiles()
+    {
+        using TemporaryDirectory directory = new();
+        string path = Path.Combine(directory.Path, "preferences.json");
+        var store = new ApplicationPreferencesStore(path);
+        var appearance = AppearancePreferences.Default with
+        {
+            UsePianoVelocityBrightness = false, PianoMinimumBrightness = 10, PianoMaximumBrightness = 88
+        };
+        var preferences = ApplicationPreferences.Default with { Appearance = appearance };
+        Assert.True(store.Save(preferences).Succeeded);
+        var loaded = store.Load();
+        Assert.Null(loaded.Notice);
+        Assert.Equal(appearance, loaded.Preferences.Appearance);
+        Assert.Equal(preferences.Playback, loaded.Preferences.Playback);
+        Assert.Equal(preferences.RealtimeAudio, loaded.Preferences.RealtimeAudio);
+        var legacy = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+        foreach (string key in new[] { "usePianoVelocityBrightness", "pianoMinimumBrightness", "pianoMaximumBrightness" })
+            Assert.True(legacy.Remove(key));
+        File.WriteAllText(path, legacy.ToJsonString());
+        loaded = store.Load();
+        Assert.Null(loaded.Notice);
+        Assert.True(loaded.Preferences.Appearance.UsePianoVelocityBrightness);
+        Assert.Equal(36, loaded.Preferences.Appearance.PianoMinimumBrightness);
+        Assert.Equal(100, loaded.Preferences.Appearance.PianoMaximumBrightness);
+        Assert.Throws<ArgumentException>(() => (appearance with { PianoMinimumBrightness = 9 }).Validate());
+        Assert.Throws<ArgumentException>(() => (appearance with { PianoMinimumBrightness = 89 }).Validate());
+        Assert.Throws<ArgumentException>(() => (appearance with { PianoMaximumBrightness = 101 }).Validate());
+        (appearance with { PianoMaximumBrightness = 10 }).Validate();
+    }
+
+    [Fact]
     public void EventLaneLinesRoundTripAndOldPreferencesDefaultToEnabled()
     {
         using TemporaryDirectory directory = new();

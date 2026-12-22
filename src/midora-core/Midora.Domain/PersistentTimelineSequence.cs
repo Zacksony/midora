@@ -163,21 +163,27 @@ internal sealed class PersistentTimelineSequence<TValue>
     {
         get
         {
-            if ((uint)index >= (uint)Count) throw new ArgumentOutOfRangeException(nameof(index));
-            Node node = _root!;
-            int remaining = index;
-            while (node is Branch branch)
-            {
-                int leftCount = branch.Left.Count;
-                if (remaining < leftCount) node = branch.Left;
-                else
-                {
-                    remaining -= leftCount;
-                    node = branch.Right;
-                }
-            }
-            return ((Leaf)node).GetValue(remaining);
+            Leaf leaf = FindLeaf(index, out int offset);
+            return leaf.GetValue(offset);
         }
+    }
+
+    internal Leaf FindLeaf(int index, out int offset)
+    {
+        if ((uint)index >= (uint)Count) throw new ArgumentOutOfRangeException(nameof(index));
+        Node node = _root!;
+        offset = index;
+        while (node is Branch branch)
+        {
+            int leftCount = branch.Left.Count;
+            if (offset < leftCount) node = branch.Left;
+            else
+            {
+                offset -= leftCount;
+                node = branch.Right;
+            }
+        }
+        return (Leaf)node;
     }
 
     public IEnumerable<TValue> Enumerate()
@@ -361,14 +367,14 @@ internal sealed class PersistentTimelineSequence<TValue>
                 added.Add(mergedTail);
                 var rest = Create(new ValueSlice(values, take), _getFingerprint);
                 added.AddRange(rest.EnumerateLeaves());
-                return new(new(Concat(Concat(prefix, mergedTail), rest._root), _getFingerprint), removed, added, []);
+                return new(new(Concat(Concat(prefix, mergedTail), rest._root), _getFingerprint), removed, added, []) { Inserted = values };
             }
         }
         Split(_root, index, _getFingerprint, removed, added, out Node? left, out Node? right);
         PersistentTimelineSequence<TValue> inserted = Create(values, _getFingerprint);
         added.AddRange(inserted.EnumerateLeaves());
         Node? root = Concat(Concat(left, inserted._root), right);
-        return new(new(root, _getFingerprint), removed, added, []);
+        return new(new(root, _getFingerprint), removed, added, []) { Inserted = values };
     }
 
     private sealed class ValueSlice(IReadOnlyList<TValue> values, int first) : IReadOnlyList<TValue>
@@ -392,7 +398,7 @@ internal sealed class PersistentTimelineSequence<TValue>
         List<Leaf> removed = [];
         List<Leaf> added = [];
         Node? root = Remove(_root!, 0, ordered, 0, ordered.Length, removed, added);
-        return new(new(root, _getFingerprint), removed, added, []);
+        return new(new(root, _getFingerprint), removed, added, []) { Deleted = ordered };
     }
 
     private Node Replace(
@@ -815,7 +821,13 @@ internal sealed class PersistentTimelineSequence<TValue>
         PersistentTimelineSequence<TValue> Sequence,
         IReadOnlyList<Leaf> RemovedLeaves,
         IReadOnlyList<Leaf> AddedLeaves,
-        IReadOnlyList<ValueReplacement> ValueReplacements);
+        IReadOnlyList<ValueReplacement> ValueReplacements)
+    {
+        // Only valid until mutation publication. The old/new leaves may
+        // contain unrelated neighbours because a leaf was split or merged.
+        internal IReadOnlyList<TValue>? Inserted { get; init; }
+        internal int[]? Deleted { get; init; }
+    }
 
     internal readonly record struct ValueReplacement(TValue Expected, TValue Replacement);
 }

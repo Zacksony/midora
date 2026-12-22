@@ -3,7 +3,7 @@ using System.Collections.ObjectModel;
 using System.IO;
 using System.Windows;
 using System.Windows.Input;
-using Microsoft.Win32;
+using Midora.Application;
 using Midora.Domain;
 
 namespace Midora.Desktop;
@@ -70,40 +70,38 @@ public partial class AudioRenderDialog : Window
         trackView.Filter = value => value is TrackSelectionRow row
             && (mode == AudioRenderMode.WholeMix || !row.IsPureMidi);
         trackView.Refresh();
-        string directory = mode == AudioRenderMode.WholeMix
-            ? Path.GetDirectoryName(OutputPathBox.Text) ?? string.Empty
-            : File.Exists(OutputPathBox.Text)
-                ? Path.GetDirectoryName(OutputPathBox.Text) ?? string.Empty
-                : OutputPathBox.Text;
+        // The suggested file need not exist yet. Switching between file and
+        // directory targets must not treat its filename as a folder.
+        string current = OutputPathBox.Text;
+        if (current.Length == 0) return;
         OutputPathBox.Text = mode == AudioRenderMode.WholeMix
-            ? Path.Combine(directory, _suggestedWholeMixName)
-            : directory;
+            ? Path.Combine(current, _suggestedWholeMixName)
+            : Path.GetDirectoryName(current) ?? string.Empty;
     }
 
     private void OnBrowseClick(object sender, RoutedEventArgs e)
     {
         if (ModeBox.SelectedItem is AudioRenderMode.WholeMix)
         {
-            SaveFileDialog dialog = new()
+            FilePicker dialog = new(FilePickerPurpose.AudioRender, PickerKind.Save)
             {
                 Title = "Select Whole Mix WAVE Target",
                 Filter = "WAVE audio (*.wav)|*.wav",
-                AddExtension = true,
                 DefaultExt = ".wav",
-                FileName = _suggestedWholeMixName,
-                InitialDirectory = Path.GetDirectoryName(OutputPathBox.Text)
+                SuggestedName = _suggestedWholeMixName,
+                FallbackDirectory = Path.GetDirectoryName(OutputPathBox.Text)
             };
-            if (dialog.ShowDialog(this) == true) OutputPathBox.Text = dialog.FileName;
+            if (dialog.Pick(this)) OutputPathBox.Text = dialog.FileName;
         }
         else
         {
-            OpenFolderDialog dialog = new()
+            FilePicker dialog = new(FilePickerPurpose.AudioRender, PickerKind.Folder)
             {
                 Title = "Select Per Logical Track Audio Directory",
                 Multiselect = false,
-                InitialDirectory = Directory.Exists(OutputPathBox.Text) ? OutputPathBox.Text : null
+                FallbackDirectory = OutputPathBox.Text
             };
-            if (dialog.ShowDialog(this) == true) OutputPathBox.Text = dialog.FolderName;
+            if (dialog.Pick(this)) OutputPathBox.Text = dialog.FileName;
         }
     }
 

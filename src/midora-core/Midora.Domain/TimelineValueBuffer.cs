@@ -37,6 +37,21 @@ internal sealed class TimelineValueBuffer<T> : IReadOnlyList<T>
         foreach (T value in this) values[offset++] = value;
         return values;
     }
+    // Only borrow the contiguous part of this leaf. In particular, a
+    // split leaf need not align with the backing store's page boundaries.
+    internal ReadOnlyMemory<T> ReadRun(int offset)
+    {
+        if ((uint)offset >= (uint)Count) throw new ArgumentOutOfRangeException(nameof(offset));
+        if (_array is not null) return _array.AsMemory(offset);
+        int absolute = checked(_first + offset);
+        int capacity = _source!.PageCapacity;
+        int local = absolute % capacity;
+        var page = ReadSourcePage(absolute / capacity);
+        int take = Math.Min(Count - offset, page.Length - local);
+        if (take <= 0) throw new InvalidOperationException("An immutable timeline source returned an incomplete page.");
+        return page.Slice(local, take);
+    }
+
     public IEnumerator<T> GetEnumerator()
     {
         if (_array is not null)
@@ -47,14 +62,9 @@ internal sealed class TimelineValueBuffer<T> : IReadOnlyList<T>
         int read = 0;
         while (read < Count)
         {
-            int absolute = checked(_first + read);
-            int page = absolute / _source!.PageCapacity;
-            int local = absolute % _source.PageCapacity;
-            ReadOnlyMemory<T> memory = ReadSourcePage(page);
-            int take = Math.Min(Count - read, memory.Length - local);
-            if (take <= 0) throw new InvalidOperationException("An immutable timeline source returned an incomplete page.");
-            for (int i = 0; i < take; i++) yield return memory.Span[local + i];
-            read += take;
+            var memory = ReadRun(read);
+            for (int i = 0; i < memory.Length; i++) yield return memory.Span[i];
+            read += memory.Length;
         }
     }
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();

@@ -49,4 +49,5 @@
     <RemoveDir Directories="$(OutDir)mapping-reference-pack"
                Condition="Exists('$(OutDir)mapping-reference-pack')" />
   </Target>
+  <Import Project="..\..\..\eng\Midora.ProductIcon.targets" />
 </Project>

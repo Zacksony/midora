@@ -123,6 +123,36 @@ public sealed class ConductorProjectionTests
     }
 
     [Fact]
+    public void TempoRunsUseBoundedReadsAcrossUnevenAndEditedPages()
+    {
+        using var project = new MidoraProject(480);
+        var values = Enumerable.Range(0, 4201)
+            .Select(i => new TempoChange(project, i / 2 * 3L, 80 + i % 50)).ToArray();
+        var source = new CountingSource(values, 97);
+        project.Conductor.Tempos.AdoptSource(source);
+        var before = project.Conductor.Tempos.CreateQuerySnapshot();
+        source.Reads = 0;
+        Assert.Equal(values.Where(t => t.Tick >= 141 && t.Tick < 6000),
+            before.QueryTickRange(141, 6000));
+        Assert.InRange(source.Reads, 1, 110); // source pages + leaf seams + lower bound
+        var extra = new TempoChange(project, 188, 70m);
+        project.Conductor.Tempos.Add(extra);
+        project.Conductor.Tempos.RemoveAt(254);
+        var after = project.Conductor.Tempos.CreateQuerySnapshot();
+        var expected = values.Append(extra).OrderBy(t => t.Tick).Where((_, i) => i != 254);
+        foreach (long start in new long[] { 0, 140, 188, 189, 380, 6000, 6300, long.MaxValue - 1 })
+        {
+            Assert.Equal(expected.Where(t => t.Tick >= start), after.QueryTickRange(start, long.MaxValue));
+            Assert.Equal(values.Where(t => t.Tick >= start), before.QueryTickRange(start, long.MaxValue));
+        }
+        using CancellationTokenSource cancel = new();
+        using var reader = before.QueryTickRange(141, 6000, cancel.Token).GetEnumerator();
+        Assert.True(reader.MoveNext());
+        cancel.Cancel();
+        Assert.Throws<OperationCanceledException>(() => { while (reader.MoveNext()) { } });
+    }
+
+    [Fact]
     public void LargeSelectionVisitorStreamsBeforeReadingTheRestOfTheSource()
     {
         MidoraProject project = new(192);
@@ -254,11 +284,11 @@ public sealed class ConductorProjectionTests
             tile, 2, 0xff0000ff, 0xffff0000, 0xff000000, 1024, 1024);
     }
 
-    private sealed class CountingSource(TempoChange[] values) : IImmutableTimelineValueSource<TempoChange>
+    private sealed class CountingSource(TempoChange[] values, int capacity = 128) : IImmutableTimelineValueSource<TempoChange>
     {
         public int Reads;
         public int Count => values.Length;
-        public int PageCapacity => 128;
+        public int PageCapacity => capacity;
         public TempoChange this[int index] => ReadPage(index / PageCapacity).Span[index % PageCapacity];
         public ReadOnlyMemory<TempoChange> ReadPage(int pageIndex)
         {

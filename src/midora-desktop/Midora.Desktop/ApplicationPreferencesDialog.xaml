@@ -82,6 +82,16 @@
             <CheckBox x:Name="EventLaneLinesBox" Margin="0,8,0,0" Content="Show event lane lines"/>
             <TextBlock Margin="0,5,0,18" Style="{StaticResource Text.Caption}" TextWrapping="Wrap"
                        Text="Show position guide lines in every event lane except Vel. and Inst. Lines are visual guides, not a promise of held MIDI state."/>
+            <TextBlock Style="{StaticResource Text.Overline}" Text="PIANO ROLL"/>
+            <CheckBox x:Name="VelocityLightBox" Content="Adjust note brightness by velocity" Margin="0,8,0,0"/>
+            <StackPanel Orientation="Horizontal" Margin="0,8,0,0" IsEnabled="{Binding IsChecked, ElementName=VelocityLightBox}">
+              <TextBlock VerticalAlignment="Center" Text="Minimum (%)"/>
+              <TextBox x:Name="MinimumLightBox" Margin="10,0,24,0" Width="72" MaxLength="3" AutomationProperties.Name="Minimum note brightness (%)"/>
+              <TextBlock VerticalAlignment="Center" Text="Maximum (%)"/>
+              <TextBox x:Name="MaximumLightBox" Margin="10,0,0,0" Width="72" MaxLength="3" AutomationProperties.Name="Maximum note brightness (%)"/>
+            </StackPanel>
+            <TextBlock Margin="0,5,0,18" Style="{StaticResource Text.Caption}" TextWrapping="Wrap"
+                       Text="10–100%. The minimum applies at velocity 1, the maximum at 127. Selection and onion skin colors stay unchanged."/>
             <TextBlock Style="{StaticResource Text.Overline}" Text="LANGUAGE"/>
             <ComboBox x:Name="LanguageBox" Width="240" Margin="0,5,0,0" HorizontalAlignment="Left"/>
             <TextBlock Margin="0,5,0,0" Style="{StaticResource Text.Caption}" Text="English is the only language available in this release."/>

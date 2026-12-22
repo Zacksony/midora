@@ -3730,6 +3730,7 @@ public sealed class DirectMidiChannelEventCollection : IList<DirectMidiChannelEv
     private readonly HashSet<MidoraId> _dirtyOverlayIds = [];
     private readonly object _snapshotPublicationSync = new();
     private DirectMidiChannelEventQuerySnapshot? _querySnapshot;
+    private TimelineLaneRevisions<DirectMidiLaneKey> _laneRevisions = new();
     private PureMidiSourceIdResolutionCache<DirectMidiChannelEventSourceMatch> _sourceIdCache =
         CreateSourceIdCache();
     private ImmutableHashSet<MidoraId> _formalRemovedSourceIds =
@@ -3829,7 +3830,7 @@ public sealed class DirectMidiChannelEventCollection : IList<DirectMidiChannelEv
                 _overlayIndex,
                 _sourceIdCache,
                 Count,
-                _generation);
+                _generation) { LaneRevisions = _laneRevisions };
             if (_batchChangeDepth == 0) _querySnapshot = snapshot;
             return snapshot;
         }
@@ -3998,6 +3999,7 @@ public sealed class DirectMidiChannelEventCollection : IList<DirectMidiChannelEv
             static value => value.Tick,
             static value => value.Order);
         _dirtyOverlayIds.Clear();
+        _laneRevisions = new();
         _formalFullRebuild = true;
         _pendingFormalAdded = null;
         Touch();
@@ -4543,6 +4545,7 @@ public sealed class DirectMidiChannelEventCollection : IList<DirectMidiChannelEv
         lock (_snapshotPublicationSync)
         {
             _source = source;
+            _laneRevisions = new();
             _sourceIdCache = CreateSourceIdCache();
             _formalCount = source.ChannelEventCount;
             _querySnapshot = null;
@@ -4574,6 +4577,7 @@ public sealed class DirectMidiChannelEventCollection : IList<DirectMidiChannelEv
             target._formalCount = _formalCount;
             target._generation = _generation;
             target._overlayIndex = _overlayIndex;
+            target._laneRevisions = _laneRevisions;
             target._querySnapshot = _querySnapshot?.Generation == _generation ? _querySnapshot : null;
         }
     }
@@ -4602,6 +4606,7 @@ public sealed class DirectMidiChannelEventCollection : IList<DirectMidiChannelEv
             throw new InvalidOperationException("The Direct MIDI Event source does not match the captured revision.");
 
         _source = snapshot.Source;
+        _laneRevisions = new();
         _sourceIdCache = CreateSourceIdCache();
         _clearSource = snapshot.ClearsSource;
         _removed.UnionWith(snapshot.RemovedSourceIds);
@@ -4685,6 +4690,7 @@ public sealed class DirectMidiChannelEventCollection : IList<DirectMidiChannelEv
             throw new InvalidOperationException("The Direct MIDI Event source does not match the captured revision.");
 
         _source = snapshot.Source;
+        _laneRevisions = new();
         _sourceIdCache = CreateSourceIdCache();
         _clearSource = snapshot.ClearsSource;
         _removed = snapshot.RemovedSourceIds.ToBuilder();
@@ -4976,14 +4982,30 @@ public sealed class DirectMidiChannelEventCollection : IList<DirectMidiChannelEv
     private void EnsureOverlayIndex()
     {
         if (_dirtyOverlayIds.Count == 0) return;
-        _overlayIndex = _overlayIndex.ReplaceBatch(_dirtyOverlayIds, id =>
+        HashSet<DirectMidiLaneKey> targets = [];
+        bool unknown = false;
+        var index = _overlayIndex.ReplaceBatch(_dirtyOverlayIds, id =>
         {
-            if (_replacements.TryGetValue(id, out DirectMidiChannelEvent? replacement))
-                return ToValue(replacement);
-            return _addedById.TryGetValue(id, out DirectMidiChannelEvent? added)
-                ? ToValue(added)
-                : null;
+            DirectMidiChannelEventValue? current =
+                _replacements.TryGetValue(id, out DirectMidiChannelEvent? replacement) ? ToValue(replacement)
+                : _addedById.TryGetValue(id, out DirectMidiChannelEvent? added) ? ToValue(added) : null;
+            // Retargeting, deletion, replacement collapse and Undo must
+            // invalidate the old lane as well as the new one. Never read
+            // source pages here just to discover a missing old target.
+            bool overlay = _overlayIndex.TryGetById(id, out var previous);
+            if (overlay) targets.Add(DirectMidiLaneKey.From(previous));
+            if (current is { } value) targets.Add(DirectMidiLaneKey.From(value));
+            if (_source is not null && !_clearSource)
+            {
+                if (_materializedSourceValues.TryGetValue(id, out var original))
+                    targets.Add(DirectMidiLaneKey.From(original));
+                else if (!overlay && current is null || _replacements.ContainsKey(id))
+                    unknown = true;
+            }
+            return current;
         });
+        _laneRevisions = unknown ? new() : _laneRevisions.Changed(targets);
+        _overlayIndex = index;
         _dirtyOverlayIds.Clear();
     }
 

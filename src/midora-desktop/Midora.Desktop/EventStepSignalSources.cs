@@ -14,7 +14,11 @@ internal static class EventStepSignalSources
     {
         if (target.Kind is DirectMidiChannelEventKind.NoteOn or DirectMidiChannelEventKind.NoteOff
             || !Enum.IsDefined(target.Kind)) return null;
-        return new($"direct:{segmentId}:{target}", source.GetRangeFingerprint, Query);
+        var lane = new DirectMidiLaneKey(target.Kind,
+            target.Kind is DirectMidiChannelEventKind.ControlChange or DirectMidiChannelEventKind.PolyphonicKeyPressure
+                ? target.Data1 : 0);
+        return new($"direct:{segmentId}:{target}", source.GetRangeFingerprint, Query)
+            { Revision = source.GetLaneRevision(lane) };
         IEnumerable<TimelineStepPoint> Query(long start, long end, CancellationToken token)
         {
             int count = 0;
@@ -34,7 +38,7 @@ internal static class EventStepSignalSources
 
     internal static TimelineStepSignalSource Opaque(MidoraId segmentId, OpaqueMidiEventQuerySnapshot source)
     {
-        return new($"opaque:{segmentId}", source.GetRangeFingerprint, Query);
+        return new($"opaque:{segmentId}", source.GetRangeFingerprint, Query) { Revision = source.LaneRevision };
         IEnumerable<TimelineStepPoint> Query(long start, long end, CancellationToken token)
         {
             int count = 0;
@@ -55,7 +59,7 @@ internal static class EventStepSignalSources
         var (min, max) = InstrumentWorkspaceViewModel.MidiValueRange(target);
         return new($"template:{voiceId}:{target}", source.GetEventRangeFingerprint, Query,
             id => source.TryFindOrdinalById(new(id), out int ordinal) ? ordinal : throw new InvalidOperationException("Missing event order."),
-            source.ContentFingerprint, source.PrepareOrdinalLookup) { EndTick = templateEnd };
+            source.ContentFingerprint, source.PrepareOrdinalLookup) { EndTick = templateEnd, Revision = source.GetLaneRevision(target) };
         IEnumerable<TimelineStepPoint> Query(long start, long end, CancellationToken token)
         {
             int count = 0;
@@ -74,7 +78,7 @@ internal static class EventStepSignalSources
         return new(FormattableString.Invariant($"logical:{laneId}:{minimum:R}:{maximum:R}"),
             source.GetRangeFingerprint, Query,
             id => source.TryFindOrdinalById(new(id), out int ordinal) ? ordinal : throw new InvalidOperationException("Missing parameter order."),
-            source.ContentFingerprint, source.PrepareOrdinalLookup);
+            source.ContentFingerprint, source.PrepareOrdinalLookup) { Revision = source.LaneRevision };
         IEnumerable<TimelineStepPoint> Query(long start, long end, CancellationToken token)
         {
             int count = 0;

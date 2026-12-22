@@ -502,6 +502,7 @@
                       StripGuide="{Binding Strip.Guide}"
                       StripKeys="{Binding VisibleKeys, ElementName=Timeline}"
                       PointerPositionTextChanged="OnStripPointerPositionChanged"
+                      ExternalEditCursor="True"
                       EditCursorTick="{Binding Strip.EditCursorTick}"
                       StartTick="{Binding Strip.StartTick, Mode=TwoWay}" TickSpan="{Binding Strip.TickSpan, Mode=TwoWay}"
                       ToolMode="{Binding ToolMode}" GridVisible="{Binding GridVisible}"
@@ -521,6 +522,7 @@
           </ui:TimelineSurface>
           <ui:TimelinePlaybackCursorOverlay SurfaceMode="SegmentStrip" IsHitTestVisible="False"
                       StartTick="{Binding Strip.StartTick}" TickSpan="{Binding Strip.TickSpan}"
+                      EditCursorTick="{Binding Strip.EditCursorTick}"
                       PlaybackCursorTick="{Binding Strip.PlaybackTick}"/>
           <GroupBox Grid.Row="1" Style="{StaticResource RenderedSurfaceHost}"
                     AutomationProperties.Name="Track segments overview and horizontal scroll">
@@ -759,6 +761,7 @@
             <RowDefinition Height="22"/>
           </Grid.RowDefinitions>
         <ui:TimelineSurface x:Name="Timeline" Tag="PrimaryTimeline" Grid.ColumnSpan="3"
+            PianoLight="{Binding DataContext.PianoLight, RelativeSource={RelativeSource AncestorType={x:Type Window}}}"
                             Focusable="True"
                             HeaderSeparatorWidth="{Binding ElementName=ArrangementSplitter, Path=ActualWidth}"
                             Snapshot="{Binding Snapshot}"
@@ -786,6 +789,7 @@
                             ToolMode="{Binding ToolMode}"
                             GridVisible="{Binding GridVisible}"
                             ContextMenu="{StaticResource TimelineContextMenu}"
+                             ExternalEditCursor="True"
                              EditCursorTick="{Binding EditCursorTick}"
                              PlaybackCursorTick="{Binding PlaybackCursorTick}"
                             RangeStartTick="{Binding RangeStartTick}"
@@ -850,6 +854,7 @@
                                             StartTick="{Binding StartTick, ElementName=Timeline}"
                                             TickSpan="{Binding TickSpan, ElementName=Timeline}"
                                             SurfaceMode="{Binding SurfaceMode, ElementName=Timeline}"
+                                            EditCursorTick="{Binding EditCursorTick, ElementName=Timeline}"
                                             PlaybackCursorTick="{Binding PlaybackCursorTick, ElementName=Timeline}"/>
           <Grid local:CommandAnchor.Editor="{Binding ElementName=Timeline}" Grid.Column="2" Width="52" Height="24"
                 HorizontalAlignment="Left" VerticalAlignment="Top" Panel.ZIndex="20"
@@ -931,6 +936,7 @@
                                 StartTick="{Binding StartTick, Mode=TwoWay}" TickSpan="{Binding TickSpan, Mode=TwoWay}"
                                 FirstLane="0" LaneHeight="160" GridStepTicks="{Binding GridStepTicks}" GridVisible="{Binding GridVisible}"
                                 DisplayGridUsesBars="{Binding EditorSettings.DisplayGridUsesBars}" TimeSignatureMap="{Binding EditorSettings.TimeSignatureMap}" ProjectTickOffset="{Binding ProjectTickOffset}"
+                                ExternalEditCursor="True"
                                 EditCursorTick="{Binding EditCursorTick}" PlaybackCursorTick="{Binding PlaybackCursorTick}"
                                 IsTimeRangeSelectionEnabled="False"
                                 VelocityEditCompleted="OnTimelineVelocityEditCompleted"
@@ -941,6 +947,7 @@
                                               StartTick="{Binding StartTick, ElementName=SegmentVelocityTimeline}"
                                               TickSpan="{Binding TickSpan, ElementName=SegmentVelocityTimeline}"
                                               SurfaceMode="{Binding SurfaceMode, ElementName=SegmentVelocityTimeline}"
+                                              EditCursorTick="{Binding EditCursorTick, ElementName=SegmentVelocityTimeline}"
                                               PlaybackCursorTick="{Binding PlaybackCursorTick, ElementName=SegmentVelocityTimeline}"/>
             <ScrollBar local:CommandAnchor.Editor="{Binding ElementName=SegmentVelocityTimeline}" Grid.Column="1" Width="12" Background="{StaticResource Brush.Surface.1}" Orientation="Vertical" IsEnabled="{Binding CanScrollValues, ElementName=SegmentVelocityTimeline}" Maximum="{Binding ValueScrollMaximum, ElementName=SegmentVelocityTimeline}" Value="{Binding ValueScrollOffset, ElementName=SegmentVelocityTimeline, Mode=TwoWay}" ViewportSize="{Binding ValueScrollViewportSize, ElementName=SegmentVelocityTimeline}"/>
             </Grid>
@@ -960,6 +967,7 @@
                                     DisplayGridUsesBars="{Binding EditorSettings.DisplayGridUsesBars}" OperationUsesBars="{Binding LaneEditorSettings.EffectiveOperationUsesBars}" TimeSignatureMap="{Binding EditorSettings.TimeSignatureMap}" ProjectTickOffset="{Binding ProjectTickOffset}"
                                     ValueAxisMinimum="{Binding ActiveValueAxisMinimum}" ValueAxisMaximum="{Binding ActiveValueAxisMaximum}" ValueAxisIntegral="{Binding ActiveValueIntegral}"
                                     CanDragEventValue="{Binding ActiveValueDragEnabled}"
+                                    ExternalEditCursor="True"
                                     SurfaceMode="EventLanes" ToolMode="{Binding ToolMode}" EditCursorTick="{Binding EditCursorTick}" GridVisible="{Binding GridVisible}"
                                     IsTimeRangeSelectionEnabled="False"
                                     PlaybackCursorTick="{Binding PlaybackCursorTick}" RangeStartTick="{Binding RangeStartTick}" RangeEndTick="{Binding RangeEndTick}"
@@ -975,6 +983,7 @@
                                                   StartTick="{Binding StartTick, ElementName=SegmentParameterTimeline}"
                                                   TickSpan="{Binding TickSpan, ElementName=SegmentParameterTimeline}"
                                                   SurfaceMode="{Binding SurfaceMode, ElementName=SegmentParameterTimeline}"
+                                                  EditCursorTick="{Binding EditCursorTick, ElementName=SegmentParameterTimeline}"
                                                   PlaybackCursorTick="{Binding PlaybackCursorTick, ElementName=SegmentParameterTimeline}"/>
                 <ScrollBar local:CommandAnchor.Editor="{Binding ElementName=SegmentParameterTimeline}" Grid.Column="1" Width="12" Background="{StaticResource Brush.Surface.1}" Orientation="Vertical" IsEnabled="{Binding CanScrollValues, ElementName=SegmentParameterTimeline}" Maximum="{Binding ValueScrollMaximum, ElementName=SegmentParameterTimeline}" Value="{Binding ValueScrollOffset, ElementName=SegmentParameterTimeline, Mode=TwoWay}" ViewportSize="{Binding ValueScrollViewportSize, ElementName=SegmentParameterTimeline}"/>
                 </Grid>
@@ -1156,6 +1165,7 @@
                                             IsTimeRangeSelectionEnabled="False"
                                             CanEdit="{Binding DataContext.CanEditProject, RelativeSource={RelativeSource AncestorType={x:Type Window}}}"
                                             SurfaceMode="PianoRoll" ToolMode="{Binding ToolMode}"
+                                                PianoLight="{Binding DataContext.PianoLight, RelativeSource={RelativeSource AncestorType={x:Type Window}}}"
                                             StartTick="{Binding TimelineStartTick, Mode=TwoWay}" TickSpan="{Binding TimelineTickSpan, Mode=TwoWay}"
                                             FirstLane="{Binding TimelineFirstLane, Mode=TwoWay}" LaneHeight="{Binding TimelineLaneHeight, Mode=TwoWay}" GridStepTicks="{Binding EditorSettings.DisplayGridStepTicks}"
                                             OperationStepTicks="{Binding EditorSettings.EffectiveOperationStepTicks}"

@@ -13,6 +13,84 @@ namespace Midora.Desktop.Tests;
 public sealed class EventStepSignalSourceTests(ITestOutputHelper output)
 {
     [Fact]
+    public void TemplateLaneProofSurvivesUnrelatedEditsAndRevokesOnFormalChanges()
+    {
+        using var project = new MidoraProject(480);
+        var voice = EventInstrumentLibrary.Create(project, "Instrument").SubVoices[0];
+        var cc = TemplateEvent.ControlChange(project, 100, 10, 3);
+        var other = TemplateEvent.ControlChange(project, 101, 11, 99);
+        var note = TemplateEvent.Note(project, 110, 240, 60, 90);
+        voice.Events.AddRange([cc, other, note]);
+        TimelineStepSignalSource Capture() => EventStepSignalSources.Template(voice.Id,
+            voice.Events.CreateQuerySnapshot(), MidiValueTarget.ControlChange(10), 512)!;
+        var a = Capture();
+        ulong first = TimelineStepSignalRasterizer.Fingerprint(a, 1, 1, 1);
+        note.Value = 75;
+        note.Tick = 90;
+        other.Value = 6;
+        var inserted = TemplateEvent.Note(project, 32, 24, 62, 77);
+        voice.Events.Insert(0, inserted);
+        voice.Events.Remove(inserted);
+        Assert.Same(a.Revision, Capture().Revision);
+        voice.Events.AddRange(Enumerable.Range(0, 4096).Select(i => TemplateEvent.Note(project, i, 1, 1, 1)));
+        Assert.Same(a.Revision, Capture().Revision);
+        other.Tick = 91;
+        Assert.Same(a.Revision, Capture().Revision);
+        cc.Value = 100;
+        var b = Capture();
+        Assert.NotSame(a.Revision, b.Revision);
+        Assert.NotEqual(first, TimelineStepSignalRasterizer.Fingerprint(b, 1, 1, 1));
+        Assert.Equal(first, TimelineStepSignalRasterizer.Fingerprint(a, 1, 1, 1));
+        var second = TemplateEvent.ControlChange(project, 100, 10, 1);
+        voice.Events.Add(second);
+        var c = Capture();
+        voice.Events.Remove(second);
+        voice.Events.Insert(0, second);
+        var d = Capture();
+        Assert.NotSame(c.Revision, d.Revision);
+        Assert.NotEqual(TimelineStepSignalRasterizer.Fingerprint(c, 1, 1, 1),
+            TimelineStepSignalRasterizer.Fingerprint(d, 1, 1, 1));
+        voice.Events.Clear();
+        Assert.NotSame(d.Revision, Capture().Revision);
+    }
+
+    [Fact]
+    public void DirectLaneProofTracksBothSidesOfRetargetAndDoesNotAliasAnotherProject()
+    {
+        using var project = new MidoraProject(480);
+        var midi = EventDisplayProjectionTests.CreateMidi(project);
+        var cc = new DirectMidiChannelEvent(project)
+            { Tick = 20, Kind = DirectMidiChannelEventKind.ControlChange, Data1 = 10, Data2 = 5 };
+        var other = new DirectMidiChannelEvent(project)
+            { Tick = 90, Kind = DirectMidiChannelEventKind.ControlChange, Data1 = 12, Data2 = 6 };
+        midi.ChannelEvents.AddRange([cc, other]);
+        TimelineStepSignalSource Capture(int number = 10) => EventStepSignalSources.Direct(midi.Id,
+            midi.ChannelEvents.CreateQuerySnapshot(), new(DirectMidiChannelEventKind.ControlChange, number))!;
+        var a = Capture();
+        var b = Capture(11);
+        other.Data2 = 2;
+        Assert.Same(a.Revision, Capture().Revision);
+        cc.Data1 = 11;
+        var c = Capture();
+        Assert.NotSame(a.Revision, c.Revision);
+        Assert.NotSame(b.Revision, Capture(11).Revision);
+        Assert.False(c.TryGetBefore(120, out _));
+        Assert.True(a.TryGetBefore(120, out _));
+        cc.Data1 = 10;
+        Assert.NotSame(a.Revision, Capture().Revision);
+        midi.ChannelEvents.Remove(cc);
+        var deleted = Capture();
+        midi.ChannelEvents.Add(cc);
+        Assert.NotSame(deleted.Revision, Capture().Revision);
+        using var another = new MidoraProject(480);
+        var empty = EventDisplayProjectionTests.CreateMidi(another);
+        var foreign = EventStepSignalSources.Direct(midi.Id, empty.ChannelEvents.CreateQuerySnapshot(),
+            new(DirectMidiChannelEventKind.ControlChange, 10))!;
+        Assert.NotSame(a.Revision, foreign.Revision);
+        Assert.False(foreign.TryGetBefore(120, out _));
+    }
+
+    [Fact]
     public void SourcesUseFormalOrderOwnTargetAndFrozenRevision()
     {
         using var project = new MidoraProject(480);

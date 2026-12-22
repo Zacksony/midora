@@ -29,9 +29,24 @@ internal static partial class Program
                 if (Directory.Exists(dir)) throw new IOException("Use a new output directory.");
                 return MemoryGuard.Run([dir, "6144", "3072", host, typeof(Program).Assembly.Location, "run", fixture, scenario]);
             }
+            if (args is ["run", "synthetic", "preview"])
+            {
+                MidoraProgramData.EnsureReadyAndProbe(MidoraProgramData.Resolve(AppContext.BaseDirectory));
+                RunPreviewExperiment();
+                Emit("complete", new { });
+                return 0;
+            }
+            if (args is ["run", "synthetic", "lane" or "lane-stress" or "lane-alloc"])
+            {
+                MidoraProgramData.EnsureReadyAndProbe(MidoraProgramData.Resolve(AppContext.BaseDirectory));
+                using var samples = args[2] == "lane-alloc" ? new LaneAllocationSamples() : null;
+                RunLaneExperiment(stress: args[2] == "lane-stress");
+                Emit("complete", new { });
+                return 0;
+            }
             if (args is not ["run", var file, var mode] ||
-                mode is not ("human" or "quant" or "edge" or "sparse" or "move" or "concurrent" or "unselected" or "boundary" or "burst"))
-                throw new ArgumentException("guard OUTPUT MIDI human|quant|edge|sparse|move|concurrent|unselected|boundary|burst");
+                mode is not ("human" or "quant" or "edge" or "sparse" or "move" or "concurrent" or "unselected" or "boundary" or "burst" or "light"))
+                throw new ArgumentException("guard OUTPUT MIDI human|quant|edge|sparse|move|concurrent|unselected|boundary|burst|light");
             using var source = File.OpenRead(file);
             if (source.Length != 144_175_201 || Convert.ToHexStringLower(SHA256.HashData(source)) != FixtureSha)
                 throw new InvalidDataException("Unexpected fixture; use 9KX2 from the bulk edit performance suite.");
@@ -43,6 +58,16 @@ internal static partial class Program
                 compiler = typeof(Midora.Compiler.MidoraCompiler).Module.ModuleVersionId,
                 presentation = typeof(Midora.Desktop.Presentation.Controls.TimelineSurface).Module.ModuleVersionId,
                 runtime = Environment.Version.ToString() });
+            if (mode == "light")
+            {
+#if BEFORE_VELOCITY_LIGHT
+                throw new NotSupportedException("Build without BeforeVelocityLight for the light experiment.");
+#else
+                MeasurePianoLight(file);
+                Emit("complete", new { });
+                return 0;
+#endif
+            }
             RunGuarded(file, mode);
             VerifyRelease();
             Emit("complete", new { });

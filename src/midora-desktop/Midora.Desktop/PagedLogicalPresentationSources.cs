@@ -394,6 +394,7 @@ internal sealed class LogicalSegmentPreviewSource : ITimelineSegmentPreviewSourc
         EventContentFingerprint = eventFingerprint;
     }
 
+    public bool RequiresBackgroundFingerprint => true;
     public bool HasNoteContent => _notes.Count != 0;
     public bool HasEventContent => _eventLanes.Any(static lane => lane.Snapshot.Count != 0);
     public ulong NoteContentFingerprint { get; }
@@ -424,11 +425,7 @@ internal sealed class LogicalSegmentPreviewSource : ITimelineSegmentPreviewSourc
     {
         ArgumentNullException.ThrowIfNull(visitor);
         (long startTick, long endTick) = ToContentRange(normalizedStart, normalizedEnd);
-        foreach (LogicalNoteSnapshotValue note in _notes.QueryValues(
-            startTick,
-            endTick,
-            int.MinValue,
-            int.MaxValue))
+        foreach (LogicalNoteSnapshotValue note in _notes.QueryPreviewCandidates(startTick, endTick))
         {
             long noteEnd = note.StartTick > long.MaxValue - Math.Max(1, note.LengthTicks)
                 ? long.MaxValue
@@ -452,7 +449,7 @@ internal sealed class LogicalSegmentPreviewSource : ITimelineSegmentPreviewSourc
         (long startTick, long endTick) = ToContentRange(normalizedStart, normalizedEnd);
         foreach (LogicalSegmentPreviewEventLane lane in _eventLanes)
         {
-            foreach (CurvePointSnapshotValue value in lane.Snapshot.QueryValues(startTick, endTick))
+            foreach (CurvePointSnapshotValue value in lane.Snapshot.QuerySignalCandidates(startTick, endTick))
             {
                 visitor(ToPreviewEvent(value.Tick, lane.Normalize(value.Value)));
             }
@@ -472,6 +469,7 @@ internal sealed class LogicalSegmentPreviewSource : ITimelineSegmentPreviewSourc
             ((tileX + 1d) * TimelineSegmentPreviewRasterizer.TileSize + 1d)
             / deviceSegmentWidth);
         (long startTick, long endTick) = ToContentRange(normalizedStart, normalizedEnd);
+        if (endTick <= startTick) return 0;
         if (eventLayer)
         {
             ulong fingerprint = 0;
@@ -482,27 +480,22 @@ internal sealed class LogicalSegmentPreviewSource : ITimelineSegmentPreviewSourc
                     TimelineContentFingerprint.Combine(
                         lane.Snapshot.GetRangeFingerprint(
                             startTick,
-                            Math.Max(startTick + 1, endTick)),
+                            endTick),
                         TimelineContentFingerprint.Combine(
                             unchecked((ulong)BitConverter.DoubleToInt64Bits(lane.Minimum)),
                             unchecked((ulong)BitConverter.DoubleToInt64Bits(lane.Maximum)))));
             }
             return fingerprint;
         }
-        return _notes.GetRangeFingerprint(startTick, Math.Max(startTick + 1, endTick));
+        return _notes.GetRangeFingerprint(startTick, endTick, int.MinValue, int.MaxValue);
     }
 
     private (long StartTick, long EndTick) ToContentRange(
         double normalizedStart,
         double normalizedEnd)
     {
-        long start = checked(_visibleStart
-            + (long)Math.Floor(Math.Clamp(normalizedStart, 0, 1) * _length));
-        long end = checked(_visibleStart
-            + (long)Math.Ceiling(Math.Clamp(normalizedEnd, 0, 1) * _length));
-        return (
-            Math.Clamp(start, _visibleStart, _visibleEnd),
-            Math.Clamp(end, _visibleStart, _visibleEnd));
+        return TimelineSegmentPreview.ToContentRange(_visibleStart, _visibleEnd, _length,
+            normalizedStart, normalizedEnd);
     }
 
     private TimelineSegmentPreviewEvent ToPreviewEvent(long tick, double normalizedValue) =>
@@ -1091,14 +1084,22 @@ internal sealed class PagedTemplateEventLaneTimelineItemSource :
         AddFingerprint(ref hash, unchecked((ulong)_target.Kind));
         AddFingerprint(ref hash, unchecked((ulong)_target.Number));
         long count = 0;
-        foreach (TemplateEventSnapshotValue value in _snapshot.QueryEvents(startTick, endTick))
+        // No sort/materialization: point raster tie-breaking uses Stable ID,
+        // Tick and value, not formal enumeration order. Keep this target-local.
+        ulong xor = 0, sum = 0;
+        foreach (var value in _snapshot.QuerySignalCandidates(startTick, endTick))
         {
             if (!TryGetTargetValue(value, _target, out int targetValue)) continue;
-            AddFingerprint(ref hash, unchecked((ulong)value.Id.Value));
-            AddFingerprint(ref hash, unchecked((ulong)value.Tick));
-            AddFingerprint(ref hash, unchecked((ulong)targetValue));
+            ulong item = FingerprintOffset;
+            AddFingerprint(ref item, unchecked((ulong)value.Id.Value));
+            AddFingerprint(ref item, unchecked((ulong)value.Tick));
+            AddFingerprint(ref item, unchecked((ulong)targetValue));
+            xor ^= item;
+            sum = unchecked(sum + item * item);
             count++;
         }
+        AddFingerprint(ref hash, xor);
+        AddFingerprint(ref hash, sum);
         AddFingerprint(ref hash, unchecked((ulong)count));
         return hash;
     }
@@ -1136,6 +1137,20 @@ internal sealed class PagedTemplateEventLaneTimelineItemSource :
             if (TryGetTargetValue(value, _target, out int targetValue))
                 visitor(ToItem(value.Id, value.Tick, targetValue));
         }
+    }
+
+    public void VisitRasterRange(long startTick, long endTick, int firstLane, int lastLaneExclusive,
+        Action<TimelineRenderItem> visitor)
+    {
+        if (_targetIndex is not null)
+        {
+            VisitInto(startTick, endTick, firstLane, lastLaneExclusive, visitor);
+            return;
+        }
+        if (endTick <= startTick || firstLane > 0 || lastLaneExclusive <= 0) return;
+        foreach (var value in _snapshot.QuerySignalCandidates(startTick, endTick))
+            if (TryGetTargetValue(value, _target, out int targetValue))
+                visitor(ToItem(value.Id, value.Tick, targetValue));
     }
 
     public bool TryGetById(MidoraId id, out TimelineRenderItem item)

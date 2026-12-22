@@ -1,6 +1,6 @@
 # 02｜视图渲染、标尺与导航
 
-[工作台](README.md) · [首轮答复](05-Decisions.md#view) · 以下区分已选交互与待验证实现，不代表已经实施。对照 [SRS 18.2](../Midora-SRS-Initial-Release-v0.1/18-Editing-Workspaces-and-Editors.md)、[20.1～3](../Midora-SRS-Initial-Release-v0.1/20-Common-Interaction-Validation-and-UI-Acceptance.md)、[24.11](../Midora-SRS-Initial-Release-v0.1/24-Arrangement-Hierarchy-and-Preview.md)。
+[工作台](README.md) · [首轮答复](05-Decisions.md#view) · [W3 人工验收通过（UAT-EP-04）](10-Batch-II-Implementation.md#uat)，其中 [EP-07 性能修复后复验通过](11-EP07-Preview-Performance.md#uat)；下文保留实施前调查与验收依据，W6 等后续工作仍按工作台排期。对照 [SRS 18.2](../Midora-SRS-Initial-Release-v0.1/18-Editing-Workspaces-and-Editors.md)、[20.1～3](../Midora-SRS-Initial-Release-v0.1/20-Common-Interaction-Validation-and-UI-Acceptance.md)、[24.11](../Midora-SRS-Initial-Release-v0.1/24-Arrangement-Hierarchy-and-Preview.md)。
 
 <a id="w3"></a>
 

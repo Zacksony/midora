@@ -24,7 +24,7 @@ public readonly record struct TimelineStepSummary(long Count, TimelineStepPoint 
 /// <summary>
 /// An immutable lane projection. Queries run only in existing cancellable raster workers.
 /// The shared bounded cache retains scalar summaries, never Project/snapshot delegates.
-/// Dyadic suffixes find predecessors without rescanning [0, viewportStart) on every frame.
+/// Exponentially growing suffixes find a sparse predecessor in bounded steps.
 /// </summary>
 public sealed class TimelineStepSignalSource(
     string identity, Func<long, long, ulong> fingerprint,
@@ -34,10 +34,11 @@ public sealed class TimelineStepSignalSource(
 {
     public string Identity { get; } = identity;
     public long EndTick { get; init; } = long.MaxValue;
+    public TimelineLaneRevision Revision { get; init; } = new();
     public const int SharedSummaryCapacity = 16_384;
     private const int LocalCapacity = 1_024;
     private static readonly object SharedLock = new();
-    private static readonly Dictionary<CacheKey, (TimelineStepSummary Summary, ulong OrderRevision)> Shared = [];
+    private static readonly Dictionary<CacheKey, TimelineStepSummary> Shared = [];
     private static readonly Queue<CacheKey> SharedOrder = [];
     private readonly object _lock = new();
     private readonly Dictionary<(long, long), TimelineStepSummary> _local = [];
@@ -45,22 +46,17 @@ public sealed class TimelineStepSignalSource(
     private readonly Dictionary<(long, long), ulong> _fingerprints = [];
     private readonly Queue<(long, long)> _fingerprintOrder = [];
     private volatile bool _orderReady;
-    private readonly record struct CacheKey(string Identity, long Start, long End, ulong Fingerprint);
+    private readonly record struct CacheKey(TimelineLaneRevision Revision, string Identity, long Start, long End, ulong FormalOrder);
 
     public TimelineStepSummary Summarize(long start, long end, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
         if (end <= start) return default;
         lock (_lock) if (_local.TryGetValue((start, end), out var ready)) return ready;
-        var key = new CacheKey(Identity, start, end, RangeFingerprint(start, end));
+        var key = new CacheKey(Revision, Identity, start, end, formalOrderRevision);
         TimelineStepSummary summary;
         bool found;
-        lock (SharedLock)
-        {
-            found = Shared.TryGetValue(key, out var cached)
-                && (!cached.Summary.OrderSensitive || cached.OrderRevision == formalOrderRevision);
-            summary = found ? cached.Summary : default;
-        }
+        lock (SharedLock) found = Shared.TryGetValue(key, out summary);
         if (!found)
         {
             int visited = 0;
@@ -69,22 +65,14 @@ public sealed class TimelineStepSignalSource(
                 if ((visited++ & 255) == 0) token.ThrowIfCancellationRequested();
                 if (point.Tick >= start && point.Tick < end)
                 {
-                    if (!_orderReady && prepareOrder is not null && summary.Count != 0
-                        && (point.Tick == summary.First.Tick || point.Tick == summary.Last.Tick))
-                    {
-                        // Reuse the owner's existing ordinal directory; cold
-                        // preparation must observe cancellation too.
-                        prepareOrder(token);
-                        _orderReady = true;
-                    }
-                    summary = summary.Add(point, resolveOrder);
+                    summary = Add(summary, point, token);
                 }
             }
             token.ThrowIfCancellationRequested();
             lock (SharedLock)
             {
                 if (!Shared.ContainsKey(key)) SharedOrder.Enqueue(key);
-                Shared[key] = (summary, formalOrderRevision);
+                Shared[key] = summary;
                 while (Shared.Count > SharedSummaryCapacity) Shared.Remove(SharedOrder.Dequeue());
             }
         }
@@ -96,16 +84,49 @@ public sealed class TimelineStepSignalSource(
         return summary;
     }
 
+    private TimelineStepSummary Add(TimelineStepSummary summary, TimelineStepPoint point, CancellationToken token)
+    {
+        if (!_orderReady && prepareOrder is not null && summary.Count != 0
+            && (point.Tick == summary.First.Tick || point.Tick == summary.Last.Tick))
+        {
+            prepareOrder(token);
+            _orderReady = true;
+        }
+        return summary.Add(point, resolveOrder);
+    }
+
+    // Query a single spatial range and stream records into bounded device
+    // columns. Don't materialize or sort the viewport, or re-query each pixel.
+    internal void FillColumns(long start, long end, double left, double scale,
+        TimelineStepSummary[] columns, CancellationToken token)
+    {
+        int visited = 0;
+        foreach (var point in query(start, end, token))
+        {
+            if ((visited++ & 255) == 0) token.ThrowIfCancellationRequested();
+            if (point.Tick < start || point.Tick >= end) continue;
+            double x = point.Tick * scale - left;
+            // Start rounds down to include the tick just left of the
+            // gutter. It carries state into this tile even at large zoom.
+            if (x >= columns.Length) continue;
+            ref var column = ref columns[(int)Math.Max(0, x)];
+            column = Add(column, point, token);
+        }
+        token.ThrowIfCancellationRequested();
+    }
+
     public bool TryGetBefore(long tick, out TimelineStepPoint point, CancellationToken token = default)
     {
-        long end = tick;
+        long end = tick, block = 64;
         while (end > 0)
         {
-            // Largest aligned suffix: at most 63 metadata/summary probes.
-            long size = end & -end;
-            var summary = Summarize(end - size, end, token);
+            // Small suffix first, even at a power-of-two tick in a dense
+            // region. Expand geometrically for a very distant predecessor.
+            long start = end > block ? end - block : 0;
+            var summary = Summarize(start, end, token);
             if (summary.Count != 0) { point = summary.Last; return true; }
-            end -= size;
+            end = start;
+            block = block <= long.MaxValue / 2 ? block * 2 : long.MaxValue;
         }
         point = default;
         return false;
@@ -141,28 +162,94 @@ public sealed class TimelineStepSignalSource(
     public static void ClearSharedCache()
     {
         lock (SharedLock) { Shared.Clear(); SharedOrder.Clear(); }
+        TimelineStepSignalRasterizer.ClearStrips();
     }
 }
 
 public static class TimelineStepSignalRasterizer
 {
-    public static ulong Fingerprint(TimelineStepSignalSource source, double pixelsPerTick, long tileX, double dpiX,
-        CancellationToken token = default)
+    // Cache only the scalar data that can contribute to a line. A strip is
+    // independent of Y, palette, selection, range shading and workspace
+    // revision. Changing a lane's immutable revision revokes the fast path;
+    // equal visible summaries can still reuse the completed bitmap.
+    internal readonly record struct StripKey(TimelineLaneRevision Revision, string Identity,
+        double Scale, long TileX, double DpiX);
+    internal sealed record Strip(TimelineStepSummary[] Columns,
+        TimelineStepPoint? Previous, ulong Fingerprint);
+
+    private const int MaxCachedColumns = 65_536;
+    private static readonly Dictionary<StripKey, Strip> Strips = [];
+    private static readonly Queue<StripKey> StripOrder = [];
+    private static int _columnCount;
+
+    internal static void ClearStrips()
     {
-        var range = Range(pixelsPerTick, tileX, dpiX);
-        ulong hash = source.GetFingerprint(range.Start, range.End, token);
-        // Spatial source hashes may deliberately ignore formal-list order.
-        // First/last of each device column capture precisely the order which
-        // affects this raster, without invalidating unrelated sparse tiles.
-        foreach (var column in Columns(source, pixelsPerTick, tileX, dpiX, token))
+        lock (Strips)
         {
-            hash = (hash ^ (ulong)column.First.Order) * 1099511628211UL;
-            hash = (hash ^ (ulong)column.Last.Order) * 1099511628211UL;
-            hash = (hash ^ (ulong)BitConverter.DoubleToInt64Bits(column.First.Value)) * 1099511628211UL;
-            hash = (hash ^ (ulong)BitConverter.DoubleToInt64Bits(column.Last.Value)) * 1099511628211UL;
+            Strips.Clear();
+            StripOrder.Clear();
+            _columnCount = 0;
         }
-        return hash;
     }
+
+    internal static bool TryGetStrip(StripKey key,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Strip? strip)
+    {
+        lock (Strips) return Strips.TryGetValue(key, out strip);
+    }
+
+    internal static Strip Prepare(TimelineStepSignalSource source, double pixelsPerTick,
+        long tileX, double dpiX, CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        token.ThrowIfCancellationRequested();
+        var key = new StripKey(source.Revision, source.Identity, pixelsPerTick, tileX, dpiX);
+        if (TryGetStrip(key, out var ready)) return ready;
+        var (start, end) = Range(pixelsPerTick, tileX, dpiX);
+        int gutter = TimelineEventPointTileRasterizer.GetGutter(dpiX);
+        double left = tileX * (double)TimelineEventPointTileRasterizer.TileSize - gutter;
+        var columns = new TimelineStepSummary[TimelineEventPointTileRasterizer.GetRasterSize(dpiX)];
+        source.FillColumns(start, end, left, pixelsPerTick, columns, token);
+        TimelineStepPoint? previous = source.TryGetBefore(start, out var predecessor, token)
+            ? predecessor : null;
+        ulong hash = 14695981039346656037UL;
+        Mix(previous.HasValue ? 1 : 0);
+        if (previous.HasValue) MixPoint(predecessor);
+        foreach (ref readonly var column in columns.AsSpan())
+        {
+            Mix(column.Count);
+            if (column.Count == 0) continue;
+            MixPoint(column.First);
+            MixPoint(column.Last);
+            Mix(BitConverter.DoubleToInt64Bits(column.Minimum));
+            Mix(BitConverter.DoubleToInt64Bits(column.Maximum));
+        }
+        var result = new Strip(columns, previous, hash);
+        lock (Strips)
+        {
+            token.ThrowIfCancellationRequested();
+            if (Strips.TryAdd(key, result))
+            {
+                StripOrder.Enqueue(key);
+                _columnCount += columns.Length;
+                while (_columnCount > MaxCachedColumns && StripOrder.TryDequeue(out var oldest))
+                    if (Strips.Remove(oldest, out var removed)) _columnCount -= removed.Columns.Length;
+            }
+        }
+        return result;
+
+        void Mix(long value) => hash = (hash ^ unchecked((ulong)value)) * 1099511628211UL;
+        void MixPoint(TimelineStepPoint point)
+        {
+            Mix(point.Tick);
+            Mix(point.Order);
+            Mix(BitConverter.DoubleToInt64Bits(point.Value));
+        }
+    }
+
+    public static ulong Fingerprint(TimelineStepSignalSource source, double pixelsPerTick,
+        long tileX, double dpiX, CancellationToken token = default) =>
+        Prepare(source, pixelsPerTick, tileX, dpiX, token).Fingerprint;
 
     public static (long Start, long End) Range(double pixelsPerTick, long tileX, double dpiX)
     {
@@ -178,22 +265,24 @@ public static class TimelineStepSignalRasterizer
         double pixelsPerTick, double pixelsPerValue, long tileX, long tileY,
         double dpiX, double dpiY, Color color, CancellationToken token = default)
     {
-        ArgumentNullException.ThrowIfNull(source);
-        ValidateScale(pixelsPerTick, nameof(pixelsPerTick));
         ValidateScale(pixelsPerValue, nameof(pixelsPerValue));
-        ValidateScale(dpiX, nameof(dpiX));
         ValidateScale(dpiY, nameof(dpiY));
-        int gx = TimelineEventPointTileRasterizer.GetGutter(dpiX), gy = TimelineEventPointTileRasterizer.GetGutter(dpiY);
-        int width = TimelineEventPointTileRasterizer.TileSize + gx * 2;
+        return Paint(Prepare(source, pixelsPerTick, tileX, dpiX, token), pixelsPerValue,
+            tileY, dpiX, dpiY, color, token);
+    }
+
+    internal static TimelineRasterBuffer Paint(Strip strip, double pixelsPerValue, long tileY,
+        double dpiX, double dpiY, Color color, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        int gy = TimelineEventPointTileRasterizer.GetGutter(dpiY);
+        int width = strip.Columns.Length;
         int height = TimelineEventPointTileRasterizer.TileSize + gy * 2;
         double top = tileY * (double)TimelineEventPointTileRasterizer.TileSize - gy;
-        var (start, _) = Range(pixelsPerTick, tileX, dpiX);
         byte[] pixels = new byte[width * height * 4];
-        // At most one bounded summary per device column. Exact point records
-        // remain exclusively in the separate point/hit/selection pipeline.
-        var columns = Columns(source, pixelsPerTick, tileX, dpiX, token);
-        bool hasPrevious = source.TryGetBefore(start, out var previous, token);
-        double last = previous.Value;
+        var columns = strip.Columns;
+        bool hasPrevious = strip.Previous.HasValue;
+        double last = strip.Previous.GetValueOrDefault().Value;
         int previousX = 0;
         int lineWidth = Math.Max(1, (int)Math.Round(dpiX));
         int lineHeight = Math.Max(1, (int)Math.Round(dpiY));
@@ -239,25 +328,5 @@ public static class TimelineStepSignalRasterizer
     private static void ValidateScale(double value, string name)
     {
         if (!double.IsFinite(value) || value <= 0) throw new ArgumentOutOfRangeException(name);
-    }
-
-    private static TimelineStepSummary[] Columns(TimelineStepSignalSource source, double pixelsPerTick,
-        long tileX, double dpiX, CancellationToken token)
-    {
-        int gutter = TimelineEventPointTileRasterizer.GetGutter(dpiX);
-        int width = TimelineEventPointTileRasterizer.TileSize + gutter * 2;
-        double left = tileX * (double)TimelineEventPointTileRasterizer.TileSize - gutter;
-        var (start, end) = Range(pixelsPerTick, tileX, dpiX);
-        var columns = new TimelineStepSummary[width];
-        long cursor = start;
-        for (int x = 0; x < width && cursor < end; x++)
-        {
-            token.ThrowIfCancellationRequested();
-            double boundary = Math.Ceiling((left + x + 1) / pixelsPerTick);
-            long next = boundary >= long.MaxValue ? long.MaxValue : boundary <= 0 ? 0 : (long)boundary;
-            next = Math.Min(end, next);
-            if (next > cursor) { columns[x] = source.Summarize(cursor, next, token); cursor = next; }
-        }
-        return columns;
     }
 }

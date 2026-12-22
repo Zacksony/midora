@@ -184,7 +184,7 @@
 
 **补充问答：** 三种可编辑卷帘默认开启，普通音符填充、边框及极短亮线均随力度，红色选态不变。Appearance 总开关；亮度区间与密集代表值受实测约束，见 [W3c](02-Rendering-and-Navigation.md#velocity-light)。
 
-**确认状态：** 已确认自定范围；密集同格算法与开放调节范围待实测。
+**确认状态：** 已确认自定范围；[实测与取舍](10-Batch-II-Implementation.md#velocity)：密集同格采用按音高最大力度，开放 10%～100% 亮度上下限，[UAT-EP-04.e 人工验收通过](10-Batch-II-Implementation.md#uat)。
 
 <a id="q-nav01"></a>
 

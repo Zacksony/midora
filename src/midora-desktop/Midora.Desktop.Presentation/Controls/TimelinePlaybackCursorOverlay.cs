@@ -12,6 +12,17 @@ public sealed class TimelinePlaybackCursorOverlay : FrameworkElement
 {
     private Brush? _cachedCursorBrush;
     private Pen? _cachedCursorPen;
+    private Pen? _editPen;
+
+    public static readonly DependencyProperty EditCursorTickProperty = DependencyProperty.Register(
+        nameof(EditCursorTick), typeof(long?), typeof(TimelinePlaybackCursorOverlay),
+        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
+
+    public long? EditCursorTick
+    {
+        get => (long?)GetValue(EditCursorTickProperty);
+        set => SetValue(EditCursorTickProperty, value);
+    }
 
     public static readonly DependencyProperty StartTickProperty = DependencyProperty.Register(
         nameof(StartTick),
@@ -85,17 +96,8 @@ public sealed class TimelinePlaybackCursorOverlay : FrameworkElement
     protected override void OnRender(DrawingContext drawingContext)
     {
         base.OnRender(drawingContext);
-        if (PlaybackCursorTick is not long tick
-            || TickSpan <= 0
-            || tick < StartTick)
-        {
-            return;
-        }
-        long relativeTick = tick - StartTick;
-        if (relativeTick >= TickSpan)
-        {
-            return;
-        }
+        if (TickSpan <= 0 || StartTick < 0 || StartTick == long.MaxValue) return;
+        long span = Math.Min(TickSpan, long.MaxValue - StartTick);
         double headerWidth = !double.IsNaN(LaneHeaderWidthOverride) ? LaneHeaderWidthOverride : SurfaceMode switch
         {
             TimelineSurfaceMode.Arrangement => TimelineSurface.ArrangementLaneHeaderWidth,
@@ -105,20 +107,49 @@ public sealed class TimelinePlaybackCursorOverlay : FrameworkElement
             TimelineSurfaceMode.Velocity => 52,
             _ => 0
         };
-        double rulerHeight = SurfaceMode == TimelineSurfaceMode.General ? 0 : 24;
+        double rulerHeight = SurfaceMode switch { TimelineSurfaceMode.General => 0, TimelineSurfaceMode.Arrangement => 32, _ => 24 };
         double contentWidth = Math.Max(0, ActualWidth - headerWidth);
         if (contentWidth <= 0 || ActualHeight <= rulerHeight)
         {
             return;
         }
-        double x = headerWidth
-            + Math.Round(relativeTick / (double)TickSpan * contentWidth)
-            + 0.5;
-        Pen pen = GetCursorPen();
-        drawingContext.DrawLine(
-            pen,
-            new Point(x, rulerHeight),
-            new Point(x, ActualHeight));
+        double dpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
+        Draw(PlaybackCursorTick, false);
+        Draw(EditCursorTick, true);
+
+        void Draw(long? position, bool edit)
+        {
+            if (position is not long tick || tick < StartTick || tick - StartTick >= span) return;
+            double x = PixelCenter(headerWidth, contentWidth, (tick - StartTick) * (contentWidth / span), dpi);
+            drawingContext.DrawLine(edit ? GetEditPen() : GetCursorPen(),
+                new Point(x, rulerHeight), new Point(x, ActualHeight));
+        }
+    }
+
+    internal static double PixelCenter(double header, double width, double distance, double dpi)
+    {
+        double first = Math.Round(header * dpi);
+        double last = Math.Max(first, Math.Round((header + width) * dpi) - 1);
+        return (Math.Clamp(Math.Round((header + distance) * dpi), first, last) + .5) / dpi;
+    }
+
+    private static readonly Brush FallbackInfo = FrozenInfo();
+    private static Brush FrozenInfo()
+    {
+        SolidColorBrush brush = new(Color.FromRgb(98, 166, 246));
+        brush.Freeze();
+        return brush;
+    }
+
+    private Pen GetEditPen()
+    {
+        var info = TryFindResource("Brush.Info") as Brush ?? FallbackInfo;
+        if (_editPen is null || !ReferenceEquals(_editPen.Brush, info))
+        {
+            _editPen = new Pen(info, 1) { DashStyle = DashStyles.Dash, DashCap = PenLineCap.Flat };
+            if (_editPen.CanFreeze) _editPen.Freeze();
+        }
+        return _editPen;
     }
 
     private Pen GetCursorPen()

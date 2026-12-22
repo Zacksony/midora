@@ -1766,6 +1766,9 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
     }
 
     public bool ShowEventLaneLines => _applicationPreferences.Appearance.ShowEventLaneLines;
+    public PianoNoteLight PianoLight => _applicationPreferences.Appearance is { UsePianoVelocityBrightness: true } a
+        ? new(a.PianoMinimumBrightness, a.PianoMaximumBrightness)
+        : default;
 
     public bool RequiresAudioWorkerRebuild(ApplicationPreferences preferences)
     {
@@ -1793,6 +1796,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
 
         _applicationPreferences = preferences;
         Raise(nameof(ShowEventLaneLines));
+        Raise(nameof(PianoLight));
         if (!rebuildAudioWorker)
         {
             _context?.Playback?.ConfigurePlaybackPreferences(

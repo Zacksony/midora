@@ -15,7 +15,6 @@ using System.Windows.Media;
 using System.Windows.Media.Media3D;
 using System.Windows.Shell;
 using System.Windows.Threading;
-using Microsoft.Win32;
 using Midora.Application;
 using Midora.Application.Coordination;
 using Midora.Application.MusicClipboard;
@@ -274,8 +273,7 @@ public partial class MainWindow : Window
     private async void OnNewProjectClick(object sender, RoutedEventArgs e)
     {
         if (!StopPlaybackForProjectCommand("New Project") || !await ConfirmCloseCurrentProjectAsync()) return;
-        NewProjectDialog dialog = new(
-            ExistingRecentDirectory(RecentDirectoryPurpose.SaveAndSaveCopy))
+        NewProjectDialog dialog = new()
         {
             Owner = this
         };
@@ -301,7 +299,6 @@ public partial class MainWindow : Window
         {
             if (request.TargetPath is string targetPath)
             {
-                RecordRecentDirectory(RecentDirectoryPurpose.SaveAndSaveCopy, Path.GetDirectoryName(targetPath));
                 RecordRecentProject(targetPath);
                 ReportSaveWarnings(diagnostics);
             }
@@ -355,9 +352,6 @@ public partial class MainWindow : Window
                 async () => upgradeResult = await _session.SaveUpgradedProjectAsync(upgradePlan));
             if (upgraded && upgradeResult?.PermanentLegacyBackupPath is { } backupPath)
             {
-                RecordRecentDirectory(
-                    RecentDirectoryPurpose.SaveAndSaveCopy,
-                    Path.GetDirectoryName(sourcePath));
                 RecordRecentProject(sourcePath);
                 _session.Notice = $"Project upgraded to Format {PersistenceContractV4.FileFormatVersion}. Original bytes preserved at: {backupPath}";
                 ReportSaveDiagnostics(upgradeResult);
@@ -367,8 +361,8 @@ public partial class MainWindow : Window
         ProjectSaveTarget? target = null;
         if (persistence?.CurrentProjectPath is null)
         {
-            SaveFileDialog dialog = CreateProjectSaveDialog("Save Midora Project");
-            if (dialog.ShowDialog(this) != true) return false;
+            FilePicker dialog = CreateProjectSaveDialog("Save Midora Project", FilePickerPurpose.FirstSave);
+            if (!dialog.Pick(this)) return false;
             firstPath = dialog.FileName;
             target = await ConfirmSaveDestinationAsync(firstPath, persistence);
             if (target is null) return false;
@@ -394,7 +388,6 @@ public partial class MainWindow : Window
         }
         if (saved && (firstPath ?? _session.Persistence?.CurrentProjectPath) is string path)
         {
-            RecordRecentDirectory(RecentDirectoryPurpose.SaveAndSaveCopy, Path.GetDirectoryName(path));
             RecordRecentProject(path);
             if (saveResult?.ExternalBackupPath is { } backup)
                 _session.Notice = $"Original disk version preserved at: {backup}";
@@ -459,8 +452,8 @@ public partial class MainWindow : Window
             return;
         }
         if (!StopPlaybackForProjectCommand("Save Project Copy")) return;
-        SaveFileDialog dialog = CreateProjectSaveDialog("Save Project Copy");
-        if (dialog.ShowDialog(this) != true) return;
+        FilePicker dialog = CreateProjectSaveDialog("Save Project Copy", FilePickerPurpose.SaveCopy);
+        if (!dialog.Pick(this)) return;
         if (await ConfirmSaveDestinationAsync(dialog.FileName, _session.Persistence) is not { } target) return;
         MidoraProjectSaveResultV1? saveResult = null;
         if (await RunOperationAsync(
@@ -468,7 +461,6 @@ public partial class MainWindow : Window
             async () => saveResult = await _session.SaveCopyAsync(
                 target.Path, target.Exists, confirmedTarget: target)))
         {
-            RecordRecentDirectory(RecentDirectoryPurpose.SaveAndSaveCopy, Path.GetDirectoryName(dialog.FileName));
             ReportSaveDiagnostics(saveResult);
         }
     }
@@ -8602,7 +8594,7 @@ public partial class MainWindow : Window
     {
         if (_session.Project is not MidoraProject project) return;
         if (!StopPlaybackForProjectCommand("MIDI Export")) return;
-        string? initialDirectory = ExistingRecentDirectory(RecentDirectoryPurpose.MidiExport)
+        string? initialDirectory = new FilePickerDirectories().Begin(FilePickerPurpose.MidiExport).Directory
             ?? (_session.Persistence?.CurrentProjectPath is string currentPath
             ? Path.GetDirectoryName(currentPath)
             : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
@@ -8611,9 +8603,6 @@ public partial class MainWindow : Window
             initialDirectory)
         { Owner = this };
         if (ShowModalDialog(dialog) != true || dialog.Options is null) return;
-        RecordRecentDirectory(
-            RecentDirectoryPurpose.MidiExport,
-            dialog.Options.OutputDirectory);
 
         PreparedDesktopMidiExport? prepared = null;
         if (!await RunOperationAsync(
@@ -8706,7 +8695,7 @@ public partial class MainWindow : Window
                 "Audio rendering requires at least one enabled application SoundFont in Preferences.");
             return;
         }
-        string initialDirectory = ExistingRecentDirectory(RecentDirectoryPurpose.AudioRender)
+        string initialDirectory = new FilePickerDirectories().Begin(FilePickerPurpose.AudioRender).Directory
             ?? (_session.Persistence?.CurrentProjectPath is string currentPath
             ? Path.GetDirectoryName(currentPath)!
             : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
@@ -8725,11 +8714,6 @@ public partial class MainWindow : Window
         };
         if (ShowModalDialog(dialog) != true || dialog.Options is null) return;
         if (!await RefreshSharedSettingsAsync()) return;
-        RecordRecentDirectory(
-            RecentDirectoryPurpose.AudioRender,
-            Directory.Exists(dialog.Options.OutputPath)
-                ? dialog.Options.OutputPath
-                : Path.GetDirectoryName(dialog.Options.OutputPath));
 
         PreparedDesktopAudioRender? prepared = null;
         DesktopAudioRenderOptions options = dialog.Options;
@@ -9109,50 +9093,16 @@ public partial class MainWindow : Window
         _presentFailure(owner ?? this, title, message);
     }
 
-    private SaveFileDialog CreateProjectSaveDialog(string title) => new()
+    private FilePicker CreateProjectSaveDialog(string title, FilePickerPurpose purpose) => new(purpose, PickerKind.Save)
     {
         Title = title,
         OverwritePrompt = false,
         Filter = "Midora Project (*.midora)|*.midora",
-        AddExtension = true,
         DefaultExt = ".midora",
-        InitialDirectory = ExistingRecentDirectory(RecentDirectoryPurpose.SaveAndSaveCopy),
-        FileName = $"{_session.ProjectDisplayName}.midora"
+        SuggestedName = $"{_session.ProjectDisplayName}.midora"
     };
 
-    private string? ExistingRecentDirectory(RecentDirectoryPurpose purpose)
-    {
-        string? directory = _preferences.RecentDirectories.Get(purpose);
-        return directory is not null && Directory.Exists(directory) ? directory : null;
-    }
-
-    private void RecordRecentDirectory(RecentDirectoryPurpose purpose, string? directory)
-    {
-        if (string.IsNullOrWhiteSpace(directory)) return;
-        string normalized;
-        try
-        {
-            normalized = Path.GetFullPath(directory);
-        }
-        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
-        {
-            _session.SetStatusMessage($"The recent directory was not saved: {exception.Message}", isError: true);
-            return;
-        }
-        ApplicationRecentDirectories updated = _preferences.RecentDirectories.With(purpose, normalized);
-        ApplicationPreferences candidate = _preferences with { RecentDirectories = updated };
-        ApplicationPreferencesSaveResult saved = _preferenceStore.SaveRecentDirectory(purpose, normalized);
-        if (saved.Succeeded)
-        {
-            _preferences = candidate;
-        }
-        else
-        {
-            _session.SetStatusMessage(
-                saved.Notice?.Message ?? "The recent directory could not be saved.",
-                isError: true);
-        }
-    }
+    internal void ReportPickerNotice(string notice) => _session.SetStatusMessage(notice, isError: true);
 
     private void RecordRecentProject(string path)
     {

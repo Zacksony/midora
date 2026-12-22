@@ -1,7 +1,6 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Threading;
-using Microsoft.Win32;
 using Midora.Application;
 using Midora.Compiler;
 using Midora.Playback;
@@ -31,17 +30,14 @@ public partial class MainWindow
     {
         if (!PrepareForModalSurface()) return null;
         bool midi = source == FileOpenSource.MidiPicker;
-        OpenFileDialog dialog = new()
+        FilePicker dialog = new(midi ? FilePickerPurpose.OpenMidi : FilePickerPurpose.OpenProject, PickerKind.Open)
         {
             Title = midi ? "Open MIDI as New Midora Project" : "Open Midora Project",
             Filter = midi
                 ? "Standard MIDI File (*.mid;*.midi)|*.mid;*.midi|All files (*.*)|*.*"
                 : "Midora Project (*.midora;*.zip)|*.midora;*.zip|Midora Package (*.midora)|*.midora|ZIP Package (*.zip)|*.zip|All files (*.*)|*.*",
-            CheckFileExists = true,
-            Multiselect = false,
-            InitialDirectory = ExistingRecentDirectory(RecentDirectoryPurpose.OpenProject)
         };
-        return dialog.ShowDialog(this) == true ? FileOpenRequest.FromWindow(source, dialog.FileName) : null;
+        return dialog.Pick(this) ? FileOpenRequest.FromWindow(source, dialog.FileName) : null;
     }
 
     private async Task<FileOpenOutcome> RequestFileOpenAsync(Func<FileOpenRequest?> select)
@@ -152,7 +148,6 @@ public partial class MainWindow
             if (portMap is null) return FileOpenOutcome.Cancelled;
         }
 
-        RecordRecentDirectory(RecentDirectoryPurpose.OpenProject, Path.GetDirectoryName(file.FullPath));
         if (!midi) RecordRecentProject(file.FullPath);
         if (diagnostics is { Count: > 0 })
         {

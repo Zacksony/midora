@@ -56,6 +56,7 @@ internal sealed partial class PagedTimelineObjectList<T, TValue> where T : class
         if (snapshot.EditableRoot is not EditableRoot root)
             throw new InvalidOperationException("The timeline snapshot has no compatible editable root.");
         _publishedSequence = root.Sequence;
+        _discoveryRevisions = snapshot.DiscoveryRevisions;
         _publishedLeafPages = root.LeafPages;
         _publishedBaseById = root.BaseById;
         _publishedIdDelta = root.IdDelta;
@@ -102,6 +103,7 @@ internal sealed partial class PagedTimelineObjectList<T, TValue> where T : class
         if (ordinals is OrdinalDirectory directory) directory.Prepare(cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         _publishedSequence = sequence;
+        if (_getDiscoveryKeys is not null) _discoveryRevisions = new();
         _publishedLeafPages = pages.ToImmutable();
         _publishedBaseById = new SourceValueDictionary(sequence, ordinals, _getId);
         _sharedOrdinalDirectory = ordinals;
@@ -293,6 +295,7 @@ internal sealed partial class PagedTimelineObjectList<T, TValue> where T : class
         HashSet<PagedTimelineValuePage<TValue>> removedPages = [];
         List<PagedTimelineValuePage<TValue>> addedPages = [];
         var discovery = source.DiscoveryCounts.ToBuilder();
+        HashSet<long>? changedLanes = null;
         int changeIndex = 0, removedCount = 0;
         int[] removedByPage = new int[(changes.Count + Math.Max(1, changes.PageCapacity) - 1) / Math.Max(1, changes.PageCapacity) + 1];
         var sequence = source.Sequence.TransformLeaves((start, leaf) =>
@@ -313,6 +316,11 @@ internal sealed partial class PagedTimelineObjectList<T, TValue> where T : class
                         if (changeIndex % changes.PageCapacity == 0)
                             removedByPage[changeIndex / changes.PageCapacity] = removedCount;
                         var change = changes[changeIndex];
+                    if (_getDiscoveryKeys is not null)
+                    {
+                        MarkLaneChange(ref changedLanes, leaf.GetValue(local));
+                        if (!change.IsDeleted) MarkLaneChange(ref changedLanes, change.Replacement);
+                    }
                         if (change.IsDeleted) removedCount++;
                         else
                         {
@@ -355,7 +363,7 @@ internal sealed partial class PagedTimelineObjectList<T, TValue> where T : class
             foreach (var leaf in appendSequence.EnumerateLeaves())
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                AddPage(leaf);
+                AddPage(leaf, appendedPage: true);
             }
             sequence = sequence.AppendSequence(appendSequence);
         }
@@ -388,6 +396,8 @@ internal sealed partial class PagedTimelineObjectList<T, TValue> where T : class
         try { cancellationToken.ThrowIfCancellationRequested(); }
         catch { createdAddress?.Dispose(); throw; }
         _publishedSequence = sequence;
+        _discoveryRevisions = changedLanes is null ? snapshot.DiscoveryRevisions
+            : snapshot.DiscoveryRevisions!.Changed(changedLanes);
         _publishedLeafPages = pages.ToImmutable();
         _publishedBaseById = new SourceValueDictionary(sequence, ordinals, _getId);
         _spatialIndex = spatial;
@@ -399,11 +409,14 @@ internal sealed partial class PagedTimelineObjectList<T, TValue> where T : class
         _shared = new(this, materialize);
         return;
 
-        void AddPage(PersistentTimelineSequence<TValue>.Leaf leaf)
+        void AddPage(PersistentTimelineSequence<TValue>.Leaf leaf, bool appendedPage = false)
         {
             PagedTimelineValuePage<TValue> page = CreatePublishedPage(leaf);
             pages.Add(leaf, page);
             addedPages.Add(page);
+            if (appendedPage)
+                foreach (long key in page.DiscoveryKeys)
+                    if (key != long.MinValue) (changedLanes ??= []).Add(key);
             foreach (var (key, occurrences) in page.DiscoveryCounts)
                 discovery[key] = discovery.TryGetValue(key, out int count) ? checked(count + occurrences) : occurrences;
         }

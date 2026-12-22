@@ -18,6 +18,7 @@ internal sealed partial class PagedTimelineObjectList<T, TValue> where T : class
         HashSet<PagedTimelineValuePage<TValue>> removed = [];
         List<PagedTimelineValuePage<TValue>> added = [];
         var discovery = source.DiscoveryCounts.ToBuilder();
+        HashSet<long>? changedLanes = null;
         int[] deltas = new int[(splices.Count + SplicePrefixStride - 1) / SplicePrefixStride + 1];
         int index = 0, nextValue = 0, delta = 0;
         IImmutableTimelineValueSource<TValue>? pendingInput = null;
@@ -51,6 +52,7 @@ internal sealed partial class PagedTimelineObjectList<T, TValue> where T : class
                     if (splice.Count < 0 || splice.FirstValue != nextValue || splice.Count > values.Count - nextValue)
                         throw new InvalidOperationException("Splice value ranges must be contiguous and within their immutable source.");
                     if (index % SplicePrefixStride == 0) deltas[index / SplicePrefixStride] = delta;
+                    if (_getDiscoveryKeys is not null) MarkLaneChange(ref changedLanes, leaf.GetValue(local));
                     AddSlices(values, nextValue, splice.Count);
                     nextValue = checked(nextValue + splice.Count);
                     delta = checked(delta + splice.Count - 1);
@@ -82,6 +84,8 @@ internal sealed partial class PagedTimelineObjectList<T, TValue> where T : class
         try { token.ThrowIfCancellationRequested(); }
         catch { createdAddress?.Dispose(); throw; }
         _publishedSequence = sequence;
+        _discoveryRevisions = changedLanes is null ? snapshot.DiscoveryRevisions
+            : snapshot.DiscoveryRevisions!.Changed(changedLanes);
         _publishedLeafPages = pages.ToImmutable();
         _publishedBaseById = new SourceValueDictionary(sequence, ordinals, _getId);
         _spatialIndex = spatial;
@@ -116,6 +120,9 @@ internal sealed partial class PagedTimelineObjectList<T, TValue> where T : class
                 new TimelineValueBuffer<TValue>(input, ReferenceEquals(input, pendingInput) ? pendingFirst : 0, pendingCount), _getFingerprint);
             var page = CreatePublishedPage(leaf);
             leaves!.Add(leaf); pages.Add(leaf, page); added.Add(page);
+            if (ReferenceEquals(pendingInput, values))
+                foreach (long key in page.DiscoveryKeys)
+                    if (key != long.MinValue) (changedLanes ??= []).Add(key);
             foreach (var (key, occurrences) in page.DiscoveryCounts)
                 discovery[key] = discovery.TryGetValue(key, out int prior) ? checked(prior + occurrences) : occurrences;
             pendingInput = null; pendingCount = 0;

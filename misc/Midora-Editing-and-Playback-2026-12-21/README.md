@@ -1,6 +1,6 @@
 # 编辑体验、批量操作与播放可靠性｜新批次工作台
 
-2026-12-21 · 独立编号 EP · 初查源码 `ec01c75` · **五轮共 57/57 项已答（30 + 14 + 7 + 5 + 1）。** [批次 I（W0、W1）人工验收通过](09-Batch-I-Implementation.md#uat)。II～VI 未实施。
+2026-12-21 · 独立编号 EP · 初查源码 `ec01c75` · **五轮共 57/57 项已答（30 + 14 + 7 + 5 + 1）。** [批次 I（W0、W1）人工验收通过](09-Batch-I-Implementation.md#uat)。[批次 II（W2、W3）人工验收通过](10-Batch-II-Implementation.md#uat)；[Segment 概览修复后 UAT-EP-04.d 复验通过](11-EP07-Preview-Performance.md#uat)。III～VI 未实施。
 
 这批工作优先于阶段 D 的后续开发。它不是阶段 D 的改版，也不重排或关闭 [既有任务](../Midora-Next-Development-Requirements-2026-09-11/execution/00-Execution-Plan.md)。已有 OPEN / TRACK 行为是回归基线。这里不排入 FOLLOW、KEYCOLOR、WINDOW、MENU、HOTKEY、FX，也不重开已延期的逻辑参数数据模型问题。本组是计划和逐批实施记录，不替代 SRS。
 
@@ -58,7 +58,7 @@
 | 批次 | 工作包与内部顺序 | 人工验收入口 | 主要风险 | 决策进度（修订 5） |
 |---|---|---|---|---|
 | I | W0a 循环状态 → W0b Cutoff；W1a 焦点和小交互 → W1b 反馈结果 → W1c 延迟呈现 | [UAT-EP-01.a、01.b、02 · 全部通过](09-Batch-I-Implementation.md#uat) | 可听默认值、任务互斥、失败丢失 | [已答：段内局部锚](06-Follow-up-Decisions.md#q-loop02) |
-| II | W2a 文件路径 / W2b 图标；W3a 标尺和指针 → W3b 辅助线与红线 → W3c 力度着色 | UAT-EP-03～04 | 多实例覆盖、像素丢失、百万级重绘 | [已答：取消弱更新](06-Follow-up-Decisions.md#q-file03) |
+| II | W2a 文件路径 / W2b 图标；W3a 标尺和指针 → W3b 辅助线与红线 → W3c 力度着色 | [UAT-EP-03～04 · 全部通过](10-Batch-II-Implementation.md#uat) | 多实例覆盖、像素丢失、百万级重绘 | [已答：取消弱更新](06-Follow-up-Decisions.md#q-file03) |
 | III | W4a 粘贴合同与转换 → W4b 入口与取消；W5a 先做定位 → W5b 再加筛选 | UAT-EP-05～06 | 改错值、隐藏选择误删 | [已答：何时询问与取整顺序](07-Remaining-Decisions.md#q-paste10) |
 | IV | W6a 反向定位 → W6b 滚动条缩放 → W6c 范围编辑；依赖 W0a | UAT-EP-07 | 坐标系、手势抢占、循环范围失配 | 无新增；W0a 的范围锚点共用 |
 | V | W7a 操作选轨 → W7b 移动与监听 → W7c 副本和完整剪贴板 → W7d 换绑与影响预览 → W7e 统一属性与单行入口；依赖 W1，复用 W4 安全检查 | [UAT-EP-08.a～i](03-Paste-List-and-Tracks.md#uat-ep-08) | 单行误改多轨、共享影响、地址冲突、部分提交 | [已答：单成员组旧开关](08-Track-Properties-Decisions.md#q-tr26) |
@@ -74,6 +74,8 @@
 
 ## 4. 文档入口
 
+- [11 批次 II 追加｜EP-07 概览性能回归修复与复测](11-EP07-Preview-Performance.md)
+- [10 批次 II｜W2、W3 实施、复测与人工检查](10-Batch-II-Implementation.md)
 - [09 批次 I｜W0、W1 实施、复测与人工检查](09-Batch-I-Implementation.md)
 - [01 命令、进度、错误和文件入口](01-Commands-and-Feedback.md)
 - [02 视图渲染、标尺两个样本及导航](02-Rendering-and-Navigation.md)

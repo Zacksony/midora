@@ -3,6 +3,7 @@ using Midora.Desktop.Presentation.Rendering;
 
 namespace Midora.Desktop.Presentation.Tests;
 
+[Collection(nameof(SharedRasterSession))]
 public sealed class TimelineStepSignalTests
 {
     [Fact]
@@ -31,6 +32,48 @@ public sealed class TimelineStepSignalTests
         if (dpi == 1) Assert.True(Painted(180, 150));
         var later = TimelineStepSignalRasterizer.Rasterize(source, .01, 200, 2, 0, 1, 1, Colors.Blue);
         Assert.Contains(later.Pixels, b => b != 0);
+    }
+
+    [Fact]
+    public void ColdStripIsOneBoundedQueryAndLaterVerticalTilesReuseIt()
+    {
+        int queries = 0;
+        var revision = new Midora.Domain.TimelineLaneRevision();
+        var owner = Guid.NewGuid().ToString();
+        TimelineStepSignalSource Capture() => new(owner, (_, _) => throw new InvalidOperationException(), Query)
+            { Revision = revision };
+        var source = Capture();
+        _ = TimelineStepSignalRasterizer.Fingerprint(source, 1, 0, 1);
+        Assert.Equal(1, queries);
+        for (int y = 0; y < 4; y++)
+            _ = TimelineStepSignalRasterizer.Rasterize(Capture(), 1, 1024, 0, y, 1, 1, Colors.Blue);
+        Assert.Equal(1, queries);
+
+        IEnumerable<TimelineStepPoint> Query(long start, long end, CancellationToken token)
+        {
+            queries++;
+            for (long t = start; t < end; t++) yield return new(t, t, t % 127 / 127d);
+        }
+    }
+
+    [Fact]
+    public void DistantPredecessorIsBoundedAtDenseAndSparsePowerOfTwoTicks()
+    {
+        const long tick = 1L << 46;
+        long target = tick - 1, visited = 0;
+        int requests = 0;
+        TimelineStepSignalSource New() => new("test", (_, _) => 0, (s, e, _) =>
+        {
+            requests++;
+            visited += e - s;
+            return s <= target && target < e ? [new(target, 1, .75)] : [];
+        });
+        Assert.True(New().TryGetBefore(tick, out _));
+        Assert.InRange(visited, 1, 64);
+        target = 1;
+        Assert.True(New().TryGetBefore(tick, out var result));
+        Assert.Equal(target, result.Tick);
+        Assert.InRange(requests, 1, 64);
     }
 
     [Fact]

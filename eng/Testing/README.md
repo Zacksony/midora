@@ -41,6 +41,8 @@ dotnet test src/midora-desktop/midora-desktop.slnx -c Release -e MIDORA_INTERACT
 
 [有界批量编辑验证包](BulkEditPerformance.md)：日常 Quick、大改 Full、P1～P5 专项、分割曲线、历史结果比较、其他性能验证入口索引。编辑后首屏、选区、概览、编译及任务回收另跑 [PostEdit](PostEditPerformance.md)。默认静默，重型验证仅串行运行。
 
+[Segment 预览专项](SegmentPreviewPerformance.md)：`-Suite SegmentPreview`，合成小型 MIDI，测 Arrangement 与顶部 Segments 首屏、冷热平移、缩放回访、像素一致性和分配；不要求本地 MIDI。
+
 ## 仅在用户明确同意后运行
 
 先说明要验证的范围及影响。每次只开所需项目与开关，有更小范围时按测试名继续筛选。实窗测试可能抢焦点、弹菜单和捕获鼠标；实时音频测试会访问真实输出设备，可能发声。它们不互相授权，不授权 computer-use、本地发布、提交或推送。

@@ -7,12 +7,13 @@ pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformance.ps1 -Suite Full -Repe
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('Quick','Full','P3','P4','P5','CC','Extras','P1P2','Controls','Partial','SplitCurve','9KX2','PostEdit')]
+    [ValidateSet('Quick','Full','P3','P4','P5','CC','Extras','P1P2','Controls','Partial','SplitCurve','9KX2','PostEdit','SegmentPreview')]
     [string] $Suite = 'Quick',
     [ValidateRange(4097, 1000000)] [int] $Count = 1000000,
     [ValidateRange(1, 20)] [int] $Repeat = 1,
     [string] $Baseline,
     [string] $Midi,
+    [switch] $StableJit,
     [switch] $FailOnRegression,
     [switch] $NoBuild
 )
@@ -21,6 +22,13 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw 'Use Windows x64.' }
 if ($FailOnRegression -and !$Baseline) { throw 'Specify -Baseline for -FailOnRegression.' }
+if ($StableJit -and $Suite -ne 'SegmentPreview') { throw '-StableJit is only available for SegmentPreview.' }
+if ($Suite -eq 'SegmentPreview') {
+    if ($Midi -or $PSBoundParameters.ContainsKey('Count')) { throw 'SegmentPreview generates fixed SMF fixtures.' }
+    & (Join-Path $PSScriptRoot 'Test-SegmentPreviewPerformance.ps1') -Repeat $Repeat -Baseline $Baseline `
+        -NoBuild:$NoBuild -FailOnRegression:$FailOnRegression -StableJit:$StableJit
+    return
+}
 if ($Suite -eq 'PostEdit') {
     if (!$Midi -or $PSBoundParameters.ContainsKey('Count')) { throw 'PostEdit uses -Midi and fixed selection sizes.' }
     & (Join-Path $PSScriptRoot 'Test-PostEditPerformance.ps1') -Midi $Midi -Repeat $Repeat -Baseline $Baseline `

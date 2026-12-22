@@ -1,6 +1,6 @@
 # 01｜命令焦点、操作反馈和文件入口
 
-[工作台](README.md) · [首轮确认 Q-FB](05-Decisions.md#feedback) · [路径](05-Decisions.md#files) · [目录并发 Q-FILE03](06-Follow-up-Decisions.md#q-file03)。W1、W2 的产品选择已明确。[W1 人工验收通过（UAT-EP-01.b、02）](09-Batch-I-Implementation.md#uat)；W2 未实施。下文行号与调查针对实施前源码。
+[工作台](README.md) · [首轮确认 Q-FB](05-Decisions.md#feedback) · [路径](05-Decisions.md#files) · [目录并发 Q-FILE03](06-Follow-up-Decisions.md#q-file03)。W1、W2 的产品选择已明确。[W1 人工验收通过（UAT-EP-01.b、02）](09-Batch-I-Implementation.md#uat)；[W2 人工验收通过（UAT-EP-03）](10-Batch-II-Implementation.md#uat)。下文行号与调查针对实施前源码。
 
 <a id="w1"></a>
 

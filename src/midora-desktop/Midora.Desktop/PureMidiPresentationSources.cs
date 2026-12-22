@@ -39,6 +39,7 @@ internal sealed class PagedMidiSegmentPreviewSource : ITimelineSegmentPreviewSou
             2);
     }
 
+    public bool RequiresBackgroundFingerprint => true;
     public bool HasNoteContent => _notes.Count != 0;
 
     public bool HasEventContent => _channelEvents.Count != 0
@@ -53,23 +54,8 @@ internal sealed class PagedMidiSegmentPreviewSource : ITimelineSegmentPreviewSou
         double normalizedEnd,
         List<TimelineSegmentPreviewNote> destination)
     {
-        (long startTick, long endTick) = ToContentRange(normalizedStart, normalizedEnd);
-        if (endTick <= startTick) return;
-        long visibleStart = _visibleStart;
-        long visibleEnd = _visibleEnd;
-        foreach (DirectMidiNoteValue note in _notes.QueryValues(startTick, endTick))
-        {
-            long noteEnd = note.StartTick > long.MaxValue - Math.Max(1, note.LengthTicks)
-                ? long.MaxValue
-                : note.StartTick + Math.Max(1, note.LengthTicks);
-            long clippedStart = Math.Max(visibleStart, note.StartTick);
-            long clippedEnd = Math.Min(visibleEnd, noteEnd);
-            if (clippedEnd <= clippedStart) continue;
-            destination.Add(new(
-                (clippedStart - visibleStart) / (double)_length,
-                (clippedEnd - visibleStart) / (double)_length,
-                Math.Clamp(note.Key, 0, 127)));
-        }
+        ArgumentNullException.ThrowIfNull(destination);
+        VisitNotes(normalizedStart, normalizedEnd, destination.Add);
     }
 
     public void QueryEvents(
@@ -77,23 +63,8 @@ internal sealed class PagedMidiSegmentPreviewSource : ITimelineSegmentPreviewSou
         double normalizedEnd,
         List<TimelineSegmentPreviewEvent> destination)
     {
-        (long startTick, long endTick) = ToContentRange(normalizedStart, normalizedEnd);
-        if (endTick <= startTick) return;
-        long visibleStart = _visibleStart;
-        foreach (DirectMidiChannelEventValue value in _channelEvents.QueryValues(startTick, endTick))
-        {
-            if (value.Kind is DirectMidiChannelEventKind.NoteOn or DirectMidiChannelEventKind.NoteOff)
-                continue;
-            destination.Add(new(
-                (value.Tick - visibleStart) / (double)_length,
-                Normalize(value)));
-        }
-        foreach (OpaqueMidiEventValue value in _opaqueEvents.QueryValues(startTick, endTick))
-        {
-            destination.Add(new(
-                (value.Tick - visibleStart) / (double)_length,
-                1));
-        }
+        ArgumentNullException.ThrowIfNull(destination);
+        VisitEvents(normalizedStart, normalizedEnd, destination.Add);
     }
 
     public void VisitNotes(
@@ -106,7 +77,7 @@ internal sealed class PagedMidiSegmentPreviewSource : ITimelineSegmentPreviewSou
         if (endTick <= startTick) return;
         long visibleStart = _visibleStart;
         long visibleEnd = _visibleEnd;
-        foreach (DirectMidiNoteValue note in _notes.QueryValues(startTick, endTick))
+        foreach (DirectMidiNoteValue note in _notes.QueryDisplayValues(startTick, endTick, 0, 127))
         {
             long noteEnd = note.StartTick > long.MaxValue - Math.Max(1, note.LengthTicks)
                 ? long.MaxValue
@@ -159,26 +130,20 @@ internal sealed class PagedMidiSegmentPreviewSource : ITimelineSegmentPreviewSou
             ((tileX + 1d) * TimelineSegmentPreviewRasterizer.TileSize + 1d)
             / deviceSegmentWidth);
         (long startTick, long endTick) = ToContentRange(normalizedStart, normalizedEnd);
+        if (endTick <= startTick) return 0;
         if (eventLayer)
         {
             return TimelineContentFingerprint.Combine(
-                _channelEvents.GetRangeFingerprint(startTick, Math.Max(startTick + 1, endTick)),
-                _opaqueEvents.GetRangeFingerprint(startTick, Math.Max(startTick + 1, endTick)));
+                _channelEvents.GetRangeFingerprint(startTick, endTick),
+                _opaqueEvents.GetRangeFingerprint(startTick, endTick));
         }
-        return _notes.GetRangeFingerprint(startTick, Math.Max(startTick + 1, endTick));
+        return _notes.GetRangeFingerprint(startTick, endTick);
     }
 
     private (long StartTick, long EndTick) ToContentRange(double normalizedStart, double normalizedEnd)
     {
-        double clampedStart = Math.Clamp(normalizedStart, 0, 1);
-        double clampedEnd = Math.Clamp(normalizedEnd, 0, 1);
-        long start = checked(_visibleStart
-            + (long)Math.Floor(clampedStart * _length));
-        long end = checked(_visibleStart
-            + (long)Math.Ceiling(clampedEnd * _length));
-        return (
-            Math.Clamp(start, _visibleStart, _visibleEnd),
-            Math.Clamp(end, _visibleStart, _visibleEnd));
+        return TimelineSegmentPreview.ToContentRange(_visibleStart, _visibleEnd, _length,
+            normalizedStart, normalizedEnd);
     }
 
     private static double Normalize(DirectMidiChannelEventValue value) => value.Kind switch

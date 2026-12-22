@@ -470,6 +470,9 @@ public sealed partial class TimelineSurface : Control
         typeof(TimelineSurface),
         new FrameworkPropertyMetadata(0L, FrameworkPropertyMetadataOptions.AffectsRender));
 
+    // Surfaces without playback (e.g. SubVoice) still draw their local cursor.
+    public bool ExternalEditCursor { get; set; }
+
     public static readonly DependencyProperty RangeStartTickProperty = DependencyProperty.Register(
         nameof(RangeStartTick),
         typeof(long?),
@@ -810,17 +813,12 @@ public sealed partial class TimelineSurface : Control
     private readonly Dictionary<TileFingerprintRequestKey, ulong> _preparedTileFingerprints = [];
     private readonly HashSet<TileFingerprintRequestKey> _pendingTileFingerprints = [];
     private readonly Queue<TileFingerprintRequestKey> _preparedTileFingerprintOrder = [];
-    private readonly Queue<SegmentPreviewWarmupRequest> _segmentPreviewWarmupQueue = [];
     private readonly Dictionary<MidoraId, SegmentPreviewFallbackFrame>
         _visibleSegmentPreviewFallbackFrames = [];
     private readonly List<SegmentPreviewDetailTile> _segmentPreviewDetailTiles =
         new(capacity: 8);
     private readonly List<Rect> _segmentPreviewDetailedBounds = new(capacity: 8);
     private readonly List<Rect> _segmentPreviewFallbackGaps = new(capacity: 8);
-    private long _segmentPreviewWarmupGeneration;
-    private int _segmentPreviewWarmupInFlight;
-    private bool _segmentPreviewWarmupRetryScheduled;
-    private CancellationTokenSource? _segmentPreviewWarmupPlanCancellation;
     private CancellationTokenSource _rasterRequestCancellation = new();
     private CancellationTokenSource _selectionRasterRequestCancellation = new();
     private ExactRasterProjectionSignature? _exactRasterProjectionSignature;
@@ -914,18 +912,14 @@ public sealed partial class TimelineSurface : Control
         CancelPendingRightGesture(cancelDelayedMenu: true);
 
         _rasterRequestCancellation.Cancel();
+        CancelSegmentPreviews();
         CancelStepSignalWork();
         _selectionRasterRequestCancellation.Cancel();
         _exactPrefetchCancellation.Cancel();
         _rulerPrefetchCancellation.Cancel();
         _pendingGestureCancellation.Cancel();
         _resizePreviewCancellation.Cancel();
-        _segmentPreviewWarmupPlanCancellation?.Cancel();
-        _segmentPreviewWarmupPlanCancellation?.Dispose();
-        _segmentPreviewWarmupPlanCancellation = null;
-        _segmentPreviewWarmupQueue.Clear();
-        _segmentPreviewWarmupInFlight = 0;
-        _segmentPreviewWarmupRetryScheduled = false;
+        CancelSegmentPreviewWarmup();
         _requestedRasterKeys.Clear();
         _requestedResizePreviewKeys.Clear();
         _exactPrefetchSignature = null;
@@ -938,7 +932,6 @@ public sealed partial class TimelineSurface : Control
         _exactPrefetchGeneration = checked(_exactPrefetchGeneration + 1);
         _rulerPrefetchGeneration = checked(_rulerPrefetchGeneration + 1);
         _resizePreviewGeneration = checked(_resizePreviewGeneration + 1);
-        _segmentPreviewWarmupGeneration = checked(_segmentPreviewWarmupGeneration + 1);
     }
 
     protected override AutomationPeer OnCreateAutomationPeer() =>
@@ -1557,6 +1550,7 @@ public sealed partial class TimelineSurface : Control
     {
         CancelStepSignalWork();
         _conductorLabelRequests.Clear();
+        CancelSegmentPreviews();
         _rasterRequestCancellation.Cancel();
         _rasterRequestCancellation.Dispose();
         _rasterRequestCancellation = new();
@@ -1618,6 +1612,7 @@ public sealed partial class TimelineSurface : Control
     {
         CancelStepSignalWork();
         _conductorLabelRequests.Clear();
+        CancelSegmentPreviews();
         _rasterRequestCancellation.Cancel();
         _rasterRequestCancellation.Dispose();
         _rasterRequestCancellation = new();
@@ -2232,11 +2227,11 @@ public sealed partial class TimelineSurface : Control
                 _visibleSegmentPreviewFallbackFrames.Clear();
                 if (RendersSegments)
                 {
+                    _previewEventDisplay?.BeginFrame();
                     allowDetailedSegmentPreviewRequests = PrepareVisibleSegmentPreviewFallbacks(
                         snapshot,
                         renderItems,
-                        segmentNotePreview,
-                        red);
+                        segmentNotePreview);
                 }
                 foreach (TimelineRenderItem item in renderItems)
                 {
@@ -2262,6 +2257,11 @@ public sealed partial class TimelineSurface : Control
                         rulerHeight,
                         allowDetailedSegmentPreviewRequests);
                 }
+                if (RendersSegments)
+                {
+                    _previewEventDisplay?.EndFrame();
+                    SubmitSegmentPreviews();
+                }
             }
         }
 
@@ -2283,7 +2283,8 @@ public sealed partial class TimelineSurface : Control
         DrawSegmentPlacementPreview(drawingContext, viewport, laneHeaderWidth, rulerHeight);
         DrawNotePlacementPreview(drawingContext, viewport, red, laneHeaderWidth, rulerHeight);
         DrawEventPointTrace(drawingContext, laneHeaderWidth, rulerHeight);
-        DrawCursor(drawingContext, viewport, EditCursorTick, _editCursorPen!, laneHeaderWidth, rulerHeight);
+        if (!ExternalEditCursor)
+            DrawCursor(drawingContext, viewport, EditCursorTick, _editCursorPen!, laneHeaderWidth, rulerHeight);
         if (bodyClip != null) drawingContext.Pop();
         DrawTimelineChrome(
             drawingContext,
@@ -4707,6 +4708,16 @@ public sealed partial class TimelineSurface : Control
         drawingContext.DrawRectangle(info, null, new Rect(left, 0, Math.Max(1, right - left), 3));
     }
 
+    public static readonly DependencyProperty PianoLightProperty = DependencyProperty.Register(
+        nameof(PianoLight), typeof(PianoNoteLight), typeof(TimelineSurface),
+        new FrameworkPropertyMetadata(default(PianoNoteLight), FrameworkPropertyMetadataOptions.AffectsRender));
+
+    public PianoNoteLight PianoLight
+    {
+        get => (PianoNoteLight)GetValue(PianoLightProperty);
+        set => SetValue(PianoLightProperty, value);
+    }
+
     private void DrawPianoNoteTiles(
         DrawingContext context,
         TimelineViewport viewport,
@@ -4736,7 +4747,7 @@ public sealed partial class TimelineSurface : Control
             horizontalScaleKey,
             verticalScaleKey,
             dpiX,
-            dpiY);
+            dpiY, PianoLight);
         _preparedPianoNoteFrameComplete = true;
         _pianoNoteTileDrawEntries.Clear();
         if (!TryGetPianoContentBounds(
@@ -4805,7 +4816,7 @@ public sealed partial class TimelineSurface : Control
                         tileY,
                         normalColor,
                         warningColor,
-                        normalOutlineColor);
+                        normalOutlineColor) { NoteLight = PianoLight };
                     TileFingerprintRequestKey fingerprintKey = new(
                         TimelineRasterLayer.PianoNotes,
                         snapshot.SemanticRevision,
@@ -4843,7 +4854,7 @@ public sealed partial class TimelineSurface : Control
                         ColorToArgb(warningColor),
                         ColorToArgb(normalOutlineColor),
                         dpiX,
-                        dpiY);
+                        dpiY, PianoLight);
                     if (TimelineRasterCache.Shared.TryGet(key, out BitmapSource? bitmap))
                     {
                         if (visible && bitmap is not null)
@@ -4902,7 +4913,7 @@ public sealed partial class TimelineSurface : Control
             horizontalScaleKey,
             verticalScaleKey,
             dpiX,
-            dpiY);
+            dpiY, PianoLight);
         if (_preparedPianoProjection != projection)
         {
             _preparedPianoProjection = projection;
@@ -5709,271 +5720,6 @@ public sealed partial class TimelineSurface : Control
         }
     }
 
-    private bool PrepareVisibleSegmentPreviewFallbacks(
-        TimelineRenderSnapshot snapshot,
-        IReadOnlyList<TimelineRenderItem> visibleItems,
-        Brush defaultNoteBrush,
-        Brush eventBrush)
-    {
-        Color defaultNoteColor = GetSolidColor(
-            defaultNoteBrush,
-            Color.FromRgb(189, 199, 207));
-        Color eventColor = GetSolidColor(
-            eventBrush,
-            Color.FromRgb(229, 61, 68));
-        bool allFallbacksReady = true;
-        foreach (TimelineRenderItem item in visibleItems)
-        {
-            if (item.Kind != TimelineItemKind.Segment
-                || !snapshot.SegmentPreviews.TryGetValue(
-                    item.Id,
-                    out TimelineSegmentPreview? preview)
-                || !preview.HasNoteContent && !preview.HasEventContent)
-            {
-                continue;
-            }
-            Color noteColor = item.AccentColor == 0
-                ? defaultNoteColor
-                : TimelineAccentPalette.FromArgb(item.AccentColor).NotePreview;
-            long segmentLengthTicks = checked(item.EndTick - item.StartTick);
-            // The first layer is one fixed, segment-scoped coarse image. It is
-            // identical at every viewport zoom and is also what the global
-            // background warmup produces. Only the second/detail layer varies
-            // by display LOD.
-            int fallbackLod = TimelineSegmentPreviewRasterizer.SelectWarmupLod(
-                segmentLengthTicks,
-                PreviewTicksPerQuarterNote);
-            if (TryGetCompleteSegmentPreviewFallback(
-                preview,
-                segmentLengthTicks,
-                fallbackLod,
-                noteColor,
-                eventColor,
-                out SegmentPreviewFallbackFrame frame))
-            {
-                _visibleSegmentPreviewFallbackFrames[item.Id] = frame;
-            }
-            else
-            {
-                allFallbacksReady = false;
-            }
-        }
-        return allFallbacksReady;
-    }
-
-    private bool TryGetCompleteSegmentPreviewFallback(
-        TimelineSegmentPreview preview,
-        long segmentLengthTicks,
-        int lod,
-        Color noteColor,
-        Color eventColor,
-        out SegmentPreviewFallbackFrame frame)
-    {
-        long contentWidth = TimelineSegmentPreviewRasterizer.GetFixedPreviewContentWidth(
-            segmentLengthTicks,
-            PreviewTicksPerQuarterNote,
-            lod);
-        int tileCount = checked((int)(1 + ((contentWidth - 1)
-            / TimelineSegmentPreviewRasterizer.FixedPreviewTileSize)));
-        if (tileCount > TimelineSegmentPreviewRasterizer.MaximumFallbackTilesPerSegment)
-        {
-            throw new InvalidOperationException(
-                "A Segment preview fallback exceeded its bounded tile budget.");
-        }
-
-        BitmapSource? tile0 = null;
-        BitmapSource? tile1 = null;
-        BitmapSource? tile2 = null;
-        BitmapSource? tile3 = null;
-        bool complete = true;
-        for (int tile = 0; tile < tileCount; tile++)
-        {
-            SegmentPreviewWarmupRequest request = CreateSegmentPreviewRequest(
-                preview,
-                segmentLengthTicks,
-                PreviewTicksPerQuarterNote,
-                lod,
-                tile,
-                noteColor,
-                eventColor);
-            if (TimelineRasterCache.Shared.TryGet(request.Key, out BitmapSource? bitmap)
-                && bitmap is not null)
-            {
-                switch (tile)
-                {
-                    case 0: tile0 = bitmap; break;
-                    case 1: tile1 = bitmap; break;
-                    case 2: tile2 = bitmap; break;
-                    case 3: tile3 = bitmap; break;
-                }
-                continue;
-            }
-            complete = false;
-            RequestSegmentPreviewRaster(request, preview);
-        }
-        if (!complete)
-        {
-            frame = default;
-            return false;
-        }
-        frame = new(
-            lod,
-            contentWidth,
-            tileCount,
-            tile0,
-            tile1,
-            tile2,
-            tile3);
-        return true;
-    }
-
-    private void DrawSegmentPreview(
-        DrawingContext context,
-        Rect visibleSegmentBounds,
-        Rect fullSegmentBounds,
-        TimelineSegmentPreview preview,
-        long segmentLengthTicks,
-        double currentPixelsPerTick,
-        Brush noteBrush,
-        Brush eventBrush,
-        bool allowDetailedRequests)
-    {
-        if (!preview.HasNoteContent && !preview.HasEventContent
-            || visibleSegmentBounds.Width <= 0
-            || visibleSegmentBounds.Height <= 0
-            || fullSegmentBounds.Width <= 0
-            || fullSegmentBounds.Height <= 0)
-        {
-            return;
-        }
-        Color noteColor = GetSolidColor(noteBrush, Color.FromRgb(189, 199, 207));
-        Color eventColor = GetSolidColor(eventBrush, Color.FromRgb(229, 61, 68));
-        double normalizedVisibleLeft = Math.Clamp(
-            (visibleSegmentBounds.Left - fullSegmentBounds.Left) / fullSegmentBounds.Width,
-            0,
-            1);
-        double normalizedVisibleRight = Math.Clamp(
-            (visibleSegmentBounds.Right - fullSegmentBounds.Left) / fullSegmentBounds.Width,
-            0,
-            1);
-        if (normalizedVisibleRight <= normalizedVisibleLeft) return;
-        int lod = TimelineSegmentPreviewRasterizer.SelectDisplayLod(
-            currentPixelsPerTick,
-            PreviewTicksPerQuarterNote);
-        long fixedContentWidth = TimelineSegmentPreviewRasterizer.GetFixedPreviewContentWidth(
-            segmentLengthTicks,
-            PreviewTicksPerQuarterNote,
-            lod);
-        long tileCount = 1 + ((fixedContentWidth - 1)
-            / TimelineSegmentPreviewRasterizer.FixedPreviewTileSize);
-        double fixedVisibleLeft = normalizedVisibleLeft * fixedContentWidth;
-        double fixedVisibleRight = normalizedVisibleRight * fixedContentWidth;
-        long firstTile = Math.Max(
-            0,
-            FloorToLong(fixedVisibleLeft / TimelineSegmentPreviewRasterizer.FixedPreviewTileSize));
-        long lastTile = Math.Max(
-            firstTile,
-            FloorToLong(
-                Math.BitDecrement(fixedVisibleRight)
-                / TimelineSegmentPreviewRasterizer.FixedPreviewTileSize));
-        lastTile = Math.Min(tileCount - 1, lastTile);
-        DpiScale dpi = VisualTreeHelper.GetDpi(this);
-
-        context.PushClip(new RectangleGeometry(visibleSegmentBounds));
-        bool hasFallback = _visibleSegmentPreviewFallbackFrames.TryGetValue(
-            preview.SegmentId,
-            out SegmentPreviewFallbackFrame fallback);
-        if (hasFallback && lod >= fallback.Lod)
-        {
-            DrawSegmentPreviewFallback(
-                context,
-                fullSegmentBounds,
-                fallback,
-                dpi);
-            context.Pop();
-            return;
-        }
-        if (!hasFallback && RendersSegments)
-        {
-            context.Pop();
-            return;
-        }
-
-        _segmentPreviewDetailTiles.Clear();
-        _segmentPreviewDetailedBounds.Clear();
-        foreach (long tile in TimelineTickMath.InclusiveIndices(firstTile, lastTile))
-        {
-            SegmentPreviewWarmupRequest request = CreateSegmentPreviewRequest(
-                preview,
-                segmentLengthTicks,
-                PreviewTicksPerQuarterNote,
-                lod,
-                tile,
-                noteColor,
-                eventColor);
-            TimelineRasterCacheKey key = request.Key;
-            if (TimelineRasterCache.Shared.TryGet(key, out BitmapSource? bitmap)
-                && bitmap is not null)
-            {
-                long tileLeft = checked(
-                    tile * TimelineSegmentPreviewRasterizer.FixedPreviewTileSize);
-                Rect destination = TimelineRasterPlacement.GetSegmentPreviewTileDestination(
-                    fullSegmentBounds,
-                    fixedContentWidth,
-                    tileLeft,
-                    bitmap.PixelWidth,
-                    dpi);
-                _segmentPreviewDetailTiles.Add(new(destination, bitmap));
-                _segmentPreviewDetailedBounds.Add(destination);
-                continue;
-            }
-            if (allowDetailedRequests)
-                RequestSegmentPreviewRaster(request, preview);
-        }
-
-        if (hasFallback)
-        {
-            TimelineRasterPlacement.BuildUncoveredHorizontalGaps(
-                visibleSegmentBounds,
-                _segmentPreviewDetailedBounds,
-                _segmentPreviewFallbackGaps);
-            foreach (Rect gap in _segmentPreviewFallbackGaps)
-            {
-                context.PushClip(new RectangleGeometry(gap));
-                DrawSegmentPreviewFallback(
-                    context,
-                    fullSegmentBounds,
-                    fallback,
-                    dpi);
-                context.Pop();
-            }
-        }
-        foreach (SegmentPreviewDetailTile detail in _segmentPreviewDetailTiles)
-            context.DrawImage(detail.Bitmap, detail.Destination);
-        context.Pop();
-    }
-
-    private static void DrawSegmentPreviewFallback(
-        DrawingContext context,
-        Rect fullSegmentBounds,
-        SegmentPreviewFallbackFrame frame,
-        DpiScale dpi)
-    {
-        for (int tile = 0; tile < frame.TileCount; tile++)
-        {
-            BitmapSource bitmap = frame.GetBitmap(tile);
-            long tileLeft = checked(
-                (long)tile * TimelineSegmentPreviewRasterizer.FixedPreviewTileSize);
-            Rect destination = TimelineRasterPlacement.GetSegmentPreviewTileDestination(
-                fullSegmentBounds,
-                frame.ContentWidth,
-                tileLeft,
-                bitmap.PixelWidth,
-                dpi);
-            context.DrawImage(bitmap, destination);
-        }
-    }
-
     private bool TryGetPreparedTileFingerprint(
         TileFingerprintRequestKey key,
         TimelineRenderSnapshot snapshot,
@@ -5988,11 +5734,7 @@ public sealed partial class TimelineSurface : Control
             PublishPreparedTileFingerprint(key, fingerprint);
             return true;
         }
-        // Auxiliary lines never grow an unbounded second preparation queue or
-        // get ahead of the point/selection requests already waiting here.
-        if (_backgroundWorkSuspended
-            || key.Layer == TimelineRasterLayer.EventSignal && _pendingTileFingerprints.Count >= 64
-            || !_pendingTileFingerprints.Add(key)) return false;
+        if (_backgroundWorkSuspended || !_pendingTileFingerprints.Add(key)) return false;
 
         CancellationToken cancellationToken = GetRasterRequestToken(key.Layer);
         _ = Task.Run(async () =>
@@ -6053,36 +5795,6 @@ public sealed partial class TimelineSurface : Control
         }
     }
 
-    private void RequestSegmentPreviewRaster(
-        SegmentPreviewWarmupRequest request,
-        TimelineSegmentPreview preview)
-    {
-        if (_backgroundWorkSuspended) return;
-        TimelineRasterCacheKey key = request.Key;
-        MidoraId segmentId = preview.SegmentId;
-        if (!_requestedRasterKeys.Add(key)) return;
-        bool accepted = TimelineRasterCache.Shared.Request(
-            key,
-            request.Factory,
-            Dispatcher,
-            () =>
-            {
-                _requestedRasterKeys.Remove(key);
-                if (!_backgroundWorkSuspended
-                    && Snapshot?.SegmentPreviews.TryGetValue(segmentId, out _) == true)
-                {
-                    QueueRasterInvalidation();
-                }
-            },
-            _rasterRequestCancellation.Token,
-            TimelineRasterRequestPriority.Visible,
-            consumerId: _rasterConsumerId);
-        if (!accepted)
-        {
-            _requestedRasterKeys.Remove(key);
-        }
-    }
-
     private void QueueRasterInvalidation()
     {
         if (_backgroundWorkSuspended || _rasterInvalidationQueued) return;
@@ -6103,230 +5815,6 @@ public sealed partial class TimelineSurface : Control
         {
             if (owner.TryGetTarget(out TimelineSurface? surface)) callback(surface);
         }, priority);
-    }
-
-    private void ScheduleSegmentPreviewWarmup()
-    {
-        long generation = checked(++_segmentPreviewWarmupGeneration);
-        CancellationTokenSource? previousCancellation = _segmentPreviewWarmupPlanCancellation;
-        previousCancellation?.Cancel();
-        previousCancellation?.Dispose();
-        _segmentPreviewWarmupPlanCancellation = null;
-        _segmentPreviewWarmupQueue.Clear();
-        _segmentPreviewWarmupInFlight = 0;
-        _segmentPreviewWarmupRetryScheduled = false;
-        if (_backgroundWorkSuspended
-            || SurfaceMode != TimelineSurfaceMode.Arrangement
-            || Snapshot is not TimelineRenderSnapshot snapshot)
-        {
-            return;
-        }
-
-        Color defaultNoteColor = GetSolidColor(
-            Brush("Brush.Segment.NotePreview", Color.FromRgb(189, 199, 207)),
-            Color.FromRgb(189, 199, 207));
-        Color eventColor = GetSolidColor(
-            Brush("Brush.Red", Color.FromRgb(229, 61, 68)),
-            Color.FromRgb(229, 61, 68));
-        CancellationTokenSource cancellation = new();
-        _segmentPreviewWarmupPlanCancellation = cancellation;
-        _ = BuildSegmentPreviewWarmupPlanAsync(
-            snapshot,
-            defaultNoteColor,
-            eventColor,
-            PreviewTicksPerQuarterNote,
-            generation,
-            cancellation.Token);
-    }
-
-    private async Task BuildSegmentPreviewWarmupPlanAsync(
-        TimelineRenderSnapshot snapshot,
-        Color defaultNoteColor,
-        Color eventColor,
-        int ticksPerQuarterNote,
-        long generation,
-        CancellationToken cancellationToken)
-    {
-        List<SegmentPreviewWarmupRequest> requests;
-        try
-        {
-            requests = await Task.Run(() =>
-            {
-                List<SegmentPreviewWarmupRequest> result = [];
-                foreach (TimelineRenderItem item in snapshot.Items)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    if (item.Kind != TimelineItemKind.Segment
-                        || !snapshot.SegmentPreviews.TryGetValue(
-                            item.Id,
-                            out TimelineSegmentPreview? preview)
-                        || !preview.HasNoteContent && !preview.HasEventContent)
-                    {
-                        continue;
-                    }
-                    Color noteColor = item.AccentColor == 0
-                        ? defaultNoteColor
-                        : TimelineAccentPalette.FromArgb(item.AccentColor).NotePreview;
-                    long segmentLengthTicks = checked(item.EndTick - item.StartTick);
-                    int lod = TimelineSegmentPreviewRasterizer.SelectWarmupLod(
-                        segmentLengthTicks,
-                        ticksPerQuarterNote);
-                    long contentWidth = TimelineSegmentPreviewRasterizer.GetFixedPreviewContentWidth(
-                        segmentLengthTicks,
-                        ticksPerQuarterNote,
-                        lod);
-                    long tileCount = 1 + ((contentWidth - 1)
-                        / TimelineSegmentPreviewRasterizer.FixedPreviewTileSize);
-                    for (long tile = 0; tile < tileCount; tile++)
-                    {
-                        result.Add(CreateSegmentPreviewRequest(
-                            preview,
-                            segmentLengthTicks,
-                            ticksPerQuarterNote,
-                            lod,
-                            tile,
-                            noteColor,
-                            eventColor));
-                    }
-                }
-                return result;
-            }, cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            return;
-        }
-
-        try
-        {
-            await Dispatcher.InvokeAsync(
-                () =>
-                {
-                    if (_backgroundWorkSuspended
-                        || cancellationToken.IsCancellationRequested
-                        || generation != _segmentPreviewWarmupGeneration
-                        || SurfaceMode != TimelineSurfaceMode.Arrangement)
-                    {
-                        return;
-                    }
-                    foreach (SegmentPreviewWarmupRequest request in requests)
-                    {
-                        _segmentPreviewWarmupQueue.Enqueue(request);
-                    }
-                    PumpSegmentPreviewWarmup(generation);
-                },
-                DispatcherPriority.ApplicationIdle,
-                cancellationToken);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            return;
-        }
-    }
-
-    private void PumpSegmentPreviewWarmup(long generation)
-    {
-        if (_backgroundWorkSuspended
-            || generation != _segmentPreviewWarmupGeneration
-            || SurfaceMode != TimelineSurfaceMode.Arrangement)
-        {
-            return;
-        }
-        int maximumWarmupConcurrency = TimelineRasterCache.RecommendedBackgroundConcurrency;
-        while (_segmentPreviewWarmupInFlight < maximumWarmupConcurrency
-            && _segmentPreviewWarmupQueue.TryDequeue(out SegmentPreviewWarmupRequest request))
-        {
-            if (TimelineRasterCache.Shared.TryGet(request.Key, out _)) continue;
-            _segmentPreviewWarmupInFlight++;
-            bool accepted = TimelineRasterCache.Shared.Request(
-                request.Key,
-                request.Factory,
-                Dispatcher,
-                () =>
-                {
-                    if (_backgroundWorkSuspended
-                        || generation != _segmentPreviewWarmupGeneration)
-                    {
-                        return;
-                    }
-                    _segmentPreviewWarmupInFlight = Math.Max(0, _segmentPreviewWarmupInFlight - 1);
-                    PumpSegmentPreviewWarmup(generation);
-                },
-                _segmentPreviewWarmupPlanCancellation?.Token ?? default,
-                TimelineRasterRequestPriority.Background,
-                consumerId: _rasterConsumerId);
-            if (accepted) continue;
-            _segmentPreviewWarmupInFlight--;
-            _segmentPreviewWarmupQueue.Enqueue(request);
-            ScheduleSegmentPreviewWarmupRetry(generation);
-            return;
-        }
-    }
-
-    private void ScheduleSegmentPreviewWarmupRetry(long generation)
-    {
-        if (_backgroundWorkSuspended || _segmentPreviewWarmupRetryScheduled) return;
-        _segmentPreviewWarmupRetryScheduled = true;
-        QueueWeakSurfaceSignal(
-            surface =>
-            {
-                if (surface._backgroundWorkSuspended
-                    || generation != surface._segmentPreviewWarmupGeneration)
-                {
-                    return;
-                }
-                surface._segmentPreviewWarmupRetryScheduled = false;
-                surface.PumpSegmentPreviewWarmup(generation);
-            },
-            DispatcherPriority.ApplicationIdle);
-    }
-
-    private static SegmentPreviewWarmupRequest CreateSegmentPreviewRequest(
-        TimelineSegmentPreview preview,
-        long segmentLengthTicks,
-        int ticksPerQuarterNote,
-        int lod,
-        long tile,
-        Color noteColor,
-        Color eventColor)
-    {
-        long contentWidth = TimelineSegmentPreviewRasterizer.GetFixedPreviewContentWidth(
-            segmentLengthTicks,
-            ticksPerQuarterNote,
-            lod);
-        ulong contentFingerprint = TimelineContentFingerprint.Combine(
-            preview.GetTileContentFingerprint(
-                eventLayer: false,
-                contentWidth,
-                tile),
-            preview.GetTileContentFingerprint(
-                eventLayer: true,
-                contentWidth,
-                tile));
-        TimelineRasterCacheKey key = new(
-            TimelineRasterLayer.ArrangementSegmentPreview,
-            $"arrangement-segment-preview:{preview.SegmentId.Value}",
-            contentFingerprint,
-            contentWidth,
-            TimelineSegmentPreviewRasterizer.Height,
-            tile,
-            lod,
-            ColorToArgb(noteColor),
-            ColorToArgb(eventColor),
-            0,
-            96,
-            96);
-        return new(
-            key,
-            token => TimelineSegmentPreviewRasterizer.RasterizeFixedPreviewTile(
-                preview,
-                segmentLengthTicks,
-                ticksPerQuarterNote,
-                lod,
-                tile,
-                noteColor,
-                eventColor,
-                token));
     }
 
     private void DrawVelocityTiles(
@@ -7633,7 +7121,8 @@ public sealed partial class TimelineSurface : Control
         {
             return;
         }
-        double x = laneHeaderWidth + Math.Round(viewport.TickToX(value)) + 0.5;
+        double x = TimelinePlaybackCursorOverlay.PixelCenter(laneHeaderWidth, viewport.Width,
+            viewport.TickToX(value), VisualTreeHelper.GetDpi(this).DpiScaleX);
         context.DrawLine(
             pen,
             new Point(x, rulerHeight),
@@ -9103,9 +8592,12 @@ public sealed partial class TimelineSurface : Control
                 new Point(8, 5));
         }
 
+        double pixelsPerTick = viewport.PixelsPerTick;
         TimelineGridPresentation.BuildBarRulerLines(viewport.StartTick, viewport.EndTick,
-            timeSignatureMap, _gridLines, TimelineTickMath.CeilingDistance(88 / viewport.PixelsPerTick),
-            ProjectTickOffset);
+            timeSignatureMap, _gridLines, TimelineTickMath.CeilingDistance(88 / pixelsPerTick),
+            ProjectTickOffset, bar => bar < 10_000 ? 1 : TimelineTickMath.CeilingDistance(
+                (GetFormattedText(bar.ToString(CultureInfo.InvariantCulture), text, 10, FontWeights.Normal).Width + 12)
+                / pixelsPerTick));
         foreach (TimelineGridLine line in _gridLines)
         {
             long localBarTick = line.Tick;
@@ -11127,7 +10619,7 @@ public sealed partial class TimelineSurface : Control
         long HorizontalScaleKey,
         long VerticalScaleKey,
         int DpiX,
-        int DpiY);
+        int DpiY, PianoNoteLight Light);
 
     private sealed record PianoCompositeRasterFrame(
         PianoRasterProjectionSignature Projection,
@@ -11163,33 +10655,6 @@ public sealed partial class TimelineSurface : Control
     private sealed record EventPointCompositeRasterFrame(
         EventPointRasterProjectionSignature Projection,
         EventPointTileDrawEntry[] Tiles);
-
-    private readonly record struct SegmentPreviewWarmupRequest(
-        TimelineRasterCacheKey Key,
-        Func<CancellationToken, TimelineRasterBuffer> Factory);
-
-    private readonly record struct SegmentPreviewDetailTile(
-        Rect Destination,
-        BitmapSource Bitmap);
-
-    private readonly record struct SegmentPreviewFallbackFrame(
-        int Lod,
-        long ContentWidth,
-        int TileCount,
-        BitmapSource? Tile0,
-        BitmapSource? Tile1,
-        BitmapSource? Tile2,
-        BitmapSource? Tile3)
-    {
-        public BitmapSource GetBitmap(int tile) => tile switch
-        {
-            0 when Tile0 is not null => Tile0,
-            1 when Tile1 is not null => Tile1,
-            2 when Tile2 is not null => Tile2,
-            3 when Tile3 is not null => Tile3,
-            _ => throw new ArgumentOutOfRangeException(nameof(tile))
-        };
-    }
 
     private sealed record SegmentAccentResources(
         SolidColorBrush Segment,

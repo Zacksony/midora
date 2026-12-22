@@ -41,3 +41,28 @@ MIDI Out #23，1,824,636 条 Direct Note。Tick ≥ 168960 取至 193536（1,382
 - MiB 区分进程树峰值、编辑工作/暂存/临时峰值和托管累计分配（含同期其他线程）。各场景检查缓存、编辑预算和关闭后计数，泵送 Dispatcher 和强制 GC 后用弱引用查持有者，不用强制 GC 后的低值代替实际峰值。内存计数不涵盖全部系统原生/驱动内存。
 - 比较器默认按同机中位数给出信号：比参考同时增加 >30% 且超过 100 ms 或 96 MiB；human、quant 编辑后 8192/16384 分别设 350/600 ms，boundary +1 编译 300 ms，concurrent 编译 1000 ms。性能信号加 `-FailOnRegression` 才触发非零退出；正确性或预算问题始终失败。机器/DPI/框架/字体/调度变化须独立复核，不静默换参考或改阈值。
 - 只对完整、复核过的报告手动提取 `Compare-PostEditPerformance.ps1 -Candidate <results.json> -AsBaseline`，保留二进制身份、环境、摘要和中位数，不携带用户路径。旧工程 HEAD 不是已修改二进制身份，须核对 Product 和 ProbeSha256。变更场景或测量口径须版本化，不能冒充历史对照。实现及实测见 [R1～R5](../../misc/Midora-Post-Edit-R1-R5-2026-12-18.md)。
+
+<a id="ep2-layers"></a>
+
+## EP 批次 II：独立图层探针
+
+EP-07 的导入 → Arrangement/顶部 Segments 独立走 [SegmentPreview](SegmentPreviewPerformance.md)，可从同一 `Test-BulkEditPerformance.ps1` 入口调用，不依赖 9KX2。
+
+下列模式复用本工具的离屏 WPF 宿主和 6 GiB 进程树 / 3 GiB 可用内存保护，不修改上面的九场景报告协议或门限。每次用新输出目录，上一条完成后再跑下一条；结果在各目录的 `child.stdout.log`（逐行 JSON）和 `guard-result.json`。用普通 `lane`、`light` 计时，勿混用采样进程的耗时。
+
+```powershell
+dotnet build src/midora-desktop/Midora.Desktop -c Release
+dotnet build eng/PostEditProbe -c Release
+$probe = 'eng/PostEditProbe/bin/Release/net10.0-windows/win-x64/Midora.Desktop.Tests.dll'
+$run = '.tmp/ep2-' + [guid]::NewGuid().ToString('N')
+dotnet $probe guard "$run-lanes" synthetic lane
+dotnet $probe guard "$run-stress" synthetic lane-stress
+dotnet $probe guard "$run-alloc" synthetic lane-alloc
+dotnet $probe guard "$run-light" $midi light
+```
+
+- `lane`：10、1 万、100 万点，同分布、1024 × 200 DIP，Tempo 点线同层，逻辑参数、模板 CC、Direct CC 分别开关辅助线。cold / warm / revision（只换工作区版本）/ zoom / pan 共 105 个画面。按 kind、count、enabled、phase 比较 hash；首块与可见四块就绪时间是离屏观察值，约 2 ms 轮询加绘制开销，非显示器呈现时间。无单独线层为 −1。gaps 是没有任何辅助线的观测帧数，newTiles 包含点及预取，不是重建线数。lane-cpu 单试末块准备及绘制，不与整帧相加。
+- `lane-stress`：每组 48 次连续更新，切比例、位置、版本与开关；核对无关更新首帧、线缓存对象身份及真实编辑后的最终画面与重新冷绘一致。记录在途峰值、离屏步进 p50/p95/最大值。仅对已经实现无关更新复用的版本执行。每轮查看退出码、complete 标志、保护器和 stderr。
+- `lane-alloc`：仅本进程监听运行时 GCAllocationTick，按类型输出抽样次数（不是对象总数或精确字节）。仅诊断异常分配，不作性能判断。
+- `light`：固定 9KX2 #23 的四档视窗，交替开关，5 轮、每组 60 次平移。首轮单列，后四轮取中位数。检查哈希稳定、开关确有差异；区分单瓦片工作量、首见、稳定、缓存、平移耗时和全进程分配。representative 是额外的逐音符等工作量对照，用于比较同格后写与峰值，不是正式画面耗时。
+- 同探针对照没有亮度 API 的历史构建时，只对该探针编译传 `-p:MemoryProbeReferenceDirectory=<旧版桌面Release绝对目录> -p:BeforeVelocityLight=true -o <单独目录>`，只测 `lane`，不可覆盖正式候选程序。保持运行时、机器、字体、DPI 和输入不变；完整结果和人工检查见 [批次 II](../../misc/Midora-Editing-and-Playback-2026-12-21/10-Batch-II-Implementation.md)。

@@ -29,6 +29,9 @@ pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformance.ps1 -Suite 9KX2 -Midi
 # 编辑后显示和后台编译（见 PostEditPerformance.md，真实 WPF 离屏，不属于 Full）
 pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformance.ps1 -Suite PostEdit -Midi 'D:\MIDI\Huge MIDIs\9KX2 18 Million Notes.mid' -Repeat 3
 
+# Segment 预览冷/热、缩放和红线（见 SegmentPreviewPerformance.md，自动生成小型 MIDI）
+pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformance.ps1 -Suite SegmentPreview -Repeat 3
+
 # 已有两份结果时不需要重跑
 pwsh -NoProfile -File eng/Testing/Compare-BulkEditPerformance.ps1 -Baseline <旧结果> -Candidate <新结果> -FailOnRegression
 pwsh -NoProfile -File eng/Testing/Compare-BulkEditPerformance.ps1 -Group Partial -Baseline <旧Full> -Candidate <新Partial>
@@ -82,6 +85,7 @@ pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformanceComparison.ps1
 | 涉及面 | 在批量编辑包之外补测 |
 |---|---|
 | 普通编辑、分页、撤销 | [静默 Release 单测](README.md) + [分页、稀疏 ID、Opaque、准备计划](../MemoryStage3Probe/README.md) + [历史与实际项目](../MemoryStage5Probe/README.md) |
+| Arrangement 和顶部 Segments | [SegmentPreview](SegmentPreviewPerformance.md)：独立入口，比较内容像素、实际重绘、空闲、热帧和进程峰值；不包含在 Full 与 PostEdit 中 |
 | 粘贴、跨 TPQN、跨实例、资源回收 | [C4d](README.md)：先 guard，再 sizes 各受影响族、paste 四路径、matrix、smoke；改协议、所有权、清理或长会话时加 soak。保留 C4 真实平台验收门 |
 | SMF、项目保存和重开 | [导入/编辑/回读](../MemoryStage1Probe/README.md)、[持久化](../MemoryStage4Probe/README.md)，另跑导入、导出和 Persistence 测试项目 |
 | UI 与编辑后首帧 | [WPF 离屏](../MemoryStage2Probe/README.md)、[9KX2 与后台编译](../MemoryStage6WpfProbe/README.md)。真实窗口、用户操作与实时音频需另行明确授权 |
