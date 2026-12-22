@@ -155,9 +155,9 @@ C1a～d 已实现工程基础。C1d 的 4,097 条测试适配器、真实子进�
 
 ## 9. UAT-C2｜一次双窗口验收，两项主检查
 
-**验收入口（1.0.0-dev，win-x64）：** 在仓库下 `eng/C2Candidate/bin/Release/net10.0-windows/win-x64/` 启动 **Midora.C2Candidate.exe** ，不要启动同目录的 Midora.exe、日常脚本或 WindowProbe。用 File → Open 打开同目录 `UAT-C2-6a869b8a/A.midora`；通过 File → New Window 再打开同一子目录的 B.midora。不要直接双击关联文件。样例是可丢弃的真实项目，均 TPQN 480，Segment 自 0 起、长 1,920，已选 CC11，钢琴和 Lane 吸附均关闭；下文均为 Segment 内 Tick。无需配置音色库或播放。
+**当前复验入口（win-x64）：** 使用[普通版和新生成的 A、B](../../Midora-C2d-Candidate-Verification-2026-12-14.md#rebuild)。用 File → Open 打开 A.midora；通过 File → New Window 再打开同一子目录的 B.midora。不要直接双击关联文件。样例是可丢弃的真实项目，均 TPQN 480，Segment 自 0 起、长 1,920，已选 CC11，钢琴和 Lane 吸附均关闭；下文均为 Segment 内 Tick。无需配置音色库或播放。
 
-**复位：** 不保存关闭样例，Edit → Clear Music Clipboard 清空候选的音乐内容，再打开样例。若已改写样例或构建目录已清理，见 [候选和样例重建](../../Midora-C2d-Candidate-Verification-2026-12-14.md#rebuild)，每次生成新目录，不覆盖旧文件。日常程序仍是单实例；候选暂不支持整轨等 C3 对象的剪贴板操作。
+**复位：** 关闭样例不保存，必要时重新生成新样例，不覆盖旧文件。C2 原验收记录对应当时的隔离候选；普通入口自 C4e 起已支持多窗口。
 
 - [x] **UAT-C2-01｜两个项目、碰撞、选区与独立 Undo。** 2026-12-14 用户确认通过，含第 1 步前台定位补验。
   1. 打开 A，做一个未保存改动，File → New Window 打开空窗再开 B。A 不被替换。B 尝试再打开 A：定位 A，B 原项目保留。

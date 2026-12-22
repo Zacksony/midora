@@ -1,7 +1,7 @@
 Midora · C4 虚拟机专项验证
 ══════════════════════════════════════════════════
 用途：C4d 尚缺的真实 Windows 边界证据。不是正式发布、C4e 或旧单例迁移。
-当前多实例候选 eed522d   历史多实例 C2 5aae1e2   两版均为 1.0.0-dev / win-x64
+当前多实例版（构建时的 HEAD）   历史多实例 C2 5aae1e2   win-x64
 完整 Git 提交见 kit.json。两版入口的文件名相同，不能根据窗口标题判断版本。
 
 从这里开始
@@ -47,9 +47,9 @@ Midora · C4 虚拟机专项验证
 
 目录与记录工具
 ────────────
-App-A\Midora.C2Candidate.exe   主测试安装根，当前版。通常启动这一个。
-App-B\Midora.C2Candidate.exe   另一个物理安装根，当前版。只在异根对照时用。
-Swap\Midora.C2Candidate.exe    专用换版根，初始是 C2。只在 10、11 使用。
+App-A\Midora.exe   主测试安装根，当前版。通常启动这一个。
+App-B\Midora.exe   另一个物理安装根，当前版。只在异根对照时用。
+Swap\Midora.exe    专用换版根，初始是 C2。只在 10、11 使用。
 Versions\                       两个干净程序镜像，禁止手工解压覆盖；不要改名。
 Projects\                       四份项目。Restricted\ 下另有一个权限样例。
 Samples\                        选做音频用的静音音源和 30 秒 MIDI。
@@ -218,9 +218,9 @@ B. 音乐槽拒绝（只用 App-B，避免影响 App-A 的重开验证）
     这说明正常退出路径干净，不代表异常终止回收已测。工具记录目录代号而非锁状态。
     若需要观察真正的失活租约，可加做下段，单独记录，不替代正常退出。
 
-选做：仅对干净虚拟机的一份未编辑 Lock 测异常残留。先确认只有一个候选进程且
+选做：仅对干净虚拟机的一份未编辑 Lock 测异常残留。先确认只有一个测试窗口进程且
 没有正在写入的任务，留 X-open。在来宾任务管理器“详细信息”里只结束这个测试
-Midora.C2Candidate.exe，留 X-dead，再正常重启来宾。U1 留 X-boot，重开 Lock，
+Midora.exe，留 X-dead，再正常重启来宾。U1 留 X-boot，重开 Lock，
 等待约 15 秒，留 X-reopen，退出后留 X-close。应不再误判占用，原音乐仍可用。
 若无法确认哪个进程是测试实例，不执行。勿终止任何系统进程或宿主机进程。
 
@@ -230,7 +230,7 @@ Midora.C2Candidate.exe，留 X-dead，再正常重启来宾。U1 留 X-boot，�
 每次换版都要先关所有账户的所有 Midora 进程，等 Worker 退出，再用 C4Check。
 程序文件按清单替换，Swap 根代号始终相同。切换时不要移动文件或打开应用。
 
-1. 工具 1 确认 Swap 为 C2；不是则先用 5。运行 Swap\Midora.C2Candidate.exe，
+1. 工具 1 确认 Swap 为 C2；不是则先用 5。运行 Swap\Midora.exe，
    在 A 复制两音，退出，留 V-old-write。
 2. 工具 4 → YES，等待校验通过。重新运行同一路径，B 不重新复制即可贴两音。
    撤销回原始 B 后，复制 B 的一音，退出，留 V-new-write。

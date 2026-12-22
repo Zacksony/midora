@@ -6,7 +6,7 @@
 
 ## 1. 候选范围
 
-- **T-MI-07e。** [独立 apphost](../eng/C2Candidate/Program.cs) 使用正式 App 和 MainWindow。无参或 File → New Window 启动空的独立进程；本窗 New、Open、Recent 走本窗会话切换，目标已被占用时沿用按实际文件定位和持有者保护。普通入口仍走启动转发和原本地剪贴板。两种入口不混用程序根。
+- **T-MI-07e。** 当时的独立 apphost（`5aae1e2:eng/C2Candidate/Program.cs`） 使用正式 App 和 MainWindow。无参或 File → New Window 启动空的独立进程；本窗 New、Open、Recent 走本窗会话切换，目标已被占用时沿用按实际文件定位和持有者保护。普通入口仍走启动转发和原本地剪贴板。两种入口不混用程序根。
 - **T-MI-08g/h。** [命令绑定](../src/midora-desktop/Midora.Desktop/MainWindow.MusicClipboard.cs) 与 [上下文](../src/midora-desktop/Midora.Desktop/MusicCommandContext.cs) 汇合到 [工作区事务](../src/midora-desktop/Midora.Desktop/DesktopSessionController.MusicClipboard.cs)。同 TPQN 的逻辑音符、Direct 音符、适用的 MIDI 通道事件与 SubVoice 模板音符／事件走同一音乐槽。音符转逻辑音符若丢非零释放力度先确认。C3 依赖对象及组合包装在候选禁用，不回退到本地第二份内容。Duplicate 不是复制到剪贴板。
 - 普通 Paste 落本地编辑线；Paste Here 固定右击时的局部 Tick，不随菜单展开后视图变化、不再吸附。显式事件目标必须匹配，不把 CC11 写成 CC7。混选按类型用子菜单处理；播放中仅允许 Copy。文本和代码编辑仍用系统文字，不靠音乐摘要或粘贴文字恢复对象。
 - **T-MI-08i。** 激活、菜单、操作刷新轻量描述。打开菜单不租用整份数据；执行复验编辑器、会话、修订、选择、目标及所见代。激活刷新不能给排队中的清空操作换代。Edit → Clear Music Clipboard 仅清所见代；已取得的读租约和目标撤销历史独立。占用、损坏、空间不足、发布不确定、已复制未剪切及已提交但刷新失败均与正常成功分开处理。文档关闭不清公共槽，不改项目格式、编译、音频与诊断。
@@ -15,12 +15,12 @@
 
 ## 2. 人工入口与复位
 
-本机本轮产物在 `eng/C2Candidate/bin/Release/net10.0-windows/win-x64/`。只启动 **Midora.C2Candidate.exe** ，同目录 `UAT-C2-6a869b8a/` 已备好 A、B，和生成器输出逐文件哈希一致。依赖 x64 .NET 10 Desktop Runtime。该目录不是自包含发行包，不含另行部署的音频 Worker 与原生音源；这两项验收无需播放。程序会真实读写打开的项目，请仅用可丢弃的样例。
+C2d 原验收使用的独立宿主已退役。当前复验请用 `src/midora-desktop/Midora.Desktop/bin/Release/net10.0-windows/win-x64/Midora.exe`，第二个窗口用 File → New Window 打开。原始结果仅代表当时的构建。
 
-如需重建，在仓库根执行以下命令。最后一条只生成样例，打印新目录中的两个完整路径，不启动界面。用候选内 File → Open 分别打开；也可手动将这个新目录复制到候选目录，以便查找。不要从文件关联或同目录的 Midora.exe 启动。每次生成新目录，不覆盖已编辑样例。关闭测试项目不保存、清空候选音乐槽可复位；若曾保存则换新样例，不必删除配置。
+如需重建，在仓库根执行以下命令。最后一条只生成样例并打印 A、B 的完整路径，不启动界面。用两个窗口的 File → Open 分别打开；每次生成新目录，不覆盖已编辑样例。仅使用可丢弃的项目，复位时关闭项目不保存。需清空音乐剪贴板时，请改用[隔离的测试目录](../eng/Testing/README.md)，避免覆盖日常数据。
 
 ```powershell
-dotnet build eng/C2Candidate/C2Candidate.csproj -c Release
+dotnet build src/midora-desktop/Midora.Desktop -c Release
 dotnet build eng/CoordinationProbe/CoordinationProbe.csproj -c Release
 dotnet eng/CoordinationProbe/bin/Release/net10.0-windows/Midora.CoordinationProbe.dll --c2-samples
 ```

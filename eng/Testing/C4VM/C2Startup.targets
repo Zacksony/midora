@@ -1,0 +1,10 @@
+<Project>
+  <!-- Only for the archived C2 snapshot: its generated WPF Main still forwards
+       to a single instance. Use that commit's multi-window Main in Midora.exe. -->
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'Midora.Desktop'">
+    <StartupObject>Midora.C2Candidate.Program</StartupObject>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'Midora.Desktop'">
+    <Compile Include="$(MSBuildProjectDirectory)\..\..\..\eng\C2Candidate\Program.cs" />
+  </ItemGroup>
+</Project>

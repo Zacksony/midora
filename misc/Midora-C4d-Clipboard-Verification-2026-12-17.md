@@ -186,7 +186,7 @@
 
 | 关注点 | 普通源码路径 | 隔离候选与剩余验证 |
 |---|---|---|
-| 启动 | [App.xaml.cs](../src/midora-desktop/Midora.Desktop/App.xaml.cs) 保留单例 StartOrForwardAsync；本次只测当前构建的原行为 | [C2Candidate](../eng/C2Candidate/Program.cs) 注入 DesktopWindowLaunch.Current，独立窗口、New Window、同文件唯一写者与已有窗口定位；不需要旧单例版混跑。 |
+| 启动 | [App.xaml.cs](../src/midora-desktop/Midora.Desktop/App.xaml.cs) 保留单例 StartOrForwardAsync；本次只测当前构建的原行为 | 当时的 `C2Candidate`（`eed522d`） 注入 DesktopWindowLaunch.Current，独立窗口、New Window、同文件唯一写者与已有窗口定位；不需要旧单例版混跑。 |
 | 音乐 | [MainWindow](../src/midora-desktop/Midora.Desktop/MainWindow.xaml.cs) 仍有 `_projectClipboard`／`_clipboardDocument`、文档切换清理及 PlainTextSummary 写系统剪贴板 | [候选路由](../src/midora-desktop/Midora.Desktop/MainWindow.MusicClipboard.cs) 通过 IsMusicCandidate 使用共享槽、菜单代、清空与受保护重置。C4e 要同时接通 Edit、快捷键、局部与浮动菜单，移除旧音乐写文本／回退；保留正常文字、复制诊断、Duplicate 和拖动。 |
 | 作用域 | 建共享目录不代表已经接通多实例音乐命令 | 同实际根同用户共享当前代，项目写权跨根；设置、缓存额度按根，文档历史／PCM／播放按实例。切后用同一提交各自独立根做 A/B，不使两个根互传。 |
 

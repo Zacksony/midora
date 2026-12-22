@@ -34,13 +34,13 @@ function Build([string]$project, [string]$output, [switch]$Worker) {
     if ($LASTEXITCODE) { throw "Build failed: $project" }
 }
 
-function Copy-Clean([string]$from, [string]$to, [string[]]$omit = @()) {
+function Copy-Clean([string]$from, [string]$to) {
     $null = [IO.Directory]::CreateDirectory($to)
     foreach ($item in Get-ChildItem -Force -LiteralPath $from) {
         if ($item.Name -in 'Data','.tmp' -or $item.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
             throw "Unexpected build content: $($item.Name)"
         }
-        if ($item.Name -in $omit -or $item.Extension -eq '.pdb') { continue }
+        if ($item.Extension -eq '.pdb') { continue }
         $dest = Join-Path $to $item.Name
         if ($item.PSIsContainer) { Copy-Clean $item.FullName $dest }
         else { [IO.File]::Copy($item.FullName, $dest) }
@@ -53,19 +53,16 @@ function Equal-Bytes([string]$a, [string]$b) {
     }
 }
 
-Build 'eng/C2Candidate' 'entries'
+Build 'src/midora-desktop/Midora.Desktop' 'desktop'
 Build 'src/midora-desktop/Midora.Desktop.Tests' 'tests'
 Build 'eng/CoordinationProbe' 'samples'
 Build 'src/midora-audio/Midora.Audio.Bass.Worker' 'worker' -Worker
 
-# C2Candidate references the real WPF executable. Use the identical compiled
-# graph, removing only the other apphost and its private launcher metadata.
-Copy-Clean "$work/entries" "$uat/Ordinary" @('Midora.C2Candidate.exe','Midora.C2Candidate.dll',
-    'Midora.C2Candidate.deps.json','Midora.C2Candidate.runtimeconfig.json')
-Copy-Clean "$work/entries" "$uat/Candidate" @('Midora.exe','Midora.deps.json','Midora.runtimeconfig.json')
-if (!(Test-Path -LiteralPath "$uat/Ordinary/Midora.exe") -or
-    !(Test-Path -LiteralPath "$uat/Candidate/Midora.C2Candidate.exe")) { throw 'Missing apphost' }
-foreach ($dir in 'Ordinary','Candidate') {
+# A different physical program root is sufficient for the isolation check.
+$roots = 'Ordinary','Control'
+foreach ($dir in $roots) {
+    Copy-Clean "$work/desktop" "$uat/$dir"
+    if (!(Test-Path -LiteralPath "$uat/$dir/Midora.exe" -PathType Leaf)) { throw "Missing apphost: $dir" }
     $worker = "$uat/$dir/audio-worker"
     $null = [IO.Directory]::CreateDirectory($worker)
     foreach ($file in 'Midora.Audio.Bass.Worker.exe','bass.dll','bassmidi.dll','basswasapi.dll','LICENSE',
@@ -74,16 +71,17 @@ foreach ($dir in 'Ordinary','Candidate') {
     }
     & "$repo/src/midora-audio/Test-BassNative.ps1" -Directory $worker -Architecture win-x64
 }
-Equal-Bytes "$uat/Ordinary/audio-worker/Midora.Audio.Bass.Worker.exe" "$uat/Candidate/audio-worker/Midora.Audio.Bass.Worker.exe"
+Equal-Bytes "$uat/Ordinary/Midora.exe" "$uat/Control/Midora.exe"
+Equal-Bytes "$uat/Ordinary/audio-worker/Midora.Audio.Bass.Worker.exe" "$uat/Control/audio-worker/Midora.Audio.Bass.Worker.exe"
 $assemblies = @(Get-ChildItem -LiteralPath "$uat/Ordinary" -Filter 'Midora*.dll')
 if ('Midora.dll' -notin $assemblies.Name) { throw 'Missing Desktop assembly' }
 foreach ($assembly in $assemblies) {
-    Equal-Bytes $assembly.FullName "$uat/Candidate/$($assembly.Name)"
+    Equal-Bytes $assembly.FullName "$uat/Control/$($assembly.Name)"
     Equal-Bytes $assembly.FullName "$work/tests/$($assembly.Name)"
 }
 
 
-foreach ($dir in 'Ordinary','Candidate') {
+foreach ($dir in $roots) {
     $verify = "$work/check-$dir"
     Copy-Clean "$work/tests" $verify
     # Exercise the app's deployed assemblies rather than a test-only rebuild.
@@ -116,7 +114,7 @@ if (@($files | Get-FileHash | Select-Object -ExpandProperty Hash -Unique).Count 
     throw 'Expected three distinct projects'
 }
 
-foreach ($dir in 'Ordinary','Candidate') {
+foreach ($dir in $roots) {
     foreach ($name in 'Data','.tmp') {
         if (Test-Path -LiteralPath "$uat/$dir/$name") { throw "Test contaminated the $dir program root." }
     }

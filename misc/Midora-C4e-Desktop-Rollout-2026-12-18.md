@@ -14,7 +14,7 @@
 | 单个已有 .midora 参数、窗口内 Open | 普通入口经单例接收 | 按调用方工作目录解析；启动先检查占用、尝试定位，实际打开时再次取得独占写权。跨根也不能同时写一个文件；Windows 拒绝前台、忙、无权不强抢。窗口内切换仍处理未保存修改。 |
 | 设置、会话、资源 | 候选已验证的协调链 | 同根共享设置、最近项目和额度，活动工程、运行目录、Worker 和关闭清理由各进程独立负责。正常关闭等待清理；异常退出后按原租约和回收规则恢复。 |
 | 复制、剪切、粘贴 | 普通窗口本地音乐对象与系统摘要，候选走持久槽 | 同一物理程序根、同一用户只认一个持久音乐槽。切窗、全部退出后仍可用；异根隔离。槽代变化、损坏或发布未确认时不退回旧内容。清槽不清目标 Undo/Redo。 |
-| 宿主 | 候选有专用分支 | [C2Candidate](../eng/C2Candidate/Program.cs) 仅调用普通 `App.Main()`。没有双模式开关，也不提供旧单例版衔接。对照宿主仍有独立根，不能和普通版互测跨窗粘贴。 |
+| 宿主 | 候选有专用分支 | 切换时 `C2Candidate` 已仅转调普通 `App.Main()`；此后独立宿主已移除。使用同一目录的 `Midora.exe` 验证跨窗粘贴，不混用不同程序根。 |
 
 入口复查：[启动](../src/midora-desktop/Midora.Desktop/App.xaml.cs)、[进程及参数](../src/midora-desktop/Midora.Desktop/DesktopWindowLaunch.cs)、[主窗口](../src/midora-desktop/Midora.Desktop/MainWindow.xaml.cs) 与 [音乐命令](../src/midora-desktop/Midora.Desktop/MainWindow.MusicClipboard.cs)。覆盖 Edit、快捷键、区域菜单、浮动工具、事件列表、三类钢琴卷帘及 Lane/Inst.、Conductor、Arrangement、轨道头和事件乐器栏。清空与损坏时重置分开；文本框和显式诊断文本复制仍使用系统剪贴板。Duplicate、拖放和领域内深拷贝不是持久槽交换。删除普通 App 单例转发及本地音乐读写路径，不删除历史协议测试或对象转换器。项目格式、B3 恢复规则、音乐语义、音频 ABI 和配额不变。
 
@@ -24,13 +24,13 @@
 
 ### 2.1 两份干净目录，复跑同一批用例
 
-[New-C4eVerification.ps1](../eng/Testing/New-C4eVerification.ps1) 用同一工作树和锁定依赖生成独立的普通／候选根、Native AOT Worker 和三个可丢弃的样本；不拷贝任何已有 Data 或 .tmp。重建需 PowerShell 7.2+、仓库 SDK、win-x64 Native AOT 工具链和通过固定清单验证的三份原生库。在仓库根运行：
+[New-C4eVerification.ps1](../eng/Testing/New-C4eVerification.ps1) 用同一工作树和锁定依赖生成两个隔离的普通入口根（`Ordinary`、`Control`）、Native AOT Worker 和三个可丢弃的样本；不拷贝任何已有 Data 或 .tmp。重建需 PowerShell 7.2+、仓库 SDK、win-x64 Native AOT 工具链和通过固定清单验证的三份原生库。在仓库根运行：
 
 ```powershell
 pwsh -NoProfile -NonInteractive -File eng/Testing/New-C4eVerification.ps1 -BassNativeDirectory 'D:\path\to\verified-bass-win-x64'
 ```
 
-本次 `outputs/C4e-50bf48da/{Ordinary,Candidate,Projects}`，测试工作区 `.tmp/C4e-50bf48da`。每次使用新目录，以脚本输出的 UAT 路径为准。**两边 21 个 Midora DLL 逐一与对侧及测试构建校验相同**，Worker 相同，原生库分别通过固定清单；验证后两个待验收程序根均无 Data 和 .tmp。本次构建指纹：
+以下为原始验收记录，保留当时的目录名。该次 `outputs/C4e-50bf48da/{Ordinary,Candidate,Projects}`，测试工作区 `.tmp/C4e-50bf48da`。每次使用新目录，以脚本输出的 UAT 路径为准。**两边 21 个 Midora DLL 逐一与对侧及测试构建校验相同**，Worker 相同，原生库分别通过固定清单；验证后两个待验收程序根均无 Data 和 .tmp。本次构建指纹：
 
 | 文件 | SHA-256 |
 |---|---|

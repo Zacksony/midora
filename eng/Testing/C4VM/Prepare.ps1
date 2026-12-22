@@ -17,7 +17,10 @@ foreach ($tag in $versions.Keys) {
     $sha = $versions[$tag]
     $dir = Join-Path $job.FullName $tag
     $archive = "$dir.zip"
-    git -C $repo archive --format zip -o $archive $sha -- Directory.Build.props global.json LICENSE THIRD-PARTY-NOTICES.md eng/Version.props eng/C2Candidate eng/CoordinationProbe src
+    [string[]]$extra = if ($tag -eq 'C2') { 'eng/C2Candidate/Program.cs' } else {
+        'eng/CoordinationProbe','eng/Midora.ProductIcon.targets','eng/Pack-ProductIcon.ps1'
+    }
+    git -C $repo archive --format zip -o $archive $sha -- Directory.Build.props global.json LICENSE THIRD-PARTY-NOTICES.md eng/Version.props src @extra
     if ($LASTEXITCODE) { throw "Archive: $tag" }
     [IO.Compression.ZipFile]::ExtractToDirectory($archive,$dir)
     # Only copy LFS objects whose bytes match the committed pointers.
@@ -29,7 +32,8 @@ foreach ($tag in $versions.Keys) {
     }
     Push-Location -LiteralPath $dir
     try {
-        $targets = @('eng/C2Candidate', 'src/midora-audio/Midora.Audio.Bass.Worker')
+        $desktop = 'src/midora-desktop/Midora.Desktop'
+        $targets = @($desktop, 'src/midora-audio/Midora.Audio.Bass.Worker')
         if ($tag -eq 'Current') { $targets += 'eng/CoordinationProbe' }
         foreach ($target in $targets) {
             $isWorker = $target.EndsWith('.Worker')
@@ -40,6 +44,9 @@ foreach ($tag in $versions.Keys) {
             if ($isWorker) {
                 & dotnet publish @options @rid "-p:BassNativeDirectory=$native" -o "$dir/worker"
             } else {
+                if ($tag -eq 'C2' -and $target -eq $desktop) {
+                    $options += "-p:DirectoryBuildTargetsPath=$PSScriptRoot/C2Startup.targets"
+                }
                 & dotnet build @options
             }
             if ($LASTEXITCODE) { throw "Build: $tag $target" }

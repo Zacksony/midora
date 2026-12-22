@@ -55,10 +55,11 @@ $track = @(0,255,81,3,7,161,32) + @(0,144,60,80,135,64,128,60,0)*30 + @(0,255,47
 foreach ($tag in 'Current','C2') {
     $app = if ($tag -eq 'Current') { "$root/App-A" } else { "$root/Swap" }
     $null = [IO.Directory]::CreateDirectory($app)
-    $source = "$stageDir/$tag/eng/C2Candidate/$bin"
+    $source = "$stageDir/$tag/src/midora-desktop/Midora.Desktop/$bin"
     foreach ($item in (Get-ChildItem -LiteralPath $source)) {
         if ($item.Name -in 'Data','.tmp') { throw 'Contaminated build' }
-        if ($item.Extension -eq '.pdb' -or $item.Name -in 'Midora.exe','Midora.deps.json','Midora.runtimeconfig.json') { continue }
+        # Schema fixtures differ by revision and are never part of runtime deployments.
+        if ($item.Extension -eq '.pdb' -or $item.Name -eq 'Schemas') { continue }
         Copy-Item -LiteralPath $item.FullName -Destination "$app/$($item.Name)" -Recurse
     }
     $null = [IO.Directory]::CreateDirectory("$app/audio-worker")
@@ -66,6 +67,17 @@ foreach ($tag in 'Current','C2') {
         [IO.File]::Copy("$stageDir/$tag/worker/$file","$app/audio-worker/$file")
     }
     if (!(Get-Item -LiteralPath "$app/Midora.dll").VersionInfo.ProductVersion.Contains($ids.$tag)) { throw "Wrong version: $tag" }
+    # Verify the multi-window entry without opening a window. The C2 default is single-instance.
+    $reader = [Reflection.PortableExecutable.PEReader]::new([IO.File]::OpenRead("$app/Midora.dll"))
+    try {
+        $metadata = [Reflection.Metadata.PEReaderExtensions]::GetMetadataReader($reader)
+        $token = $reader.PEHeaders.CorHeader.EntryPointTokenOrRelativeVirtualAddress
+        $method = $metadata.GetMethodDefinition([Reflection.Metadata.Ecma335.MetadataTokens]::MethodDefinitionHandle($token -band 0xffffff))
+        $type = $metadata.GetTypeDefinition($method.GetDeclaringType())
+        $entry = "$($metadata.GetString($type.Namespace)).$($metadata.GetString($type.Name)).$($metadata.GetString($method.Name))"
+        $expected = if ($tag -eq 'C2') { 'Midora.C2Candidate.Program.Main' } else { 'Midora.Desktop.App.Main' }
+        if ($entry -cne $expected) { throw "Wrong entry point for ${tag}: $entry" }
+    } finally { $reader.Dispose() }
     Write-Host "Reading samples with $tag"
     dotnet build "$PSScriptRoot/FixtureRead" -c Release --no-incremental -v:q -m:1 -nr:false -p:NuGetAudit=false "-p:VMReferences=$app" -o "$work/read-$tag"
     if ($LASTEXITCODE) { throw 'Failed to build verifier' }

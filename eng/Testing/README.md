@@ -26,6 +26,7 @@ dotnet test src/midora-desktop/midora-desktop.slnx -c Release -e MIDORA_INTERACT
 - C4d：[正式事务与长会话](../../misc/Midora-C4d-Clipboard-Verification-2026-12-17.md)。使用同一 CLI，`--music-guard` 只在独立子进程上故意触发停止（预期 STOP 后 PASS）；再逐条运行 `--music-matrix`、`--music-smoke`、`--music-sizes`（可追加单一族名：`load`、`marker-load`、`parameter-load`、`structure-load`、`arrangement-load`、`timing-load`、`logical-load`）、`--music-soak`（先 300 轮短测，再至少 30 分钟）。规模和长测只在资源充足时串行执行；6 GiB 私有字节或工作集、系统可用低于 2 GiB 或持续异常增长即停，不能将多轮各自的上限当作合计保护。无需实窗、系统剪贴板或实时音频。
 
 - C4e：[普通入口成对复验及 UAT 准备](../../misc/Midora-C4e-Desktop-Rollout-2026-12-18.md)。PowerShell 7.2+ 在仓库根运行 `./eng/Testing/New-C4eVerification.ps1 -BassNativeDirectory <固定基线目录>`，创建独立的 `.tmp/C4e-*` 与 `outputs/C4e-*`，不启动桌面端或实时音频、不写 dist。另可用 `dotnet run --project eng/CoordinationProbe -c Release -- --music-faults reset` 单测三个重置中断点；完整门仍是无后缀的 `--music-faults`。
+  - C4e 后已移除独立候选宿主。日常验收使用 `src/midora-desktop/Midora.Desktop/bin/Release/net10.0-windows/win-x64/Midora.exe`，同根多窗用 File → New Window。成对复验用同一份 Desktop 构建生成 Ordinary、Control 两个隔离根，任一根缺文件、字节不符或静默检查失败即中止。依照 SRS §3.3、§16.34、§20.6.1，不合并旧根的 Data 或 .tmp，不改项目、剪贴板协议或音频行为。只有 [VM 历史版本互读](C4VM/README.md) 需要从固定提交提取旧启动逻辑。
 
 - C4d [Direct 音符追加补测](../../misc/Midora-C4d-Direct-Note-Paste-2026-12-17.md)：先验证同一保护线程，之后串行运行 `--music-sizes load` 和 `--music-paste local`、`--music-paste same`、`--music-paste reopen`、`--music-paste cross`。后四项分别测原剪贴板同项目、候选同项目、同进程换文档和两个进程；每种使用两批新进程，先预热再交换密集／稀疏顺序。只对比命令内 Paste 到提交的 `done`，不要把 Copy、控制端墙钟或故意等待读者的轮次并入。
 

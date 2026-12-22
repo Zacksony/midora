@@ -77,7 +77,7 @@
 
 **验收记录（2026-12-17）：** 用户确认 UAT-C3h-01～03 全部通过。本次验收针对隔离候选；不改写 C3f 的历史验收结论，也不替代 C4 综合稳定性验证。
 
-**入口：** 仍使用 `eng\C2Candidate\bin\Release\net10.0-windows\win-x64\Midora.C2Candidate.exe`。用同一候选安装的两个窗口，源和目标不能是同一路径；不要在日常单实例入口验。样本在 `eng\CoordinationProbe\bin\Release\net10.0-windows\UAT-C3h-d8403112\`。可在仓库根执行 `dotnet run --project eng/CoordinationProbe -c Release -- --c3h-samples` 另建随机目录；[生成源码](../../../eng/CoordinationProbe/MusicSamples.cs) 不覆盖旧样例。每项后关闭不保存、重新打开原样本；需要验证保存时另存到新路径。选择轨头而非 Segment，复制前确保焦点在对应区域。
+**当前复验入口：** 使用 `src/midora-desktop/Midora.Desktop/bin/Release/net10.0-windows/win-x64/Midora.exe` 和 File → New Window，源和目标不能是同一路径。可在仓库根执行 `dotnet run --project eng/CoordinationProbe -c Release -- --c3h-samples` 另建随机目录；[生成源码](../../../eng/CoordinationProbe/MusicSamples.cs) 不覆盖旧样例。每项后关闭不保存、重新打开原样本；需要验证保存时另存到新路径。选择轨头而非 Segment，复制前确保焦点在对应区域。
 
 - [x] **UAT-C3h-01｜整轨默认保拍。** A-480 轨头复制 A-480 Orbit，关闭 A，在 C-960 轨头区 Ctrl+V。新增独立逻辑轨和乐器。下表保拍列全部符合；目标同名原件根音 48 不变。清槽后 Undo／Redo 仍有效，另存副本重开。
 - [x] **UAT-C3h-02｜保留原 Tick。** 复位并重新复制同轨，在 C 选择 Keep Original Ticks，核对下表原 Tick 列。重复粘贴后修改其中一件乐器，另一次副本不受影响。再从 A 的事件乐器栏复制 Orbit，在 C 的事件乐器栏独立粘贴，确认只新增乐器、不加轨。

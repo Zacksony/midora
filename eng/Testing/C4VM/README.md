@@ -8,6 +8,8 @@
 
 ## 复建与自检
 
+当前版直接构建 Desktop。历史 C2 的普通入口仍为单实例，只有在构建固定提交 `5aae1e2` 的临时源码树时，才通过 [C2Startup.targets](C2Startup.targets) 将该提交的多窗口入口编入其 Desktop；两套镜像都从 `Midora.exe` 启动，以保持原位换版文件集一致。无需在当前仓库中保留候选宿主，历史套件的检查结果不替代新版验收。
+
 用户操作说明见 [Guide.txt](Guide.txt)。虚拟机只复制成品 ZIP；以下仅在已具备锁定 SDK、x64 Native AOT 工具链、Git LFS 资源和固定 BASS 基线的开发机用 PowerShell 7 执行，每步使用上一步输出的独立目录：
 
 1. Prepare.ps1 -BassNativeDirectory <已核验的本机原生库目录>。从 HEAD 和 5aae1e2 提取两棵独立源码树，不从本地正在使用的程序目录拷贝任何数据。

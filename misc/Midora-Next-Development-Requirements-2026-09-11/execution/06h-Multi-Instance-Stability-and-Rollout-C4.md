@@ -194,7 +194,7 @@ X、Y 用同名不同内容且可比对的快照，Z 用另一类型。A/B/C/D �
 
 | 状态 | 在哪里看 | 交付界线 |
 |---|---|---|
-| 隔离候选 | [C2Candidate](../../../eng/C2Candidate/Program.cs) 只调用普通的 `App.Main()`，仍使用独立 apphost 和程序根。 | 工程对照；不提供测试开关，不随普通程序分发。 |
+| 隔离对照 | 原候选 `C2Candidate` 在 C4e 切换时只调用普通 `App.Main()`，现已移除。当前以同一 `Midora.exe` 在独立程序根中对照。 | [成对复验](../../../eng/Testing/New-C4eVerification.ps1)；不提供测试开关。 |
 | 普通源码入口 | [App](../../../src/midora-desktop/Midora.Desktop/App.xaml.cs) 无参独立、指定项目先检查占用；[主窗口](../../../src/midora-desktop/Midora.Desktop/MainWindow.xaml.cs) 接通 New Window、同根同用户音乐槽及清空。 | 已删除单例转发、候选判断与窗口本地音乐副本。另一个安装根不读本根音乐槽；同一项目跨根仍只准一个写者。 |
 | 本地／公开发布 | `dist` 或正式分发包 | 不属于 C4；工程构建、验收、切入口均不自动发布。 |
 

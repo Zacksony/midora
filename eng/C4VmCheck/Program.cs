@@ -76,7 +76,7 @@ internal static class Program
     {
         var current = Image("Current");
         var old = Image("C2");
-        Require(current.Keys.ToHashSet().SetEquals(old.Keys) && current.ContainsKey("Midora.C2Candidate.exe") &&
+        Require(current.Keys.ToHashSet().SetEquals(old.Keys) && current.ContainsKey("Midora.exe") &&
             current.ContainsKey("audio-worker/Midora.Audio.Bass.Worker.exe") &&
             current["Midora.dll"] != old["Midora.dll"], "版本文件集不匹配。");
         return (current, old);
@@ -98,7 +98,7 @@ internal static class Program
 
     static void NoRunningApp()
     {
-        foreach (var exe in new[] { "Midora.C2Candidate", "Midora", "Midora.Audio.Bass.Worker" })
+        foreach (var exe in new[] { "Midora", "Midora.Audio.Bass.Worker" })
         {
             var list = Process.GetProcessesByName(exe);
             foreach (var p in list) p.Dispose();

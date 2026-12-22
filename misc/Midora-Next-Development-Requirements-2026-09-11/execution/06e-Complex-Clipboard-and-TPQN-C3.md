@@ -44,7 +44,7 @@
 | [旧对象入口](../../../src/midora-core/Midora.Application/ProjectObjectClipboard.cs)、[文档会话](../../../src/midora-core/Midora.Application/ProjectDocumentSession.cs)、[Segment 转换](../../../src/midora-core/Midora.Application/SegmentConversionService.cs) | 本地 payload 依赖对象会话引用；整条 Logical Track 快照只存来源 Definition ID 等，不含 Definition 内容。跨项目既不能移除旧检查，也不能把读取的来源冒充本地会话 |
 | [粘贴请求](../../../src/midora-core/Midora.Application/MusicClipboard/MusicPasteRequest.cs)、[结果选择](../../../src/midora-core/Midora.Application/ProjectClipboardCreatedSelection.cs) | 当前只分派四类时间线，并要求 `PreparedSelection`。结构替换可能保留目标 owner 而非返回音符 ID；不能用伪造的空音符选择来满足检查 |
 | [窗口路由](../../../src/midora-desktop/Midora.Desktop/MainWindow.xaml.cs)、[候选菜单](../../../src/midora-desktop/Midora.Desktop/MainWindow.MusicClipboard.cs)、[命令快照](../../../src/midora-desktop/Midora.Desktop/MusicCommandContext.cs)、[Inst. 专门入口](../../../src/midora-desktop/Midora.Desktop/MainWindow.InstrumentChangeEditing.cs) | 旧入口用 `_projectClipboard`／`_clipboardDocument`；候选有 `DisableStructureClipboard`、`RejectStructureClipboard` 和仅时间线的 Capture。两套入口要按意图汇合，不能把禁用删掉后继续读旧值 |
-| [App](../../../src/midora-desktop/Midora.Desktop/App.xaml.cs)、[隔离入口](../../../eng/C2Candidate/Program.cs) | 当前 `_independentWindows` 影响启动和剪贴板分派。切换必须连同配置、项目写资格、窗口定位、退出清理一起验证；不只删除单实例互斥 |
+| [App](../../../src/midora-desktop/Midora.Desktop/App.xaml.cs)、当时的隔离入口（`5aae1e2:eng/C2Candidate/Program.cs`） | 当时 `_independentWindows` 影响启动和剪贴板分派。切换必须连同配置、项目写资格、窗口定位、退出清理一起验证；不只删除单实例互斥 |
 
 <a id="matrix-c3"></a>
 
@@ -217,7 +217,7 @@
 
 ### 10.2 UAT-C3｜一轮两项（隔离候选，2026-12-17 用户确认两项均通过）
 
-[启动、样例和复位步骤见 §16.1](#c3f-uat)。只使用同一目录的 `Midora.C2Candidate.exe` 和 File → New Window；两窗口先 A→B，再将目标换成 C。不要用普通 Midora.exe 或 dist 验收，不需音色库。自动验证不替代以下两项。
+[启动、样例和复位步骤见 §16.1](#c3f-uat)。复验使用同一目录的 `Midora.exe` 和 File → New Window；两窗口先 A→B，再将目标换成 C。不使用 dist，不需音色库。自动验证不替代以下两项。
 
 - [x] **UAT-C3-01｜同 TPQN 的整轨与依赖。** A、B 中预置同名但不同内容的乐器、相同 Fixed 通道。① 在 A 复制有绑定的逻辑轨，B 粘贴两次，编辑第一次副本的乐器，观察 A、B 的同名原件和第二次副本都不随动；副本内部两处引用仍共同指向本次复制的资源。② 粘贴一条 A 的 Fixed MIDI 轨，检查保留颜色和通道模式、默认独立 Auto，现有 Fixed 轨不变；Inst. 仍显示一行。③ 复制一件 Definition 或单个 SubVoice，关源再粘贴；检查不增加轨道。清槽后 Undo／Redo，保存到样例副本并重开。多根共享子集由 E10 自动验，不要求多选轨道头。
 - [x] **UAT-C3-02｜跨 TPQN 与失败原子性。** 重开 A，在两窗口 A→C 使用 §7 第一组相对起止，目标落点 1,000，无 Snap 干扰。① 默认粘贴，核对起点 1,000／1,480、长度 240／120。② Undo 后按保留原 Tick 再贴，核对起点 1,000／1,240、长度 120／60。③ 换成带 Loop、映射的完整逻辑轨，确认明确拒绝、没有新增轨道或乐器，也没有消耗目标 Undo；同一快照仍能贴到 B。
@@ -467,8 +467,8 @@ dotnet run --project eng/CoordinationProbe -c Release --no-restore -- --timing-l
 
 ### 16.1 一轮两项｜操作入口和复位
 
-1. 在仓库根执行 `dotnet build eng/C2Candidate/C2Candidate.csproj -c Release`。只运行 `eng\C2Candidate\bin\Release\net10.0-windows\win-x64\Midora.C2Candidate.exe`。同目录下的 `Midora.exe` 不是候选入口。本次本机已放好 `UAT-C3-01471463\` 三份样例，均为可删除的构建输出，不签入二进制。
-2. 换机器或想复位，运行 `dotnet run --project eng/CoordinationProbe -c Release -- --c3-samples`。每次在 Probe 输出目录新建唯一子目录，打印三行 `Verified:` 绝对路径；可直接打开。先关旧样例且不保存，必要时在候选 **Edit → Clear Music Clipboard** 清空测试内容。不要清理正在使用的 Data／.tmp。无需音色库或播放。
+1. 在仓库根执行 `dotnet build src/midora-desktop/Midora.Desktop -c Release`，启动 `src/midora-desktop/Midora.Desktop/bin/Release/net10.0-windows/win-x64/Midora.exe`。原独立候选已退役，原始验收结果保留。
+2. 运行 `dotnet run --project eng/CoordinationProbe -c Release -- --c3-samples`。每次在 Probe 输出目录新建唯一子目录，打印三行 `Verified:` 绝对路径；可直接打开。复位时先关旧样例且不保存，不清理日常音乐剪贴板或使用中的 Data／.tmp。无需音色库或播放。
 3. **[UAT-C3-01](#uat-c3)** ：打开 A-480，File → New Window 打开 B-480。在 Arrangement 轨道头复制 `A-480 Orbit`，到 B 轨道头下方空白处粘贴两次。B 应有 4 轨、3 件乐器。原 Orbit 根音 48、Dynamics 为 `value * 0.5`，两个新副本根音 60、Dynamics 为 `value * 0.9`。进副本检查 Velocity 与 Expression → CC11 两个映射共用本副本的一份 Dynamics。可改第一份的根音验证独立性。再复制 A 的蓝色 `A-480 Fixed`，粘贴后 B 共 5 轨；新轨保留颜色、Melodic 及 Tick 600 的一项 Inst.，使用 Auto；原 Fixed P.1 Ch.1 保持。最后在 A 的 Event Instruments 栏复制 Orbit，关闭 A，再在 B 的乐器栏粘贴。B 应为 5 轨、4 件乐器。清槽后撤销再重做，数量 4→3→4 件，另存副本重开。
 4. **[UAT-C3-02](#uat-c3)** ：重新打开 A，另一个窗口打开 C-960。切到已备好的 MIDI Segment 页。A 框选两条音符（Key 60、64，不选 Inst.）。C 已关闭 Snap，Key 55 的音符左端是 Tick 1,000 的定位参照，不能把它删掉或也选进去。按坐标提示设置编辑线到 1,000，或在该 X 的空白键位用 Paste Here。默认得到 Key 60／64 的起点 1,000／1,480，Gate 240／120。撤销，选对应的 **Keep Original Ticks** 项，起点为 1,000／1,240，Gate 120／60。再次撤销。换到 A 的逻辑轨头复制整轨，在 C 轨头空白处检查禁用原因或按 Ctrl+V，需明确拒绝且仍可重做刚才的粘贴。目标窗口换回干净 B，直接粘贴同一份应成功。
 5. 两个核对框在 [§10.2](#uat-c3)。测试不要求观察内部 ID、手造依赖、模拟故障或对所有 23 类逐条操作。自动化不代用户勾选。

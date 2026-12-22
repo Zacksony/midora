@@ -13,7 +13,9 @@ if ((Test-Path -LiteralPath $zip) -or (Test-Path -LiteralPath $guidePath)) { thr
 $items = Get-ChildItem -Force -LiteralPath $root -Recurse
 foreach ($item in $items) {
     if ($item.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
-        $item.Name -in 'Data','.tmp','Midora.exe','.git' -or $item.Extension -in '.pdb','.log','.music','.user','.cs' -or
+        $item.Name -in 'Data','.tmp','.git' -or $item.Extension -in '.pdb','.log','.music','.user','.cs' -or
+        ($item.Extension -eq '.exe' -and [IO.Path]::GetRelativePath($root,$item.FullName).Replace('\','/') -notmatch
+            '^(C4Check\.exe|(App-A|App-B|Swap)/(Midora\.exe|audio-worker/Midora\.Audio\.Bass\.Worker\.exe))$') -or
         ($item.FullName -match '\\Evidence\\') -or
         ($item.Extension -eq '.zip' -and $item.Name -notin 'Current.zip','C2.zip')) { throw "Unexpected file: $item" }
 }
