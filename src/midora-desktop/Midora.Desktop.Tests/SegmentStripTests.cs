@@ -112,6 +112,63 @@ public sealed class SegmentStripTests(ITestOutputHelper output)
         Assert.False(session.Document.IsModified);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LocatePianoOnlyCentersTheCurrentCroppedSegmentOnce(bool midi)
+    {
+        await using var session = await CreateSession();
+        var project = session.Project!;
+        var logical = project.Tracks[0];
+        var direct = project.PureMidiTracks[0];
+        if (midi) session.Execute(ProjectDomainEditCommands.CreateMidiSegment(direct.Id, 10000, 192, 120));
+        else session.Execute(ProjectDomainEditCommands.CreateSegment(logical.Id, 10000, 192, 120));
+        var id = midi ? direct.Segments[1].Id : logical.Segments[1].Id;
+        var sibling = midi ? direct.Segments[0].Id : logical.Segments[0].Id;
+        var editor = session.OpenSegment(id);
+        editor.StartTick = 2048;
+        editor.TickSpan = 64;
+        editor.FirstLane = 31;
+        editor.EditCursorTick = 300;
+        editor.UpdatePlaybackCursor(project, 10001);
+        editor.SetTimeRange(152, 180);
+        var strip = editor.Strip;
+        strip.LocatePiano();
+        Assert.Equal(2048, editor.StartTick);
+        strip.Expanded = true;
+        strip.Select(sibling, ModifierKeys.None);
+        strip.EditCursorTick = 13;
+        strip.TickSpan = 96;
+        session.Document!.MarkSaveSucceeded();
+        long revision = session.Document.PublicationRevision;
+        var selection = editor.SelectionSnapshot;
+        foreach (var (start, center) in new (long, long)[]
+                 { (9904, 120), (9960, 148), (10030, 198), (10150, 291), (10192, 311), (long.MaxValue - 96, 311) })
+        {
+            strip.StartTick = start;
+            strip.LocatePiano();
+            Assert.Equal(center - 32, editor.StartTick);
+            Assert.Equal((start, 96L, 13L), (strip.StartTick, strip.TickSpan, strip.EditCursorTick!.Value));
+            Assert.Equal(sibling, strip.Selection.Primary);
+            Assert.Same(selection, editor.SelectionSnapshot);
+            Assert.Same(editor, session.ActiveWorkspace);
+            Assert.Equal((64L, 31, 300L, 121L), (editor.TickSpan, editor.FirstLane, editor.EditCursorTick, editor.PlaybackCursorTick));
+            Assert.Equal((152L, 180L), (editor.TimeRangeStartTick, editor.TimeRangeEndTick));
+        }
+        strip.StartTick = 0;
+        Assert.Equal(279, editor.StartTick);
+        editor.TickSpan = 4096;
+        strip.LocatePiano();
+        Assert.Equal(0, editor.StartTick);
+        Assert.Equal(4096, editor.TickSpan);
+        Assert.False(session.Document.IsModified);
+        Assert.Equal(revision, session.Document.PublicationRevision);
+        strip.Expanded = false;
+        editor.StartTick = 42;
+        strip.LocatePiano();
+        Assert.Equal(42, editor.StartTick);
+    }
+
     [Fact]
     public async Task HistoryKeysBothSelectionsAndNeverRevivesPreviousStripLifetime()
     {
@@ -448,6 +505,7 @@ public sealed class SegmentStripTests(ITestOutputHelper output)
                         host.Strip.Expanded = true;
                         host.Strip.StartTick = i * 32;
                         host.Strip.SelectAll();
+                        host.Strip.LocatePiano();
                         Assert.Equal(owner, host.Strip.Selection.Primary);
                         host.Strip.Expanded = false;
                         Assert.Null(host.Strip.Snapshot);
@@ -547,5 +605,8 @@ public sealed class SegmentStripTests(ITestOutputHelper output)
         Assert.Equal(top, extreme.VisibleEnd);
         Assert.Equal(top - 160, extreme.LocateStart(160));
         Assert.Equal(top, extreme.MapEditorTick(top, top - 300));
+        Assert.Equal(top - 116, extreme.LocatePianoTick(top - 32, top, top - 300));
+        Assert.Equal(top - 300, extreme.LocatePianoTick(0, top - 199, top - 300));
+        Assert.Equal(top - 1, new SegmentStripGuide(0, 1, 0, 0).LocatePianoTick(0, 16, top - 1));
     }
 }

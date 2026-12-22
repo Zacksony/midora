@@ -25,8 +25,8 @@ public sealed class AllTracksWorkspaceViewModel : WorkspaceViewModel, IPlaybackT
     private bool _current;
     private string _status = "Raw · Read-only";
     private long _generation;
-    private long _startTick;
-    private long _tickSpan = 3072;
+    public OverviewAxis HorizontalAxis { get; }
+    internal override void CancelOverviewDrag() => HorizontalAxis.Cancel();
     private long _extent = 3072;
     private long _rawExtent = 3072;
     private long? _playbackCursorTick;
@@ -41,7 +41,15 @@ public sealed class AllTracksWorkspaceViewModel : WorkspaceViewModel, IPlaybackT
     private ProjectPresentationAllTracksModeV3? _publishedMode;
     private ProjectPresentationAllTracksModeV3 _mode;
     public AllTracksWorkspaceViewModel(Action<ProjectPresentationAllTracksModeV3> setMode)
-        : base(WorkspaceKey.ForType(WorkspaceKind.AllTracks), "All Tracks") { _setMode = setMode; }
+        : base(WorkspaceKey.ForType(WorkspaceKind.AllTracks), "All Tracks")
+    {
+        _setMode = setMode;
+        HorizontalAxis = new(3072, (moved, zoomed) =>
+        {
+            if (moved) Raise(nameof(StartTick));
+            if (zoomed) Raise(nameof(TickSpan));
+        });
+    }
     public ProjectPresentationAllTracksModeV3[] Modes { get; } = Enum.GetValues<ProjectPresentationAllTracksModeV3>();
     public ProjectPresentationAllTracksModeV3 Mode
     {
@@ -63,7 +71,11 @@ public sealed class AllTracksWorkspaceViewModel : WorkspaceViewModel, IPlaybackT
     public TimelineEditorSettings EditorSettings { get; } = new();
     public TimelineRenderSnapshot Snapshot { get; } = new(0, "all-tracks-readonly", [],
         Enumerable.Range(0, 128).Select(i => TimelineWorkspaceViewModel.MidiNoteName(127 - i)).ToArray());
-    public long StartTick { get => _startTick; set => Set(ref _startTick, Math.Max(0, value)); }
+    public long StartTick
+    {
+        get => HorizontalAxis.Visible.Start;
+        set => HorizontalAxis.Set(HorizontalAxis.Committed with { Start = Math.Max(0, value) });
+    }
     public long? PlaybackCursorTick { get => _playbackCursorTick; private set => Set(ref _playbackCursorTick, value); }
     public void UpdatePlaybackCursor(MidoraProject project, long projectTick)
     {
@@ -71,7 +83,12 @@ public sealed class AllTracksWorkspaceViewModel : WorkspaceViewModel, IPlaybackT
         if (IsDisposed) return;
         PlaybackCursorTick = Math.Max(0, projectTick);
     }
-    public long TickSpan { get => _tickSpan; set => Set(ref _tickSpan, Math.Clamp(value, 16, 1L << 50)); }
+    public long TickSpan
+    {
+        get => HorizontalAxis.Visible.Span;
+        set => HorizontalAxis.Set(HorizontalAxis.Committed with
+            { Span = Math.Clamp(value, TimelineTickMath.MinimumSpan, TimelineTickMath.MaximumSpan) });
+    }
     public long ExtentEndTick { get => _extent; private set => Set(ref _extent, Math.Max(1, value)); }
     public int FirstLane
     {

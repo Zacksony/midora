@@ -56,7 +56,8 @@ public sealed partial class TimelineSurface
         double header = GetLaneHeaderWidth();
         if (ActualWidth - header < 10) return Rect.Empty;
         double x = header + viewport.TickToX(tick);
-        return new(Math.Clamp(x - 5, header, ActualWidth - 10), GetRulerHeight() - 11, 10, 10);
+        // Leave a full-width seek channel above and the Time Range band below.
+        return new(Math.Clamp(x - 5, header, ActualWidth - 10), GetRulerHeight() - TimeRangeBand.Height - 10, 10, 8);
     }
 
     internal bool StartLocalSegmentEnd(Point point, TimelineViewport viewport)

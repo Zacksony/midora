@@ -79,6 +79,7 @@ public static partial class TimelineObjectListIntegrationTests
                 VerifyTracks(window, session, fixture.Logical, fixture.Midi);
                 VerifySegmentStrip(window, session, fixture.Logical, fixture.Midi, report);
                 VerifyFilters(window, session, fixture.Logical.Id, fixture.Midi.Id, fixture.Instrument.Id);
+                VerifyOverviewAxes(window, session, fixture.Logical, fixture.Midi, fixture.Instrument);
                 Assert.Null(PresentationSource.FromVisual(window));
                 return;
             }

@@ -881,7 +881,7 @@ public partial class MainWindow : Window
         long? startTick = TimelinePlaybackFollowPolicy.ResolveStartTick(
             _preferences.DesktopUi.FollowPlayback,
             _session.IsPlaybackActive,
-            _followPlaybackViewportInteractionActive,
+            _followPlaybackViewportInteractionActive || Mouse.Captured is TimelineSurface { IsEditingTimeRange: true },
             timeline.StartTick,
             timeline.TickSpan,
             timeline.PlaybackCursorTick,
@@ -897,15 +897,17 @@ public partial class MainWindow : Window
         && _session.IsPlaybackActive
         && _session.ActiveWorkspace is IPlaybackTimelineWorkspace { PlaybackCursorTick: not null };
 
+    internal void OnOverviewNavigationChanged(object? sender, EventArgs e)
+    {
+        // The overview releases its final preview before follow may recenter.
+        if (sender is TimelineOverviewSurface { IsNavigating: true })
+            _followPlaybackViewportInteractionActive = true;
+        else EndFollowPlaybackViewportInteraction();
+    }
+
     internal void OnFollowViewportPreviewMouseDown(object sender, MouseButtonEventArgs e)
     {
-        bool beginsExplicitViewportDrag = sender switch
-        {
-            TimelineOverviewSurface => e.ChangedButton == MouseButton.Left,
-            TimelineSurface => e.ChangedButton == MouseButton.Middle,
-            _ => false
-        };
-        if (beginsExplicitViewportDrag && CanTemporarilySuspendPlaybackFollow())
+        if (e.ChangedButton == MouseButton.Middle && CanTemporarilySuspendPlaybackFollow())
         {
             _followPlaybackViewportInteractionActive = true;
         }
@@ -913,13 +915,7 @@ public partial class MainWindow : Window
 
     internal void OnFollowViewportPreviewMouseUp(object sender, MouseButtonEventArgs e)
     {
-        bool endsExplicitViewportDrag = sender switch
-        {
-            TimelineOverviewSurface => e.ChangedButton == MouseButton.Left,
-            TimelineSurface => e.ChangedButton == MouseButton.Middle,
-            _ => false
-        };
-        if (endsExplicitViewportDrag)
+        if (e.ChangedButton == MouseButton.Middle)
         {
             EndFollowPlaybackViewportInteraction();
         }
@@ -9283,6 +9279,8 @@ public partial class MainWindow : Window
 
     private void OnWindowDeactivated(object? sender, EventArgs e)
     {
+        _session.ActiveWorkspace?.CancelOverviewDrag();
+        if (Mouse.Captured is TimelineSurface surface) surface.CancelRulerDrag();
         InvalidateFileDrop();
         if (CommandElement is { } target) CancelTrackHeaderGesture(target);
         _pendingTimelineAltReleaseFocus = null;
@@ -9320,6 +9318,18 @@ public partial class MainWindow : Window
             if (!TaskLockCancelButton.IsKeyboardFocusWithin || !TaskLockCancelButton.IsVisible
                 || e.Key == Key.Tab)
                 e.Handled = true;
+            return;
+        }
+        if (e.Key == Key.Escape && Mouse.Captured is TimelineOverviewSurface { IsNavigating: true } overview)
+        {
+            overview.CancelNavigation();
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == Key.Escape && Mouse.Captured is TimelineSurface { IsEditingTimeRange: true } rulerSurface)
+        {
+            rulerSurface.CancelRulerDrag();
+            e.Handled = true;
             return;
         }
         if (e.Key == Key.Tab) _inputVersion++;

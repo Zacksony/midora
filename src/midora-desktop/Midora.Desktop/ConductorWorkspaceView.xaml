@@ -61,6 +61,7 @@
       <ui:TimelineSurface x:Name="MetaTimeline" Grid.Row="3" Margin="0,0,12,0" Tag="ConductorMeta" Focusable="True" SurfaceMode="Conductor"
           LaneHeaderWidthOverride="{x:Static ui:TimelineSurface.ConductorEditorLaneHeaderWidth}"
           Snapshot="{Binding Snapshot}" SelectionSnapshot="{Binding SelectionSnapshot}"
+          TimeRangeStartTick="{Binding TimeRangeStartTick}" TimeRangeEndTick="{Binding TimeRangeEndTick}"
           StartTick="{Binding StartTick, Mode=TwoWay}" TickSpan="{Binding TickSpan, Mode=TwoWay}" FirstLane="0" LaneHeight="44"
           ToolMode="{Binding ToolMode}" GridVisible="{Binding GridVisible}" GridStepTicks="{Binding GridStepTicks}"
           OperationStepTicks="{Binding OperationStepTicks}" OperationUsesBars="{Binding EditorSettings.EffectiveOperationUsesBars}"
@@ -68,7 +69,7 @@
           ExternalEditCursor="True" EditCursorTick="{Binding EditCursorTick}" PlaybackCursorTick="{Binding PlaybackCursorTick}"
           CanEdit="{Binding DataContext.CanEditProject, RelativeSource={RelativeSource AncestorType=Window}}"/>
       <ui:TimelinePlaybackCursorOverlay x:Name="MetaPlaybackCursor" Grid.Row="3" Margin="0,0,12,0" StartTick="{Binding StartTick}" TickSpan="{Binding TickSpan}" SurfaceMode="Conductor" LaneHeaderWidthOverride="{Binding LaneHeaderWidthOverride, ElementName=MetaTimeline}" EditCursorTick="{Binding EditCursorTick}" PlaybackCursorTick="{Binding PlaybackCursorTick}"/>
-      <ui:TimelineOverviewSurface local:CommandAnchor.Editor="{Binding ElementName=TempoTimeline}" x:Name="Overview" Grid.Row="4" Snapshot="{Binding ConductorTempoSnapshot}" StartTick="{Binding StartTick, Mode=TwoWay}" TickSpan="{Binding TickSpan}" ExtentEndTick="{Binding TimelineExtentEndTick}" PlaybackCursorTick="{Binding PlaybackCursorTick}" EditCursorTick="{Binding EditCursorTick}"/>
+      <ui:TimelineOverviewSurface local:CommandAnchor.Editor="{Binding ElementName=TempoTimeline}" x:Name="Overview" Grid.Row="4" Snapshot="{Binding ConductorTempoSnapshot}" Axis="{Binding HorizontalAxis}" StartTick="{Binding StartTick}" TickSpan="{Binding TickSpan}" ExtentEndTick="{Binding TimelineExtentEndTick}" PlaybackCursorTick="{Binding PlaybackCursorTick}" EditCursorTick="{Binding EditCursorTick}"/>
     </Grid>
   </Grid>
 </UserControl>

@@ -26,14 +26,12 @@ public partial class MainWindow
             surface.SelectionReplacementStarted += OnTimelineSelectionReplacementStarted;
             surface.MarqueeCompleted += OnTimelineMarqueeCompleted;
             surface.RulerClicked += OnTimelineRulerClicked;
-            surface.TimeRangeSelected += OnTimelineTimeRangeSelected;
             surface.PreviewMouseDown += OnFollowViewportPreviewMouseDown;
             surface.PreviewMouseUp += OnFollowViewportPreviewMouseUp;
             surface.LostMouseCapture += OnFollowViewportLostMouseCapture;
         }
-        view.Overview.PreviewMouseDown += OnFollowViewportPreviewMouseDown;
-        view.Overview.PreviewMouseUp += OnFollowViewportPreviewMouseUp;
-        view.Overview.LostMouseCapture += OnFollowViewportLostMouseCapture;
+        view.MetaTimeline.TimeRangeSelected += OnTimelineTimeRangeSelected;
+        view.Overview.NavigationChanged += OnOverviewNavigationChanged;
         view.Overview.PreviewMouseWheel += OnFollowOverviewPreviewMouseWheel;
         view.TempoTimeline.EventPointTraceCompleted += OnConductorTempoPointsCompleted;
         view.MetaTimeline.BackgroundInvoked += (s, args) => OnTimelineBackgroundInvoked(s,

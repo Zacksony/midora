@@ -26,7 +26,16 @@ $groups = @(
         Name = 'Presentation'; Project = 'src/midora-desktop/Midora.Desktop.Presentation.Tests'
         Required = @('CompressedMidoraIdSetTests')
         Full = @('WorkspaceSelectionDiagnosticsTests','WorkspaceSelectionScalabilityTests',
-            'WorkspaceTimelineSelectionContextTests','TimelineEventContextGestureTests','TimelineA3GestureTests')
+            'WorkspaceTimelineSelectionContextTests','TimelineEventContextGestureTests','TimelineA3GestureTests',
+            'TimelineRenderingTests.OverviewThumbKeepsBothResizeZonesAndTheMiddleEvenAtMinimumWidth',
+            'TimelineRenderingTests.OverviewFrozenWindowIsReversibleAcrossTheInt64AxisWithoutPerMoveAllocation',
+            'TimelineRenderingTests.OverviewWiderThanMusicKeepsItsRightGripAtReleaseUntilTheSourceChanges',
+            'TimelineRenderingTests.OverviewNavigationCancelsRestoresAndKeepsItsSummaryWhileZooming',
+            'TimelineA3GestureTests.TimeRangePixelsStayInsideTheLowerBandAtEveryDpi',
+            'TimelineA3GestureTests.TimeRangePreviewRepaintsOnlyWhenTheSnappedRangeChanges',
+            'TimelineA3GestureTests.TimeRangeGripDoesNotPaintOverArrangementBarNumbers',
+            'TimelineA3GestureTests.TimeRangeBoundsAreStableAcrossInt64WithoutPerMoveAllocation',
+            'TimelineA3GestureTests.TimeRangeDragsCommitOnlyOnReleaseAndKeepRulerNavigation')
     }
     @{
         Name = 'Desktop'; Project = 'src/midora-desktop/Midora.Desktop.Tests'
@@ -39,6 +48,7 @@ $groups = @(
             'WpfInteractionRegressionTests.SelectionHistoryCapturesThePostRebuildSelectionForRedo')
         Full = @('SelectionPresentationLifecycleTests','TimelineObjectSelectionTests','SegmentStripEditTests',
             'SegmentStripPersistenceTests','SegmentStripTests','SegmentTrackNavigationTests','WorkspaceNavigationRoundTripTests',
+            'OverviewAxisTests','TimelineLoopTests','SegmentStripTests.LocatePianoOnlyCentersTheCurrentCroppedSegmentOnce',
             'WpfInteractionRegressionTests','PureMidiPagedPresentationTests','SelectionUiFailureReproductionTests',
             'ClipboardSelectionRoutingTests','Stage4DesktopSelectionIntegrationTests',
             'TimelineObjectListTests','WorkspaceStateB1Tests',
@@ -86,6 +96,11 @@ $minimums = @{
     'SelectionPresentationLifecycleTests.CollisionSelectionSurvivesDeferredViewsAndRejectsOldMarquee' = 2
     'PagedTimelineCacheConcurrencyTests' = 8
     'CompressedMidoraIdSetTests' = 13
+    'TimelineA3GestureTests.TimeRangePixelsStayInsideTheLowerBandAtEveryDpi' = 7
+    'TimelineA3GestureTests.TimeRangeDragsCommitOnlyOnReleaseAndKeepRulerNavigation' = 3
+    'OverviewAxisTests' = 3
+    'TimelineLoopTests' = 4
+    'SegmentStripTests.LocatePianoOnlyCentersTheCurrentCroppedSegmentOnce' = 2
 }
 function Test-Group($group, [string] $directory, [switch] $UseMidi) {
     $patterns = @($group.Required)

@@ -72,7 +72,8 @@ public partial class MainWindow
         {
             case "StripIn": view.Strip.Zoom(.8); break;
             case "StripOut": view.Strip.Zoom(1.25); break;
-            default: view.Strip.Locate(); break;
+            case "LocatePiano": view.Strip.LocatePiano(); break;
+            case "LocateStrip": view.Strip.Locate(); break;
         }
         FocusCommandElement(surface);
     }

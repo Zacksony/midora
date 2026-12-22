@@ -111,6 +111,10 @@ internal sealed class EditorWorkspaceStateBinding : IDisposable
     private void OnWorkspaceChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (_applying != 0 || _disposed || _workspace.IsDisposed) return;
+        if (e.PropertyName is nameof(TimelineWorkspaceViewModel.TickSpan) or nameof(TimelineWorkspaceViewModel.StartTick)
+                or nameof(InstrumentWorkspaceViewModel.TimelineTickSpan) or nameof(InstrumentWorkspaceViewModel.TimelineStartTick)
+            && _workspace is TimelineWorkspaceViewModel { HorizontalAxis.Previewing: true }
+                or InstrumentWorkspaceViewModel { HorizontalAxis.Previewing: true }) return;
         var fields = e.PropertyName switch
         {
             nameof(TimelineWorkspaceViewModel.TickSpan) or nameof(TimelineWorkspaceViewModel.LaneHeight)
@@ -137,10 +141,10 @@ internal sealed class EditorWorkspaceStateBinding : IDisposable
         var events = EditorSettingsValues.Capture(_events!);
         var list = _workspace.ObjectList;
         if (_workspace is TimelineWorkspaceViewModel t)
-            return new(piano, events, t.TickSpan, t.LaneHeight, t.ToolMode, t.ValueTraceShape,
+            return new(piano, events, t.HorizontalAxis.Committed.Span, t.LaneHeight, t.ToolMode, t.ValueTraceShape,
                 t.IsLowerEditorVisible, t.LastLowerEditorHeight, list.IsVisible, list.LayoutWidth, t.TracksPreferred, t.TracksWidth);
         var v = (InstrumentWorkspaceViewModel)_workspace;
-        return new(piano, events, v.TimelineTickSpan, v.TimelineLaneHeight, v.ToolMode, v.ValueTraceShape,
+        return new(piano, events, v.HorizontalAxis.Committed.Span, v.TimelineLaneHeight, v.ToolMode, v.ValueTraceShape,
             v.IsLowerEditorVisible, v.LastLowerEditorHeight, list.IsVisible, list.LayoutWidth);
     }
     private void PublishProfile(EditorProfileFields fields)
@@ -217,8 +221,8 @@ internal sealed class EditorWorkspaceStateBinding : IDisposable
         if (_applying != 0 || _disposed || _workspace.IsDisposed || _localOwner is not { } owner) return;
         int first = _workspace.ObjectList.SavedPosition(owner);
         var state = _workspace is TimelineWorkspaceViewModel t
-            ? new EditorLocalView(t.StartTick, t.FirstLane, first, t.Strip.View)
-            : new(((InstrumentWorkspaceViewModel)_workspace).TimelineStartTick,
+            ? new EditorLocalView(t.HorizontalAxis.Committed.Start, t.FirstLane, first, t.Strip.View)
+            : new(((InstrumentWorkspaceViewModel)_workspace).HorizontalAxis.Committed.Start,
                 ((InstrumentWorkspaceViewModel)_workspace).TimelineFirstLane, first);
         _registry.SetView(owner, state);
     }

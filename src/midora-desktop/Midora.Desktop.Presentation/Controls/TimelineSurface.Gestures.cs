@@ -27,7 +27,6 @@ public sealed partial class TimelineSurface
     private long? _marqueeSelectionRevision;
     private TimelineRenderSnapshot? _marqueeSource;
     private TimelineRenderSnapshot? _contextSource;
-    private bool _rulerEditCursorRequested;
     private double _dragOriginNormalizedValue;
     private TimelineRenderSnapshot? _editGestureSource;
     private long? _editGestureSelectionRevision;

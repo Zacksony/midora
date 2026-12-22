@@ -489,8 +489,26 @@
       <Grid x:Name="StripPane" ClipToBounds="True" Background="{StaticResource Brush.Surface.1}">
         <Grid.ColumnDefinitions><ColumnDefinition Width="52"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
         <StackPanel VerticalAlignment="Center">
-          <Button Name="LocateStrip" Content="Locate" Padding="0" Height="22" Margin="2,0" Focusable="False"
-                  ToolTip="Locate the current Segment and piano viewport" Click="OnSegmentStripViewClick"/>
+          <TextBlock Text="Locate" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center" Margin="0,0,0,2"/>
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" IsEnabled="{Binding Strip.IsPresented}">
+            <Button Name="LocateStrip" Tag="LocateStrip" Width="22" Height="20" Margin="0,0,2,0" Padding="0" Focusable="False"
+                    ToolTip="Locate the current Segment and piano viewport in Segments"
+                    AutomationProperties.Name="Locate in Segments" Click="OnSegmentStripViewClick">
+              <ui:FluentIcon Width="13" Height="13" Data="{StaticResource Fluent.ArrowUp20Regular}"/>
+            </Button>
+            <Button Name="LocatePiano" Tag="LocatePiano" Width="22" Height="20" Padding="0" Focusable="False"
+                    ToolTip="Locate the visible part of this Segment in the piano roll"
+                    AutomationProperties.Name="Locate in piano roll" Click="OnSegmentStripViewClick">
+              <Button.Style>
+                <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                  <Style.Triggers>
+                    <DataTrigger Binding="{Binding Strip.Editing}" Value="{x:Null}"><Setter Property="IsEnabled" Value="False"/></DataTrigger>
+                  </Style.Triggers>
+                </Style>
+              </Button.Style>
+              <ui:FluentIcon Width="13" Height="13" Data="{StaticResource Fluent.ArrowDown20Regular}"/>
+            </Button>
+          </StackPanel>
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,3,0,0">
             <Button Width="22" Height="20" Margin="0,0,2,0" Padding="0" Focusable="False" Tag="StripOut"
                     ToolTip="Zoom out on the track" Click="OnSegmentStripViewClick">
@@ -540,8 +558,8 @@
           <GroupBox Grid.Row="1" Style="{StaticResource RenderedSurfaceHost}"
                     AutomationProperties.Name="Track segments overview and horizontal scroll">
             <ui:TimelineOverviewSurface local:CommandAnchor.Editor="{Binding ElementName=SegmentStripTimeline}" x:Name="SegmentStripOverview" KeyboardNavigation.IsTabStop="False"
-                      Snapshot="{Binding Strip.Snapshot}"
-                      StartTick="{Binding Strip.StartTick, Mode=TwoWay}" TickSpan="{Binding Strip.TickSpan}"
+                      Snapshot="{Binding Strip.Snapshot}" Axis="{Binding Strip.HorizontalAxis}"
+                      StartTick="{Binding Strip.StartTick}" TickSpan="{Binding Strip.TickSpan}"
                       ExtentEndTick="{Binding Strip.TimelineExtentEndTick}"
                       PlaybackCursorTick="{Binding Strip.PlaybackTick}" EditCursorTick="{Binding Strip.EditCursorTick}"/>
           </GroupBox>
@@ -906,16 +924,15 @@
               </Style>
             </GroupBox.Style>
             <ui:TimelineOverviewSurface local:CommandAnchor.Editor="{Binding ElementName=Timeline}"
+                                    Axis="{Binding HorizontalAxis}"
                                     Snapshot="{Binding Snapshot}"
-                                    StartTick="{Binding StartTick, Mode=TwoWay}"
+                                    StartTick="{Binding StartTick}"
                                     TickSpan="{Binding TickSpan}"
                                     ExtentEndTick="{Binding TimelineExtentEndTick}"
                                     PlaybackCursorTick="{Binding PlaybackCursorTick}"
                                     EditCursorTick="{Binding EditCursorTick}"
-                                    PreviewMouseDown="OnFollowViewportPreviewMouseDown"
-                                    PreviewMouseUp="OnFollowViewportPreviewMouseUp"
-                                    PreviewMouseWheel="OnFollowOverviewPreviewMouseWheel"
-                                    LostMouseCapture="OnFollowViewportLostMouseCapture"/>
+                                    NavigationChanged="OnOverviewNavigationChanged"
+                                    PreviewMouseWheel="OnFollowOverviewPreviewMouseWheel"/>
           </GroupBox>
         </Grid>
         </GroupBox>
@@ -988,9 +1005,8 @@
                                     SurfaceMode="EventLanes" ToolMode="{Binding ToolMode}" EditCursorTick="{Binding EditCursorTick}" GridVisible="{Binding GridVisible}"
                                     IsTimeRangeSelectionEnabled="False"
                                     PlaybackCursorTick="{Binding PlaybackCursorTick}" RangeStartTick="{Binding RangeStartTick}" RangeEndTick="{Binding RangeEndTick}"
-                                    TimeRangeStartTick="{Binding TimeRangeStartTick}" TimeRangeEndTick="{Binding TimeRangeEndTick}"
                                     ItemInvoked="OnTimelineItemInvoked" ItemEditCompleted="OnTimelineItemEditCompleted" BackgroundInvoked="OnTimelineBackgroundInvoked"
-                                    LaneHeaderInvoked="OnTimelineLaneHeaderInvoked" RulerClicked="OnTimelineRulerClicked" TimeRangeSelected="OnTimelineTimeRangeSelected"
+                                     LaneHeaderInvoked="OnTimelineLaneHeaderInvoked" RulerClicked="OnTimelineRulerClicked"
                                     SelectionReplacementStarted="OnTimelineSelectionReplacementStarted" MarqueeCompleted="OnTimelineMarqueeCompleted"
                                     EventPointEditCompleted="OnTimelineEventPointEditCompleted"
                                     PreviewMouseDown="OnFollowViewportPreviewMouseDown"
@@ -1221,7 +1237,8 @@
                       </GroupBox>
                       <GroupBox Grid.Row="1" Style="{StaticResource RenderedSurfaceHost}" AutomationProperties.Name="SubVoice timeline overview and horizontal scroll">
                         <ui:TimelineOverviewSurface local:CommandAnchor.Editor="{Binding ElementName=SubVoiceNoteTimeline}" Snapshot="{Binding SubVoiceSnapshot}"
-                                                    StartTick="{Binding TimelineStartTick, Mode=TwoWay}"
+                                                    Axis="{Binding HorizontalAxis}" ExtentEndTick="{Binding SubVoiceExtent}"
+                                                    StartTick="{Binding TimelineStartTick}"
                                                     TickSpan="{Binding TimelineTickSpan}"/>
                       </GroupBox>
                       </Grid>

@@ -27,6 +27,17 @@ public readonly record struct SegmentStripGuide(
         return Math.Clamp(center - span / 2, 0, long.MaxValue - span);
     }
 
+    // Use the segment, not the lower viewport's current projection. A strip
+    // looking at the next segment must still land inside this one.
+    internal long LocatePianoTick(long stripStart, long stripEnd, long offset)
+    {
+        long left = Math.Max(Start, stripStart);
+        long right = Math.Min(End, stripEnd);
+        long target = left < right ? left + (right - left) / 2
+            : stripEnd <= Start ? Start : End - 1;
+        return checked(offset + (target - Start));
+    }
+
     internal long InitialSpan(ProjectTimeSignatureMap map)
     {
         long span = EightBarsAround(map, SegmentCenter);

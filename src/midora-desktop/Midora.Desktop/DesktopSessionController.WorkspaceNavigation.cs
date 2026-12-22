@@ -60,8 +60,8 @@ public sealed partial class DesktopSessionController
             case TimelineWorkspaceViewModel timeline:
                 view = view with
                 {
-                    StartTick = timeline.StartTick,
-                    TickSpan = timeline.TickSpan,
+                    StartTick = timeline.HorizontalAxis.Committed.Start,
+                    TickSpan = timeline.HorizontalAxis.Committed.Span,
                     // Arrangement rows are tracks, not a MIDI key in the range 0..127.
                     FirstLane = timeline.IsArrangement ? null : timeline.FirstLane,
                     FirstRow = timeline.IsArrangement ? timeline.FirstLane : null,
@@ -81,8 +81,8 @@ public sealed partial class DesktopSessionController
                 {
                     Page = instrument.ActiveSectionIndex,
                     SecondaryId = instrument.ActiveSubVoiceId,
-                    StartTick = instrument.TimelineStartTick,
-                    TickSpan = instrument.TimelineTickSpan,
+                    StartTick = instrument.HorizontalAxis.Committed.Start,
+                    TickSpan = instrument.HorizontalAxis.Committed.Span,
                     FirstLane = instrument.TimelineFirstLane,
                     LaneHeight = instrument.TimelineLaneHeight,
                     LowerEditorVisible = instrument.IsLowerEditorVisible,
@@ -107,8 +107,8 @@ public sealed partial class DesktopSessionController
             case AllTracksWorkspaceViewModel allTracks:
                 view = view with
                 {
-                    StartTick = allTracks.StartTick,
-                    TickSpan = allTracks.TickSpan,
+                    StartTick = allTracks.HorizontalAxis.Committed.Start,
+                    TickSpan = allTracks.HorizontalAxis.Committed.Span,
                     FirstLane = allTracks.FirstLane,
                     LaneHeight = allTracks.LaneHeight
                 };

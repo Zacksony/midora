@@ -21,8 +21,7 @@ public sealed class SegmentStrip : ObservableObject
     private readonly TimelineWorkspaceViewModel _owner;
     private bool _expanded;
     private double _height = 96;
-    private long _startTick;
-    private long _tickSpan = PianoEditorDefaults.TickSpan;
+    public OverviewAxis HorizontalAxis { get; }
     private long? _editCursorTick;
     private string _pointerPositionText = string.Empty;
     private long _playbackTick;
@@ -35,7 +34,18 @@ public sealed class SegmentStrip : ObservableObject
     private SegmentStripGuide? _guide;
     private TimelineWorkspaceViewModel? _arrangement;
 
-    internal SegmentStrip(TimelineWorkspaceViewModel owner) => _owner = owner;
+    internal SegmentStrip(TimelineWorkspaceViewModel owner)
+    {
+        _owner = owner;
+        HorizontalAxis = new(PianoEditorDefaults.TickSpan, OnViewportChanged);
+    }
+
+    private void OnViewportChanged(bool moved, bool zoomed)
+    {
+        if (moved) Raise(nameof(StartTick));
+        if (zoomed) Raise(nameof(TickSpan));
+        if (!HorizontalAxis.Previewing) SaveView();
+    }
     internal TimelineWorkspaceViewModel? Arrangement { set => _arrangement = value; }
     public TimelineEditorSettings? ArrangementSettings => _arrangement?.EditorSettings;
     private SegmentEditContext? _editing;
@@ -99,18 +109,18 @@ public sealed class SegmentStrip : ObservableObject
 
     public long StartTick
     {
-        get => _startTick;
-        set { if (Set(ref _startTick, Math.Clamp(value, 0, long.MaxValue - TickSpan))) SaveView(); }
+        get => HorizontalAxis.Visible.Start;
+        set => HorizontalAxis.Set(HorizontalAxis.Committed with
+            { Start = Math.Clamp(value, 0, long.MaxValue - HorizontalAxis.Committed.Span) });
     }
 
     public long TickSpan
     {
-        get => _tickSpan;
+        get => HorizontalAxis.Visible.Span;
         set
         {
-            if (!Set(ref _tickSpan, Math.Clamp(value, 16, 1L << 50))) return;
-            StartTick = _startTick;
-            SaveView();
+            long span = Math.Clamp(value, TimelineTickMath.MinimumSpan, TimelineTickMath.MaximumSpan);
+            HorizontalAxis.Set(new(Math.Min(HorizontalAxis.Committed.Start, long.MaxValue - span), span));
         }
     }
 
@@ -121,7 +131,7 @@ public sealed class SegmentStrip : ObservableObject
     }
 
     internal SegmentStripView? View => _editCursorTick is long cursor
-        ? new(Expanded, _height, StartTick, TickSpan, cursor) : null;
+        ? new(Expanded, _height, HorizontalAxis.Committed.Start, HorizontalAxis.Committed.Span, cursor) : null;
 
     private void SaveView() => _owner.EditorState?.CaptureLocal();
 
@@ -141,6 +151,14 @@ public sealed class SegmentStrip : ObservableObject
     internal void Locate()
     {
         if (Guide is { } guide) StartTick = guide.LocateStart(TickSpan);
+    }
+
+    internal void LocatePiano()
+    {
+        if (!IsPresented || Editing is not { Owner: var window } || Guide is not { } guide
+            || window.SegmentId != _owner.ObjectId || window.Start != guide.Start || window.End != guide.End)
+            return;
+        _owner.CenterViewportOnTick(guide.LocatePianoTick(StartTick, StartTick + TickSpan, window.Offset));
     }
 
     internal void Zoom(double factor)
@@ -218,6 +236,7 @@ public sealed class SegmentStrip : ObservableObject
 
     private void HideProjection()
     {
+        HorizontalAxis.Cancel();
         PointerPositionText = string.Empty;
         PresentationToken = null;
         Set(ref _guide, null, nameof(Guide));

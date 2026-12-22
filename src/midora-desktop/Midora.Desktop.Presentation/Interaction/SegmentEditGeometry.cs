@@ -6,11 +6,11 @@ namespace Midora.Desktop.Presentation.Interaction;
 /// <summary>Operation grid captured on pointer down. Targets are in project time, even on the local ruler.</summary>
 internal readonly record struct SegmentEditGrid(long Step, bool UseBars, ProjectTimeSignatureMap? Map)
 {
-    internal long SnapDelta(long origin, long rawDelta)
+    internal long SnapDelta(Int128 origin, long rawDelta)
     {
         try
         {
-            return TimelineGridQuantization.SnapDelta(rawDelta, TimelineTickMath.Clamp((Int128)origin + rawDelta),
+            return TimelineGridQuantization.SnapDelta(rawDelta, TimelineTickMath.Clamp(origin + rawDelta),
                 Step, UseBars, Map);
         }
         catch (OverflowException)

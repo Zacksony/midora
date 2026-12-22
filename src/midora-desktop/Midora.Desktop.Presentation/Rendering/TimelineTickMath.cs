@@ -6,6 +6,9 @@ namespace Midora.Desktop.Presentation.Rendering;
 /// </summary>
 public static class TimelineTickMath
 {
+    internal const long MinimumSpan = 16;
+    internal const long MaximumSpan = 1L << 50;
+
     public static int RoundRasterBoundary(double pixels)
     {
         // Off-tile edges need only preserve side/order, not an unbounded pixel
@@ -71,7 +74,7 @@ public static class TimelineTickMath
     {
         if (span <= 0 || !double.IsFinite(factor) || factor <= 0)
             throw new ArgumentOutOfRangeException(nameof(span));
-        return Math.Clamp(RoundSignedDistance(span * factor), 16, 1L << 50);
+        return Math.Clamp(RoundSignedDistance(span * factor), MinimumSpan, MaximumSpan);
     }
 
     public static long ProjectFraction(long start, long end, double fraction, bool containing = false)

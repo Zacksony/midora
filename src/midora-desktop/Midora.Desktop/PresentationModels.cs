@@ -346,6 +346,7 @@ public abstract class WorkspaceViewModel(
     private bool _isPresentationSuspended;
     public bool IsDisposed => _isDisposed;
     public bool IsPresentationSuspended => _isPresentationSuspended;
+    internal virtual void CancelOverviewDrag() { }
     internal EditorWorkspaceStateBinding? EditorState { get; set; }
     internal event Action? LaneViewStateCaptureRequested;
     internal void CaptureLaneViewState() => LaneViewStateCaptureRequested?.Invoke();
@@ -363,6 +364,7 @@ public abstract class WorkspaceViewModel(
     public void SuspendPresentation()
     {
         if (IsDisposed || IsPresentationSuspended) return;
+        CancelOverviewDrag();
         SelectionTools.Activate(null, false);
         CaptureLaneViewState();
         _isPresentationSuspended = true;
@@ -389,6 +391,7 @@ public abstract class WorkspaceViewModel(
     public void Dispose()
     {
         if (IsDisposed) return;
+        CancelOverviewDrag();
         EditorState?.Dispose();
         EditorState = null;
         LaneViewStateCaptureRequested = null;
@@ -531,6 +534,7 @@ public abstract class WorkspaceViewModel(
     protected void BeginPresentationRebuild()
     {
         ObjectDisposedException.ThrowIf(IsDisposed, this);
+        CancelOverviewDrag();
         _selectionPresentationScope = checked(_selectionPresentationScope + 1);
         _selectionPrefetchCancellation.Cancel();
     }
@@ -1099,8 +1103,12 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
     private MidoraId? _explicitParameterLaneId;
     private long _explicitParameterLaneSelectionRevision = -1;
     private string _context = string.Empty;
-    private long _startTick;
-    private long _tickSpan;
+    public OverviewAxis HorizontalAxis { get; }
+    internal override void CancelOverviewDrag()
+    {
+        HorizontalAxis.Cancel();
+        Strip.HorizontalAxis.Cancel();
+    }
     private int _firstLane;
     private double _laneHeight;
     private long? _rangeStartTick;
@@ -1149,7 +1157,12 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
             _ => PianoEditorDefaults.LaneHeight
         };
         _firstLane = mode == TimelineWorkspaceMode.Segment ? PianoEditorDefaults.SegmentFirstLane : 0;
-        _tickSpan = PianoEditorDefaults.TickSpan;
+        HorizontalAxis = new(PianoEditorDefaults.TickSpan, (moved, zoomed) =>
+        {
+            if (moved) Raise(nameof(StartTick));
+            if (zoomed) Raise(nameof(TickSpan));
+            Strip.UpdateGuide();
+        });
     }
 
     private void OnEditorSettingsPropertyChanged(object? sender, PropertyChangedEventArgs args)
@@ -1512,13 +1525,13 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
     }
     public long StartTick
     {
-        get => _startTick;
-        set { if (Set(ref _startTick, Math.Max(0, value))) Strip.UpdateGuide(); }
+        get => HorizontalAxis.Visible.Start;
+        set => HorizontalAxis.Set(HorizontalAxis.Committed with { Start = Math.Max(0, value) });
     }
     public long TickSpan
     {
-        get => _tickSpan;
-        set { if (Set(ref _tickSpan, Math.Max(16, value))) Strip.UpdateGuide(); }
+        get => HorizontalAxis.Visible.Span;
+        set => HorizontalAxis.Set(HorizontalAxis.Committed with { Span = Math.Max(16, value) });
     }
     public int FirstLane
     {
@@ -1622,8 +1635,7 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
     public void CenterViewportOnTick(long tick)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(tick);
-        long halfSpan = TickSpan / 2;
-        StartTick = tick > halfSpan ? tick - halfSpan : 0;
+        StartTick = Math.Clamp(tick - TickSpan / 2, 0, long.MaxValue - TickSpan);
     }
 
     public long ToProjectTick(MidoraProject project, long timelineTick)
@@ -3274,8 +3286,13 @@ public sealed class InstrumentWorkspaceViewModel(
     private long? _editCursorTick;
     private MidoraId? _selectedMappingStepId;
     private int _activeSectionIndex;
-    private long _timelineStartTick;
-    private long _timelineTickSpan = PianoEditorDefaults.TickSpan;
+    private OverviewAxis? _horizontalAxis;
+    public OverviewAxis HorizontalAxis => _horizontalAxis ??= new(PianoEditorDefaults.TickSpan, (moved, zoomed) =>
+    {
+        if (moved) Raise(nameof(TimelineStartTick));
+        if (zoomed) Raise(nameof(TimelineTickSpan));
+    });
+    internal override void CancelOverviewDrag() => _horizontalAxis?.Cancel();
     private int _timelineFirstLane = PianoEditorDefaults.SubVoiceFirstLane;
     private double _timelineLaneHeight = PianoEditorDefaults.LaneHeight;
     private bool _isLowerEditorVisible = true;
@@ -3325,14 +3342,14 @@ public sealed class InstrumentWorkspaceViewModel(
 
     public long TimelineStartTick
     {
-        get => _timelineStartTick;
-        set => Set(ref _timelineStartTick, Math.Max(0, value));
+        get => HorizontalAxis.Visible.Start;
+        set => HorizontalAxis.Set(HorizontalAxis.Committed with { Start = Math.Max(0, value) });
     }
 
     public long TimelineTickSpan
     {
-        get => _timelineTickSpan;
-        set => Set(ref _timelineTickSpan, Math.Max(1, value));
+        get => HorizontalAxis.Visible.Span;
+        set => HorizontalAxis.Set(HorizontalAxis.Committed with { Span = Math.Max(1, value) });
     }
 
     public int TimelineFirstLane
@@ -3432,6 +3449,12 @@ public sealed class InstrumentWorkspaceViewModel(
     {
         get => _subVoiceSnapshot;
         private set => Set(ref _subVoiceSnapshot, value);
+    }
+    private long _subVoiceExtent = 3072;
+    public long SubVoiceExtent
+    {
+        get => _subVoiceExtent;
+        private set => Set(ref _subVoiceExtent, value);
     }
     public TimelineRenderSnapshot? SubVoiceNoteSnapshot
     {
@@ -4020,6 +4043,9 @@ public sealed class InstrumentWorkspaceViewModel(
             overviewSource: templateSnapshot is null
                 ? null
                 : new TemplateEventOverviewSource(templateSnapshot));
+        SubVoiceExtent = TimelineWorkspaceViewModel.OverviewExtent(
+            Math.Max(TemplateLengthTicks, SubVoiceSnapshot.MaximumEndTick),
+            project.TicksPerQuarterNote, TimelineStartTick, TimelineTickSpan);
 
         void AddInitialStateEntries(MidiInitialState state)
         {

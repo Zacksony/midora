@@ -42,8 +42,8 @@
           Value="{Binding FirstLane, ElementName=Timeline, Mode=TwoWay}" SmallChange="1"
           ViewportSize="{Binding VisibleLaneCount, ElementName=Timeline}"/>
     </Grid>
-    <ui:TimelineOverviewSurface local:CommandAnchor.Editor="{Binding ElementName=Timeline}" x:Name="Overview" Grid.Row="2" StartTick="{Binding StartTick, Mode=TwoWay}" TickSpan="{Binding TickSpan}" ExtentEndTick="{Binding ExtentEndTick}"
-        PlaybackCursorTick="{Binding PlaybackCursorTick}" PreviewMouseDown="OnFollowMouseDown" PreviewMouseUp="OnFollowMouseUp"
-        PreviewMouseWheel="OnFollowOverviewMouseWheel" LostMouseCapture="OnFollowLostMouseCapture"/>
+    <ui:TimelineOverviewSurface local:CommandAnchor.Editor="{Binding ElementName=Timeline}" x:Name="Overview" Grid.Row="2" Axis="{Binding HorizontalAxis}" StartTick="{Binding StartTick}" TickSpan="{Binding TickSpan}" ExtentEndTick="{Binding ExtentEndTick}"
+        PlaybackCursorTick="{Binding PlaybackCursorTick}" NavigationChanged="OnOverviewNavigationChanged"
+        PreviewMouseWheel="OnFollowOverviewMouseWheel"/>
   </Grid>
 </UserControl>

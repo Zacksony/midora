@@ -61,6 +61,8 @@ public partial class AllTracksView : UserControl
         => (Window.GetWindow(this) as MainWindow)?.OnFollowViewportLostMouseCapture(sender, e);
     private void OnFollowOverviewMouseWheel(object sender, MouseWheelEventArgs e)
         => (Window.GetWindow(this) as MainWindow)?.OnFollowOverviewPreviewMouseWheel(sender, e);
+    private void OnOverviewNavigationChanged(object? sender, EventArgs e)
+        => (Window.GetWindow(this) as MainWindow)?.OnOverviewNavigationChanged(sender, e);
     private void OnZoomOut(object sender, RoutedEventArgs e)
     { if (DataContext is AllTracksWorkspaceViewModel vm) vm.TickSpan = Math.Min(long.MaxValue / 2, vm.TickSpan) * 2; }
     private void OnZoomIn(object sender, RoutedEventArgs e)

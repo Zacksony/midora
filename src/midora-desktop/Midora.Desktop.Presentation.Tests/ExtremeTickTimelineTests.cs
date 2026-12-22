@@ -284,9 +284,13 @@ public sealed class ExtremeTickTimelineTests
             _ = Invoke(surface, "GetDragPreviewTransform", new TimelineRenderItem(new(1), TimelineItemKind.DirectMidiNote,
                 long.MaxValue - 10, long.MaxValue, 0, .5, 0, TimelineItemState.None));
             surface.OperationStepTicks = 1;
-            Set(surface, "_rulerDragOrigin", new Point(0, 0));
-            Set(surface, "_rulerDragStartTick", long.MaxValue);
-            Set(surface, "_rulerDragCurrentTick", long.MaxValue);
+            surface.SurfaceMode = TimelineSurfaceMode.PianoRoll;
+            surface.StartTick = long.MaxValue - 1000;
+            surface.TickSpan = 1000;
+            Render(surface);
+            Set(surface, "_replayingConductorPosition", new Point(surface.ActualWidth, 3));
+            Set(surface, "_replayingConductorModifiers", ModifierKeys.None);
+            Invoke(surface, "OnMouseDown", Button(true));
             long? requested = null;
             surface.RulerClicked += (_, e) => requested = e.Tick;
             Invoke(surface, "OnMouseUp", Button(false));

@@ -3,6 +3,7 @@ using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using Midora.Desktop.Presentation.Interaction;
 using Midora.Desktop.Presentation.Rendering;
 
 namespace Midora.Desktop.Presentation.Controls;
@@ -14,6 +15,16 @@ namespace Midora.Desktop.Presentation.Controls;
 public sealed class TimelineOverviewSurface : Control
 {
     internal const double BarHeight = 22;
+
+    public static readonly DependencyProperty AxisProperty = DependencyProperty.Register(
+        nameof(Axis), typeof(OverviewAxis), typeof(TimelineOverviewSurface),
+        new FrameworkPropertyMetadata(null, static (d, _) => ((TimelineOverviewSurface)d).ResetNavigation()));
+
+    public OverviewAxis? Axis
+    {
+        get => (OverviewAxis?)GetValue(AxisProperty);
+        set => SetValue(AxisProperty, value);
+    }
 
     public static readonly DependencyProperty SnapshotProperty = DependencyProperty.Register(
         nameof(Snapshot), typeof(TimelineRenderSnapshot), typeof(TimelineOverviewSurface),
@@ -50,8 +61,13 @@ public sealed class TimelineOverviewSurface : Control
     private bool _startQueued;
     private bool _suspended;
     private long _overviewBuildRevision;
-    private bool _draggingViewport;
-    private double _dragOffset;
+    private OverviewLayout _frozen;
+    private OverviewPart _drag;
+    private double _downX;
+    private OverviewAxis? _activeAxis;
+    private (OverviewWindow Window, long Extent)? _lastNavigation;
+    internal bool IsNavigating => _drag != OverviewPart.None;
+    public event EventHandler? NavigationChanged;
     private Brush? _cachedBorderBrush;
     private Brush? _cachedInfoBrush;
     private Brush? _cachedRedBrush;
@@ -69,9 +85,13 @@ public sealed class TimelineOverviewSurface : Control
         ClipToBounds = true;
         SnapsToDevicePixels = true;
         UseLayoutRounding = true;
+        DataContextChanged += (_, _) => ResetNavigation();
+        IsEnabledChanged += (_, _) => { if (!IsEnabled) CancelNavigation(); };
+        IsVisibleChanged += (_, _) => { if (!IsVisible) CancelNavigation(); };
         Unloaded += (_, _) =>
         {
             _suspended = true;
+            ResetNavigation();
             CancelPendingBuild();
         };
         Loaded += (_, _) =>
@@ -83,10 +103,12 @@ public sealed class TimelineOverviewSurface : Control
 
     private static void OnOverviewChanged(DependencyObject owner, DependencyPropertyChangedEventArgs args)
     {
+        var overview = (TimelineOverviewSurface)owner;
+        if (args.Property == SnapshotProperty) overview.ResetNavigation();
+        else overview._lastNavigation = null;
         if (args.OldValue is TimelineRenderSnapshot oldSnapshot
             && args.NewValue is TimelineRenderSnapshot newSnapshot
             && oldSnapshot.ContentFingerprint == newSnapshot.ContentFingerprint) return;
-        var overview = (TimelineOverviewSurface)owner;
         // A strip can be rebound to another track. Don't display the previous
         // track's starts (or positions at the old extent) while rebuilding.
         if (overview.Snapshot is { IsSegmentStrip: true }) overview._hasCachedOverview = false;
@@ -164,7 +186,8 @@ public sealed class TimelineOverviewSurface : Control
             return;
         }
 
-        long extent = EffectiveExtent();
+        OverviewLayout layout = CurrentLayout();
+        long extent = layout.Extent;
         RequestOverviewBuild(ContentExtent());
         double cachedContentWidth = _cachedExtent <= 0
             ? 0
@@ -201,97 +224,148 @@ public sealed class TimelineOverviewSurface : Control
             }
         }
 
-        Rect thumb = ViewportThumb(extent);
+        Rect thumb = layout.Thumb;
         drawingContext.PushOpacity(IsMouseOver ? 0.28 : 0.20);
         drawingContext.DrawRoundedRectangle(info, null, thumb, 2, 2);
         drawingContext.Pop();
         drawingContext.DrawRoundedRectangle(null, _infoPen, thumb, 2, 2);
+        if (layout.LeftEnabled)
+            drawingContext.DrawLine(_infoPen, new(thumb.Left + 3, thumb.Top + 5), new(thumb.Left + 3, thumb.Bottom - 5));
+        if (layout.RightEnabled)
+            drawingContext.DrawLine(_infoPen, new(thumb.Right - 3, thumb.Top + 5), new(thumb.Right - 3, thumb.Bottom - 5));
         DrawCursor(drawingContext, PlaybackCursorTick, extent, _playbackCursorPen);
         DrawCursor(drawingContext, EditCursorTick, extent, _editCursorPen);
+    }
+
+    private void ResetNavigation()
+    {
+        _lastNavigation = null;
+        CancelNavigation();
+    }
+
+    private OverviewLayout CurrentLayout()
+    {
+        var window = new OverviewWindow(StartTick, TickSpan);
+        // When initially zoomed out beyond the content, keep the empty space
+        // after release. Otherwise the new thumb snaps back to full width.
+        long extent = IsNavigating ? _frozen.Extent
+            : _lastNavigation is { } last && last.Window == window ? last.Extent : ContentExtent();
+        return new(window, extent, ActualWidth, ActualHeight);
+    }
+
+    private void SetPointer(OverviewPart part) =>
+        Cursor = part is OverviewPart.Left or OverviewPart.Right ? Cursors.SizeWE : Cursors.Arrow;
+
+    internal bool BeginNavigation(Point point)
+    {
+        if (IsNavigating || _suspended || !IsEnabled || ActualWidth <= 2 || ActualHeight <= 2) return false;
+        _frozen = CurrentLayout();
+        var part = _frozen.Hit(point);
+        if (part == OverviewPart.None) return false;
+        _activeAxis = Axis;
+        _activeAxis?.Begin(CancelNavigation);
+        _drag = part;
+        _downX = point.X;
+        SetPointer(part);
+        NavigationChanged?.Invoke(this, EventArgs.Empty);
+        if (part == OverviewPart.Track) UpdateNavigation(point.X);
+        return true;
+    }
+
+    internal void UpdateNavigation(double x)
+    {
+        if (!IsNavigating) return;
+        var next = _frozen.Drag(_drag, _downX, x);
+        if (_activeAxis is { } axis) axis.Preview(next);
+        else SetLocalWindow(next);
+    }
+
+    private void SetLocalWindow(OverviewWindow next)
+    {
+        SetCurrentValue(TickSpanProperty, next.Span);
+        SetCurrentValue(StartTickProperty, next.Start);
+    }
+
+    internal void CancelNavigation() => FinishNavigation(false);
+
+    internal void FinishNavigation(bool commit)
+    {
+        if (!IsNavigating) return;
+        var axis = _activeAxis;
+        _activeAxis = null;
+        _drag = OverviewPart.None;
+        try
+        {
+            if (axis is not null) axis.End(commit);
+            else if (!commit) SetLocalWindow(_frozen.Original);
+            if (commit && _frozen.Extent > ContentExtent())
+                _lastNavigation = (axis?.Committed ?? new(StartTick, TickSpan), _frozen.Extent);
+        }
+        finally
+        {
+            if (IsMouseCaptured) ReleaseMouseCapture();
+            SetPointer(OverviewPart.None);
+            InvalidateVisual();
+            NavigationChanged?.Invoke(this, EventArgs.Empty);
+        }
     }
 
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
     {
         base.OnMouseLeftButtonDown(e);
         Focus();
-        long extent = EffectiveExtent();
-        Point point = e.GetPosition(this);
-        Rect thumb = ViewportThumb(extent);
-        if (thumb.Contains(point))
-        {
-            _dragOffset = point.X - thumb.Left;
-        }
-        else
-        {
-            _dragOffset = thumb.Width / 2;
-            MoveViewport(point.X, extent);
-        }
-        _draggingViewport = true;
-        CaptureMouse();
+        if (!BeginNavigation(e.GetPosition(this))) return;
+        if (!CaptureMouse()) CancelNavigation();
         e.Handled = true;
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
-        if (!_draggingViewport || e.LeftButton != MouseButtonState.Pressed) return;
-        MoveViewport(e.GetPosition(this).X, EffectiveExtent());
+        Point point = e.GetPosition(this);
+        if (!IsNavigating)
+        {
+            SetPointer(CurrentLayout().Hit(point));
+            return;
+        }
+        if (e.LeftButton == MouseButtonState.Pressed) UpdateNavigation(point.X);
+        else CancelNavigation();
         e.Handled = true;
     }
 
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
     {
         base.OnMouseLeftButtonUp(e);
-        if (!_draggingViewport) return;
-        _draggingViewport = false;
-        ReleaseMouseCapture();
+        if (!IsNavigating) return;
+        UpdateNavigation(e.GetPosition(this).X);
+        FinishNavigation(true);
         e.Handled = true;
     }
 
     protected override void OnLostMouseCapture(MouseEventArgs e)
     {
-        _draggingViewport = false;
+        CancelNavigation();
         base.OnLostMouseCapture(e);
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (e.Key != Key.Escape || !IsNavigating) return;
+        CancelNavigation();
+        e.Handled = true;
     }
 
     protected override void OnMouseWheel(MouseWheelEventArgs e)
     {
         base.OnMouseWheel(e);
-        long delta = Math.Max(1, TickSpan / 8);
-        StartTick = e.Delta > 0
-            ? Math.Max(0, StartTick - delta)
-            : SafeAdd(StartTick, delta);
         e.Handled = true;
-    }
-
-    private void MoveViewport(double pointerX, long extent)
-    {
-        double width = Math.Max(1, ActualWidth);
-        Rect thumb = ViewportThumb(extent);
-        double desiredLeft = Math.Clamp(pointerX - _dragOffset, 0, Math.Max(0, width - thumb.Width));
-        long maximumStart = Math.Max(0, extent - Math.Min(TickSpan, extent));
-        StartTick = maximumStart == 0
-            ? 0
-            : TimelineTickMath.ProjectFraction(0, maximumStart,
-                desiredLeft / Math.Max(1, width - thumb.Width));
-    }
-
-    private Rect ViewportThumb(long extent)
-    {
-        double width = Math.Max(1, ActualWidth);
-        long span = Math.Min(Math.Max(1, TickSpan), extent);
-        double thumbWidth = Math.Clamp(width * span / extent, Math.Min(18, width), width);
-        long maximumStart = Math.Max(0, extent - span);
-        double left = maximumStart == 0
-            ? 0
-            : Math.Clamp(StartTick, 0, maximumStart) / (double)maximumStart * Math.Max(0, width - thumbWidth);
-        return new Rect(left, 2, thumbWidth, Math.Max(1, ActualHeight - 4));
-    }
-
-    private long EffectiveExtent()
-    {
-        long viewportEnd = SafeAdd(Math.Max(0, StartTick), Math.Max(1, TickSpan));
-        return Math.Max(1, Math.Max(ExtentEndTick, viewportEnd));
+        if (IsNavigating || e.Delta == 0) return;
+        long delta = Math.Max(1, TickSpan / 8);
+        var next = new OverviewWindow(Math.Clamp(TimelineTickMath.Pan(StartTick, e.Delta > 0 ? -delta : delta),
+            0, long.MaxValue - TickSpan), TickSpan);
+        if (Axis is { } axis) axis.Set(next);
+        else SetLocalWindow(next);
     }
 
     private long ContentExtent() => Math.Max(1, ExtentEndTick);
@@ -479,9 +553,6 @@ public sealed class TimelineOverviewSurface : Control
         int[] Density,
         int MaximumDensity,
         bool HasDedicatedOverview);
-
-    private static long SafeAdd(long left, long right) =>
-        left > long.MaxValue - right ? long.MaxValue : left + right;
 
     private void DrawCursor(DrawingContext context, long? tick, long extent, Pen? pen)
     {
