@@ -35,9 +35,12 @@ public partial class MainWindow
             (double minimum, double maximum) = GetTimelineGenerationRange(_session.Project!, source);
             var dialog = new TimelineGenerationDialog(notes, Math.Max(0, baseTick), minimum, maximum) { Owner = this };
             if (ShowModalDialog(dialog) != true) return;
+            var list = ActiveListView(workspace)?.Filter != null
+                ? await ReadObjectListSelectionAsync(workspace) ?? throw new InvalidOperationException("The List changed. Try again.")
+                : null;
             IProjectEditCommand command = CreateTimelineGenerationCommand(source, dialog.NoteOptions, dialog.EventOptions);
             await ExecuteStagedProjectOperationAsync(command.Name,
-                new TimelineCreationEditCommand(command, source), workspace, surface);
+                new TimelineCreationEditCommand(command, source), workspace, surface, retainedSelectionIds: list?.RetainHidden);
         }
         catch (Exception exception)
         {

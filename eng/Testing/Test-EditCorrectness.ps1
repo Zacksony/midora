@@ -41,6 +41,7 @@ $groups = @(
             'SegmentStripPersistenceTests','SegmentStripTests','SegmentTrackNavigationTests','WorkspaceNavigationRoundTripTests',
             'WpfInteractionRegressionTests','PureMidiPagedPresentationTests','SelectionUiFailureReproductionTests',
             'ClipboardSelectionRoutingTests','Stage4DesktopSelectionIntegrationTests',
+            'TimelineObjectListTests','WorkspaceStateB1Tests',
             'TimelineGenerationIntegrationTests','TimelineTypedSelectionSourceMappingTests',
             'SelectionReadOptimizationTests','TimelineCommandTargetTests','InstrumentChangeSelectionStateTests')
     }

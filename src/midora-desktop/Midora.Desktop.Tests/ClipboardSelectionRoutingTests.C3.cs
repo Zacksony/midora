@@ -381,6 +381,12 @@ public sealed partial class ClipboardSelectionRoutingTests
         av.Selection.ApplyRange([lane.Points.Single().Id], WorkspaceSelectionRangeMode.Replace,
             new(WorkspaceTimelineSelectionKind.LogicalParameterPoint, aSegment.Id, lane.Id));
         await src.Copy(MusicCommandContext.Capture(a.Document, av)!.Value);
+        Assert.False(MusicCommandContext.For(b.Document, bv, Site.WholeLane, added.Id)!.Value
+            .Paste(b.Document!, storage.Slot.Query(), false, out _).Allowed);
+        var option = bv.ParameterLaneOptions.Single(item => item.LaneId == added.Id);
+        bv.IsLowerEditorVisible = true;
+        bv.ActiveParameterLaneIndex = bv.ParameterLaneOptions.IndexOf(option);
+        bv.PresentedLane = (new object(), bSegment.Id, LaneTabKey.From(option));
         var intoExisting = MusicCommandContext.For(b.Document, bv, Site.WholeLane, added.Id)!.Value;
         await dst.Paste(intoExisting with { Tick = 240 }, questions: answers);
         Assert.Equal([148L, 240L], b.Project.Tracks.Single().Segments.Single().ParameterLanes.Single().Points

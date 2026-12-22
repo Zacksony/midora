@@ -26,7 +26,47 @@ internal readonly record struct MusicCommandContext(Guid Session, long Publicati
             owner, DesktopSessionController.MusicPasteTick(workspace, here), lane)
             { Key = workspace.Key, ActiveIndex = lane.HasValue || curve.Owner != default ? Index(workspace) : -1,
               Fixed = curve, Place = curveSelection ? Site.Curve : Site.Roll,
+              Points = Destination(workspace, owner),
               ParameterId = (workspace as TimelineWorkspaceViewModel)?.GetActiveParameterLaneOption()?.LaneId ?? default };
+    }
+
+    private static bool MatchesLane(WorkspaceTimelineSelectionSource source, MusicEndpoint target) => source.Kind switch
+    {
+        WorkspaceTimelineSelectionKind.LogicalParameterPoint => target.ParameterLane == source.SecondaryOwnerId,
+        WorkspaceTimelineSelectionKind.DirectMidiEventPoint when source.DirectMidiEventKind is { } kind =>
+            MusicLane.From(new DirectMidiLaneKey(kind, source.DirectMidiData1)) == target.Lane,
+        WorkspaceTimelineSelectionKind.SubVoiceEventPoint when source.MidiTarget is { } midi => MusicLane.From(midi) == target.Lane,
+        _ => false
+    };
+
+    private readonly record struct PointSite(MusicEndpoint Endpoint, string Name, MidiValueTarget? Template = null);
+    private PointSite? Points { get; init; }
+    internal string? PointLabel => Points?.Name;
+    internal MidiValueTarget? PointTemplate => Points?.Template;
+
+    private static PointSite? Destination(WorkspaceViewModel view, TimelineObjectOwner owner)
+    {
+        if (view.PresentedLane is not { } shown || shown.Owner != owner.OwnerId) return null;
+        if (view is TimelineWorkspaceViewModel { IsLowerEditorVisible: true } roll &&
+            roll.GetActiveParameterLaneOption() is { IsBroken: false, IsOpaqueMidiLane: false } option &&
+            LaneTabKey.From(option) == shown.Key)
+        {
+            if (option.DirectMidiTarget is { } midi && owner.Kind == ProjectTimelineOwnerKind.DirectMidiSegment)
+            {
+                var address = MusicLane.From(new DirectMidiLaneKey(midi.Kind, midi.Data1));
+                if (address.ValidFor(Kind.DirectMidiEvents))
+                    return new(new(Kind.DirectMidiEvents, owner.OwnerId, Lane: address) { PointDestination = true }, option.Label);
+            }
+            if (option.LaneId is { } id && owner.Kind == ProjectTimelineOwnerKind.LogicalSegment)
+                return new(new(Kind.LogicalParameterLaneContent, owner.OwnerId, ParameterLane: id)
+                    { PointDestination = true }, option.Label);
+        }
+        if (view is InstrumentWorkspaceViewModel { IsLowerEditorVisible: true, ActiveLowerEditorIndex: 2 } sv &&
+            sv.GetRenderLane(sv.ActiveRenderLaneIndex) is { Target: { } target } lane && lane.SubVoiceId == owner.OwnerId &&
+            LaneTabKey.From(target) == shown.Key && MusicLane.From(target).ValidFor(Kind.SubVoiceTimelineEvents))
+            return new(new(Kind.SubVoiceTimelineEvents, owner.OwnerId, owner.EventInstrumentId.GetValueOrDefault(),
+                MusicLane.From(target)) { PointDestination = true, Component = MusicComponents.From(target) }, lane.Label, target);
+        return null;
     }
 
     // Older templates expose curve points on the MIDI target's lane, not on a
@@ -61,6 +101,10 @@ internal readonly record struct MusicCommandContext(Guid Session, long Publicati
     internal Site Place { get; init; }
     internal WorkspaceKey Key { get; init; }
     internal long HeaderSelection { get; init; }
+    internal long FilterVersion { get; init; }
+    // Even an unfiltered List can be replaced by the time a delayed
+    // clipboard command runs. Canvas contexts have no List version.
+    internal long ListVersion { get; init; }
     internal MidoraId? Single { get; init; }
     internal MusicEndpoint Fixed { get; init; }
     internal int ActiveIndex { get; init; }
@@ -141,6 +185,7 @@ internal readonly record struct MusicCommandContext(Guid Session, long Publicati
             owner, DesktopSessionController.MusicPasteTick(view))
             {
                 Place = place, Key = view.Key, Single = single, Fixed = endpoint, ActiveIndex = Index(view),
+                Points = place == Site.WholeLane ? Destination(view, owner) : null,
                 HeaderSelection = place == Site.Header && view is TimelineWorkspaceViewModel headerView
                     ? headerView.TrackHeaders.SelectionVersion : 0
             };
@@ -188,7 +233,13 @@ internal readonly record struct MusicCommandContext(Guid Session, long Publicati
         if (Place == Site.SegmentStrip)
             return For(doc, workspace, Site.SegmentStrip) is { } actual && (actual with { Tick = Tick }) == this;
         if (workspace.Selection.Revision != Selection) return false;
-        if (Place is Site.Roll or Site.Curve) return Capture(doc, workspace, Lane, Tick) == this;
+        if (ListVersion != 0 && (workspace.ObjectList.Source?.View is not { Current: true } current ||
+            current.Version != ListVersion)) return false;
+        if (FilterVersion != 0 && (workspace.ObjectList.Source?.View is not { Current: true } view ||
+            view.FilterVersion != FilterVersion)) return false;
+        if (Place is Site.Roll or Site.Curve) return Capture(doc, workspace, Lane, Tick) is { } roll &&
+            (roll with { FilterVersion = FilterVersion, ListVersion = ListVersion }) == this;
+        if (Place == Site.WholeLane && Points != Destination(workspace, Owner)) return false;
         if (Place is Site.Inst or Site.Opaque or Site.WholeLane or Site.Arrangement
             && ActiveIndex != Index(workspace)) return false;
         if (Place == Site.Header)
@@ -238,9 +289,12 @@ internal readonly record struct MusicCommandContext(Guid Session, long Publicati
             return MusicTimelinePolicy.Copy(document, source, count, cut, playing);
         }
         if (count == 0) return new("Select notes or events first.");
-        if (resolved != null && (resolved.Owner != Owner || !ReferenceEquals(resolved.Ids, workspace.Selection.SharedIds)))
+        if (resolved != null && (resolved.Owner != Owner || resolved.FilterVersion != FilterVersion ||
+            !ReferenceEquals(resolved.AllIds, workspace.Selection.SharedIds)))
             return new(Changed);
-        var typed = resolved?.EventSource ?? workspace.Selection.HomogeneousTimelineSource;
+        if (FilterVersion != 0 && resolved is not { Ids.Count: > 0 })
+            return new("Select a matching List row first.");
+        var typed = resolved == null ? workspace.Selection.HomogeneousTimelineSource : resolved.EventSource;
         if (resolved?.IsMixed == true && subset is null) return new(Mixed);
         if (Place == Site.Inst || resolved is { InstrumentMembers.Count: > 0, IsMixed: false })
         {
@@ -261,11 +315,18 @@ internal readonly record struct MusicCommandContext(Guid Session, long Publicati
                 source = new(Kind.OpaqueMidiEvents, Owner.OwnerId);
             else if (Owner.Kind == ProjectTimelineOwnerKind.LogicalSegment)
             {
-                if (typed is not { Kind: WorkspaceTimelineSelectionKind.LogicalParameterPoint, SecondaryOwnerId: { } id })
-                    return new("Select points from one parameter lane.");
-                source = new(Kind.LogicalParameterLaneContent, Owner.OwnerId, ParameterLane: id);
+                if (typed is { Kind: WorkspaceTimelineSelectionKind.LogicalParameterPoint, SecondaryOwnerId: { } id })
+                    source = new(Kind.LogicalParameterLaneContent, Owner.OwnerId, ParameterLane: id);
+                else if (resolved is { Events.Count: > 0 }) source = new(Kind.LogicalParameterLaneContent, Owner.OwnerId);
+                else return new("Select parameter points first.");
             }
-            else source = Endpoint(false);
+            else
+            {
+                source = Endpoint(false);
+                if (source.Family == Kind.SubVoiceTimelineEvents && Lane?.MidiTarget is { } field &&
+                    field == PointTemplate)
+                    source = source with { Component = MusicComponents.From(field) };
+            }
         }
         return source == default ? new(Unsupported) : MusicTimelinePolicy.Copy(document, source, count, cut, playing);
     }
@@ -277,6 +338,16 @@ internal readonly record struct MusicCommandContext(Guid Session, long Publicati
         if (document.MusicSessionId != Session || document.PublicationRevision != Publication) return new(Changed);
         var read = MusicTimelinePolicy.Read(current);
         if (!read.Allowed) return read;
+        if (MusicPointPaste.IsPointPayload(current))
+        {
+            if (Place is not (Site.Roll or Site.WholeLane) || Points is not { } visible ||
+                Place == Site.WholeLane && visible.Endpoint.ParameterLane != Single)
+                return new(MusicPointPaste.NeedLane);
+            if (Lane is { } from && (!MatchesLane(from, visible.Endpoint) ||
+                from.MidiTarget is { } field && field != visible.Template)) return new(MusicPointPaste.NeedLane);
+            target = visible.Endpoint;
+            return MusicTimelinePolicy.Paste(document, target, current, Tick, playing, mode);
+        }
         if (current.Objects is { Family: Kind.SubVoice or Kind.LogicalParameterDefinition or Kind.MappingFunction or Kind.EnvelopePreset } resource &&
             (Place == Site.Instrument || Place == Site.Roll && Lane == null && Owner.Kind == ProjectTimelineOwnerKind.SubVoice ||
                 Place == Site.Structure && Single != null && Fixed.Family != resource.Family))

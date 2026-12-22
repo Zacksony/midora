@@ -20,6 +20,8 @@ pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformance.ps1 -Repeat 3 -Baseli
 # 专项、规模曲线与大改动后的整体验证
 pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformance.ps1 -Suite CC -Count 100000
 pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformance.ps1 -Suite CC -Repeat 3 -Baseline eng/Testing/Baselines/BulkEdit-Full-P3-P5.json
+# EP-02 数值点跨 Lane，使用同一 PointPaste 套件的 results.json 对照
+pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformance.ps1 -Suite PointPaste -Repeat 3
 pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformance.ps1 -Suite SplitCurve
 pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformance.ps1 -Suite Full -Repeat 3
 
@@ -53,6 +55,7 @@ pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformanceComparison.ps1
 | P4 / SplitCurve | 1,000,000 / 10、20、40、100 万 | 间隔 4、Gate 2、每 Tick 一刀，产物为原来的两倍；曲线固定四档 |
 | P5 | 1,000,000 | 音符/CC 移动、属性修改、删除，以及音符右边界、水平翻转、结合 |
 | CC | 1,000,000 | 独立 CC11，跨实例复制、空目标、全覆盖、剪切再粘贴、同实例候选及进程内旧入口 |
+| PointPaste | 1,000,000 | EP-02 独立点跨进程 CC11 → CC74（空目标与全部替换）、CC11 → Pitch Bend（等比）；核对逐个 Tick、编码值、实际选择数、询问次数、撤销/重做与释放。用 `-Suite PointPaste -Repeat 3` 单独运行并与相同套件比较，不改变 Full/CC 历史基线。 |
 | Extras | 1,000,000 | 音符和 CC Scale、Batch、复制拖动、音符上下翻转、移调、左边界、CC 水平翻转 |
 | P1P2 | 1,000,000 | 音符三种粘贴、密集和稀疏的 CC 跨实例粘贴（间隔 1 和 480） |
 | Controls | 1,000,000 | Logical Note、Logical Parameter、SubVoice Note、SubVoice CC 的移动、量化、删除 |

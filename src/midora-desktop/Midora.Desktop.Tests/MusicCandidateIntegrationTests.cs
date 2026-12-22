@@ -8,6 +8,7 @@ using Midora.Application.MusicClipboard;
 using Midora.Common;
 using Midora.Desktop.Presentation.Controls;
 using Midora.Desktop.Presentation.Interaction;
+using Midora.Desktop.Presentation.Rendering;
 using Midora.Domain;
 using Xunit;
 
@@ -17,7 +18,7 @@ public static partial class TimelineObjectListIntegrationTests
 {
     // Keep the WPF Application's single STA. No HWND, menu opening, system clipboard,
     // real command input or live app data. Only raise Click on detached menu models.
-    private static void VerifySharedMusicCommands()
+    private static void VerifySharedMusicCommands(bool crossLane = false)
     {
         CurrentTestStage = "C4e detached desktop music commands";
         using PreferenceDirectory preferences = new();
@@ -36,6 +37,17 @@ public static partial class TimelineObjectListIntegrationTests
         bool activated = false;
         try
         {
+            if (crossLane)
+            {
+                AddEventLanes(fixture.Project, fixture.Midi, fixture.Logical, fixture.Instrument);
+                ActivateWithoutAudio(session, fixture.Project);
+                activated = true;
+                window.Content = null;
+                VerifyMultiLaneCommands(window, session, slot, Settle);
+                Assert.Empty(errors);
+                Assert.Null(PresentationSource.FromVisual(window));
+                return;
+            }
             ActivateWithoutAudio(session, fixture.Project);
             activated = true;
             VerifyEditProgressOnDispatcher(window, session);
@@ -440,6 +452,180 @@ public static partial class TimelineObjectListIntegrationTests
             window.Close();
             if (!activated) fixture.Project.Dispose();
             Pump();
+        }
+    }
+
+    private static void AddEventLanes(MidoraProject project, MidiSegment midi, Segment logical, EventInstrument instrument)
+    {
+        var first = logical.ParameterLanes[0].Points;
+        first[0] = first[0] with { Interpolation = CurveInterpolation.Step };
+        foreach (var cc in new[] { 7, 74 })
+        {
+            long tick = cc == 7 ? 80 : 96;
+            midi.ChannelEvents.Add(new(project) { Tick = tick, Kind = DirectMidiChannelEventKind.ControlChange, Data1 = cc, Data2 = 77 });
+            instrument.SubVoices[0].Events.Add(new(project) { Tick = tick, Kind = TemplateEventKind.ControlChange, Number = cc, Value = 77 });
+            LogicalParameterDefinition parameter = new(project) { Name = $"Parameter {cc}", Maximum = 127, DisplayMaximum = 127 };
+            instrument.LogicalParameters.Add(parameter);
+            LogicalParameterLane lane = new(project) { ParameterId = parameter.Id };
+            lane.Points.Add(new(project, tick, 77, CurveInterpolation.Step));
+            logical.ParameterLanes.Add(lane);
+        }
+    }
+
+    private static void VerifyMultiLaneCommands(MainWindow window, DesktopSessionController session, MusicSlot slot, Action settle)
+    {
+        MidiSegment Midi() => session.Project!.PureMidiTracks.Single().Segments.Single();
+        Segment Logical() => session.Project!.Tracks.Single().Segments.Single();
+        SubVoice Voice() => session.Project!.EventInstruments.Single().SubVoices.Single();
+        int[] controllers = [11, 7, 74];
+
+        var midi = session.OpenSegment(Midi().Id);
+        foreach (int cc in controllers) midi.AddDirectMidiLaneTarget(new(DirectMidiChannelEventKind.ControlChange, cc));
+        session.RefreshWorkspace(midi);
+        Check(midi, i => Select(midi, midi.ParameterLaneOptions.Single(o => o.DirectMidiTarget?.Data1 == controllers[i])),
+            () => Midi().ChannelEvents.Select(e => e.Id).ToArray());
+        var logical = session.OpenSegment(Logical().Id);
+        Check(logical, i => Select(logical, logical.ParameterLaneOptions.Single(o => o.LaneId == Logical().ParameterLanes[i].Id)),
+            () => Logical().ParameterLanes.SelectMany(l => l.Points.Select(p => p.Id)).ToArray());
+        var instrument = session.OpenInstrument(session.Project!.EventInstruments.Single().Id);
+        instrument.ActiveSectionIndex = 1;
+        session.RefreshWorkspace(instrument);
+        Check(instrument, i =>
+        {
+            var target = MidiValueTarget.ControlChange(controllers[i]);
+            Assert.True(instrument.TryActivateEventLane(target));
+            instrument.PresentedLane = (window, Voice().Id, LaneTabKey.From(target));
+        }, () => Voice().Events.Where(e => e.Kind == TemplateEventKind.ControlChange).Select(e => e.Id).ToArray());
+
+        void Select(TimelineWorkspaceViewModel view, ParameterLaneOption option)
+        {
+            view.IsLowerEditorVisible = true;
+            view.ActiveParameterLaneIndex = view.ParameterLaneOptions.IndexOf(option);
+            view.PresentedLane = (window, view.ObjectId!.Value, LaneTabKey.From(option));
+        }
+
+        void Check(WorkspaceViewModel view, Action<int> activate, Func<MidoraId[]> read)
+        {
+            CurrentTestStage = $"Multi-lane event shortcuts {view.Key}";
+            var lane = new TimelineSurface { SurfaceMode = TimelineSurfaceMode.EventLanes, DataContext = view,
+                Tag = view is TimelineWorkspaceViewModel ? "ParameterLanes" : "SubVoiceEvents" };
+            var ids = read();
+            Assert.Equal(3, ids.Length);
+            activate(0);
+            Invoke(window, "EnterRegion", lane, false);
+            view.Selection.Replace(ids[0], MainWindow.GetTimelineSelectionSource(view, lane)!.Value);
+            activate(1);
+            view.Selection.ApplyRange([ids[1]], WorkspaceSelectionRangeMode.Toggle,
+                MainWindow.GetTimelineSelectionSource(view, lane)!.Value);
+            Assert.Null(view.Selection.HomogeneousTimelineSource);
+            Assert.Equal(2, view.Selection.Ids.Count);
+
+            // Cold keyboard path: no menu, selection cache or List required.
+            var before = slot.Query();
+            Invoke(window, "InvokeRegionSelectionCommand", view, Key.C);
+            settle();
+            var copied = slot.Query();
+            Assert.True(before.Change != copied.Change, $"Ctrl+C {view.Key}: {session.StatusMessage}");
+            Assert.Equal(2, copied.Timeline?.Count ?? copied.Objects?.Count);
+            Key[] common = [Key.C, Key.X, Key.P, Key.Delete];
+            foreach (var key in common)
+                Assert.Equal(true, Invoke(window, "AllowsRegionSelection", view, key));
+            foreach (var key in new[] { Key.Q, Key.E, Key.T, Key.D })
+                Assert.Equal(false, Invoke(window, "AllowsRegionSelection", view, key));
+            var input = ObjectPropertiesSelectionContext.Capture(view);
+            var properties = ObjectPropertiesProjection.ReadMultiSelection(session.Project!, input, default, null);
+            Assert.True(ObjectPropertiesProjection.CanEditInPropertiesDialog(view, properties));
+            Assert.Equal(2, input.Ids.Count);
+            if (view == midi) Assert.Contains(properties.Fields, f => f.Key == "batch.midiEvent.value" && f.IsEditable);
+
+            // Test the actual template connection, not just the menu builder.
+            // Do this after the cold Ctrl+C check so the toolbar cannot warm its selection.
+            var template = (DataTemplate)window.FindResource(new DataTemplateKey(view.GetType()));
+            var root = (FrameworkElement)template.LoadContent();
+            var tools = Assert.IsType<TimelineSurface>(root.FindName(view is InstrumentWorkspaceViewModel
+                ? "SubVoiceEventTimeline" : "SegmentParameterTimeline"));
+            tools.DataContext = view;
+            tools.CanEdit = true;
+            tools.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+            Pump();
+            Assert.Null(PresentationSource.FromVisual(tools));
+            Assert.NotNull(tools.SelectionActionAvailabilityProvider);
+            var kind = view is InstrumentWorkspaceViewModel ? TimelineItemKind.TemplateEvent :
+                view == midi ? TimelineItemKind.DirectMidiEvent : TimelineItemKind.LogicalParameterPoint;
+            void CheckTools(bool singleLane)
+            {
+                var selection = view.Selection;
+                tools.SelectionSnapshot = new(selection.Revision, selection.SharedIds, selection.Primary,
+                    [new TimelineRenderItem(ids[1], kind, 80, 80, 0, .5, 0, TimelineItemState.None)]);
+                Assert.True(tools.HasSelectionToolTarget);
+                bool Enabled(TimelineSelectionAction action) =>
+                    (bool)Invoke(tools, "SelectionActionEnabled", (int)action)!;
+                TimelineSelectionAction[] valueTools =
+                    [TimelineSelectionAction.BatchEdit, TimelineSelectionAction.FlipHorizontal, TimelineSelectionAction.Scale];
+                // A newly cross-lane selection cannot borrow the previous
+                // single-lane permissions, even before the next redraw.
+                if (!singleLane) Assert.All(valueTools, action => Assert.False(Enabled(action)));
+                Invoke(tools, "EnsureSelectionActionAvailability");
+                PumpUntil(() => Field(tools, "_availableSelectionActions") != null);
+                foreach (var action in valueTools)
+                    Assert.True(Enabled(action) == singleLane, $"{view.Key}: {action}, singleLane={singleLane}");
+                foreach (var action in new[] { TimelineSelectionAction.Copy, TimelineSelectionAction.Cut, TimelineSelectionAction.Delete,
+                             TimelineSelectionAction.Quantize, TimelineSelectionAction.Properties, TimelineSelectionAction.DeselectAll })
+                    Assert.True(Enabled(action), $"{view.Key}: {action} should remain available, singleLane={singleLane}");
+            }
+            CheckTools(singleLane: false);
+            view.Selection.Replace(ids[1], MainWindow.GetTimelineSelectionSource(view, lane)!.Value);
+            CheckTools(singleLane: true);
+            activate(0);
+            view.Selection.ApplyRange([ids[0]], WorkspaceSelectionRangeMode.Toggle, MainWindow.GetTimelineSelectionSource(view, lane)!.Value);
+            activate(1);
+            CheckTools(singleLane: false);
+
+            activate(2);
+            foreach (var key in common)
+                Assert.Equal(false, Invoke(window, "AllowsRegionSelection", view, key));
+            Invoke(window, "InvokeRegionSelectionCommand", view, Key.Delete);
+            settle();
+            Assert.Equal(ids, read());
+
+            var state = view.ObjectList;
+            state.IsVisible = true;
+            state.SetActive(true);
+            var pane = new TimelineObjectListPane { DataContext = view, Source = state.Source, IsActive = true };
+            state.ApplyFilter(new ObjectListFilter { Tick = ListIntervals<long>.Parse("80", "tick", 0, long.MaxValue) });
+            Invoke(window, "EnterRegion", pane, false);
+            Invoke(window, "InvokeRegionSelectionCommand", view, Key.C);
+            settle();
+            var filtered = slot.Query();
+            Assert.Equal(1, filtered.Timeline?.Count ?? filtered.Objects?.Count);
+            var listSelection = Invoke(window, "GetCachedObjectListSelection", view);
+            Assert.Single(Assert.IsType<TimelineObjectSelection>(listSelection).Ids);
+            activate(1);
+            CheckTools(singleLane: false);
+            Assert.Same(listSelection, Invoke(window, "GetCachedObjectListSelection", view));
+            tools.RaiseEvent(new RoutedEventArgs(FrameworkElement.UnloadedEvent));
+            activate(0);
+            Invoke(window, "EnterRegion", lane, false);
+            Invoke(window, "OnEditMusicMenuOpened", window.EditMenu, new RoutedEventArgs(MenuItem.SubmenuOpenedEvent, window.EditMenu));
+            // The List partition is filtered. Reclassification for the Lane
+            // asynchronously precedes the clipboard read observed by settle.
+            PumpUntil(() => !Equals(window.ClearMusicMenu.ToolTip, "Reading music clipboard…"));
+            settle();
+            Assert.True(window.EditCut.IsEnabled && window.EditCopy.IsEnabled,
+                $"{view.Key}: cut={window.EditCut.ToolTip}, copy={window.EditCopy.ToolTip}");
+            Invoke(window, "InvokeRegionSelectionCommand", view, Key.X);
+            settle();
+            var cut = slot.Query();
+            Assert.NotEqual(filtered.Change, cut.Change);
+            Assert.Equal(2, cut.Timeline?.Count ?? cut.Objects?.Count);
+            Assert.Equal(ids[2], Assert.Single(read()));
+            session.Undo();
+            Assert.Equal(ids, read());
+            pane.Source = null;
+            pane.IsActive = false;
+            state.ApplyFilter(null);
+            state.IsVisible = false;
+            GC.KeepAlive(lane);
         }
     }
 

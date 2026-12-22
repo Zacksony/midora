@@ -14,7 +14,7 @@ using Xunit.Abstractions;
 namespace Midora.Desktop.Tests;
 
 [Collection(DesktopSharedPresentationStateCollection.Name)]
-public sealed class TimelineObjectListTests(ITestOutputHelper output)
+public sealed partial class TimelineObjectListTests(ITestOutputHelper output)
 {
     [Fact]
     public async Task LogicalRowsIncludeEveryLaneAndContentOutsideCropInDeterministicOrder()

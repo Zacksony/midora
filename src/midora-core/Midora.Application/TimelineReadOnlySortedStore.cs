@@ -12,6 +12,7 @@ public sealed class TimelineReadOnlySortedStore<T> : IDisposable where T : unman
     private readonly BoundedEditRecordStore<T> _store;
     private TimelineReadOnlySortedStore(BoundedEditRecordStore<T> store) => _store = store;
     public int Count => _store.Count;
+    internal int PageCapacity => _store.PageCapacity;
     public long ResidentBytes => _store.ResidentBytes;
     public long SpillBytes => _store.SpillBytes;
     public static TimelineReadOnlySortedStore<T> Create(IEnumerable<T> values, IComparer<T> comparer,

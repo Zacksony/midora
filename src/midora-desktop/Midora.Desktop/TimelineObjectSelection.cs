@@ -14,16 +14,37 @@ internal sealed record TimelineObjectSelection(
     WorkspaceTimelineSelectionSource? EventQuantizeScope)
 {
     public CompressedMidoraIdSet InstrumentMembers { get; init; } = CompressedMidoraIdSet.Empty;
+    // Ids is the command input, not necessarily the workspace selection.
+    // Do not hold a reference to the sorted directory in a cached menu.
+    internal CompressedMidoraIdSet AllIds { get; init; } = Ids;
+    internal CompressedMidoraIdSet Hidden { get; init; } = CompressedMidoraIdSet.Empty;
+    internal long FilterVersion { get; init; }
+    internal CompressedMidoraIdSet? RetainHidden => Hidden.Count == 0 ? null : Hidden;
     public bool IsMixed => (Notes.Count != 0 ? 1 : 0) + (Events.Count != 0 ? 1 : 0) + (InstrumentMembers.Count != 0 ? 1 : 0) > 1;
     public bool ContainsOpaque => Opaque.Count != 0;
     public bool CanDelete => Ids.Count != 0;
     public bool CanUseNoteTools => Notes.Count != 0;
     public bool CanUseEventValueTools => Events.Count != 0 && !ContainsOpaque && EventSource is not null;
     public bool CanQuantizeEvents => Events.Count != 0 && !ContainsOpaque && EventQuantizeScope is not null;
-    public bool CanCopyOrCut => !IsMixed && !ContainsOpaque && (InstrumentMembers.Count != 0 || Notes.Count != 0 || EventSource is not null
-        || Events.Count != 0 && Owner.Kind is ProjectTimelineOwnerKind.DirectMidiSegment or ProjectTimelineOwnerKind.SubVoice);
+    public bool CanCopyOrCut => !IsMixed && !ContainsOpaque && (InstrumentMembers.Count != 0 || Notes.Count != 0 || Events.Count != 0);
     public WorkspaceTimelineSelectionSource? HomogeneousSource => IsMixed || ContainsOpaque ? null
         : Notes.Count != 0 ? NoteSource : EventSource;
+
+    // A shared owner is sufficient for quantization, but not for a Lane keyboard
+    // command. Do not let an unrelated third lane act on a hidden selection.
+    // Value-axis limits are presentation, not lane identity.
+    private readonly record struct EventLane(MidoraId? SecondaryOwner, MidiValueTarget? Target,
+        DirectMidiChannelEventKind? DirectKind, int Number)
+    {
+        internal static EventLane From(WorkspaceTimelineSelectionSource source) =>
+            new(source.SecondaryOwnerId, source.MidiTarget, source.DirectMidiEventKind, source.DirectMidiData1);
+    }
+
+    private HashSet<EventLane>? SelectedLanes { get; init; }
+    internal bool IncludesEventLane(WorkspaceTimelineSelectionSource current) =>
+        !IsMixed && !ContainsOpaque && current.QuantizeScope == EventQuantizeScope &&
+        (EventSource is { } single ? EventLane.From(single) == EventLane.From(current)
+            : SelectedLanes?.Contains(EventLane.From(current)) == true);
 
     public static TimelineObjectSelection Capture(MidoraProject project, TimelineObjectOwner owner,
         CompressedMidoraIdSet frozenIds, CancellationToken token = default,
@@ -31,14 +52,8 @@ internal sealed record TimelineObjectSelection(
         long maximumBuilderWorkingBytes = PagedEditResourceBudget.DefaultMaximumWorkingBytes)
     {
         ArgumentNullException.ThrowIfNull(frozenIds);
-        long pageCount = 0, previousPage = -1;
-        foreach (var id in frozenIds)
-        {
-            token.ThrowIfCancellationRequested();
-            long page = (id.Value - 1) >> 12;
-            if (page != previousPage) pageCount++;
-            previousPage = page;
-        }
+        token.ThrowIfCancellationRequested();
+        long pageCount = frozenIds.PageCount;
         // Four disjoint/classification builders plus compressed outputs,
         // sorted page entries and dictionary resize overlap. Pages, not item
         // count, bound this operation (dense million-note sets stay cheap).
@@ -62,6 +77,26 @@ internal sealed record TimelineObjectSelection(
         // These descriptors are per lane, not per selected point. A million
         // points must not repeat the Project/Definition metadata search.
         Dictionary<MidoraId, WorkspaceTimelineSelectionSource?> logicalSources = [];
+        HashSet<EventLane>? selectedLanes = null;
+        EventLane? previousLane = null;
+        long laneBudget = maximumBuilderWorkingBytes - pageCount * bytesPerInputPage - 4096;
+        void ReserveLane(int bytes)
+        {
+            laneBudget -= bytes;
+            if (laneBudget < 0)
+                throw new InvalidOperationException("The timeline lane partition exceeds its temporary working-memory budget. Select fewer objects.");
+        }
+
+        void RememberLane(EventLane lane)
+        {
+            if (previousLane == lane) return;
+            previousLane = lane;
+            selectedLanes ??= [];
+            if (selectedLanes.Contains(lane)) return;
+            ReserveLane(192); // Include hash buckets, spare capacity and resize overlap.
+            selectedLanes.Add(lane);
+        }
+
         bool sawEvent = false, oneSource = true, oneQuantize = true;
         foreach (var member in ProjectTimelineObjectSelection.ReadMembers(project, owner, frozenIds, token, progress))
         {
@@ -76,8 +111,7 @@ internal sealed record TimelineObjectSelection(
             {
                 if (!logicalSources.TryGetValue(laneId, out source))
                 {
-                    if ((logicalSources.Count + 1L) * 256 + pageCount * bytesPerInputPage + 4096 > maximumBuilderWorkingBytes)
-                        throw new InvalidOperationException("The timeline lane partition exceeds its temporary working-memory budget. Select fewer objects.");
+                    ReserveLane(256);
                     logicalSources.Add(laneId, source = EventSourceFor(project, owner, member));
                 }
             }
@@ -96,11 +130,30 @@ internal sealed record TimelineObjectSelection(
             }
             if (source is null) oneSource = false;
             if (memberQuantize is null) oneQuantize = false;
+            if (!oneSource && oneQuantize)
+            {
+                if (selectedLanes == null && eventSource is { } first)
+                    RememberLane(EventLane.From(first));
+                if (source is { } lane) RememberLane(EventLane.From(lane));
+                // Composite records participate on both axes, but must never
+                // become a scalar source for Batch Edit or Scale.
+                else if (member.TemplateKind == TemplateEventKind.Bank)
+                {
+                    if (member.HasBankMsb) RememberLane(new(owner.OwnerId, MidiValueTarget.BankMsb, null, 0));
+                    if (member.HasBankLsb) RememberLane(new(owner.OwnerId, MidiValueTarget.BankLsb, null, 0));
+                }
+                else if (member.TemplateKind == TemplateEventKind.PitchBendRange)
+                {
+                    RememberLane(new(owner.OwnerId, MidiValueTarget.PitchBendRangeSemitones, null, 0));
+                    RememberLane(new(owner.OwnerId, MidiValueTarget.PitchBendRangeCents, null, 0));
+                }
+            }
         }
         var notes = noteBuilder.Build(); var events = eventBuilder.Build(); var opaque = opaqueBuilder.Build();
         token.ThrowIfCancellationRequested();
         return new(owner, frozenIds, notes, events, opaque, NoteSourceFor(owner),
-            oneSource ? eventSource : null, oneQuantize ? quantize : null) { InstrumentMembers = instrumentMembers };
+            oneSource ? eventSource : null, oneQuantize ? quantize : null)
+            { InstrumentMembers = instrumentMembers, SelectedLanes = selectedLanes };
     }
 
     internal static WorkspaceTimelineSelectionSource NoteSourceFor(TimelineObjectOwner owner) => owner.Kind switch

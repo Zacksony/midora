@@ -71,15 +71,39 @@ internal readonly record struct MusicLane(MusicShape Shape, int Number = 0)
     }
 }
 
+internal enum MusicComponent { None, Msb, Lsb, Semitones, Cents }
+
+internal static class MusicComponents
+{
+    internal static MusicComponent From(MidiValueTarget target) => target.Kind switch
+    {
+        MidiValueKind.BankMsb => MusicComponent.Msb,
+        MidiValueKind.BankLsb => MusicComponent.Lsb,
+        MidiValueKind.PitchBendRangeSemitones => MusicComponent.Semitones,
+        MidiValueKind.PitchBendRangeCents => MusicComponent.Cents,
+        _ => MusicComponent.None
+    };
+
+    internal static bool AppliesTo(this MusicComponent field, MusicLane lane) => field switch
+    {
+        MusicComponent.Msb => lane is { Shape: MusicShape.Bank, Number: 1 or 3 },
+        MusicComponent.Lsb => lane is { Shape: MusicShape.Bank, Number: 2 or 3 },
+        MusicComponent.Semitones or MusicComponent.Cents => lane.Shape == MusicShape.BendRange,
+        _ => false
+    };
+}
+
 internal readonly record struct MusicDescriptor(Kind Family, MusicLane Lane, Guid Session, long Revision,
     int Tpqn, long Anchor, long Span, int Count, long Instrument = 0, long TemplateLength = 0)
 {
+    internal MusicComponent Component { get; init; }
     internal MusicLayout Layout => new(Session, Tpqn, Anchor, Anchor, checked(Anchor + Span), 0, Timeline: this);
 
     internal void Validate()
     {
         MusicLimits.Records(Count, Count);
         if (Count == 0 || Session == Guid.Empty || Revision < 0 || !Lane.ValidFor(Family)
+            || Component != MusicComponent.None && !Component.AppliesTo(Lane)
             || Tpqn is < MidoraProject.MinimumTicksPerQuarterNote or > MidoraProject.MaximumTicksPerQuarterNote
             || Anchor < 0 || Span <= 0 || Span > long.MaxValue - Anchor
             || (Family == Kind.SubVoiceTimelineEvents

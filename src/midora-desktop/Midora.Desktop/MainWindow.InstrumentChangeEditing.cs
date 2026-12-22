@@ -21,7 +21,7 @@ public partial class MainWindow
     }
 
     internal async void RunInstrumentAction(WorkspaceViewModel workspace, string action, Action? completed = null,
-        long delta = 0, bool duplicate = false)
+        long delta = 0, bool duplicate = false, TimelineObjectSelection? partition = null)
     {
         if (action is "Copy" or "Cut" or "Paste")
         {
@@ -40,7 +40,11 @@ public partial class MainWindow
         }
         if (_session.Document is null || InstrumentOwner(workspace) is not { } owner
             || !_session.CanEditProject && action != "Properties" || !ReferenceEquals(workspace, _session.ActiveWorkspace)) return;
-        var ids = workspace.Selection.SharedIds;
+        if (partition != null && (!ReferenceEquals(partition.AllIds, workspace.Selection.SharedIds)
+            || partition.FilterVersion != (ActiveListView(workspace)?.FilterVersion ?? 0))) return;
+        var ids = partition?.InstrumentMembers ?? workspace.Selection.SharedIds;
+        var retained = partition?.AllIds.Except(ids);
+        if (retained?.Count == 0) retained = null;
         try
         {
             if (action == "Move" && duplicate)
@@ -70,7 +74,8 @@ public partial class MainWindow
                 });
                 if (!read.Completed || read.Value.count == 0) return;
                 var value = read.Value;
-                if (action == "Properties" && value.count == 1 && _session.CanEditProject)
+                if (action == "Properties" && value.count == 1 && _session.CanEditProject && retained == null
+                    && partition?.FilterVersion is null or 0)
                 { EditInstrumentChange(workspace, value.first.Tick, value.first.Id); return; }
                 if (!PrepareForModalSurface()) return;
                 if (action == "Scale")
@@ -91,7 +96,8 @@ public partial class MainWindow
                         Field("Program", "Program", value.first.Program, value.programSame)]);
                     var dialog = new ObjectPropertiesDialog(_session, workspace, properties, changes =>
                         changes.Count == 0 ? null : ProjectDomainEditCommands.EditInstrumentChanges(owner, ids, new(InstrumentChangeOperation.Properties,
-                            Tick: Number("Tick"), BankMsb: Small("MSB"), BankLsb: Small("LSB"), Program: Small("Program")))) { Owner = this };
+                            Tick: Number("Tick"), BankMsb: Small("MSB"), BankLsb: Small("LSB"), Program: Small("Program"))),
+                            retained) { Owner = this, ListView = partition == null ? null : ActiveListView(workspace) };
                     ShowModalDialog(dialog);
                     long? Number(string key) => properties.Fields.First(field => field.Key == key) is { HasPendingChange: true } field
                         ? long.Parse(field.Value, CultureInfo.InvariantCulture) : null;
@@ -106,7 +112,8 @@ public partial class MainWindow
                 if (ShowModalDialog(dialog) != true) return;
                 edit = edit with { Grid = dialog.Grid };
             }
-            await ExecuteWorkspaceEditAsync(ProjectDomainEditCommands.EditInstrumentChanges(owner, ids, edit));
+            var command = ProjectDomainEditCommands.EditInstrumentChanges(owner, ids, edit);
+            await ExecuteStagedProjectOperationAsync(command.Name, command, workspace, retainedSelectionIds: retained);
         }
         catch (OperationCanceledException) { }
         catch (Exception exception) { ShowError(action + " Instrument Changes", exception.Message); }
@@ -120,16 +127,24 @@ public partial class MainWindow
         menu.SetResourceReference(StyleProperty, typeof(ContextMenu));
         var copy = Add("Copy", "Ctrl+C");
         var cut = Add("Cut", "Ctrl+X");
-        var paste = Add("Paste", "Ctrl+V");
+        var paste = partition is { IsMixed: false } && ActiveArea == EditorArea.Objects ? null : Add("Paste", "Ctrl+V");
         var context = MusicCommandContext.For(_session.Document, workspace, MusicCommandContext.Site.Inst);
+        if (context is { } inst && partition != null && ActiveListView(workspace) is { } list)
+            context = inst with { FilterVersion = partition.FilterVersion, ListVersion = list.Version };
         if (partition != null && context is { } selected)
             BindCopyItems(selected, workspace, cut, copy, partition, notes: false);
-        if (!floating)
+        if (!floating && paste != null)
             BindMusicMenu(hasSelection && partition == null ? cut : null, hasSelection && partition == null ? copy : null,
                 paste, null, here.HasValue ? Add("Paste", "", "Paste Here") : null, here, captured: context, explicitOnly: true);
         Add("Delete", "Del");
         menu.Items.Add(new Separator()); Add("Flip", "", "Flip Horizontal"); Add("Scale", "Ctrl+Q", "Scale…");
         Add("Quantize", "", "Quantize…"); Add("Properties", "Ctrl+P", "Properties…");
+        if (!floating && partition == null && hasSelection)
+        {
+            var locate = new MenuItem { Header = "Locate in List" };
+            locate.Click += (_, _) => LocateInList(workspace);
+            menu.Items.Add(locate);
+        }
         return menu;
         MenuItem Add(string action, string gesture, string? title = null)
         {
@@ -142,7 +157,7 @@ public partial class MainWindow
                     await InvokeMusicAsync(item, Enum.Parse<MusicAction>(action), partition, partition is null ? null : false);
                     completed?.Invoke();
                 };
-            else item.Click += (_, _) => RunInstrumentAction(workspace, action, completed);
+            else item.Click += (_, _) => RunInstrumentAction(workspace, action, completed, partition: partition);
             menu.Items.Add(item);
             return item;
         }

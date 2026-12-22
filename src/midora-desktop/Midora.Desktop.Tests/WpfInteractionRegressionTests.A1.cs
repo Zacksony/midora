@@ -515,7 +515,8 @@ public sealed partial class WpfInteractionRegressionTests
                      DirectMidiChannelEventKind.ControlChange, DirectMidiChannelEventKind.PolyphonicKeyPressure })
         {
             var row = new TimelineObjectListRow(new(1), TimelineItemKind.DirectMidiEvent, 0, Value: 42, DirectKind: kind, Number: 11);
-            Assert.Equal("42", TimelineObjectListSource.GetValueLabel(row));
+            Assert.Equal(kind == DirectMidiChannelEventKind.PitchBend ? "-8150" : "42",
+                TimelineObjectListSource.GetValueLabel(row));
             if (kind is DirectMidiChannelEventKind.ControlChange or DirectMidiChannelEventKind.PolyphonicKeyPressure)
                 Assert.Contains("11", TimelineObjectListSource.GetTypeLabel(row));
         }

@@ -39,6 +39,19 @@
         </ToggleButton>
       </VisualBrush.Visual>
     </VisualBrush>
+    <ControlTemplate x:Key="ObjectListCommands" TargetType="ContentControl">
+      <StackPanel Margin="6,4">
+        <DockPanel LastChildFill="False">
+          <Button Height="24" Padding="8,0" Focusable="False" Content="Filter…" Click="OnObjectListFilterClick"/>
+          <Button Height="24" Padding="8,0" Focusable="False" Content="Reset" Margin="4,0,0,0"
+                  IsEnabled="{Binding ObjectList.HasFilter}" Click="OnObjectListResetFilterClick"/>
+          <Button DockPanel.Dock="Right" Height="24" Padding="7,0" Focusable="False" Content="Locate"
+                  ToolTip="Locate selection in List" Click="OnLocateInListClick"/>
+        </DockPanel>
+        <TextBlock Margin="2,4,0,0" Style="{StaticResource Text.Caption}" Text="{Binding ObjectList.Status}"
+                   TextWrapping="Wrap" MinHeight="15"/>
+      </StackPanel>
+    </ControlTemplate>
     <Style x:Key="LaneTabs" TargetType="local:LaneTabHost">
       <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="local:LaneTabHost">
@@ -697,8 +710,11 @@
                       DragStarted="OnTrackSplitterDragStarted" DragCompleted="OnTrackSplitterDragCompleted" Focusable="False"
                       HorizontalAlignment="Stretch" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"
                       Visibility="{Binding ShowTracks, Converter={StaticResource BooleanToVisibility}}"/>
-        <local:TimelineObjectListPane Grid.Column="2" Grid.Row="1" Grid.RowSpan="3" Source="{Binding ObjectList.Source}" Selection="{Binding SelectionSnapshot}" FirstRow="{Binding ObjectList.FirstRow, Mode=TwoWay}"
-            Visibility="{Binding ObjectList.IsVisible, Converter={StaticResource BooleanToVisibility}}" Loaded="OnTimelineObjectListLoaded" Unloaded="OnTimelineObjectListUnloaded" IsVisibleChanged="OnTimelineObjectListVisibilityChanged"/>
+        <DockPanel Grid.Column="2" Grid.Row="1" Grid.RowSpan="3" Visibility="{Binding ObjectList.IsVisible, Converter={StaticResource BooleanToVisibility}}">
+          <ContentControl DockPanel.Dock="Top" Template="{StaticResource ObjectListCommands}" Focusable="False"/>
+          <local:TimelineObjectListPane Source="{Binding ObjectList.Source}" Selection="{Binding SelectionSnapshot}" FirstRow="{Binding ObjectList.FirstRow, Mode=TwoWay}"
+              Visibility="{Binding ObjectList.IsVisible, Converter={StaticResource BooleanToVisibility}}" Loaded="OnTimelineObjectListLoaded" Unloaded="OnTimelineObjectListUnloaded" IsVisibleChanged="OnTimelineObjectListVisibilityChanged"/>
+        </DockPanel>
         <GridSplitter Grid.Row="1" Grid.RowSpan="3" Grid.Column="3" Width="5" HorizontalAlignment="Stretch" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" Visibility="{Binding ObjectList.IsVisible, Converter={StaticResource BooleanToVisibility}}"/>
         <Grid Grid.Row="1" Grid.Column="4">
           <Grid.Style><Style TargetType="Grid"><Style.Triggers><DataTrigger Binding="{Binding IsConductor}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers></Style></Grid.Style>
@@ -960,6 +976,7 @@
               <GroupBox Style="{StaticResource RenderedSurfaceHost}" AutomationProperties.Name="Logical Parameter lane" AutomationProperties.AutomationId="LogicalParameterTimelineSurface">
                 <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                 <ui:TimelineSurface x:Name="SegmentParameterTimeline" Tag="ParameterLanes" Snapshot="{Binding ParameterSnapshot}" SelectionSnapshot="{Binding SelectionSnapshot}" ContextMenu="{StaticResource TimelineContextMenu}"
+                                    Loaded="OnSelectionCommandSurfaceLoaded"
                                     ValueTraceShape="{Binding ValueTraceShape}"
                                     CanEdit="{Binding DataContext.CanEditProject, RelativeSource={RelativeSource AncestorType={x:Type Window}}}"
                                     StartTick="{Binding StartTick, Mode=TwoWay}" TickSpan="{Binding TickSpan, Mode=TwoWay}"
@@ -1148,8 +1165,11 @@
                           </StackPanel>
                         </Grid>
                       </Border>
-                      <local:TimelineObjectListPane Grid.Row="1" Grid.RowSpan="3" Source="{Binding ObjectList.Source}" Selection="{Binding SelectionSnapshot}" FirstRow="{Binding ObjectList.FirstRow, Mode=TwoWay}"
-                          Visibility="{Binding ObjectList.IsVisible, Converter={StaticResource BooleanToVisibility}}" Loaded="OnTimelineObjectListLoaded" Unloaded="OnTimelineObjectListUnloaded" IsVisibleChanged="OnTimelineObjectListVisibilityChanged"/>
+                      <DockPanel Grid.Row="1" Grid.RowSpan="3" Visibility="{Binding ObjectList.IsVisible, Converter={StaticResource BooleanToVisibility}}">
+                        <ContentControl DockPanel.Dock="Top" Template="{StaticResource ObjectListCommands}" Focusable="False"/>
+                        <local:TimelineObjectListPane Source="{Binding ObjectList.Source}" Selection="{Binding SelectionSnapshot}" FirstRow="{Binding ObjectList.FirstRow, Mode=TwoWay}"
+                            Visibility="{Binding ObjectList.IsVisible, Converter={StaticResource BooleanToVisibility}}" Loaded="OnTimelineObjectListLoaded" Unloaded="OnTimelineObjectListUnloaded" IsVisibleChanged="OnTimelineObjectListVisibilityChanged"/>
+                      </DockPanel>
                       <GridSplitter Grid.Row="1" Grid.RowSpan="3" Grid.Column="1" Width="5" HorizontalAlignment="Stretch" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" Visibility="{Binding ObjectList.IsVisible, Converter={StaticResource BooleanToVisibility}}"/>
                       <Grid Grid.Row="1" Grid.Column="2">
                         <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="22"/></Grid.RowDefinitions>
@@ -1225,6 +1245,7 @@
                         <TabItem Header="Event Lane"><Grid>
                           <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                           <ui:TimelineSurface x:Name="SubVoiceEventTimeline" Tag="SubVoiceEvents" Snapshot="{Binding SubVoiceEventSnapshot}" SelectionSnapshot="{Binding SelectionSnapshot}" ContextMenu="{StaticResource TimelineContextMenu}" ValueScrollOffset="{Binding EventValueScrollOffset, Mode=TwoWay}" IsTimeRangeSelectionEnabled="False"
+                                              Loaded="OnSelectionCommandSurfaceLoaded"
                                               ValueTraceShape="{Binding ValueTraceShape}" RulerClicked="OnTimelineRulerClicked"
                                               CanEdit="{Binding DataContext.CanEditProject, RelativeSource={RelativeSource AncestorType={x:Type Window}}}" SurfaceMode="EventLanes" ToolMode="{Binding ToolMode}"
                                               StartTick="{Binding StartTick, ElementName=SubVoiceNoteTimeline, Mode=TwoWay}" TickSpan="{Binding TickSpan, ElementName=SubVoiceNoteTimeline, Mode=TwoWay}"

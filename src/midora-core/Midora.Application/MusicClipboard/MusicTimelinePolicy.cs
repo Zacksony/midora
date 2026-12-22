@@ -11,6 +11,10 @@ internal readonly record struct MusicEndpoint(Kind Family, MidoraId Owner, Midor
 {
     // Invocation constraint only. Never serialized or trusted as clipboard provenance.
     internal MidoraId StripTrack { get; init; }
+    // Only a verified, expanded, writable editor lane may request projection.
+    // Do not relax exact-target readers and whole-resource commands.
+    internal bool PointDestination { get; init; }
+    internal MusicComponent Component { get; init; }
 
     // Conductor is a document singleton. It has no stable owner ID.
     internal static MusicEndpoint Conductor => new(Kind.ConductorEvents, default);
@@ -68,7 +72,8 @@ internal static class MusicTimelinePolicy
             return new("Select exactly one instrument object.");
         if (source.Family == Kind.LogicalParameterLane && (count != 1 || source.ParameterLane == default))
             return new("Select a single parameter lane.");
-        return CheckEndpoint(doc, source, out _);
+        if (source.PointDestination) return new("A paste target is not a selection.");
+        return CheckEndpoint(doc, source, out _, copying: true);
     }
 
     internal static MusicDecision Read(MusicCurrent current)
@@ -110,6 +115,10 @@ internal static class MusicTimelinePolicy
             return new(MusicArrangement.StripOnly);
         var timing = MusicTimeScale.Check(current, doc.Project.TicksPerQuarterNote, mode, out var scale);
         if (!timing.Allowed) return timing;
+        if (target.PointDestination)
+            return MusicPointPaste.Check(doc, target, owner, current, scale, tick);
+        if (current.Objects is { Type: MusicType.ParameterSeries, Items: > 1 })
+            return new(MusicPointPaste.NeedLane);
         if (current.Objects is { } objects)
         {
             var last = scale.Map(objects.LastOffset);
@@ -166,7 +175,8 @@ internal static class MusicTimelinePolicy
         return default;
     }
 
-    private static MusicDecision CheckEndpoint(ProjectDocumentSession doc, MusicEndpoint endpoint, out MusicOwner owner)
+    private static MusicDecision CheckEndpoint(ProjectDocumentSession doc, MusicEndpoint endpoint, out MusicOwner owner,
+        bool copying = false)
     {
         owner = default;
         if (!Enum.IsDefined(endpoint.Family)) return new("Unknown music selection.");
@@ -181,6 +191,10 @@ internal static class MusicTimelinePolicy
         if (capability.Adapter == MusicAdapter.StructureV3)
             return MusicStructures.CheckEndpoint(doc.Project, endpoint);
         if (endpoint.Curve != default || endpoint.InsertionIndex.HasValue) return new("Unexpected structural target.");
+        if (endpoint.Component != MusicComponent.None &&
+            (endpoint.Family != Kind.SubVoiceTimelineEvents || !copying && (!endpoint.PointDestination ||
+                !endpoint.Component.AppliesTo(endpoint.Lane.GetValueOrDefault()))))
+            return new("Invalid event component.");
         if (endpoint.Family == Kind.ConductorEvents)
             return endpoint == MusicEndpoint.Markers ? default : new(capability.Rejection);
         if (capability.Adapter == MusicAdapter.Pending) return new(capability.Rejection);
@@ -190,7 +204,7 @@ internal static class MusicTimelinePolicy
             return new("Invalid timeline lane.");
         owner = endpoint.Resolve(doc.Project);
         if (!owner.Exists) return new("The Segment or SubVoice is not available in this project.");
-        if (endpoint.Family == Kind.LogicalParameterLaneContent || endpoint.ParameterLane != default)
+        if (!copying && endpoint.Family == Kind.LogicalParameterLaneContent || endpoint.ParameterLane != default)
         {
             if (endpoint.ParameterLane == default || !owner.Logical!.ParameterLanes.Any(l => l.Id == endpoint.ParameterLane))
                 return new("An existing Logical Parameter Lane is required.");

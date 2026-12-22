@@ -108,7 +108,7 @@ public static partial class ProjectDomainEditCommands
         });
 
     internal static IProjectEditCommand AppendBoundedLogicalParameterPoints(MidoraId segmentId, MidoraId laneId,
-        IEnumerable<CurvePointSnapshotValue> values) =>
+        IEnumerable<CurvePointSnapshotValue> values, MusicClipboard.MusicPointPaste? points = null) =>
         ResultCommand("Paste logical parameter points", (project, publish, token, progress) =>
         {
             using BulkEditPreparationContext scope = BulkEditPreparationContext.Enter(token, progress, project: project);
@@ -124,7 +124,7 @@ public static partial class ProjectDomainEditCommands
                 {
                     if (point.Tick < 0 || point.Tick == long.MaxValue) throw new ArgumentOutOfRangeException(nameof(values));
                     ValidatePointValue(domain, point.Value, CurveInterpolation.Step);
-                });
+                }, points);
             return PublishBoundedLogicalPoints(project, location, lane, stamp, plan, expectedId, nextId, publish, false);
         });
 

@@ -22,8 +22,9 @@ internal sealed class MusicTimelineStaging(BoundedEditResources resources, Music
     {
         bool losesRelease = target.Family == Kind.LogicalNotes && row.Shape == MusicShape.Direct && row.Secondary != 0;
         if (losesRelease) NonzeroReleaseVelocitiesLost++;
-        _rows.Add(Timing?.Row(row, losesRelease) ?? row, cancel);
+        _rows.Add(ProjectPoints ? row : Timing?.Row(row, losesRelease) ?? row, cancel);
     }
+    internal IEnumerable<MusicRow> OriginalRows(CancellationToken token) => _rows.ReadValues(token);
     internal override void Seal(CancellationToken cancel) => _rows.Seal();
     public override void Dispose() => _rows.Dispose();
 
@@ -54,7 +55,8 @@ internal sealed class MusicTimelineStaging(BoundedEditResources resources, Music
         };
 
     internal IReadOnlyList<TemplateEventClipboardSnapshot> TemplateEvents =>
-        Project<TemplateEventClipboardSnapshot>(Kind.SubVoiceTimelineEvents, static r => new(r.Shape switch
+        Project<TemplateEventClipboardSnapshot>(Kind.SubVoiceTimelineEvents, TemplateValue);
+    internal static TemplateEventClipboardSnapshot TemplateValue(MusicRow r) => new(r.Shape switch
         {
             MusicShape.TemplateNote => Template.Note,
             MusicShape.TemplateController => Template.ControlChange,
@@ -65,5 +67,5 @@ internal sealed class MusicTimelineStaging(BoundedEditResources resources, Music
             MusicShape.Nrpn => Template.NonRegisteredParameter,
             MusicShape.BendRange => Template.PitchBendRange,
             _ => throw new InvalidDataException()
-        }, r.Tick, r.Gate, r.Number, r.Value, r.Secondary, (r.Flags & 1) != 0, (r.Flags & 2) != 0, (r.Flags & 4) != 0));
+        }, r.Tick, r.Gate, r.Number, r.Value, r.Secondary, (r.Flags & 1) != 0, (r.Flags & 2) != 0, (r.Flags & 4) != 0);
 }

@@ -564,6 +564,10 @@ public static partial class ProjectDomainEditCommands
             }
         });
 
+    internal static IProjectEditCommand PasteChannelPoints(MidoraId segmentId, MusicClipboard.MusicPointPaste points) =>
+        Command("Paste Direct MIDI Events", project =>
+            PrepareBoundedDirectMidiEventAppend(project, segmentId, points.ChannelValues, points: points));
+
     internal static IProjectEditCommand PasteDirectMidiEventClipboard(
         IReadOnlyList<DirectMidiEventClipboardSnapshot> snapshots,
         MidoraId segmentId,

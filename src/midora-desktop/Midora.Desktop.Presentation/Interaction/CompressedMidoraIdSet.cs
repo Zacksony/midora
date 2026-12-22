@@ -607,6 +607,7 @@ public sealed class CompressedMidoraIdSet : ITimelineInMemoryIdSet
         private bool _built;
 
         public int Count => _count;
+        internal int PageCount => _pages.Count;
 
         public bool Add(MidoraId id)
         {

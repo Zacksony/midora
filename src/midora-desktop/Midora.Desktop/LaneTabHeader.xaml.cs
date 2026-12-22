@@ -22,6 +22,7 @@ public partial class LaneTabHeader : UserControl
     private LaneTabKey? _restoreAxisKey;
     private long _presentationVersion;
     private bool _refreshPending, _syncing;
+    private readonly object _presentationIdentity = new();
     private (LaneTabKey Key, long Input)? _pendingFocus;
     private int _tabWheelRemainder, _directoryWheelRemainder;
     internal LaneTabHost? Owner { get; set; }
@@ -50,6 +51,8 @@ public partial class LaneTabHeader : UserControl
     private void Detach()
     {
         _pendingFocus = null;
+        if (_workspace?.PresentedLane is { } shown && ReferenceEquals(shown.Presenter, _presentationIdentity))
+            _workspace.PresentedLane = null;
         if (_workspace is not null) _workspace.PropertyChanged -= OnChanged;
         if (_workspace is not null) _workspace.LaneViewStateCaptureRequested -= SaveAxis;
         if (_workspace is TimelineWorkspaceViewModel timeline) timeline.ParameterLaneOptions.CollectionChanged -= OnCollectionChanged;
@@ -122,6 +125,9 @@ public partial class LaneTabHeader : UserControl
         _displayed = key;
         if (Owner.SelectedIndex != index) Owner.SetCurrentValue(System.Windows.Controls.Primitives.Selector.SelectedIndexProperty, index);
         if (key.Type >= 2) Host?.ActivateLaneTarget(_workspace, key, focus);
+        if (_workspace != null)
+            _workspace.PresentedLane = (_presentationIdentity,
+                (_workspace is InstrumentWorkspaceViewModel instrument ? instrument.ActiveSubVoiceId : _workspace.ObjectId).GetValueOrDefault(), key);
         var state = _state; long version = ++_presentationVersion;
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
         {

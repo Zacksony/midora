@@ -36,7 +36,11 @@ public static partial class TimelineObjectListIntegrationTests
         try
         {
             VerifyOnDispatcher(interactive, report);
-            if (!interactive) VerifySharedMusicCommands();
+            if (!interactive)
+            {
+                VerifySharedMusicCommands();
+                VerifySharedMusicCommands(crossLane: true);
+            }
         }
         finally { SynchronizationContext.SetSynchronizationContext(previous); }
     }
@@ -74,6 +78,7 @@ public static partial class TimelineObjectListIntegrationTests
                 VerifyCommandRegions(window, session, fixture.Instrument);
                 VerifyTracks(window, session, fixture.Logical, fixture.Midi);
                 VerifySegmentStrip(window, session, fixture.Logical, fixture.Midi, report);
+                VerifyFilters(window, session, fixture.Logical.Id, fixture.Midi.Id, fixture.Instrument.Id);
                 Assert.Null(PresentationSource.FromVisual(window));
                 return;
             }

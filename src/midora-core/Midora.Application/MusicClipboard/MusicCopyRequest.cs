@@ -42,6 +42,8 @@ internal sealed class MusicCopyRequest
         Kind.OpaqueMidiEvents => ProjectDomainEditCommands.DeleteOpaqueMidiEvents(_source.Owner, _ids),
         Kind.LogicalParameterLane => ProjectDomainEditCommands.DeleteLogicalParameterLane(
             _source.Owner, _source.ParameterLane, deletionConfirmed: true),
+        Kind.LogicalParameterLaneContent when _source.ParameterLane == default =>
+            ProjectDomainEditCommands.DeleteTimelineObjects(new(ProjectTimelineOwnerKind.LogicalSegment, _source.Owner), _ids),
         Kind.LogicalParameterLaneContent => ProjectDomainEditCommands.DeleteLogicalParameterPoints(
             _source.Owner, _source.ParameterLane, _ids),
         Kind.LogicalNotes => ProjectDomainEditCommands.DeleteLogicalNotes(_source.Owner, _ids),
@@ -71,8 +73,8 @@ internal sealed class MusicCopyRequest
         {
             case Kind.ConductorEvents: return writer.Conductor(_ids, _cut);
             case Kind.OpaqueMidiEvents: return writer.Opaque(owner.Midi!, _ids);
-            case Kind.LogicalParameterLane:
-            case Kind.LogicalParameterLaneContent: return writer.Parameter(_source, owner.Logical!, _ids);
+            case Kind.LogicalParameterLane: return writer.Parameter(_source, owner.Logical!, _ids);
+            case Kind.LogicalParameterLaneContent: return writer.Series(_source, owner.Logical!, _ids);
             case Kind.InstrumentChanges: return writer.Changes(_source, _ids);
             case Kind.DirectMidiEvents:
             case Kind.SubVoiceTimelineEvents:

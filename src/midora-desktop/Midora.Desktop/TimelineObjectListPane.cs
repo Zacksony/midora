@@ -8,6 +8,7 @@ using System.Windows.Threading;
 using Midora.Desktop.Presentation.Interaction;
 using Midora.Desktop.Presentation.Rendering;
 using Midora.Desktop.Presentation.Typography;
+using Midora.Domain;
 
 namespace Midora.Desktop;
 
@@ -39,10 +40,11 @@ public sealed class TimelineObjectListContextEventArgs(TimelineObjectListSource 
 public sealed class TimelineObjectListPane : Grid
 {
     public static readonly DependencyProperty SourceProperty = DependencyProperty.Register(nameof(Source),
-        typeof(TimelineObjectListSource), typeof(TimelineObjectListPane), new PropertyMetadata(null, (d, _) => ((TimelineObjectListPane)d).SourceChanged()));
+        typeof(TimelineObjectListSource), typeof(TimelineObjectListPane), new PropertyMetadata(null,
+            (d, e) => ((TimelineObjectListPane)d).SourceChanged((TimelineObjectListSource?)e.OldValue)));
     public static readonly DependencyProperty SelectionProperty = DependencyProperty.Register(nameof(Selection),
         typeof(TimelineSelectionSnapshot), typeof(TimelineObjectListPane), new PropertyMetadata(null, (d, _) =>
-        { var pane = (TimelineObjectListPane)d; pane.CancelPendingInteraction(); pane._rows.InvalidateVisual(); }));
+        { var pane = (TimelineObjectListPane)d; pane.CancelPendingInteraction(); pane._rows.InvalidateVisual(); pane.RefreshCount(); }));
     public static readonly DependencyProperty FirstRowProperty = DependencyProperty.Register(nameof(FirstRow),
         typeof(int), typeof(TimelineObjectListPane), new FrameworkPropertyMetadata(0, FrameworkPropertyMetadataOptions.BindsTwoWayByDefault,
             (d, _) => ((TimelineObjectListPane)d).RequestRows()));
@@ -67,6 +69,12 @@ public sealed class TimelineObjectListPane : Grid
     private Point? _rightDown;
     private bool _rightDragged;
     private bool _waitingForRow;
+    private CancellationTokenSource _counts = new();
+    private MidoraId? _flash;
+    private MidoraId? _restoreId;
+    private readonly DispatcherTimer _highlight = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(1350) };
+    private int _navigation;
+    private int ViewportRows => Math.Max(1, (int)Math.Floor(Math.Max(0, ActualHeight) / RowHeight));
 
     public TimelineObjectListPane()
     {
@@ -75,10 +83,14 @@ public sealed class TimelineObjectListPane : Grid
         ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
         ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         _rows = new(this);
+        _highlight.Tick += (_, _) => { _highlight.Stop(); _flash = null; _rows.InvalidateVisual(); };
         Children.Add(_rows); SetColumn(_scroll, 1); Children.Add(_scroll);
         _scroll.ValueChanged += (_, _) =>
         {
-            if (!_settingScroll) SetCurrentValue(FirstRowProperty, (int)_scroll.Value);
+            if (_settingScroll) return;
+            _restoreId = null;
+            _navigation++;
+            SetCurrentValue(FirstRowProperty, (int)_scroll.Value);
         };
         SizeChanged += (_, _) => RequestRows();
         Loaded += (_, _) => RequestRows();
@@ -118,15 +130,28 @@ public sealed class TimelineObjectListPane : Grid
     public event EventHandler<Exception>? ReadFailed;
     public void RequestLocate(TimelineObjectListRow row) => LocateRequested?.Invoke(this, row);
 
-    private void SourceChanged()
+    private void SourceChanged(TimelineObjectListSource? previous)
     {
+        if (previous != null) previous.ViewChanged -= ViewChanged;
+        if (Source != null) Source.ViewChanged += ViewChanged;
+        ViewChanged();
+    }
+
+    private void ViewChanged()
+    {
+        _restoreId = DataContext is WorkspaceViewModel host && ReferenceEquals(host.ObjectList.Source, Source)
+            && Source?.View.Filter != null ? host.ObjectList.TopRowId : null;
         CancelPendingInteraction(); _anchor = -1; _rightDown = null; CancelDrag(); _visible = [];
+        _highlight.Stop(); _flash = null; _navigation++;
+        _rows.InvalidateVisual();
+        RefreshCount();
         RequestRows();
     }
-    private void ActivityChanged() { if (IsActive) RequestRows(); else StopReading(); }
+    private void ActivityChanged() { if (IsActive) { RefreshCount(); RequestRows(); } else StopReading(); }
     private void StopReading()
     {
         _request.Cancel(); CancelPendingInteraction(); CancelDrag(); _rightDown = null;
+        _counts.Cancel(); _navigation++; _highlight.Stop(); _flash = null;
         _visible = []; _message = ""; _rows.InvalidateVisual();
         Source?.Cancel();
     }
@@ -137,18 +162,54 @@ public sealed class TimelineObjectListPane : Grid
         CancellationToken token = _request.Token;
         var source = Source;
         int capacity = Math.Clamp((int)Math.Ceiling(Math.Max(0, ActualHeight) / RowHeight) + 1, 1, 256);
-        int viewportRows = Math.Max(1, (int)Math.Floor(Math.Max(0, ActualHeight) / RowHeight));
+        int viewportRows = ViewportRows;
+        var view = source?.View;
+        if (view != null && view.Count == null && IsActive && IsLoaded && IsVisible && view.Current)
+        {
+            _message = "Filtering…"; _visible = []; _scroll.IsEnabled = false; _rows.InvalidateVisual();
+            try
+            {
+                await view.PrepareAsync(token);
+                if (token.IsCancellationRequested || !view.Current) return;
+            }
+            catch (OperationCanceledException) { return; }
+            catch (Exception ex)
+            {
+                if (!token.IsCancellationRequested && view.Current)
+                {
+                    _message = "Filter unavailable. Reset or edit the filter.";
+                    _rows.InvalidateVisual(); ReadFailed?.Invoke(this, ex);
+                }
+                return;
+            }
+        }
+        if (IsActive && IsLoaded && IsVisible && view is { Current: true, Filter: not null } && _restoreId is { } anchor)
+        {
+            try
+            {
+                var row = await view.LocateAsync(anchor, CompressedMidoraIdSet.Empty, token);
+                if (token.IsCancellationRequested || !view.Current) return;
+                if (_restoreId == anchor)
+                {
+                    _restoreId = null;
+                    if (row.Index >= 0 && row.Index != FirstRow) { SetCurrentValue(FirstRowProperty, row.Index); return; }
+                }
+            }
+            catch (OperationCanceledException) { return; }
+            catch (Exception ex) { if (view.Current && !token.IsCancellationRequested) ReadFailed?.Invoke(this, ex); }
+        }
+        int count = view?.Count ?? 0;
         _settingScroll = true;
         try
         {
-            _scroll.Maximum = Math.Max(0, (source?.Count ?? 0) - viewportRows);
+            _scroll.Maximum = Math.Max(0, count - viewportRows);
             _scroll.Value = Math.Clamp(FirstRow, 0, _scroll.Maximum);
             _scroll.ViewportSize = viewportRows; _scroll.LargeChange = viewportRows;
             _scroll.IsEnabled = _scroll.Maximum > 0;
         }
         finally { _settingScroll = false; }
         int first = (int)_scroll.Value;
-        if (source is not null && IsActive && FirstRow != first) { SetCurrentValue(FirstRowProperty, first); return; }
+        if (view?.Count != null && IsActive && FirstRow != first) { SetCurrentValue(FirstRowProperty, first); return; }
         // Retain the previous page while refreshing exactly the same location;
         // scrolling elsewhere must never display old rows at new ordinals.
         if (first != _first) _visible = [];
@@ -158,9 +219,11 @@ public sealed class TimelineObjectListPane : Grid
         _message = "Loading objects…"; _rows.InvalidateVisual();
         try
         {
-            var rows = await source.ReadRowsAsync(first, Math.Min(capacity, source.Count - first), token);
-            if (token.IsCancellationRequested || !ReferenceEquals(Source, source) || !IsActive || !IsVisible) return;
-            _visible = rows; _message = rows.Length == 0 ? "No objects" : "";
+            var rows = await view!.ReadRowsAsync(first, Math.Min(capacity, count - first), token);
+            if (token.IsCancellationRequested || !view.Current || !ReferenceEquals(Source, source) || !IsActive || !IsVisible) return;
+            _visible = rows; _message = rows.Length == 0 ? view.Filter != null ? "No matches" : "No objects" : "";
+            if (DataContext is WorkspaceViewModel owner && ReferenceEquals(owner.ObjectList.Source, source))
+                owner.ObjectList.TopRowId = rows.Length == 0 ? null : rows[0].Id;
             _rows.InvalidateVisual();
         }
         catch (OperationCanceledException) { }
@@ -172,22 +235,77 @@ public sealed class TimelineObjectListPane : Grid
         }
     }
 
+    internal async Task<TimelineObjectListSource.Location?> LocateSelectionAsync(WorkspaceViewModel workspace,
+        CancellationToken token)
+    {
+        if (!IsActive || Source is not { } source) return null;
+        var view = source.View;
+        var selection = workspace.Selection;
+        long revision = selection.Revision;
+        int request = ++_navigation;
+        var target = await view.LocateAsync(selection.Primary, selection.SharedIds, token);
+        if (revision != selection.Revision || request != _navigation || token.IsCancellationRequested ||
+            !IsActive || !ReferenceEquals(Source, source) || !view.Current || !ReferenceEquals(workspace, DataContext)) return null;
+        workspace.ObjectList.Notice = target.Filtered ? "The selected object is hidden by this filter."
+            : target.Index < 0 ? "The selection has no object in this List." : "";
+        if (target.Index >= 0)
+        {
+            _restoreId = null;
+            SetCurrentValue(FirstRowProperty, Math.Max(0, target.Index - ViewportRows / 2));
+            _highlight.Stop(); _flash = target.Id; _highlight.Start();
+            _rows.InvalidateVisual();
+        }
+        return target;
+    }
+
+    private async void RefreshCount()
+    {
+        _counts.Cancel(); _counts.Dispose(); _counts = new();
+        if (!IsActive || DataContext is not WorkspaceViewModel host || Source?.View is not { Current: true } view ||
+            !ReferenceEquals(host.ObjectList.Source, Source)) return;
+        var token = _counts.Token;
+        host.ObjectList.Notice = "";
+        var ids = host.Selection.SharedIds;
+        if (view.Filter == null)
+        {
+            host.ObjectList.Status = $"{view.Source.Count:N0} rows · {ids.Count:N0} selected";
+            return;
+        }
+        host.ObjectList.Status = "Filtering…";
+        try
+        {
+            await view.PrepareAsync(token);
+            var subset = await view.IntersectAsync(ids, token);
+            if (!token.IsCancellationRequested && view.Current && ReferenceEquals(ids, host.Selection.SharedIds))
+                host.ObjectList.Status = $"{view.Count:N0} / {view.Source.Count:N0} rows · {subset.Count:N0} selected here · {ids.Count - subset.Count:N0} hidden";
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            if (!token.IsCancellationRequested && view.Current)
+            {
+                host.ObjectList.Status = "Unable to count matches";
+                ReadFailed?.Invoke(this, ex);
+            }
+        }
+    }
+
     private int Hit(Point point, bool allowUnloaded = false)
     {
-        if (!IsActive || Source is not { Count: > 0 } source
+        if (!IsActive || Source?.View.Count is not { } count || count == 0
             || !allowUnloaded && (point.X < 0 || point.X > _rows.ActualWidth)) return -1;
         int ordinal = _first + (int)Math.Floor(point.Y / RowHeight);
-        if (allowUnloaded) return Math.Clamp(ordinal, 0, source.Count - 1);
+        if (allowUnloaded) return Math.Clamp(ordinal, 0, count - 1);
         // The ordinal is authoritative even while its page is cold. Commands
         // resolve the actual row asynchronously instead of treating it as blank.
-        return point.Y >= 0 && point.Y < _rows.ActualHeight && ordinal < source.Count ? ordinal : -1;
+        return point.Y >= 0 && point.Y < _rows.ActualHeight && ordinal < count ? ordinal : -1;
     }
     private TimelineObjectListRow? VisibleRow(int ordinal) => ordinal >= _first && ordinal - _first < _visible.Length
         ? _visible[ordinal - _first] : null;
 
     internal bool IsTrueEmptySpace(Point point) => Source is { } source
         && point.X >= 0 && point.X < _rows.ActualWidth && point.Y >= 0 && point.Y < _rows.ActualHeight
-        && _first + (long)Math.Floor(point.Y / RowHeight) >= source.Count;
+        && _first + (long)Math.Floor(point.Y / RowHeight) >= source.View.Count;
 
     private void OnPointerDown(object sender, MouseButtonEventArgs e)
     {
@@ -275,14 +393,14 @@ public sealed class TimelineObjectListPane : Grid
         CancellationToken token = request.Token;
         var source = Source;
         var selection = Selection;
-        if (!IsActive || source is null || source.IsDisposed || ordinal < 0 || ordinal >= source.Count) return;
+        if (!IsActive || source is null || source.IsDisposed || ordinal < 0 || source.View.Count is not { } count || ordinal >= count) return;
         try
         {
             var row = VisibleRow(ordinal);
             if (row is null)
             {
                 _waitingForRow = true;
-                var resolved = await source.ReadRowsAsync(ordinal, 1, token);
+                var resolved = await source.View.ReadRowsAsync(ordinal, 1, token);
                 if (resolved.Length != 1) return;
                 row = resolved[0];
             }
@@ -332,6 +450,8 @@ public sealed class TimelineObjectListPane : Grid
                     && (!row.IsInstrumentChange || selection.Contains(row.InstrumentChange.BankEventId)
                         && (row.InstrumentChange.BankLsbEventId is not { } lsb || selection.Contains(lsb)));
                 if (isSelected) dc.DrawRectangle(selected, null, new(0, y, ActualWidth, RowHeight));
+                if (row.Id == owner._flash)
+                    dc.DrawRectangle(null, new Pen(normal, 1), new(1, y + 1, Math.Max(0, ActualWidth - 2), RowHeight - 2));
                 Text(row.Tick.ToString(CultureInfo.InvariantCulture), 8, y, 78, muted);
                 Text(owner.Source?.GetRowTypeLabel(row) ?? TimelineObjectListSource.GetTypeLabel(row), 92, y, 105, normal);
                 Text(TimelineObjectListSource.GetValueLabel(row), 203, y, Math.Max(1, ActualWidth - 211), muted);

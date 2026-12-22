@@ -1,0 +1,5 @@
+<Project>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'Midora.Desktop.Tests'">
+    <Compile Include="$(MSBuildThisFileDirectory)KitCheck.cs" Link="Testing/BatchIIIKitCheck.cs" />
+  </ItemGroup>
+</Project>

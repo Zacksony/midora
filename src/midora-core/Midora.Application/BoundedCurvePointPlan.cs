@@ -81,7 +81,7 @@ internal sealed class BoundedCurvePointPlan : IDisposable
 
     public static BoundedCurvePointPlan Append(CurvePointQuerySnapshot source,
         IEnumerable<CurvePointSnapshotValue> values, Func<MidoraId> allocateId,
-        Action<CurvePointSnapshotValue> validate)
+        Action<CurvePointSnapshotValue> validate, MusicClipboard.MusicPointPaste? points = null)
     {
         BulkEditPreparationContext scope = BulkEditPreparationContext.Current!;
         source.PrepareOrdinalLookup(BoundedTimelineOrdinalIndexBuilder.Instance, scope.Token);
@@ -104,7 +104,7 @@ internal sealed class BoundedCurvePointPlan : IDisposable
         planned.Seal();
         original.Seal();
         return Resolve(source, selectedView, planned, deleted, original, affected,
-            resolveCollisions: true, duplicate: true, scope);
+            resolveCollisions: true, duplicate: true, scope, points: points);
     }
 
     private static BoundedCurvePointPlan Resolve(CurvePointQuerySnapshot source,
@@ -114,7 +114,7 @@ internal sealed class BoundedCurvePointPlan : IDisposable
         BoundedEditRecordStore<MidoraId> original,
         BoundedEditRecordStore<MidoraId> affected,
         bool resolveCollisions, bool duplicate, BulkEditPreparationContext scope,
-        bool rejectCollisions = false, bool formalOrderWins = false)
+        bool rejectCollisions = false, bool formalOrderWins = false, MusicClipboard.MusicPointPaste? points = null)
     {
         using var ordered = BoundedEditSort.Sort(planned,
             Comparer<BoundedCurveChange>.Create((a, b) =>
@@ -236,6 +236,7 @@ internal sealed class BoundedCurvePointPlan : IDisposable
                 if (!duplicate && ContainsOrdinal(selected, ordinal)) continue;
                 if (formalOrderWins && ordinal == winningOrdinal) continue;
                 if (rejectCollisions) throw new InvalidOperationException("The point edit would create an overlap.");
+                points?.Replacing(current.Tick);
                 deleted.Add(new(ordinal, true, current), scope.Token);
                 affected.Add(current.Id, scope.Token);
             }

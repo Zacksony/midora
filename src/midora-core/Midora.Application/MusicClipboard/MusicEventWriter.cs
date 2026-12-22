@@ -4,14 +4,14 @@ using Code = Midora.Application.MusicClipboard.MusicEventCode;
 
 namespace Midora.Application.MusicClipboard;
 
-internal sealed class MusicEventWriter(ProjectDocumentSession document, long revision, BulkEditPreparationContext scope)
+internal sealed partial class MusicEventWriter(ProjectDocumentSession document, long revision, BulkEditPreparationContext scope)
 {
     private MusicCells _cells = null!;
     private long _anchor = -1, _last;
     private int _key;
     private CancellationToken Token => scope.Token;
 
-    internal FrozenObjects Build(MusicType type, int expected, Action write, long source = 0)
+    internal FrozenObjects Build(MusicType type, int expected, Action write, long source = 0, int items = 0)
     {
         _cells = new(scope.Resources);
         try
@@ -22,7 +22,7 @@ internal sealed class MusicEventWriter(ProjectDocumentSession document, long rev
                 throw new InvalidOperationException("The selection changed or contains objects outside its source.");
             _cells.Seal(Token);
             var info = new MusicObjectDescriptor(document.MusicSessionId, revision, document.Project.TicksPerQuarterNote,
-                Math.Max(0, _anchor), _last, _key, _cells.Count, type, source);
+                Math.Max(0, _anchor), _last, _key, _cells.Count, type, source, items);
             MusicCodec.Size(info.Layout);
             return new(info, _cells);
         }
@@ -198,29 +198,23 @@ internal sealed class MusicEventWriter(ProjectDocumentSession document, long rev
             ?? throw new InvalidOperationException("Rebind the broken Logical Parameter Lane before copying.");
         using var budget = scope.Resources.ReserveWorking(parameter.EnumItems.Count * 128L);
         var contract = MusicParameters.Describe(parameter, Token);
-        bool whole = source.Family == Kind.LogicalParameterLane;
-        if (whole && (ids.Count != 1 || !ids.Contains(lane.Id)))
+        if (ids.Count != 1 || !ids.Contains(lane.Id))
             throw new InvalidOperationException("Select the source parameter lane.");
         var points = lane.Points.CreateQuerySnapshot();
-        // The generic sparse reader installs a persistent ordinal index. Do not
-        // build one for a whole lane, a small source, or a dense selection.
-        bool scan = whole || points.Count <= 4096 || ids.Count * 8L >= points.Count;
-        using var order = BoundedEditSort.Sort(scan ? Scan() :
-            ProjectTimelineReadPreparation.ReadSelectedValues(document.Project, points, ids, Token, scope.ProgressInRange(0, .4)),
+        using var order = BoundedEditSort.Sort(Scan(),
             Comparer<CurvePointSnapshotValue>.Create(static (a, b) =>
             {
                 int c = a.Tick.CompareTo(b.Tick);
                 return c != 0 ? c : a.Id.CompareTo(b.Id);
             }), scope.Resources, Token, scope.ProgressInRange(.4, .3));
-        return Build(whole ? MusicType.ParameterLane : MusicType.ParameterPoints,
-            whole ? checked(points.Count + 1) : ids.Count, () =>
+        return Build(MusicType.ParameterLane, checked(points.Count + 1), () =>
             {
                 Code code = parameter.Type switch
                 {
                     LogicalParameterType.Integer => Code.Integer, LogicalParameterType.Double => Code.Double,
                     LogicalParameterType.Enum => Code.Enum, _ => throw new InvalidDataException()
                 };
-                MusicCodec.AppendText(_cells, _key = whole ? 1 : 0, new(0, code), parameter.Name, Token);
+                MusicCodec.AppendText(_cells, _key = 1, new(0, code), parameter.Name, Token);
                 if (contract.EnumDigest != null) MusicCodec.AppendBytes(_cells, contract.EnumDigest, Token);
                 foreach (var point in order.ReadValues(Token))
                 {
@@ -235,8 +229,7 @@ internal sealed class MusicEventWriter(ProjectDocumentSession document, long rev
             for (int i = 0; i < points.Count; i++)
             {
                 Token.ThrowIfCancellationRequested();
-                var point = points.GetByOrdinal(i);
-                if (whole || ids.Contains(point.Id)) yield return point;
+                yield return points.GetByOrdinal(i);
                 if ((i & 255) == 0) scope.Checkpoint(i, points.Count, TimelineEditPreparationPhase.ReadingSelection, 0, .4);
             }
         }

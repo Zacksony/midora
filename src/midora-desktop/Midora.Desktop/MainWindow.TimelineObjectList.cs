@@ -62,11 +62,12 @@ public partial class MainWindow
                 {
                     if (pane.DataContext is not WorkspaceViewModel workspace) return;
                     await SelectObjectListRowAsync(pane, row);
-                    if (row.IsInstrumentChange && row.IsSelected(workspace.Selection.IdSet))
-                    { RunInstrumentAction(workspace, "Properties", () => pane.Focus()); return; }
-                    if (ReferenceEquals(_session.ActiveWorkspace, workspace) && ReferenceEquals(pane.DataContext, workspace)
-                        && workspace.Selection.Primary == row.Id && workspace.Selection.Ids.Count == 1)
-                        await OpenWorkspacePropertiesCoreAsync(workspace);
+                    if (!ReferenceEquals(_session.ActiveWorkspace, workspace) || !ReferenceEquals(pane.DataContext, workspace)
+                        || workspace.Selection.Primary != row.Id || !row.IsSelected(workspace.Selection.IdSet)
+                        || GetCachedObjectListSelection(workspace) is not { } current) return;
+                    if (row.IsInstrumentChange)
+                    { RunInstrumentAction(workspace, "Properties", () => pane.Focus(), partition: current); return; }
+                    if (current.Ids.Count == 1) await OpenListPropertiesAsync(workspace, current);
                 }
                 catch (Exception ex) { ShowError("Properties", ex.Message); }
             };
@@ -147,7 +148,8 @@ public partial class MainWindow
         ObjectListInteraction state = _objectListInteractions.GetOrCreateValue(pane);
         state.Cancel();
         CancellationToken token = state.Cancellation.Token;
-        if (e.First < 0)
+        var view = source.View;
+        if (e.First < 0 && view.Filter == null)
         {
             workspace.Selection.Clear();
             _session.RefreshWorkspaceSelection(workspace);
@@ -158,25 +160,36 @@ public partial class MainWindow
         CompressedMidoraIdSet basis = workspace.Selection.SharedIds;
         try
         {
-            IReadOnlyCollection<MidoraId> range = e.First == e.Last && e.Primary is { } row
-                ? row.SelectionIds.ToArray() : await source.ReadSelectionAsync(e.First, e.Last, token);
+            var visible = await view.IntersectAsync(basis, token);
+            IReadOnlyCollection<MidoraId> range = e.First < 0 ? CompressedMidoraIdSet.Empty
+                : e.First == e.Last && e.Primary is { } row
+                    ? row.SelectionIds.ToArray() : await view.ReadSelectionAsync(e.First, e.Last, token);
             var prepared = await Task.Run(() =>
             {
-                CompressedMidoraIdSet ids = CompressedMidoraIdSet.Create(range, token);
+                var touched = CompressedMidoraIdSet.Create(range, token);
+                var ids = touched;
                 if (!e.ForceSingle && e.Modifiers.HasFlag(ModifierKeys.Control))
-                    ids = e.Modifiers.HasFlag(ModifierKeys.Shift) ? basis.Union(ids) : basis.SymmetricExcept(ids);
-                TimelineObjectSelection partition = TimelineObjectSelection.Capture(project, owner, ids, token);
-                return partition;
+                    ids = e.Modifiers.HasFlag(ModifierKeys.Shift) ? visible.Union(ids) : visible.SymmetricExcept(ids);
+                // A partial raw Inst. selection isn't a selected wrapper. Selecting
+                // its visible row explicitly is the only way to complete the set.
+                var hidden = basis.Except(visible).Except(touched);
+                return TimelineObjectSelection.Capture(project, owner, ids, token) with
+                {
+                    FilterVersion = view.FilterVersion, Hidden = hidden, AllIds = ids.Union(hidden)
+                };
             }, token);
             token.ThrowIfCancellationRequested();
-            if (!ReferenceEquals(pane.Source, source) || _session.Document?.PublicationRevision != documentRevision
+            if (!view.Current || !ReferenceEquals(pane.Source, source) || _session.Document?.PublicationRevision != documentRevision
                 || workspace.Selection.Revision != selectionRevision || !_session.Workspaces.Contains(workspace)) return;
             MidoraId? primary = e.Primary is { } selected && prepared.Ids.Contains(selected.Id) ? selected.Id
-                : prepared.Ids.TryGetMinimum(out MidoraId first) ? first : null;
-            if (prepared.HomogeneousSource is { } homogeneous)
+                : prepared.Ids.TryGetMinimum(out MidoraId first) ? first
+                : workspace.Selection.Primary is { } previous && prepared.Hidden.Contains(previous) ? previous
+                : prepared.Hidden.TryGetMinimum(out var remaining) ? remaining : null;
+            if (prepared.Hidden.Count == 0 && prepared.HomogeneousSource is { } homogeneous)
                 workspace.Selection.RegisterTimelineMaterialization(prepared.Ids, homogeneous,
                     WorkspaceSelectionRangeMode.Replace, prepared.Ids.Count, 0);
-            workspace.Selection.AdoptMaterialized(prepared.Ids, primary);
+            view.Remember(prepared.AllIds, prepared.Ids);
+            workspace.Selection.AdoptMaterialized(prepared.AllIds, primary);
             CacheObjectListSelection(workspace, prepared);
             _lastTimelineCommandSurface = ObjectListCommandSurface(workspace, prepared.Notes.Count != 0);
             _session.RefreshWorkspaceSelection(workspace);
@@ -193,10 +206,19 @@ public partial class MainWindow
         cache.DocumentRevision = _session.Document?.PublicationRevision ?? -1;
     }
 
+    private TimelineObjectListSource.Projection? ActiveListView(WorkspaceViewModel workspace) =>
+        ActiveArea == EditorArea.Objects ? workspace.ObjectList.Source?.View : null;
+
     private TimelineObjectSelection? GetCachedObjectListSelection(WorkspaceViewModel workspace) =>
+        GetCachedSelectionPartition(workspace, ActiveListView(workspace));
+
+    private TimelineObjectSelection? GetCachedSelectionPartition(WorkspaceViewModel workspace,
+        TimelineObjectListSource.Projection? view) =>
         _objectListSelections.TryGetValue(workspace, out var cache)
         && cache.SelectionRevision == workspace.Selection.Revision
-        && cache.DocumentRevision == _session.Document?.PublicationRevision ? cache.Value : null;
+        && cache.DocumentRevision == _session.Document?.PublicationRevision
+        && cache.Value?.FilterVersion == (view?.FilterVersion ?? 0)
+        && ReferenceEquals(cache.Value?.AllIds, workspace.Selection.SharedIds) ? cache.Value : null;
 
     private bool IsObjectListSelectionCommandContext(WorkspaceViewModel workspace) =>
         TryGetTimelineObjectOwner(workspace, out _)
@@ -219,18 +241,21 @@ public partial class MainWindow
                 || !ReferenceEquals(_session.ActiveWorkspace, workspace) || IsTransientInputSurfaceOpen()) return;
             if (selection.InstrumentMembers.Count != 0)
             {
-                if (key is Key.P or Key.Q) RunInstrumentAction(workspace, key == Key.P ? "Properties" : "Scale", RestoreRegionLater);
+                if (key is Key.P or Key.Q) RunInstrumentAction(workspace, key == Key.P ? "Properties" : "Scale",
+                    RestoreRegionLater, partition: selection);
                 return;
             }
             if (key == Key.P)
             {
                 if (!selection.ContainsOpaque || selection.Ids.Count == 1)
-                    await OpenWorkspacePropertiesCoreAsync(workspace);
+                    await OpenListPropertiesAsync(workspace, selection);
                 return;
             }
             if (!_session.CanEditProject || selection.HomogeneousSource is not { } source) return;
             _lastTimelineCommandSurface = ObjectListCommandSurface(workspace, selection.Notes.Count != 0);
-            _timelineSelectionOperationContext = CreateTimelineSelectionOperationContext(source, selection.Ids);
+            if (CreateTimelineSelectionOperationContext(source, selection.Ids) is not { } context) return;
+            _timelineSelectionOperationContext = context with
+                { RetainedIds = selection.RetainHidden, FrozenSelectionRevision = workspace.Selection.Revision };
             if (!PrepareForModalSurface()) return;
             switch (key)
             {
@@ -243,18 +268,38 @@ public partial class MainWindow
         catch (Exception ex) { ShowError("Timeline objects", ex.Message); }
     }
 
-    private async Task<TimelineObjectSelection?> ReadObjectListSelectionAsync(WorkspaceViewModel workspace,
-        CancellationToken token = default)
+    private async Task OpenListPropertiesAsync(WorkspaceViewModel workspace, TimelineObjectSelection current)
     {
-        if (GetCachedObjectListSelection(workspace) is { } cached) return cached;
+        if (current.FilterVersion == 0) await OpenWorkspacePropertiesCoreAsync(workspace);
+        else if (current.ContainsOpaque && current.Ids.Count == 1) OpenOpaqueObjectProperties(workspace, current.Ids.First());
+        else await OpenObjectSubsetPropertiesAsync(workspace, current.Ids, current.Hidden, current.HomogeneousSource,
+            workspace.Selection.Revision);
+    }
+
+    private Task<TimelineObjectSelection?> ReadObjectListSelectionAsync(WorkspaceViewModel workspace,
+        CancellationToken token = default) => ReadSelectionPartitionAsync(workspace, forCanvas: false, token);
+
+    private async Task<TimelineObjectSelection?> ReadSelectionPartitionAsync(WorkspaceViewModel workspace,
+        bool forCanvas, CancellationToken token)
+    {
+        var view = forCanvas ? null : ActiveListView(workspace);
+        if (!forCanvas && ActiveArea == EditorArea.Objects && view is not { Current: true }) return null;
+        if (GetCachedSelectionPartition(workspace, view) is { } cached) return cached;
         if (_session.Project is not MidoraProject project || !TryGetTimelineObjectOwner(workspace, out var owner)) return null;
         long revision = _session.Document!.PublicationRevision, selectedRevision = workspace.Selection.Revision;
         var ids = workspace.Selection.SharedIds;
-        var selection = await Task.Run(() => TimelineObjectSelection.Capture(project, owner, ids, token), token);
+        var visible = view == null ? ids : await view.IntersectAsync(ids, token);
+        var selection = await Task.Run(() => TimelineObjectSelection.Capture(project, owner, visible, token) with
+        {
+            FilterVersion = view?.FilterVersion ?? 0, AllIds = ids, Hidden = ids.Except(visible)
+        }, token);
         token.ThrowIfCancellationRequested();
         if (_session.Document?.PublicationRevision != revision || workspace.Selection.Revision != selectedRevision
+            || (!forCanvas && view != ActiveListView(workspace)) || view is { Current: false }
             || !_session.Workspaces.Contains(workspace)) return null;
-        CacheObjectListSelection(workspace, selection);
+        // A background toolbar query must not evict a filtered List command target.
+        if (!forCanvas || ActiveListView(workspace)?.Filter == null)
+            CacheObjectListSelection(workspace, selection);
         return selection;
     }
 
@@ -263,9 +308,11 @@ public partial class MainWindow
         if (sender is not TimelineObjectListPane pane || pane.DataContext is not WorkspaceViewModel workspace) return;
         try
         {
+            var view = e.Source.View;
             if (e.Row is { } row && !row.IsSelected(workspace.Selection.IdSet))
                 await SelectObjectListRowAsync(pane, row);
-            if (!ReferenceEquals(pane.Source, e.Source) || !pane.IsVisible) return;
+            if (!view.Current || !ReferenceEquals(pane.Source, e.Source) || !pane.IsVisible ||
+                e.Row is { } clicked && !clicked.IsSelected(workspace.Selection.IdSet)) return;
             ContextMenu menu = new() { PlacementTarget = pane, Placement = PlacementMode.MousePoint };
             menu.SetResourceReference(StyleProperty, typeof(ContextMenu));
             pane.ContextMenu = menu;
@@ -335,6 +382,10 @@ public partial class MainWindow
         long revision = workspace.Selection.Revision;
         long documentRevision = _session.Document?.PublicationRevision ?? -1;
         var pasteSurface = menu.PlacementTarget as TimelineSurface;
+        // Floating tools belong to their canvas even while the List has focus.
+        // Only commands originating in the List use its visible subset.
+        bool forCanvas = pasteSurface != null && menu.Tag is TimelineSelectionAction;
+        var listView = forCanvas ? null : ActiveListView(workspace);
         long? hereTick = menu.Tag is not TimelineSelectionAction &&
             pasteSurface?.ContextTargetPosition is Point point && pasteSurface.TryGetNavigationTick(point, out long tick) ? tick : null;
         menu.Items.Clear();
@@ -344,10 +395,12 @@ public partial class MainWindow
         menu.Closed += closed;
         try
         {
-            var selection = await ReadObjectListSelectionAsync(workspace, cancellation.Token);
+            var selection = await ReadSelectionPartitionAsync(workspace, forCanvas, cancellation.Token);
             if (requireOpen && !menu.IsOpen || selection is null || !Current()) return;
             menu.Items.Clear();
             bool canEdit = _session.CanEditProject;
+            if (selection.FilterVersion != 0)
+                Add(menu.Items, $"{selection.Ids.Count:N0} selected here · {selection.Hidden.Count:N0} hidden", () => { }, false);
             if (selection.InstrumentMembers.Count != 0)
             {
                 var instrumentMenu = InstrumentMenu(workspace, true, partition: selection, here: hereTick,
@@ -385,7 +438,7 @@ public partial class MainWindow
                 _lastTimelineCommandSurface = eventSurface;
                 OnBatchCreateTimelineObjectsClick(this, new());
             }, canEdit && eventCreation);
-            if ((selection.IsMixed || selection.InstrumentMembers.Count == 0) && menu.Tag is not TimelineSelectionAction)
+            if ((selection.IsMixed || selection.InstrumentMembers.Count == 0 || pasteSurface == null) && menu.Tag is not TimelineSelectionAction)
             {
                 MenuItem? paste = null, here = null;
                 paste = Add(menu.Items, "Paste", () => OnPasteClick(paste!, new()), false, "Ctrl+V");
@@ -395,15 +448,17 @@ public partial class MainWindow
             Add(menu.Items, "Deselect All", () => DeselectTimelineObjects(workspace), selection.Ids.Count != 0, DeselectAllGesture);
             if (hitRow is { } row && menu.PlacementTarget is TimelineObjectListPane pane)
                 Add(menu.Items, "Locate", () => LocateObjectListRow(pane, row));
+            if (pasteSurface != null && menu.Tag is not TimelineSelectionAction && selection.Ids.Count > 0)
+                Add(menu.Items, "Locate in List", () => LocateInList(workspace));
 
             void DeleteAll() => Run(async () => await ExecuteStagedProjectOperationAsync("Delete timeline objects",
                 ProjectDomainEditCommands.DeleteTimelineObjects(selection.Owner, selection.Ids), workspace,
-                _lastTimelineCommandSurface));
+                _lastTimelineCommandSurface, retainedSelectionIds: selection.RetainHidden));
 
             void PopulateType(ItemCollection items, bool notes)
             {
                 CompressedMidoraIdSet ids = notes ? selection.Notes : selection.Events;
-                CompressedMidoraIdSet retained = (notes ? selection.Events : selection.Notes).Union(selection.InstrumentMembers);
+                CompressedMidoraIdSet retained = selection.AllIds.Except(ids);
                 WorkspaceTimelineSelectionSource? source = notes ? selection.NoteSource : selection.EventSource;
                 WorkspaceTimelineSelectionSource? quantizeSource = notes ? source : selection.EventQuantizeScope;
                 TimelineSelectionOperationContext? operation = source is { } homogeneous
@@ -418,7 +473,7 @@ public partial class MainWindow
                 MenuItem? copyItem = null, cutItem = null;
                 copyItem = Add(items, "Copy", () => Run(() => CopySubset(false)), false, selection.IsMixed ? null : "Ctrl+C");
                 cutItem = Add(items, "Cut", () => Run(() => CopySubset(true)), false, selection.IsMixed ? null : "Ctrl+X");
-                if (MusicCommandContext.Capture(_session.Document, workspace) is { } captured)
+                if (MusicContext(pasteSurface, fromList: listView != null) is { } captured)
                     BindCopyItems(captured, workspace, cutItem, copyItem, selection, notes);
                 Add(items, "Delete", () => Run(async () => await ExecuteStagedProjectOperationAsync("Delete timeline objects",
                     ProjectDomainEditCommands.DeleteTimelineObjects(selection.Owner, ids), workspace,
@@ -493,6 +548,7 @@ public partial class MainWindow
         }
         finally { menu.Closed -= closed; }
         bool Current() => _session.Document?.PublicationRevision == documentRevision
+            && (forCanvas || listView == ActiveListView(workspace)) && listView is not { Current: false }
             && workspace.Selection.Revision == revision && ReferenceEquals(_session.ActiveWorkspace, workspace);
         async void Run(Func<Task> action)
         {
@@ -518,7 +574,8 @@ public partial class MainWindow
         }, canCancel: true);
         if (read && properties is { Fields.Count: > 0 } && workspace.Selection.Revision == selectionRevision)
         {
-            ObjectPropertiesDialog dialog = new(_session, workspace, properties, context, retained) { Owner = this };
+            ObjectPropertiesDialog dialog = new(_session, workspace, properties, context, retained)
+                { Owner = this, ListView = ActiveListView(workspace) };
             ShowModalDialog(dialog);
             _session.RefreshWorkspaceSelection(workspace);
         }

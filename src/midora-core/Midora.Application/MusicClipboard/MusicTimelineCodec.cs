@@ -23,7 +23,7 @@ internal static partial class MusicCodec
             Kind.DirectMidiNotes => 0x2001,
             Kind.LogicalNotes => 0x2002,
             Kind.DirectMidiEvents => 0x2003,
-            Kind.SubVoiceTimelineEvents => 0x2004,
+            Kind.SubVoiceTimelineEvents => value.Component == MusicComponent.None ? 0x2004 : 0x2005,
             _ => throw Unsupported()
         });
         scope.CopyTo(p[24..56]);
@@ -44,6 +44,7 @@ internal static partial class MusicCodec
         Put(p[148..], value.Lane.Number);
         Put(p[152..], value.Instrument);
         Put(p[160..], value.TemplateLength);
+        Put(p[168..], (int)value.Component);
         Put(p[264..], Total(section.PageCount, section.Bytes));
         hash.CopyTo(p[272..304]);
         SHA256.HashData(p[..^32], p[^32..]);
@@ -60,12 +61,14 @@ internal static partial class MusicCodec
             0x2001 => Kind.DirectMidiNotes,
             0x2002 => Kind.LogicalNotes,
             0x2003 => Kind.DirectMidiEvents,
-            0x2004 => Kind.SubVoiceTimelineEvents,
+            0x2004 or 0x2005 => Kind.SubVoiceTimelineEvents,
             _ => throw Unsupported()
         };
         Require(Total(I(p[120..]), L(p[128..])) == length && I(p[92..]) is >= 0 and <= ushort.MaxValue);
         MusicDescriptor music = new(kind, new((MusicShape)I(p[92..]), I(p[148..])), new Guid(p[72..88]),
-            L(p[112..]), I(p[88..]), L(p[96..]), L(p[104..]), I(p[124..]), L(p[152..]), L(p[160..]));
+            L(p[112..]), I(p[88..]), L(p[96..]), L(p[104..]), I(p[124..]), L(p[152..]), L(p[160..]))
+            { Component = (MusicComponent)I(p[168..]) };
+        Require((I(p[20..]) == 0x2005) == (music.Component != MusicComponent.None));
         music.Validate();
         Require(Size(music.Layout) == length);
         return music.Layout;

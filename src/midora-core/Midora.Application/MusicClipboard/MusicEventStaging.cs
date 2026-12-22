@@ -27,6 +27,20 @@ internal sealed class MusicEventStaging : MusicStaging, IReadOnlyCollection<Cond
     internal double? Minimum { get; private set; }
     internal double? Maximum { get; private set; }
     internal byte[]? EnumDigest { get; private set; }
+    internal MusicSeriesDomain[] Series { get; private set; } = [];
+    private IDisposable? _directoryBudget;
+    internal void SetSeries(MusicSeriesDomain[] domains)
+    {
+        Series = domains;
+        // Non-interactive, exact-target readers retain the old one-lane checks.
+        if (domains.Length == 1)
+        {
+            SetParameter(domains[0].Name, domains[0].Type);
+            EnumDigest = domains[0].EnumDigest;
+        }
+    }
+    internal void OwnDirectory(IDisposable? budget) => _directoryBudget = budget;
+    internal IEnumerable<MusicEvent> OriginalPoints(CancellationToken token) => _events.ReadValues(token);
     internal void SetParameter(string name, LogicalParameterType type) => (ParameterName, ParameterType) = (name, type);
     internal void SetEnumDigest(ReadOnlySpan<byte> digest) => EnumDigest = digest.ToArray();
 
@@ -40,7 +54,7 @@ internal sealed class MusicEventStaging : MusicStaging, IReadOnlyCollection<Cond
 
     internal void Append(MusicEvent e, CancellationToken token)
     {
-        if (Timing != null)
+        if (Timing != null && !ProjectPoints)
         {
             e = e with { Tick = Timing.Point(e.Tick) };
             if (e.Tick == _previous && e.Code is Code.Step or Code.Change) Coalesced++;
@@ -60,7 +74,14 @@ internal sealed class MusicEventStaging : MusicStaging, IReadOnlyCollection<Cond
         _events.Seal();
         _data.Seal(cancel);
     }
-    public override void Dispose() { _events.Dispose(); _data.Dispose(); }
+    public override void Dispose()
+    {
+        Series = [];
+        _directoryBudget?.Dispose();
+        _directoryBudget = null;
+        _events.Dispose();
+        _data.Dispose();
+    }
 
     internal void CheckEnumPoints(MusicParameters.Contract contract, CancellationToken token)
     {

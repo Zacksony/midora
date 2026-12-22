@@ -350,6 +350,9 @@ public abstract class WorkspaceViewModel(
     internal event Action? LaneViewStateCaptureRequested;
     internal void CaptureLaneViewState() => LaneViewStateCaptureRequested?.Invoke();
     internal Dictionary<MidoraId, LaneTabSession> LocalLaneSessions { get; } = [];
+    // Index properties remember the last numeric lane even while Vel. / Inst.
+    // is selected. Only the presenter knows which tab is actually on screen.
+    internal (object Presenter, MidoraId Owner, LaneTabKey Key)? PresentedLane { get; set; }
     private TimelineValueTraceShape _valueTraceShape;
     public virtual TimelineValueTraceShape ValueTraceShape
     {

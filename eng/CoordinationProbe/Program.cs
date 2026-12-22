@@ -2,6 +2,7 @@ using Midora.CoordinationProbe;
 
 try
 {
+    if (args is ["--batch-iii-samples", var folder]) return await BatchIIISamples.WriteAsync(folder);
     if (args is ["--open-samples"]) return await OpenSamples.WriteAsync();
     if (args is ["--c3h-samples"]) return await MusicSamples.WriteTrioAsync(includeTiming: true);
     if (args is ["--c3-samples"]) return await MusicSamples.WriteTrioAsync();
@@ -37,7 +38,7 @@ try
     bool session = bulk || args is ["--music-guard" or "--music-smoke" or "--music-soak" or "--music-matrix" or "--music-sizes"]
         or ["--music-sizes" or "--music-paste", _];
     if (!owners && !benchmark && !resources && !music && !released && !timeline && !transactions && !load && args.Length != 0 && !session)
-        throw new ArgumentException("Use no arguments, --project-owners, --project-io, --resources, --music, --music-released, --music-baseline, --music-faults, --timeline, --transactions, --music-guard, --music-smoke, --music-soak, --music-matrix, --music-sizes [family], --music-paste local|same|reopen|cross, --music-load, --marker-load, --parameter-load, --structure-load, --arrangement-load, --timing-load, --logical-load, --open-samples, --c3h-samples, --c2-samples or --c3-samples.");
+        throw new ArgumentException("Use no arguments, --project-owners, --project-io, --resources, --music, --music-released, --music-baseline, --music-faults, --timeline, --transactions, --music-guard, --music-smoke, --music-soak, --music-matrix, --music-sizes [family], --music-paste local|same|reopen|cross, --music-load, --marker-load, --parameter-load, --structure-load, --arrangement-load, --timing-load, --logical-load, --batch-iii-samples <new-directory>, --open-samples, --c3h-samples, --c2-samples or --c3-samples.");
 
     var files = new Fixtures(Guid.NewGuid());
     files.Create();

@@ -86,7 +86,7 @@ public static partial class ProjectDomainEditCommands
         });
 
     internal static IProjectEditCommand AppendBoundedTemplateEventPoints(MidoraId instrumentId,
-        MidoraId subVoiceId, IEnumerable<TemplateEventSnapshotValue> values) =>
+        MidoraId subVoiceId, IEnumerable<TemplateEventSnapshotValue> values, MusicClipboard.MusicPointPaste? points = null) =>
         ResultCommand("Paste SubVoice event points", (project, publish, token, progress) =>
         {
             using var scope = BulkEditPreparationContext.Enter(token, progress, project: project);
@@ -98,14 +98,15 @@ public static partial class ProjectDomainEditCommands
                 () => MidoraId.FromSequence(checked(nextId++)), value =>
                 {
                     ValidateTemplateEventValue(value);
-                });
-            return PublishBoundedTemplatePoints(project, instrument, voice, stamp, plan, expectedId, nextId, publish);
+                }, points);
+            return PublishBoundedTemplatePoints(project, instrument, voice, stamp, plan, expectedId, nextId, publish,
+                points: points);
         });
 
     private static IPreparedProjectEdit PublishBoundedTemplatePoints(MidoraProject project,
         EventInstrument instrument, SubVoice voice, ProjectTimelineOwnerSourceStamp stamp,
         BoundedTemplatePointPlan plan, long expectedId, long nextId, SelectionPublisher publish,
-        bool publishSelection = true)
+        bool publishSelection = true, MusicClipboard.MusicPointPaste? points = null)
     {
         var scope = BulkEditPreparationContext.Current!;
         ProjectChangeSet changes = EventInstrumentChange(instrument.Id);
@@ -118,6 +119,7 @@ public static partial class ProjectDomainEditCommands
         EnsureBoundedTemplateAppendMappings(project, voice.Events.CreateQuerySnapshot(), replacement,
             plan.Changes.Where(static e => !e.IsDeleted).Select(static e => e.Replacement).Concat(plan.Appended), ref nextId);
         ProjectTimelineOwnerChangeSetBuilder.AddSubVoiceEvents(changes, voice, replacement, plan.AffectedIds);
+        points?.Detached(voice.InstrumentChanges.Count - replacement.InstrumentChanges.Count);
         IPreparedProjectEdit root = ProjectTimelineOwnerRootReplacement.PrepareSubVoice(project, instrument,
             voice, replacement, changes, nextId == expectedId ? null : expectedId,
             nextId == expectedId ? null : nextId, stamp);

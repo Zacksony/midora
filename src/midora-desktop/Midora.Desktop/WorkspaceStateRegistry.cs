@@ -106,6 +106,7 @@ internal sealed class WorkspaceStateRegistry : IDisposable
     private Dictionary<EditorStateOwner, VersionedEditorProfile> _profiles = [];
     private Dictionary<EditorStateOwner, EditorLocalView> _views = [];
     private Dictionary<EditorStateOwner, LaneTabMemory> _lanes = [];
+    internal ObjectListSessionFilters SessionFilters { get; } = new();
     private Dictionary<EditorStateOwner, Action<EditorProfileFields>> _listeners = [];
     private int _subscriberCount;
     private readonly long _budget;
@@ -452,6 +453,7 @@ internal sealed class WorkspaceStateRegistry : IDisposable
     internal void Prune(Func<EditorStateOwner, bool> exists)
     {
         if (IsDisposed) return;
+        SessionFilters.Prune(exists);
         foreach (var key in _profiles.Keys.Where(key => !exists(key)).ToArray())
         { _profiles.Remove(key); ChargedBytes -= ProfileCharge; ++Revision; }
         foreach (var key in _views.Keys.Where(key => !exists(key)).ToArray())
@@ -462,6 +464,7 @@ internal sealed class WorkspaceStateRegistry : IDisposable
 
     public void Dispose()
     {
+        SessionFilters.Clear();
         IsDisposed = true; _profiles = []; _views = []; _lanes = []; ChargedBytes = 0;
         ProfileChanged = null; CapacityExceeded = null;
         _listeners = []; _subscriberCount = 0;

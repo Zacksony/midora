@@ -42,6 +42,7 @@ pwsh -NoProfile -File eng/Testing/Test-EditCorrectness.ps1 -Repeat 2
 | EC-12 | Quick / [上方整段剪贴](../../src/midora-desktop/Midora.Desktop.Tests/ClipboardSelectionRoutingTests.SegmentStrip.cs)；Full 另测实际多轨、剪切、过期与前缀读取 | 独立蓝线和原始位置、上下选区、保拍和原 Tick、损失取消、同代复验。隔离音乐槽不更改系统剪贴板。实窗门另见 [--verify-track](README.md)。 |
 | EC-13 | Quick / [同轨多页与冷恢复](../../src/midora-desktop/Midora.Desktop.Tests/SegmentStripPersistenceTests.cs)；Full 另测导航与上方段条 | 同轨侧栏与水平缩放共享、段条独立、冷页另存不覆盖最新值；验证重开 canonical、SMF、监听与原件。视图格式损坏、预算及旧版互读另见 [TRACK-g](../../misc/Midora-Next-Development-Requirements-2026-09-11/execution/05i-TRACK-g-Implementation.md) |
 | EC-14 | Full / [多段编译目录](../../src/midora-core/Midora.Compiler.Tests/PureMidiSegmentDirectoryTests.cs) | 非相接、首尾相接、同 Root 多轨、区间裁剪和起点还原；校验分页／内存、全量／增量、事件顺序和片段来源，最低 6 项。 |
+| EC-15 | Full / [独立点投影](../../src/midora-core/Midora.Application.Tests/MusicTimelineTests.PointPaste.cs)、[筛选目录](../../src/midora-desktop/Midora.Desktop.Tests/TimelineObjectFilterTests.cs)、[List 编辑](../../src/midora-desktop/Midora.Desktop.Tests/ClipboardSelectionRoutingTests.ListFilter.cs) | 三种宿主九向、原始值与界面值、半值、同刻组、覆盖和确认；List 按稳定对象反查、百万行命中与取消、隐藏选择和碰撞、不同 owner 与会话隔离。离屏菜单和控件经 WpfInteractionRegressionTests 同步执行；不使用真实剪贴板。 |
 
 ### EC-08：固定样本与判据
 

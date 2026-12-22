@@ -127,6 +127,7 @@ internal static partial class MusicCodec
         private readonly MusicStaging? _sink;
         private readonly MarkerReader? _markers;
         private readonly EventReader? _events;
+        private readonly SeriesReader? _series;
         private readonly MusicStructureStaging? _structure;
         private readonly CancellationToken _cancel;
         private int _processed;
@@ -145,6 +146,7 @@ internal static partial class MusicCodec
                 if (source == null)
                     _structure = (MusicStructureStaging?)sink ?? new(BulkEditPreparationContext.Current!.Resources, value);
             }
+            else if (value.Type == MusicType.ParameterSeries) _series = new(value, (MusicEventStaging?)sink);
             else _events = new(value, (MusicEventStaging?)sink);
         }
 
@@ -191,6 +193,7 @@ internal static partial class MusicCodec
                     ((MusicMarkerStaging?)_sink)?.Append(cell, cancel);
                 }
                 else if (_value.IsStructure) _structure?.Append(cell, cancel);
+                else if (_series != null) _series.Accept(cell, cancel);
                 else _events!.Accept(cell, cancel);
             }
             _processed += bytes.Length / MusicCell.Width;
@@ -201,12 +204,14 @@ internal static partial class MusicCodec
         {
             _markers?.Complete();
             _events?.Complete();
+            _series?.Complete();
             if (_sink == null) _structure?.Seal(_cancel);
             Require(_source is null || !_source.MoveNext());
         }
         public void Dispose()
         {
             _source?.Dispose();
+            _series?.Dispose();
             if (_sink == null) _structure?.Dispose();
         }
     }

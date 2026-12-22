@@ -40,6 +40,12 @@ public partial class MainWindow
     private void DeselectTimelineObjects(WorkspaceViewModel workspace)
     {
         if (!ReferenceEquals(workspace, _session.ActiveWorkspace)) return;
+        if (ActiveArea == EditorArea.Objects && workspace.ObjectList.HasFilter)
+        {
+            if (CommandElement is TimelineObjectListPane pane)
+                _ = SelectObjectListRangeAsync(pane, new(-1, -1, ModifierKeys.None, null));
+            return;
+        }
         workspace.Selection.Clear();
         if (ActiveArea == EditorArea.InstrumentChanges) ClearTimelineCommandTargets();
         _session.RefreshWorkspaceSelection(workspace);
@@ -75,8 +81,11 @@ public partial class MainWindow
 
     private void OnSelectionCommandSurfaceLoaded(object sender, RoutedEventArgs args)
     {
-        if (args.OriginalSource is TimelineSurface { SurfaceMode: not TimelineSurfaceMode.SegmentStrip } surface && surface.DataContext is WorkspaceViewModel and not AllTracksWorkspaceViewModel)
-        { surface.SelectionActionAvailabilityProvider = ReadSelectionActionAvailabilityAsync; surface.InvalidateVisual(); }
+        // Loaded is direct, not bubbling. Wire the event canvases themselves:
+        // their render metrics describe visible points, not the selected lanes.
+        var surface = (TimelineSurface)sender;
+        surface.SelectionActionAvailabilityProvider = ReadSelectionActionAvailabilityAsync;
+        surface.InvalidateVisual();
     }
 
     private async Task<IReadOnlySet<TimelineSelectionAction>> ReadSelectionActionAvailabilityAsync(TimelineSurface surface, CancellationToken token)

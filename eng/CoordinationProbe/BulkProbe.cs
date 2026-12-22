@@ -195,7 +195,8 @@ internal static partial class BulkProbe
         using var hash = new Fingerprint();
         (int result, int selected) = type switch
         {
-            "note" or "cc" or "dense-cc" or "sparse-cc" => Direct(paths, type, action, count, timer, hash),
+            "note" or "cc" or "dense-cc" or "sparse-cc" or "point-cc" or "point-bend" =>
+                Direct(paths, type, action, count, timer, hash),
             "partial-note" or "partial-cc" => Partial(paths, type, action, count, timer, hash),
             "9kx2" => Imported(files, action, count, timer, hash),
             _ => Other(type, action, count, timer, hash)
@@ -206,6 +207,8 @@ internal static partial class BulkProbe
     private static (int, int) Direct(MidoraProgramDataPaths paths, string type, string action, int n, Timer timer, Fingerprint hash)
     {
         bool events = type != "note";
+        bool convert = type is "point-cc" or "point-bend";
+        bool bend = type == "point-bend";
         bool send = action is "cross" or "crosscut" or "crossreplace";
         bool receive = action is "receive" or "receivecut" or "receivereplace";
         bool cut = action == "crosscut";
@@ -235,7 +238,7 @@ internal static partial class BulkProbe
             {
                 if (events)
                     writer.AddChannelEvent(owner.Id, new(project.AllocateStableId(), Tick(i),
-                        DirectMidiChannelEventKind.ControlChange, 11, receive ? 127 : i % 100, i));
+                        DirectMidiChannelEventKind.ControlChange, receive && convert ? 74 : 11, receive ? 127 : i % 100, i));
                 else
                     writer.AddNote(owner.Id, new(project.AllocateStableId(), Tick(i), 2, Key(i), 90, 73, 2L * i, 2L * i + 1));
             }
@@ -251,6 +254,8 @@ internal static partial class BulkProbe
         var ids = Enumerable.Range(0, receive ? 0 : n).Select(i => new MidoraId(first + i)).ToFrozenSet();
         var kind = events ? Kind.DirectMidiEvents : Kind.DirectMidiNotes;
         MusicEndpoint from = new(kind, source.Id), to = new(kind, target.Id);
+        if (convert) to = to with { PointDestination = true,
+            Lane = bend ? new(MusicShape.Bend) : new(MusicShape.Controller, 74) };
         MusicSlot slot = new(paths) { Checkpoint = stage => timer.Mark("slot." + stage) };
         MidiSegment Current() => project.PureMidiTracks.Single().Segments[paste ? 1 : 0];
         int Count() => events ? Current().ChannelEvents.Count : Current().Notes.Count;
@@ -279,7 +284,14 @@ internal static partial class BulkProbe
         if (receive || action == "same")
         {
             timer.Start();
-            using var prepared = new MusicPasteRequest(document, to, slot.Query(), 0).Prepare(slot, progress: timer);
+            int choices = 0, confirmations = 0;
+            using var prepared = new MusicPasteRequest(document, to, slot.Query(), 0).Prepare(slot, progress: timer,
+                chooseValues: _ => { choices++; return MusicPointPolicy.Proportional; },
+                confirmPoints: _ => { confirmations++; return true; });
+            if (convert)
+                Require(choices == (bend ? 1 : 0) && confirmations == (overwrite ? 1 : 0)
+                    && prepared.PointReview is { Merged: 0, Dropped: 0, Clamped: 0 } review && review.Result == n
+                    && review.Replaced == (overwrite ? n : 0), "Incorrect point conversion or impact review");
             Require(prepared.Commit(document, Commit).Changed, "Empty paste");
         }
         else if (!send)
@@ -312,8 +324,11 @@ internal static partial class BulkProbe
             for (int i = 0; i < count; i++)
             {
                 var v = values.GetByOrdinal(i);
-                if (paste)
-                    Require(v.Id.Value == firstResult + i && v.Tick == Tick(i) && v.Data1 == 11 &&
+                if (paste && bend)
+                    Require(v.Id.Value == firstResult + i && v.Tick == Tick(i) && v.Kind == DirectMidiChannelEventKind.PitchBend
+                        && v.Data1 + 128 * v.Data2 == (i % 100 * 16383 + 63) / 127, "Pitch bend paste payload");
+                else if (paste)
+                    Require(v.Id.Value == firstResult + i && v.Tick == Tick(i) && v.Data1 == (convert ? 74 : 11) &&
                         v.Data2 == i % 100 && v.Kind == DirectMidiChannelEventKind.ControlChange, "CC paste payload");
                 hash.Add(v.Id.Value, v.Tick, (long)v.Kind, v.Data1, v.Data2, v.Order);
             }

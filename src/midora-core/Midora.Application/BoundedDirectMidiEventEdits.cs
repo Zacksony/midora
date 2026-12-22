@@ -86,7 +86,8 @@ public static partial class ProjectDomainEditCommands
 
     private static IPreparedProjectEdit PrepareBoundedDirectMidiEventAppend(MidoraProject project,
         MidoraId segmentId, Func<long, IEnumerable<DirectMidiChannelEventValue>> createValues,
-        IEnumerable<MidoraId>? originalSelection = null, bool preserveRawNotes = false)
+        IEnumerable<MidoraId>? originalSelection = null, bool preserveRawNotes = false,
+        MusicClipboard.MusicPointPaste? points = null)
     {
         var location = FindMidiSegment(project, segmentId);
         var stamp = ProjectTimelineOwnerSourceStamp.Capture(location.Segment);
@@ -108,7 +109,7 @@ public static partial class ProjectDomainEditCommands
         return PublishBoundedDirectMidiEvents(project, location, source, plan, scope,
             BoundedEventCollisionMode.Overwrite, publisher: static ids => ids, extent: ordinal, nextStableId: nextId,
             expectedSourceStamp: stamp, selectionBefore: originalSelection ?? [], preserveRawNotes: preserveRawNotes,
-            appendOnly: true);
+            appendOnly: true, points: points);
     }
 
     private static IPreparedProjectEdit PrepareBoundedDirectMidiEventTransform(MidoraProject project,
@@ -175,7 +176,8 @@ public static partial class ProjectDomainEditCommands
         BoundedImmutableValueSource<BoundedDirectEventDelta> planned, BulkEditPreparationContext scope,
         BoundedEventCollisionMode mode, SelectionPublisher? publisher = null, int? extent = null, long? nextStableId = null,
         ProjectTimelineOwnerSourceStamp? expectedSourceStamp = null, IEnumerable<MidoraId>? selectionBefore = null,
-        bool preserveRawNotes = false, bool appendOnly = false, bool allExistingSelected = false)
+        bool preserveRawNotes = false, bool appendOnly = false, bool allExistingSelected = false,
+        MusicClipboard.MusicPointPaste? points = null)
     {
         var candidateComparer = Comparer<BoundedDirectEventCollision>.Create((a, b) =>
         {
@@ -243,6 +245,7 @@ public static partial class ProjectDomainEditCommands
         location.Segment.OpaqueEvents.CloneTo(replacement.OpaqueEvents, scope.Token);
         var changes = PureMidiTrackChange(location.Track.Id);
         ProjectTimelineOwnerChangeSetBuilder.AddDirectEventPatch(changes, location.Segment, replacement, source, patch);
+        points?.Detached(location.Segment.InstrumentChanges.Count - replacement.InstrumentChanges.Count);
         var prepared = ProjectTimelineOwnerRootReplacement.PrepareDirectMidiSegment(project, location.Track,
             location.Segment, replacement, changes, nextStableId.HasValue ? project.NextStableId : null, nextStableId,
             expectedSourceStamp);
@@ -275,7 +278,13 @@ public static partial class ProjectDomainEditCommands
             {
                 if ((++seen & 255) == 0)
                     scope.Checkpoint(seen, targets.Count, TimelineEditPreparationPhase.ResolvingCollisions, 0.59, 0.11);
-                if (target.Key == previous) { yield return target.Ordinal; continue; }
+                if (target.Key == previous)
+                {
+                    // Explicit projection already resolved new conflicts. A remaining
+                    // duplicate is part of a legal, indivisible original group.
+                    if (points == null) yield return target.Ordinal;
+                    continue;
+                }
                 previous = target.Key;
                 if (!query) continue;
                 keys.Add(target.Key);
@@ -292,6 +301,7 @@ public static partial class ProjectDomainEditCommands
                 {
                     if (++total > scope.Resources.Budget.MaximumRecordCount)
                         throw new InvalidOperationException("The edit sort exceeds its candidate-record limit.");
+                    points?.Replacing(match.Value.Tick);
                     yield return match.Ordinal;
                 }
             }

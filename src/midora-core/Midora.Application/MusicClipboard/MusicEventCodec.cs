@@ -11,7 +11,7 @@ internal enum MusicEventCode
 {
     Tempo = 1, Time = 2, Key = 3, Marker = 4,
     Meta = 5, SysEx = 6, Continuation = 7, Change = 8, Step = 9,
-    Integer = 10, Double = 11, Enum = 12,
+    Integer = 10, Double = 11, Enum = 12, Bounds = 13,
     Off = 0x80, On = 0x90, Poly = 0xA0, Controller = 0xB0,
     Program = 0xC0, Pressure = 0xD0, Bend = 0xE0
 }

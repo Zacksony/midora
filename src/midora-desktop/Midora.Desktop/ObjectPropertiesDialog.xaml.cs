@@ -18,6 +18,7 @@ public partial class ObjectPropertiesDialog : Window
     private readonly Func<IReadOnlyDictionary<string, string>, IProjectEditCommand?>? _customCommand;
     private readonly ObjectPropertiesSelectionContext? _frozenSelection;
     private readonly CompressedMidoraIdSet? _retainedSelectionIds;
+    internal TimelineObjectListSource.Projection? ListView { get; init; }
 
     internal ObjectPropertiesDialog(DesktopSessionController session, WorkspaceViewModel workspace,
         ObjectPropertiesViewModel properties, ObjectPropertiesSelectionContext selection,
@@ -58,8 +59,9 @@ public partial class ObjectPropertiesDialog : Window
     public bool CanEdit { get; }
 
     internal ObjectPropertiesDialog(DesktopSessionController session, WorkspaceViewModel workspace,
-        ObjectPropertiesViewModel properties, Func<IReadOnlyDictionary<string, string>, IProjectEditCommand?> command)
-        : this(session, workspace, properties) => _customCommand = command;
+        ObjectPropertiesViewModel properties, Func<IReadOnlyDictionary<string, string>, IProjectEditCommand?> command,
+        CompressedMidoraIdSet? retained = null)
+        : this(session, workspace, properties) => (_customCommand, _retainedSelectionIds) = (command, retained);
 
     private void OnActivateMixedClick(object sender, RoutedEventArgs e)
     {
@@ -105,7 +107,7 @@ public partial class ObjectPropertiesDialog : Window
                     ? pending.Length == 0 ? null : ObjectPropertiesProjection.CreateDeferredMultiSelectionEdit(
                         _frozenSelection, pending.ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal))
                     : _session!.CreateObjectPropertiesEdit(_workspace!, pending);
-                if (command is not null && _retainedSelectionIds is { Count: > 0 }
+                if (command is not null && (_retainedSelectionIds is { Count: > 0 } || ListView?.Filter != null)
                     && MainWindow.TryGetTimelineObjectOwner(_workspace!, out var owner))
                     command = ProjectDomainEditCommands.WithTimelineObjectSelection(command, owner, _frozenSelection!.Ids);
                 if (command is not null && !await ApplyPreparedPropertiesAsync(command)) return;
@@ -133,11 +135,15 @@ public partial class ObjectPropertiesDialog : Window
             using DispatcherCoalescingProgress<TimelineEditPreparationProgress> progress = new(
                 Dispatcher, TimeSpan.FromMilliseconds(100),
                 value => task.Report(MainWindow.FormatTimelineEditPreparationProgress(value), value.IsIndeterminate ? null : value.OverallFraction));
+            var retained = _retainedSelectionIds is { Count: > 0 } ? _retainedSelectionIds : null;
+            var filtered = ListView is { Filter: not null } view
+                ? new FilteredListEdit(view, _workspace!.Selection.SharedIds.Except(retained ?? CompressedMidoraIdSet.Empty),
+                    retained ?? CompressedMidoraIdSet.Empty) : null;
             using StagedProjectEdit staged = await Task.Run(
-                () => _session.PrepareProjectEdit(command, _workspace!, task.CancellationToken, progress,
-                    retainedSelectionIds: _retainedSelectionIds is { Count: > 0 } ? _retainedSelectionIds : null),
+                () => _session.PrepareListEdit(command, _workspace!, task.CancellationToken, progress, retained, filtered),
                 task.CancellationToken);
             progress.Flush();
+            filtered?.Review(this, task);
             task.SealCancellationBeforePublication();
             task.Report("Publishing prepared properties", 1);
             _session.ExecutePreparedPreservingWorkspaceSelection(staged, _workspace!);

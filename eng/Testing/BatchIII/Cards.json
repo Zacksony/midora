@@ -1,0 +1,310 @@
+[
+  {
+    "id": "06.b.1",
+    "title": "筛选 · 边界与非法输入",
+    "file": "06b-Fields",
+    "steps": "在 Fields 页看左侧 List，报初始行数。点 Filter…，OBJECT TYPES 只勾 Note、Control Change，Start tick 输入 0,24..48,96.. 后 Apply，按顺序报每行 Tick/类型。\n重开 Filter…，保留以上条件，补 Key=60、Gate=12、Velocity=100 再 Apply，报命中行。再把 Start tick 改为 48..24 并 Apply，记录错误、Cancel 后剩余筛选及行。",
+    "expect": "初始 9 行。筛后 6 行：0 Note、24 Note、24 CC74、48 Note、96 Note、96 CC11。叠加条件只剩 24 Note，缺字段不匹配。反向区间不覆盖上次结果。"
+  },
+  {
+    "id": "06.b.2",
+    "title": "显示值、枚举、复合字段",
+    "file": "06b-Fields",
+    "steps": "以下每次从无条件开始，换条件前用 List 的 Reset 清除筛选。每次 Filter… → Apply 后报命中行数、Tick、类型和值。\n① Fields 页：CC number=74，Display value=0。② 同页：Program=12，Bank MSB=1，Bank LSB=2。\n③ Choices 页：PARAMETERS 选 Switch，ENUM VALUES 选 On。④ Pairs 乐器的 SubVoice 页：Bend semitones=2、Bend cents=25。⑤ 同页：RPN / NRPN number=1。",
+    "expect": "① 24 CC74 界面 0，不含 CC11 或 72 的 CC74。② 120 Inst.，Bank 1.2、Program 12。③ 24 Switch=1。④ 48 PitchBendRange 2/25。⑤ 96 RegisteredParameter 1，值 400。每次各 1 行。"
+  },
+  {
+    "id": "06.a.1",
+    "title": "定位 · 同 Tick 下的音符与 CC",
+    "file": "06a-Locate",
+    "steps": "Find 页起初隐藏 List。选择钢琴卷帘中央 Tick 480、Key 60 短音符（其余是较高的音符），右键该音符 → Locate in List。观察刚展开的列表、居中行、瞬时强调和同 Tick 其他行的选择状态。把 List 关掉，取消选择，再对 CC11 图中唯一的点重复。\n最后在 List 里右键 Tick 0 音符 → Locate，报视图如何变化。看不清闪烁要注明。",
+    "expect": "打开并居中、短暂强调指定行。480 处依次应定位到 Note 60、CC11=48，不能误选同 Tick 的 Inst. 等行。List 右键 Locate 反向定位到 Tick 0 音符（已可见时允许不滚动）。"
+  },
+  {
+    "id": "06.a.2",
+    "title": "定位 · 包装内的单一原始成员",
+    "file": "06a-Locate",
+    "steps": "Find 页：在底部切到 Program Change 原始事件而非 Inst.，选择唯一的点，右键 Locate in List。记录被定位到哪一行、行是否整体选中、选择数。依次查看 CC0、CC32 两条原始 Lane 上的选择状态，不要点其中的点。\n再切换到 FindL 页，右键 Amount 的后一个点 → Locate in List，报列表位置、强调效果、Tick 和值。",
+    "expect": "Program 12 只定位到 Tick 480 的包装行，不补选其他成员，不整组选中。FindL 应打开并强调 72 / 29；只有两行时不强求精确居中。"
+  },
+  {
+    "id": "06.c.1",
+    "title": "筛掉主项 · Locate 不得跳错",
+    "file": "06c-State",
+    "steps": "First 页：在 List 依次单击 12 和按 Ctrl 单击 144，最后点的是 144。Filter… 只设 Start tick=..84，Apply。报筛选前后选择数。点击 List 标题右边的 Locate（不是行右键菜单），记录提示原文、选中行、筛选是否变化。Reset 后报剩余选择。",
+    "expect": "144 为主项且被隐藏，12 仍命中。只应提示主项被筛掉，不能改跳 12 或 84、清除筛选或丢失选择。Reset 后仍选中 12 和 144。"
+  },
+  {
+    "id": "06.c.2",
+    "title": "筛选的生命周期",
+    "file": "06c-State",
+    "steps": "First 页 Filter… 设置 Start tick=84。切到 Second，检查总行数和筛选，再切回 First。进 Two voices 的 SubVoice，Voice A 设 Start tick=100..，换 Voice B 看行数，再回 A。若 List 收起则打开。记录每次结果。\n只对本例执行 File → Close Project，不保存；Ctrl+O 重开同一文件，检查 First 与 Voice A 的筛选。",
+    "expect": "第一次切回：First 仅 84；Second 仍有 12。Voice A 0 行、B 显示 48、回 A 仍 0 行。重开后 First 3 行，A 1 行，均无过滤。"
+  },
+  {
+    "id": "06.d.1",
+    "title": "选 100 筛 30 · 删除与历史",
+    "file": "06d-Hundred",
+    "steps": "Hundred 页，点 List 第一行再 Ctrl+A，确认选择数。用 Filter… 只设 Start tick 为 ..348，Apply。报命中总数、当前参与选择数、隐藏选择数。 若能看到全部行，缩短窗口高度至只露一部分。保持 List 焦点，按 Delete。记录结果，点 List 的 Reset，报余下总数和已选数，再 Ctrl+Z、Ctrl+Y，各记录行数、选中数、首行 Tick。",
+    "expect": "筛后命中 30（Tick 0…348）、参与 30、隐藏 70。删除后筛中 0；Reset 后 70 行全选，首行 360。撤销回 100 行，重做回 70 行；不能只删除屏内行。"
+  },
+  {
+    "id": "06.d.2",
+    "title": "List 手势与画布作用域",
+    "file": "06d-Hundred",
+    "steps": "Hundred 页，点 List 第一行再 Ctrl+A，确认选择数。用 Filter… 只设 Start tick 为 ..348，Apply。报命中总数、当前参与选择数、隐藏选择数。 在 List 内先 Ctrl+Shift+A，然后单击第 1 行、按 Shift 点第 4 行、按 Ctrl 点第 2 行、从第 1 行拖到第 5 行、Ctrl+A、Ctrl+Shift+A；每步报 List 已选和隐藏数。\n保持筛选，切到钢琴卷帘主画布，按 Ctrl+A 后再 Ctrl+Shift+A，比较 List 的统计。",
+    "expect": "List 内参与数依次 0、1、4、3、5、30、0，始终另有 70 个隐藏选择。主画布全选应覆盖 100；画布清空应清掉全部，包括隐藏选择。"
+  },
+  {
+    "id": "06.d.3",
+    "title": "混选右键菜单",
+    "file": "06b-Fields",
+    "steps": "Fields 页 List 选 Tick 24 的 Note，再按住 Ctrl 单击同 Tick 的 CC74，右键其中已选的行。记录菜单分组、Copy/Cut 是否可用、两个子菜单内容。再用 Esc 退出，不修改。",
+    "expect": "混选有 For Notes、For Events 各自的操作，以及 Delete All Selected；整组选项不能跨类型 Copy / Cut。"
+  },
+  {
+    "id": "06.e.1",
+    "title": "仅复制、剪切筛中的行",
+    "file": "06d-Hundred",
+    "steps": "Hundred 页，点 List 第一行再 Ctrl+A，确认选择数。用 Filter… 只设 Start tick 为 ..348，Apply。报命中总数、当前参与选择数、隐藏选择数。 通过 List 的 Ctrl+C 复制。切到 Empty，保持蓝线初始位置，主画布 Ctrl+V，报粘贴总数与最后一行。撤销粘贴。回到 Hundred，保持筛选和选择，确认数量与刚才相同，再用 List 的 Ctrl+X。报 Reset 后剩余行数和选择数；再向 Empty 粘贴，报数量。",
+    "expect": "两次 Empty 各得 30 个，起点 0、最后 348；剪切后 Hundred 留下另外 70 个，仍选中。若切换后焦点不在 List，先点 List 标题空白，并核对选区未变。"
+  },
+  {
+    "id": "06.e.2",
+    "title": "属性修改与批量移动",
+    "file": "06d-Hundred",
+    "steps": "Hundred 页，点 List 第一行再 Ctrl+A，确认选择数。用 Filter… 只设 Start tick 为 ..348，Apply。报命中总数、当前参与选择数、隐藏选择数。 从 List 右键已选行 → Properties，报对象数；只把 Velocity 设为 75，OK。Reset 看 Tick 348 与 360 两行力度。重新设同一筛选，在 List 已选行右键，使用 Batch Edit，只将 Tick 加 1（加法输入 +1，验证再确认）。Reset 后报首行、第 30/31 行和末行的 Tick。",
+    "expect": "Properties 只处理 30 个；348 力度 75，360 仍 90。+1 后分别是 1、349、360、1188，不带上隐藏的 70 个。若输入方式不符，取消并记录。"
+  },
+  {
+    "id": "06.e.3",
+    "title": "覆盖隐藏事件 · 粘贴",
+    "file": "06e-Hidden",
+    "steps": "Replace 页 List 选中任意行，Ctrl+A，再 Filter… 仅设 Start tick=30，Apply。确认选中和隐藏数。在 List 按 Ctrl+C、Ctrl+V，蓝线保持初始 0。记录所有确认框；若遇普通影响摘要可接受，但对明确写有隐藏或 hidden 的提示第一次取消。检查内容和选择；再试并确认。Reset 后报各行 Tick/值、选中数、选中哪些行，撤销检查旧值。",
+    "expect": "初始 0:40、30:64、90:112，筛中 1、隐藏 2。覆盖隐藏 1 个必须明确提示。取消不变；成功后 0:64、30:64、90:112，幸存隐藏选择保留，已被替换的旧对象不得残留或重复计数。撤销恢复 0:40。"
+  },
+  {
+    "id": "06.e.4",
+    "title": "覆盖隐藏事件 · 移动",
+    "file": "06e-Hidden",
+    "steps": "Replace 页 List 先 Ctrl+A 选所有行，Filter… 只设 Start tick=30。右键筛中行，用 Properties 将 Tick 改为 0。记录提示并取消覆盖，确认原三行未变。恢复原筛选和所有选择，再做一次并确认覆盖。Reset，报所有行的 Tick、数值与选择数。按 Ctrl+Z 记录恢复情况。",
+    "expect": "仅移动 30:64；明确告知将替换 1 个隐藏事件。取消后不变。确认后仅有 0:64、90:112，不得出现幽灵选择；撤销恢复三行。"
+  },
+  {
+    "id": "05.a.1",
+    "title": "事件区的粘贴入口",
+    "file": "05a-Routes",
+    "steps": "Route 页点 List 的 Tick 24 行，再 Shift 单击 72 行（选中 3 个 CC11，不含 Meta），Ctrl+C。点底部 CC74 标签，确认目标名称。 点 CC74 标签，焦点在底部 Lane。 不要改初始蓝线。按 Ctrl+V，报新行的类型、Tick、值；撤销一次并检查还剩几行。\n再确认目标是 CC74，从事件区空白处（非刻度尺，X 在约 Tick 80）右键 → Paste，报结果后撤销。\n第三次在事件区同处右键找 Paste Here。使用它并记录点击时的横坐标、实际 Tick 和值。",
+    "expect": "前两次均写到 CC74，从蓝线（默认 0）起 +0、+24、+48，显示 −64、0、63；撤销后 3 条 CC11 和 1 条 Meta。Paste Here 以右键 Tick 起算，而非蓝线。"
+  },
+  {
+    "id": "05.a.2",
+    "title": "主卷帘的粘贴入口",
+    "file": "05a-Routes",
+    "steps": "Route 页点 List 的 Tick 24 行，再 Shift 单击 72 行（选中 3 个 CC11，不含 Meta），Ctrl+C。点底部 CC74 标签，确认目标名称。 点上方钢琴卷帘工具栏的空白处，焦点在主卷帘。 不要改初始蓝线。按 Ctrl+V，报新行的类型、Tick、值；撤销一次并检查还剩几行。\n再确认目标是 CC74，从主卷帘空白处（非刻度尺，X 在约 Tick 80）右键 → Paste，报结果后撤销。\n第三次在主卷帘同处右键找 Paste Here。使用它并记录点击时的横坐标、实际 Tick 和值。",
+    "expect": "前两次均写到 CC74，从蓝线（默认 0）起 +0、+24、+48，显示 −64、0、63；撤销后 3 条 CC11 和 1 条 Meta。Paste Here 以右键 Tick 起算，而非蓝线。"
+  },
+  {
+    "id": "05.a.3",
+    "title": "List的粘贴入口",
+    "file": "05a-Routes",
+    "steps": "Route 页点 List 的 Tick 24 行，再 Shift 单击 72 行（选中 3 个 CC11，不含 Meta），Ctrl+C。点底部 CC74 标签，确认目标名称。 点 List 的已有行，把焦点放进 List。 不要改初始蓝线。按 Ctrl+V，报新行的类型、Tick、值；撤销一次并检查还剩几行。\n再确认目标是 CC74，从List行右键 → Paste，报结果后撤销。\n第三次在List同处右键找 Paste Here。只记录入口是否存在，不能用其他区域代替。",
+    "expect": "前两次均写到 CC74，从蓝线（默认 0）起 +0、+24、+48，显示 −64、0、63；撤销后 3 条 CC11 和 1 条 Meta。当前实现仅画布有 Paste Here。List 若缺入口，记录与原清单的差异，标待核，不把第三次记通过。"
+  },
+  {
+    "id": "05.a.4",
+    "title": "收起、非数值和只读目标",
+    "file": "05a-Routes",
+    "steps": "Route 页点 List 的 Tick 24 行，再 Shift 单击 72 行（选中 3 个 CC11，不含 Meta），Ctrl+C。点底部 CC74 标签，确认目标名称。 收起 Lanes，在主卷帘按 Ctrl+V，记录提示和行数。再展开，依次切到 Vel.、Inst.、Imported Meta / SysEx。每次确认当前标签，焦点回主卷帘再按 Ctrl+V，分别记录提示和 List 行数。找不到的目标可到 Lane Directory 查找，但不可新增。",
+    "expect": "4 种情况都不能改动 CC11、CC74 或 Meta，也不能写入隐藏目标。初始 4 行不变；若某目标找不到或未操作则单独列出。"
+  },
+  {
+    "id": "05.a.5",
+    "title": "换页与未建目标",
+    "file": "05a-Routes",
+    "steps": "Route 页点 List 的 Tick 24 行，再 Shift 单击 72 行（选中 3 个 CC11，不含 Meta），Ctrl+C。点底部 CC74 标签，确认目标名称。 切到 NoLane 页，从 Lane Directory 搜 Dormant。若能切到它，确认未创建，在主卷帘按 Ctrl+V，记录结果；若目录无此项，不要在 Live 上粘贴。切换到 Other 页，确认展开的是 CC7，Ctrl+V，记录新行及 Route 页内容。",
+    "expect": "未建目标不得自动写入或创建，若目录不提供入口则记无法覆盖。Other 应只出现 CC7 的三个值 0、64、127；Route 仍 4 行，CC74 仍空。"
+  },
+  {
+    "id": "05.b.1",
+    "title": "M → M · 保节拍",
+    "file": "05b-Source",
+    "steps": "源窗切到 M（MIDI Segment，CC11），点左侧 List 第一行，Ctrl+A，报选中数量和两行数值，Ctrl+C。用 File → New Window 开第二窗，Ctrl+O 打开 {05b-Target}。确认两项目名字。关闭源项目窗口，保留 Target。\n在 Target 切到 M（MIDI Segment，CC11），确认底部数值 Lane 已展开。单击该 Lane 标签，初始蓝线不动，Ctrl+V，选择默认保节拍；如必须选择数值策略，选保留原值并夹限。报目标全部行的 Tick 和值。撤销一次，再报剩余行。",
+    "expect": "源 21、41，960 → 480；目标新增 Tick 0 和 24，值 21、41。撤销后应为空。不能把 48 Tick 间距当成保节拍。"
+  },
+  {
+    "id": "05.b.2",
+    "title": "M → L · 保节拍",
+    "file": "05b-Source",
+    "steps": "源窗切到 M（MIDI Segment，CC11），点左侧 List 第一行，Ctrl+A，报选中数量和两行数值，Ctrl+C。用 File → New Window 开第二窗，Ctrl+O 打开 {05b-Target}。确认两项目名字。关闭源项目窗口，保留 Target。\n在 Target 切到 L（逻辑 Segment，Amount），确认底部数值 Lane 已展开。单击该 Lane 标签，初始蓝线不动，Ctrl+V，选择默认保节拍；如必须选择数值策略，选保留原值并夹限。报目标全部行的 Tick 和值。撤销一次，再报剩余行。",
+    "expect": "源 21、41，960 → 480；目标新增 Tick 0 和 24，值 21、41。撤销后应为空。不能把 48 Tick 间距当成保节拍。"
+  },
+  {
+    "id": "05.b.3",
+    "title": "M → S · 保节拍",
+    "file": "05b-Source",
+    "steps": "源窗切到 M（MIDI Segment，CC11），点左侧 List 第一行，Ctrl+A，报选中数量和两行数值，Ctrl+C。用 File → New Window 开第二窗，Ctrl+O 打开 {05b-Target}。确认两项目名字。关闭源项目窗口，保留 Target。\n在 Target 切到 S（事件乐器的 SubVoice，CC11），确认底部数值 Lane 已展开。单击该 Lane 标签，初始蓝线不动，Ctrl+V，选择默认保节拍；如必须选择数值策略，选保留原值并夹限。报目标全部行的 Tick 和值。撤销一次，再报剩余行。",
+    "expect": "源 21、41，960 → 480；目标新增 Tick 0 和 24，值 21、41。原 Tick 160 的值 19 保留，撤销仅余此行。不能把 48 Tick 间距当成保节拍。"
+  },
+  {
+    "id": "05.b.4",
+    "title": "L → M · 保节拍",
+    "file": "05b-Source",
+    "steps": "源窗切到 L（逻辑 Segment，Amount），点左侧 List 第一行，Ctrl+A，报选中数量和两行数值，Ctrl+C。用 File → New Window 开第二窗，Ctrl+O 打开 {05b-Target}。确认两项目名字。关闭源项目窗口，保留 Target。\n在 Target 切到 M（MIDI Segment，CC11），确认底部数值 Lane 已展开。单击该 Lane 标签，初始蓝线不动，Ctrl+V，选择默认保节拍；如必须选择数值策略，选保留原值并夹限。报目标全部行的 Tick 和值。撤销一次，再报剩余行。",
+    "expect": "源 31、51，960 → 480；目标新增 Tick 0 和 24，值 31、51。撤销后应为空。不能把 48 Tick 间距当成保节拍。"
+  },
+  {
+    "id": "05.b.5",
+    "title": "L → L · 保节拍",
+    "file": "05b-Source",
+    "steps": "源窗切到 L（逻辑 Segment，Amount），点左侧 List 第一行，Ctrl+A，报选中数量和两行数值，Ctrl+C。用 File → New Window 开第二窗，Ctrl+O 打开 {05b-Target}。确认两项目名字。关闭源项目窗口，保留 Target。\n在 Target 切到 L（逻辑 Segment，Amount），确认底部数值 Lane 已展开。单击该 Lane 标签，初始蓝线不动，Ctrl+V，选择默认保节拍；如必须选择数值策略，选保留原值并夹限。报目标全部行的 Tick 和值。撤销一次，再报剩余行。",
+    "expect": "源 31、51，960 → 480；目标新增 Tick 0 和 24，值 31、51。撤销后应为空。不能把 48 Tick 间距当成保节拍。"
+  },
+  {
+    "id": "05.b.6",
+    "title": "L → S · 保节拍",
+    "file": "05b-Source",
+    "steps": "源窗切到 L（逻辑 Segment，Amount），点左侧 List 第一行，Ctrl+A，报选中数量和两行数值，Ctrl+C。用 File → New Window 开第二窗，Ctrl+O 打开 {05b-Target}。确认两项目名字。关闭源项目窗口，保留 Target。\n在 Target 切到 S（事件乐器的 SubVoice，CC11），确认底部数值 Lane 已展开。单击该 Lane 标签，初始蓝线不动，Ctrl+V，选择默认保节拍；如必须选择数值策略，选保留原值并夹限。报目标全部行的 Tick 和值。撤销一次，再报剩余行。",
+    "expect": "源 31、51，960 → 480；目标新增 Tick 0 和 24，值 31、51。原 Tick 160 的值 19 保留，撤销仅余此行。不能把 48 Tick 间距当成保节拍。"
+  },
+  {
+    "id": "05.b.7",
+    "title": "S → M · 保节拍",
+    "file": "05b-Source",
+    "steps": "源窗切到 S（事件乐器的 SubVoice，CC11），点左侧 List 第一行，Ctrl+A，报选中数量和两行数值，Ctrl+C。用 File → New Window 开第二窗，Ctrl+O 打开 {05b-Target}。确认两项目名字。关闭源项目窗口，保留 Target。\n在 Target 切到 M（MIDI Segment，CC11），确认底部数值 Lane 已展开。单击该 Lane 标签，初始蓝线不动，Ctrl+V，选择默认保节拍；如必须选择数值策略，选保留原值并夹限。报目标全部行的 Tick 和值。撤销一次，再报剩余行。",
+    "expect": "源 61、81，960 → 480；目标新增 Tick 0 和 24，值 61、81。撤销后应为空。不能把 48 Tick 间距当成保节拍。"
+  },
+  {
+    "id": "05.b.8",
+    "title": "S → L · 保节拍",
+    "file": "05b-Source",
+    "steps": "源窗切到 S（事件乐器的 SubVoice，CC11），点左侧 List 第一行，Ctrl+A，报选中数量和两行数值，Ctrl+C。用 File → New Window 开第二窗，Ctrl+O 打开 {05b-Target}。确认两项目名字。关闭源项目窗口，保留 Target。\n在 Target 切到 L（逻辑 Segment，Amount），确认底部数值 Lane 已展开。单击该 Lane 标签，初始蓝线不动，Ctrl+V，选择默认保节拍；如必须选择数值策略，选保留原值并夹限。报目标全部行的 Tick 和值。撤销一次，再报剩余行。",
+    "expect": "源 61、81，960 → 480；目标新增 Tick 0 和 24，值 61、81。撤销后应为空。不能把 48 Tick 间距当成保节拍。"
+  },
+  {
+    "id": "05.b.9",
+    "title": "S → S · 保节拍",
+    "file": "05b-Source",
+    "steps": "源窗切到 S（事件乐器的 SubVoice，CC11），点左侧 List 第一行，Ctrl+A，报选中数量和两行数值，Ctrl+C。用 File → New Window 开第二窗，Ctrl+O 打开 {05b-Target}。确认两项目名字。关闭源项目窗口，保留 Target。\n在 Target 切到 S（事件乐器的 SubVoice，CC11），确认底部数值 Lane 已展开。单击该 Lane 标签，初始蓝线不动，Ctrl+V，选择默认保节拍；如必须选择数值策略，选保留原值并夹限。报目标全部行的 Tick 和值。撤销一次，再报剩余行。",
+    "expect": "源 61、81，960 → 480；目标新增 Tick 0 和 24，值 61、81。原 Tick 160 的值 19 保留，撤销仅余此行。不能把 48 Tick 间距当成保节拍。"
+  },
+  {
+    "id": "05.b.10",
+    "title": "关闭源窗后保留原 Tick",
+    "file": "05b-Source",
+    "steps": "在 M 页 List 点击一行后 Ctrl+A，记录两行数值，Ctrl+C。File → New Window，Ctrl+O 打开 {05b-Target}，然后只关闭 Source 窗口。Target → L 页底部 Amount 空白右键，选 Paste (Keep Original Ticks)，不是 Paste Here 或 Ctrl+V。报行的 Tick/数值和时间提示。",
+    "expect": "在 Tick 0、48 出现 21、41，而非 0、24。必须确认用到保 Tick 命令。"
+  },
+  {
+    "id": "05.b.11",
+    "title": "外部单点 · Tick 191",
+    "file": "05b-Edge",
+    "steps": "在 One 页 List 选唯一 CC11，Ctrl+C。切到 Edge 乐器的 SubVoice 页模板长 192，初始可视范围约从 166 开始。确认底部是 CC11，Snap 关闭。用事件图右上角横坐标核对 Tick 后，在该 X 空白处右键 Paste Here（避开手柄），不要用普通 Paste。\n本卡必须命中 Tick 191。报点击前坐标、能否粘贴、确认提示、实际行以及模板长度。无法核准点击位置时记受阻，不得用附近点代替。",
+    "expect": "新增 191:47，保留 176:85，模板仍为 192。"
+  },
+  {
+    "id": "05.b.12",
+    "title": "外部单点 · Tick 192",
+    "file": "05b-Edge",
+    "steps": "在 One 页 List 选唯一 CC11，Ctrl+C。切到 Edge 乐器的 SubVoice 页模板长 192，初始可视范围约从 166 开始。确认底部是 CC11，Snap 关闭。用事件图右上角横坐标核对 Tick 后，在该 X 空白处右键 Paste Here（避开手柄），不要用普通 Paste。\n本卡必须命中 Tick 192。报点击前坐标、能否粘贴、确认提示、实际行以及模板长度。无法核准点击位置时记受阻，不得用附近点代替。",
+    "expect": "拒绝或禁用，只有原 176:85；不允许扩长。无法核实落点时不算通过。"
+  },
+  {
+    "id": "05.b.13",
+    "title": "同乐器模板扩长与撤销",
+    "file": "05b-Edge",
+    "steps": "切到 Edge 乐器的 SubVoice 页模板长 192，初始可视范围约从 166 开始。确认底部是 CC11，Snap 关闭。用事件图右上角横坐标核对 Tick 后，在该 X 空白处右键 Paste Here（避开手柄），不要用普通 Paste。 本次不从 One 复制，先在 Edge 的 List 中仅选 176 这一行，Ctrl+C，再按上法在 Tick 200 粘贴。记录新行、模板手柄的数字，Ctrl+Z 后记录两者。",
+    "expect": "同乐器新增 200:85，Template 扩到 201；撤销回 192，仍有原 176:85。若错点其他 Tick，不能报 200 已测。"
+  },
+  {
+    "id": "05.c.1",
+    "title": "多来源 · 丢首点保留锚点",
+    "file": "05c-Anchor",
+    "steps": "Multi 页点 List 第一行再 Ctrl+A，报三个点的 Tick、参数名和数值。Ctrl+C，切到 Into，点底部 CC11 标签，蓝线保持初始 0，Ctrl+V。数值策略选 discard out-of-range points；若有独立影响摘要，记下后确认。报策略窗口次数和实际落点。",
+    "expect": "只问一次策略。三个点 −5、60、160 中首尾 2 个丢弃，仅在 Tick 24 写入 60。影响摘要不算第二次数值选择。"
+  },
+  {
+    "id": "05.c.2",
+    "title": "全部丢弃 · 不写历史",
+    "file": "05c-Anchor",
+    "steps": "Multi 页在 List 单击 Tick 0，再按 Ctrl 单击 Tick 48，只复制这两行。Into 页的 CC11 Ctrl+V，选择 discard out-of-range points。报摘要、行数、撤销命令可用性及项目名有无修改星号。不要按撤销。",
+    "expect": "一个有效点都没有，不得写历史；Into 仍为空、保持未修改、Undo 不可用。"
+  },
+  {
+    "id": "05.c.3",
+    "title": "原 Tick 相同 · 无正式次序",
+    "file": "05c-Anchor",
+    "steps": "切到 Tie，List Ctrl+A 选中两个同 Tick 的不同参数，Ctrl+C。Into 页点 CC11 标签 Ctrl+V。记录接受或拒绝发生在哪一步、提示原文、项目是否修改和最终行数。",
+    "expect": "两参数没有正式先后，必须整批拒绝，不得取任意一条。只有能确认复制了本组数据才算本项。"
+  },
+  {
+    "id": "05.c.4",
+    "title": "降 TPQN · 同时落点",
+    "file": "05c-Dense",
+    "steps": "Dense 页从 List 选全部两行，报源 Tick 和值，Ctrl+C。Ctrl+O 打开 {05b-Target}，切 M 页底部 CC11，蓝线初始位置 Ctrl+V 默认保节拍，记录合并提示、最终各行。",
+    "expect": "1920 → 480：原 0:32、1:88 同落 Tick 0，原 Tick 较晚的 88 胜出，只有一个点。"
+  },
+  {
+    "id": "05.d.1",
+    "title": "Program Change · Inst. 解组",
+    "file": "05d-Program",
+    "steps": "Input 页选 List 里唯一的 CC11 行 Ctrl+C。切 Wrapped，报 List 原行，选中该行。将下方数值 Lane 切到 Program Change，不是 Inst.，报当前选择。保持初始蓝线不动，Ctrl+V，抄下副作用、覆盖和解组提示，第一次选择否，核对内容和选择。重复并接受，报告 List。Ctrl+Z、Ctrl+Y 分别记录包装和各值。",
+    "expect": "原 Bank 1.2、Program 12，对目标的改写应有特殊提示、替换 1、解组 1。取消不变。接受后分解成原始事件，Program=77，Bank 1.2。撤销恢复包装，重做再次解组。"
+  },
+  {
+    "id": "05.d.2",
+    "title": "CC0（Bank MSB） · Inst. 解组",
+    "file": "05d-Program",
+    "steps": "Input 页选 List 里唯一的 CC11 行 Ctrl+C。切 Wrapped，报 List 原行，选中该行。将下方数值 Lane 切到 CC0（Bank MSB），不是 Inst.，报当前选择。保持初始蓝线不动，Ctrl+V，抄下副作用、覆盖和解组提示，第一次选择否，核对内容和选择。重复并接受，报告 List。Ctrl+Z、Ctrl+Y 分别记录包装和各值。",
+    "expect": "原 Bank 1.2、Program 12，对目标的改写应有特殊提示、替换 1、解组 1。取消不变。接受后分解成原始事件，Bank 77.2，Program 12。撤销恢复包装，重做再次解组。"
+  },
+  {
+    "id": "05.d.3",
+    "title": "CC32（Bank LSB） · Inst. 解组",
+    "file": "05d-Program",
+    "steps": "Input 页选 List 里唯一的 CC11 行 Ctrl+C。切 Wrapped，报 List 原行，选中该行。将下方数值 Lane 切到 CC32（Bank LSB），不是 Inst.，报当前选择。保持初始蓝线不动，Ctrl+V，抄下副作用、覆盖和解组提示，第一次选择否，核对内容和选择。重复并接受，报告 List。Ctrl+Z、Ctrl+Y 分别记录包装和各值。",
+    "expect": "原 Bank 1.2、Program 12，对目标的改写应有特殊提示、替换 1、解组 1。取消不变。接受后分解成原始事件，Bank 1.77，Program 12。撤销恢复包装，重做再次解组。"
+  },
+  {
+    "id": "05.d.4",
+    "title": "复合 Bank · 不推测分量",
+    "file": "05d-Program",
+    "steps": "切到 Pair 乐器 SubVoice，从 List 的 Bank 整行复制（不要用图上的分量）。到 Scalar 页点 CC11 标签后 Ctrl+V。报提示和结果。再到 Pair 明确从 Bank LSB 事件图选择点并 Ctrl+C，不经过 List。回到 Scalar 再粘贴，报写入的值。",
+    "expect": "未指定分量时不猜，不能写入。明确 LSB 后粘贴数值 55 而非 33。两次分别记录；若整行复制受阻不得继续用旧内容。"
+  },
+  {
+    "id": "05.d.5",
+    "title": "枚举名称与数值表",
+    "file": "05d-Enum",
+    "steps": "Enum 页从 List 选 Switch 两行 Ctrl+C，底部切换到 Match，Ctrl+V，报新增行。撤销成功的粘贴，确认回到两行。再切到 Mismatch，Ctrl+V，记录提示和全部行。",
+    "expect": "同为 Off=0、On=1，Match 接受，落在 0 与 48。Mismatch 的第二个名称为 High，数值相同也要拒绝。"
+  },
+  {
+    "id": "05.e.1",
+    "title": "CC74 → CC11 · 观察显示偏移",
+    "file": "05e-Values",
+    "steps": "Tone 页记录唯一 CC74 行的显示值，选中复制；Output 页点 CC11 标签 Ctrl+V，记录是否出现数值策略、写入的 Tick/显示值。",
+    "expect": "CC74 读到 0，原始值 64；CC11 写入 0:64，不询问数值策略。"
+  },
+  {
+    "id": "05.e.2",
+    "title": "CC74 → Pitch Bend · 两种策略",
+    "file": "05e-Values",
+    "steps": "Tone 页 List 复制唯一 CC74；Output 切到 Pitch Bend（弯音），Ctrl+V。一次选 Scale proportionally，记录新行，撤销。再确认目标，Ctrl+V 改选 Keep values · clamp to range，报结果。",
+    "expect": "同一 CC74 的显示值 0：等比为弯音 0，保留原值为 −8128；核对 List 显示值，不是原始数值。"
+  },
+  {
+    "id": "05.e.3",
+    "title": "有符号整数 → 弯音",
+    "file": "05e-Values",
+    "steps": "切到 Signed 页的 List，选唯一一行 Ctrl+C；切到 Output 的 Pitch Bend，Ctrl+V，抄下策略窗口的数值范围与选项；取消，核对有没有新增。",
+    "expect": "源范围 −8192…8191；目标界面虽然也是相同显示范围，仍须询问数值策略。取消无改动。"
+  },
+  {
+    "id": "05.e.4",
+    "title": "Double · 先判界、后舍入",
+    "file": "05e-Values",
+    "steps": "Real 页从 List 复制 Fine 全部三行，报值。Output 页底部选 CC11，Ctrl+V 选 discard out-of-range points，确认并报数量与全部 Tick/值，撤销。再对 CC11 粘贴选 clamp to range，确认并报同样信息。",
+    "expect": "−0.2、0.5、127.2。丢越界后仅 Tick 24 值 1；夹限则 Tick 0、24、48 对应 0、1、127。"
+  }
+]

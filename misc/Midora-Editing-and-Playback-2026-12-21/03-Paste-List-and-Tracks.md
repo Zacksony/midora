@@ -2,6 +2,8 @@
 
 [工作台](README.md) · [事件与列表原答](05-Decisions.md#data) · [轨道原答](05-Decisions.md#tracks) · [第二轮原答](06-Follow-up-Decisions.md) · [第三轮原答](07-Remaining-Decisions.md) · [轨道属性与旧项目原答](08-Track-Properties-Decisions.md)。以下区分已确认规则和实现建议；旧项目的单成员组开关见 [W7b](#saved-monitoring)。事件转换和可筛选列表涉及跨实例与分页；轨道多选与统一 Properties 还会影响路由、共享状态及同刻发声顺序。本页不改变现行规格。
 
+> **2026-12-22 验收记录：** W4、W5 [原清单已验收](12-Batch-III-Implementation.md#uat)。[独立点扩长、同刻决胜及快捷键](12-Batch-III-Implementation.md#follow-up)与[跨 Lane 浮动工具](12-Batch-III-Implementation.md#selection-tools)均复验通过；问卷保留原答。W7 属批次 V，此次不改。
+
 <a id="w4"></a>
 
 ## W4　EP-02：把点的形状带到另一条 Lane
@@ -20,17 +22,16 @@
 | 逻辑 Segment | 参数 → 弯音 | 参数 A → 参数 B | 逻辑参数 → 模板 CC |
 | SubVoice | 模板弯音 → MIDI 弯音 | 模板 CC → 数值参数 | 乐器 A 的 CC → 乐器 B 的 CC |
 
-表中是合法样例，不表示任意类型都能写。**模板末端有三种边界：**
+表中是合法样例，不表示任意类型都能写。**模板末端按粘贴内容区分，不按点的来源区分：**
 
-- 同一乐器内原有的 SubVoice 普通事件粘贴，按 [§18.4.4](../Midora-SRS-Initial-Release-v0.1/18-Editing-Workspaces-and-Editors.md) 在同一事务中按需扩长，Undo 同时还原。不能因为新增外部互贴而收紧原入口。
-- 跨乐器或来自外部的独立点进入 SubVoice，按 Q-PASTE09 和 [现有外部校验](../../src/midora-core/Midora.Application/MusicClipboard/MusicTimelinePolicy.cs) 检查投影后的目标时间。例：模板长度 192，落点 191 可用、192 越界整批拒绝，不自动扩长或丢掉尾点。普通 MIDI Segment 没有来源乐器，不可假定与目标同一乐器。
-- 整个 SubVoice 搬迁按 [§10.14.5](../Midora-SRS-Initial-Release-v0.1/10-Instance-Lifecycle-Loop-Envelope-and-Overlap.md) 独立审查，不能把整个声部的扩长授权套到独立点。
+- 独立事件点粘入明确可写的 SubVoice 数值 Lane 时，同乐器、跨乐器、跨工程、跨窗口一律按成功写入的最后一个点按需扩长，与原有同源行为一致。例：模板长 192，落点 191 不扩长，落点 192 扩至 193。适用原时间锚、TPQN 投影和数值策略，丢弃的尾点不撑长模板，Undo 同时还原。此项取代 Q-PASTE09 原越界限制，见[验收后变更](12-Batch-III-Implementation.md#follow-up)。
+- 音符、整 Lane、曲线、完整 Inst. 和整个 SubVoice 不适用上述点规则。整个 SubVoice 搬迁仍按 [§10.14.5](../Midora-SRS-Initial-Release-v0.1/10-Instance-Lifecycle-Loop-Envelope-and-Overlap.md) 独立审查。
 
 | 数据形式 | 已定范围 | 保护条件 |
 |---|---|---|
 | 同类同目标且语义和值域相同 | 原路径原值，不为了统一流程来回变成浮点 | 核对原事件顺序、精度和原有适用限制 |
 | 具有明确数值的单点 | CC、通道压力、复音压力、Pitch Bend、逻辑 Integer / Double、合法的指定编号 RPN / NRPN 等 | 目标决定 CC、Key 或参数编号；不把编号当幅值，不给目标模型发明不存在的类型 |
-| 多个可转换来源 → 当前一条 Lane | 可以合并，事先展示损失；只处理有确定次序的碰撞 | 逻辑参数多 Lane 的复制、剪切、快照与校验也要支持，不能只改写入端 |
+| 多个可转换来源 → 当前一条 Lane | 可以合并，事先展示损失；同刻先用正式次序，无先后时按固定来源顺序取一个 | 逻辑参数多 Lane 的复制、剪切、快照与校验也要支持，不能只改写入端 |
 | Program、Bank 分量、命令 CC、协议类等 | [Q-PASTE05 A](06-Follow-up-Decisions.md#q-paste05)：可独立表达的数值可转，向会换音色、切模式或发协议命令的目标转换，说明后果并按批确认一次 | 原始 CC 各自处理，不按相邻值拼 RPN 等。不得绕过 SubVoice 的合法目标限制（如 CC91/93、通道模式命令） |
 | 复合记录 / 枚举 | 分量明确且不会覆盖其他字段才能做分量转换，否则仅限已有的精确路径。枚举只接受数值与名称对应表一致的枚举 | 不把完整 Bank 或弯音范围当一个数字，不把枚举映射到连续数轴 |
 | 不进入标量互转 | 完整 Inst.、Vel.、opaque、音符、Conductor | 不从导入 raw 事件推断包装；不能在混合选择里默默略过不支持项 |
@@ -61,10 +62,10 @@
 
 1. [命令路由](../../src/midora-desktop/Midora.Desktop/MusicCommandContext.cs) 复制逻辑参数点时要求单个参数 Lane，[选区解析](../../src/midora-desktop/Midora.Desktop/TimelineObjectSelection.cs) 及 [写入端](../../src/midora-core/Midora.Application/MusicClipboard/MusicEventWriter.cs) 也要核对。为多来源标量点建立明确的可读快照，记录各自的类型、范围、坐标和可用次序。不能回查已关闭窗口的实时模型，不能把整 Lane 的定义当单点粘进别的参数。若公共槽缺信息，先设计版本和旧包安全拒绝/直通规则，不改工程格式来解决槽问题。
 2. 冻结项目、owner、来源槽代、目标 Lane、修订和蓝线或 Paste Here 的位置。按九向矩阵逐对验证来源和目标，不能只在显示菜单时解除 family 限制。禁止猜同名目标、暗建 Lane、改映射或绕过只读/模板约束。按既有保节拍/保 Tick 规则从冻结输入投影一次，值域决策与时间投影分开；需要选择策略或确认损失时立即询问；W1 的计时不分段重置，确认期间不得另弹进度窗争焦点。
-3. 在有界分页中预演，汇总来源、去向、处理数、丢弃、夹限、内部合并和替换原有点的数量，附有限样例。同来源合法的既有同刻组不因换 TPQN 被拆散；转换或合并新产生的碰撞按原时刻与正式次序后者胜；仅命中同一目标同一 Tick 的键，不清无关导入重复值。按 [§8.55.4](../Midora-SRS-Initial-Release-v0.1/08-SubVoice-and-MIDI-Event-Editing.md) 看最终态：只改 raw 值且成员齐全则保留包装，若成员被替换致原关联断裂，预告解组、保留其余 raw，撤销同时还原。[MusicRow](../../src/midora-core/Midora.Application/MusicClipboard/MusicTimeline.cs) 明示 Direct 两个 order 字段不是编辑冲突裁决键，SubVoice 的 Order 还固定为 0。须验证快照中是否另有可比较的正式顺序，不能用枚举顺序、ID 或 UI 点击先后兜底；确实无法定序的冲突整批拒绝。
+3. 在有界分页中预演，汇总来源、去向、处理数、丢弃、夹限、内部合并和替换原有点的数量，附有限样例。同来源合法的既有同刻组不因换 TPQN 被拆散；转换或合并新产生的碰撞按原时刻与正式次序后者胜；仅命中同一目标同一 Tick 的键，不清无关导入重复值。按 [§8.55.4](../Midora-SRS-Initial-Release-v0.1/08-SubVoice-and-MIDI-Event-Editing.md) 看最终态：只改 raw 值且成员齐全则保留包装，若成员被替换致原关联断裂，预告解组、保留其余 raw，撤销同时还原。[MusicRow](../../src/midora-core/Midora.Application/MusicClipboard/MusicTimeline.cs) 明示 Direct 两个 order 字段不是编辑冲突裁决键，SubVoice 的 Order 还固定为 0。同一原 Tick 且无正式先后时，逻辑参数按冻结的 Segment Lane 序号取后，同优先级普通 SubVoice 事件按目标类型、编号取后。不得用临时 ID、UI 点击次序或集合遍历顺序。
 4. 预演、确认和提交同一计划；按 §20.6.3，申请读取前发现观察的槽代已失效则拒绝；一旦持有有效租约，别窗替换或清空不打断原代读取。换页、失权、目标变更、取消均不提交，不改读新槽。一次提交，选中实际幸存者；Redo 不重读公共槽。100 万点不建全量托管对象图。W1 负责显式拒绝、空槽、无变化及错误反馈。
 5. **规格差异留档：** §20.6.5/8/9/11 及 §20.7.7 需界定“显式目的地的独立点”对原类型、精确目标、跨乐器与多目标限制的例外；§20.4.1 要区分用户明确选择的丢越界、正式归并与忽略校验失败。与 §18.4.4 对照明确外部模板保护的适用对象。§18.2.7/9、INV-121 的界面显示规则继续生效。另获授权再修订规格。
-6. **UAT-EP-05：** a 原命令与 List/主卷帘借用目标，收起、只读、切页及无效目标；b 三种宿主的九个方向及三种策略，含跨窗口普通 MIDI 试写 → SubVoice → 另一 MIDI、原窗关闭、不同 TPQN 与模板末端；c 混合来源、丢首点/全丢、同刻合并与无法定序；d 特殊目标确认、复合分量、枚举、包装关联、取消与 Undo/Redo；e CC74→CC11 不问数值策略、同标尺的有符号逻辑参数→弯音要问；−0.2、0.5、127.2 贴到 CC11，丢越界仅余 1，夹限为 0、1、127。自动对照原值与重新编码结果、稀疏/密集页、旧槽租约、同目标不损精度、百万点资源回收。
+6. **UAT-EP-05：** a 原命令与 List/主卷帘借用目标，收起、只读、切页及无效目标；b 三种宿主的九个方向及三种策略，含跨窗口普通 MIDI 试写 → SubVoice → 另一 MIDI、原窗关闭、不同 TPQN 与模板末端；c 混合来源、丢首点/全丢、同刻合并与无序同刻决胜；d 特殊目标确认、复合分量、枚举、包装关联、取消与 Undo/Redo；e CC74→CC11 不问数值策略、同标尺的有符号逻辑参数→弯音要问；−0.2、0.5、127.2 贴到 CC11，丢越界仅余 1，夹限为 0、1、127。自动对照原值与重新编码结果、稀疏/密集页、旧槽租约、同目标不损精度、百万点资源回收。
 
 <a id="w5"></a>
 

@@ -34,10 +34,23 @@ public sealed class TimelineObjectSelectionTests
         Assert.Equal(11, numeric.EventSource!.Value.DirectMidiData1);
         var crossLane = TimelineObjectSelection.Capture(project, owner, CompressedMidoraIdSet.Create([first.Id, otherLane.Id]));
         Assert.False(crossLane.CanUseEventValueTools); Assert.True(crossLane.CanQuantizeEvents); Assert.True(crossLane.CanCopyOrCut);
+        var cc = numeric.EventSource.Value;
+        var bend = cc with { DirectMidiEventKind = DirectMidiChannelEventKind.PitchBend, DirectMidiData1 = 0 };
+        Assert.True(crossLane.IncludesEventLane(cc));
+        Assert.True(crossLane.IncludesEventLane(bend with { PointMinimum = -8192, PointMaximum = 8191 }));
+        Assert.False(crossLane.IncludesEventLane(cc with { OwnerId = track.Id }));
+        Assert.False(crossLane.IncludesEventLane(cc with { DirectMidiData1 = 10 }));
+        Assert.False(mixed.IncludesEventLane(cc));
+        long budget = crossLane.Ids.PageCount * 6144L + 4096;
+        Assert.True(TimelineObjectSelection.Capture(project, owner, numeric.Ids, maximumBuilderWorkingBytes: budget)
+            .IncludesEventLane(cc));
+        Assert.Throws<InvalidOperationException>(() => TimelineObjectSelection.Capture(project, owner, crossLane.Ids,
+            maximumBuilderWorkingBytes: budget));
         var withOpaque = TimelineObjectSelection.Capture(project, owner, CompressedMidoraIdSet.Create([first.Id, opaque.Id]));
         Assert.True(withOpaque.CanDelete); Assert.True(withOpaque.ContainsOpaque);
         Assert.False(withOpaque.CanUseEventValueTools); Assert.False(withOpaque.CanQuantizeEvents); Assert.False(withOpaque.CanCopyOrCut);
         Assert.True(withOpaque.Events.Contains(opaque.Id)); Assert.Equal([opaque.Id], withOpaque.Opaque);
+        Assert.False(withOpaque.IncludesEventLane(cc));
     }
 
     [Theory]
@@ -61,6 +74,13 @@ public sealed class TimelineObjectSelectionTests
         Assert.Equal(canScalarEdit, selection.CanUseEventValueTools);
         Assert.True(selection.CanQuantizeEvents); Assert.True(selection.CanCopyOrCut);
         if (canScalarEdit) Assert.Equal(msb ? MidiValueTarget.BankMsb : MidiValueTarget.BankLsb, selection.EventSource!.Value.MidiTarget);
+        bool Includes(MidiValueTarget target) => selection.IncludesEventLane(
+            new(WorkspaceTimelineSelectionKind.SubVoiceEventPoint, instrument.Id, voice.Id, target));
+        Assert.Equal(msb, Includes(MidiValueTarget.BankMsb));
+        Assert.Equal(lsb, Includes(MidiValueTarget.BankLsb));
+        Assert.Equal(kind == TemplateEventKind.PitchBendRange, Includes(MidiValueTarget.PitchBendRangeSemitones));
+        Assert.Equal(kind == TemplateEventKind.PitchBendRange, Includes(MidiValueTarget.PitchBendRangeCents));
+        Assert.False(Includes(MidiValueTarget.Program));
     }
 
     [Fact]

@@ -163,8 +163,8 @@ public partial class MainWindow
         if (!fromList && surface is not null)
         {
             if (!ReferenceEquals(workspace, surface.DataContext)) return null;
-            // Piano rolls and the list can retain the payload's original event targets.
-            // Explicit event / velocity lanes are constrained to the displayed target.
+            // Independent points borrow the presented lane only from a roll or
+            // list. An explicit lane must also match the presented target.
             if (surface.SurfaceMode is TimelineSurfaceMode.EventLanes or TimelineSurfaceMode.Velocity)
             {
                 if (surface.SurfaceMode == TimelineSurfaceMode.EventLanes)
@@ -175,7 +175,10 @@ public partial class MainWindow
                 lane = GetTimelineSelectionSource(workspace, surface) ?? default(WorkspaceTimelineSelectionSource);
             }
         }
-        return MusicCommandContext.Capture(_session.Document, workspace, lane);
+        var context = MusicCommandContext.Capture(_session.Document, workspace, lane);
+        if (!fromList) return context;
+        return workspace.ObjectList.Source?.View is { Current: true } list && context is { } selected
+            ? selected with { FilterVersion = list.FilterVersion, ListVersion = list.Version } : null;
     }
 
     private MusicCommandContext? StructureContext(ListBox list)
@@ -260,7 +263,37 @@ public partial class MainWindow
         return ShowModalDialog(dialog) == true ? dialog.SelectedValue as MidoraId? : null;
     }
 
-    private MusicPrompts MusicQuestions(Action<MusicTimingReview> summary) => new(PairMusicParameter,
+    private MusicPointPolicy? ChoosePointValues(MusicPointQuestion q)
+    {
+        var dialog = CreatePointPolicyDialog(q);
+        dialog.Owner = this;
+        return ShowModalDialog(dialog) == true ? dialog.SelectedValue as MusicPointPolicy? : null;
+    }
+
+    internal static SelectionDialog CreatePointPolicyDialog(MusicPointQuestion q)
+    {
+        List<SelectionDialogItem> choices = [];
+        if (q.CanScale)
+            choices.Add(new(MusicPointPolicy.Proportional, "Scale proportionally",
+                "Use the full source and target ranges. Preserve the center between two bipolar ranges."));
+        choices.Add(new(MusicPointPolicy.DropOutside, "Keep values · discard out-of-range points",
+            "Keep the original time anchor, even when the first point is discarded."));
+        choices.Add(new(MusicPointPolicy.Clamp, "Keep values · clamp to range",
+            "Use the nearest limit for values outside the target range."));
+        var dialog = new SelectionDialog("Paste Event Points",
+            $"{q.Count:N0} points: {q.Source} → {q.Target}. Ranges use raw values (Pitch Bend 0…16383, CC 0…127).",
+            choices, useSingleItemWheel: true, requireChoice: true)
+        { Width = 580, Height = 448, MinHeight = 390, MinWidth = 466 };
+        dialog.PromptArea.MaxHeight = 115;
+        return dialog;
+    }
+
+    internal static string DescribePoints(MusicPointReview review) =>
+        $"{review.Input.Count:N0} points from {review.Sources:N0} lane(s) → {review.Input.Target}: " +
+        $"{review.Result:N0} to paste, {review.Dropped:N0} discarded, {review.Clamped:N0} clamped, " +
+        $"{review.Merged:N0} merged, {review.Replaced:N0} existing points replaced, {review.Detached:N0} Inst. ungrouped.";
+
+    private MusicPrompts MusicQuestions(Action<MusicTimingReview> summary, Action<MusicPointReview> points) => new(PairMusicParameter,
         q => ConfirmMusic($"Paste {MusicCapability.Query(q.Kind).Scope}?\n" + DescribeDependencies(q)),
         q => ConfirmMusic((q.MissingReferences == 0 ? "" : $"Unresolved references: {q.MissingReferences:N0}.\n") +
             (q.Losses.HasLoss ? FormatSegmentConversionLosses(q.Losses) : "Paste with these unresolved references?")),
@@ -268,7 +301,11 @@ public partial class MainWindow
             $"\nExtended Segments: {q.ExtendedSegments:N0}. Newly visible: {q.BecameVisible:N0}. Newly hidden: {q.BecameHidden:N0}. " +
             $"Clipping changed: {q.ClippingChanged:N0}. Lost Instrument Changes: {q.LostWrappers:N0}." +
             string.Concat(q.Examples.Take(4).Select(s => $"\n{s.Reason}: track offset {s.TrackOffset}, Segment {s.SegmentTick}, tick {s.ContentTick}")) +
-            (q.Losses.HasLoss ? "\n" + FormatSegmentConversionLosses(q.Losses) : "\nPaste with these changes?")), summary);
+            (q.Losses.HasLoss ? "\n" + FormatSegmentConversionLosses(q.Losses) : "\nPaste with these changes?")), summary,
+        ChoosePointValues, r => ConfirmMusic($"From: {r.Input.Source}\n{DescribePoints(r)}" +
+            (r.Warning == null ? "" : $"\n{r.Warning}") +
+            (r.Examples.Count == 0 ? "" : "\n" + string.Join(" · ", r.Examples)) + "\nPaste with these changes?"), points,
+        count => ConfirmMusic($"Replace {count:N0} event(s) hidden by the List filter?"));
 
     private static string DescribeDependencies(MusicStructureQuestion q) =>
         $"Steps replaced: {q.ReplacedSteps:N0}. External routes omitted: {q.OmittedRoutes:N0}. " +
@@ -439,6 +476,8 @@ public partial class MainWindow
                 var different = source != null && source != document.Project.TicksPerQuarterNote
                     && current.Objects?.Type is not (MusicType.LogicalParameterDefinition or MusicType.MappingFunction);
                 var label = MusicDescription(current);
+                if (MusicPointPaste.IsPointPayload(current) && value.PointLabel is { } receiver)
+                    label += " → " + receiver;
                 SetMusicItem(destination, binding, problem, different ? label + " · Preserve beats" : label);
                 if (alternate == null || !different || !MusicTimelinePolicy.Read(current).Allowed ||
                     !MusicTimeScale.Check(current, document.Project.TicksPerQuarterNote, MusicTimingMode.KeepTicks, out _).Allowed) return;
@@ -578,6 +617,7 @@ public partial class MainWindow
             if (confirmCut && MessageDialog.Show(this, $"Copy and then delete this {MusicCapability.Query(request.Fixed.Family).Scope} from the project?",
                 "Cut Music", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
             MusicTimingReview? summary = null;
+            MusicPointReview? pointSummary = null;
             MusicPublication? publication = null;
             bool changed = false;
             bool empty = false;
@@ -600,17 +640,18 @@ public partial class MainWindow
                     request.Paste(document, seen, _session.IsPlaybackActive, out var endpoint, mode).Require();
                     task.BeginNonemptyPaste();
                     var result = await _session.PasteMusicAsync(SharedMusic, workspace, endpoint,
-                        seen, request.Tick, request.Lane?.MidiTarget, progress, lost =>
+                        seen, request.Tick, endpoint.PointDestination ? request.PointTemplate : request.Lane?.MidiTarget, progress, lost =>
                             MessageDialog.Show(this, $"Logical notes cannot keep {lost:N0} nonzero NoteOff velocities. Paste without them?",
                                 "Paste Music", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes,
-                        mode, MusicQuestions(value => summary = value), Valid, request);
+                        mode, MusicQuestions(value => summary = value, value => pointSummary = value), Valid, request);
                     changed = result.Changed;
                 }
                 else
                 {
                     bool cut = action == MusicAction.Cut;
                     var resolved = request.RequiresClassification ? partition ?? GetCachedObjectListSelection(workspace) : null;
-                    if (request.RequiresClassification && resolved is null && workspace.Selection.HomogeneousTimelineSource is null && workspace.Selection.SharedIds.Count > 0)
+                    if (request.RequiresClassification && resolved is null &&
+                        (request.FilterVersion != 0 || workspace.Selection.HomogeneousTimelineSource is null) && workspace.Selection.SharedIds.Count > 0)
                         resolved = await ReadObjectListSelectionAsync(workspace, token);
                     if (!Valid()) throw new InvalidOperationException(MusicCommandContext.Changed);
                     if (classifyShortcut && AllowsRegionSelection(workspace, cut ? Key.X : Key.C) != true)
@@ -620,7 +661,7 @@ public partial class MainWindow
                     }
                     request.Copy(document, workspace, cut, _session.IsPlaybackActive, out var endpoint, resolved, subset).Require();
                     publication = await _session.CopyMusicAsync(SharedMusic, workspace, endpoint, cut,
-                        subset.HasValue || request.Place == Site.Inst ? resolved : null, progress,
+                        subset.HasValue || request.Place == Site.Inst || request.FilterVersion != 0 ? resolved : null, progress,
                         request.Single, confirmCut, Valid, request);
                 }
             }, canCancel: true, failureDetail: MusicFailure,
@@ -634,6 +675,7 @@ public partial class MainWindow
                 }
                 var (message, error) = MusicCompletion(publication, changed);
                 if (summary != null) message += " " + DescribeTiming(summary);
+                if (pointSummary != null) message += " " + DescribePoints(pointSummary);
                 if (error) ShowError(title, message);
                 else _session.SetStatusMessage(message);
                 if (changed && request.Place is Site.Header or Site.Structure)

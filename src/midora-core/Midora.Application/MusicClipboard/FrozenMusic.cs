@@ -72,7 +72,8 @@ internal sealed class FrozenMusic : FrozenMusicPayload
                 }
             }
             MusicDescriptor music = new(source.Family, lane, doc.MusicSessionId, revision,
-                project.TicksPerQuarterNote, anchor, checked(end - anchor), count, source.Instrument.Value, owner.TemplateLength);
+                project.TicksPerQuarterNote, anchor, checked(end - anchor), count, source.Instrument.Value, owner.TemplateLength)
+                { Component = source.Component.AppliesTo(lane) ? source.Component : MusicComponent.None };
             music.Validate();
             scope.Token.ThrowIfCancellationRequested();
             return new FrozenMusic(music, sorted);

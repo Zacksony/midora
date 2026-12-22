@@ -16,8 +16,19 @@ public readonly record struct TimelineObjectListRow(
     TemplateEventKind TemplateKind = default, DirectMidiChannelEventKind DirectKind = default,
     int Number = 0, int SecondaryValue = 0, long Order = 0,
     OpaqueMidiEventKind OpaqueKind = default, byte MetaType = 0, int PayloadLength = 0,
-    bool HasBankMsb = false, bool HasBankLsb = false, InstrumentChangeValue InstrumentChange = default)
+    bool HasBankMsb = false, bool HasBankLsb = false, InstrumentChangeValue InstrumentChange = default,
+    int NoteOffVelocity = 0, bool IsEnum = false)
 {
+    internal double DisplayValue => Value + (Kind switch
+    {
+        TimelineItemKind.DirectMidiEvent when DirectKind == DirectMidiChannelEventKind.PitchBend => -8192,
+        TimelineItemKind.DirectMidiEvent => MidiEditingValueDomain.Offset(DirectKind, Number),
+        TimelineItemKind.TemplateEvent => MidiEditingValueDomain.Offset(TemplateKind, Number),
+        _ => 0
+    });
+
+    internal bool Contains(MidoraId id) => Id == id || IsInstrumentChange &&
+        (InstrumentChange.BankEventId == id || InstrumentChange.BankLsbEventId == id || InstrumentChange.Id == id);
     public bool IsInstrumentChange => InstrumentChange.Id != default;
     public IEnumerable<MidoraId> SelectionIds => IsInstrumentChange ? InstrumentChangeLane.MemberIds(InstrumentChange) : [Id];
     public bool IsSelected(IReadOnlySet<MidoraId> ids) => IsInstrumentChange
@@ -41,7 +52,7 @@ public readonly record struct TimelineObjectListRow(
 /// directory. Construction/identity checks never enumerate object content. The
 /// first 256 rows use a separate bounded top-K pass and need not wait for sorting.
 /// </summary>
-public sealed class TimelineObjectListSource : IDisposable
+public sealed partial class TimelineObjectListSource : IDisposable
 {
     private const int FirstPageSize = 256;
     private static readonly SemaphoreSlim PreparationGate = new(1, 1);
@@ -65,6 +76,7 @@ public sealed class TimelineObjectListSource : IDisposable
         _parameterNames = components.Where(value => value.LaneId != default)
             .ToDictionary(value => value.LaneId, value => value.Label ?? "Broken parameter");
         Count = checked(components.Sum(value => value.Count));
+        View = new(this, null);
         _firstPage = new(() => Task.Run(ReadFirstPage));
         _directory = new(() => Task.Run(BuildDirectoryAsync));
     }
@@ -93,10 +105,11 @@ public sealed class TimelineObjectListSource : IDisposable
         // directory before allocating its component array.
         if (segment.ParameterLanes.Count > 65536) throw new InvalidOperationException("The object list exceeds its lane-directory budget.");
         var wantedParameters = segment.ParameterLanes.Select(value => value.ParameterId).ToHashSet();
-        Dictionary<MidoraId, string> names = [];
+        Dictionary<MidoraId, (string Name, bool Enum)> names = [];
         foreach (var instrument in project.EventInstruments)
             foreach (var definition in instrument.LogicalParameters)
-                if (wantedParameters.Contains(definition.Id)) names[definition.Id] = definition.Name;
+                if (wantedParameters.Contains(definition.Id))
+                    names[definition.Id] = (definition.Name, definition.Type == LogicalParameterType.Enum);
         var noteSnapshot = segment.Notes.CreateQuerySnapshot();
         List<Component> components = [Make(noteSnapshot, segment.Notes,
             static value => new(value.Id, TimelineItemKind.LogicalNote, value.StartTick, value.LengthTicks, value.Note, value.Velocity),
@@ -105,10 +118,11 @@ public sealed class TimelineObjectListSource : IDisposable
         {
             MidoraId parameterId = lane.ParameterId, laneId = lane.Id;
             var pointSnapshot = lane.Points.CreateQuerySnapshot();
+            var metadata = names.GetValueOrDefault(parameterId, ("Broken parameter", false));
             components.Add(Make(pointSnapshot, lane.Points,
                 value => new(value.Id, TimelineItemKind.LogicalParameterPoint, value.Tick,
-                    Value: value.Value, ParameterId: parameterId, LaneId: laneId), laneId, parameterId,
-                names.GetValueOrDefault(parameterId, "Broken parameter"), pointSnapshot.EnumerateListCandidates));
+                    Value: value.Value, ParameterId: parameterId, LaneId: laneId, IsEnum: metadata.Item2), laneId, parameterId,
+                metadata.Item1, pointSnapshot.EnumerateListCandidates) with { IsEnum = metadata.Item2 });
         }
         return new(project, segment.Id, TimelineObjectListOwnerKind.LogicalSegment, default, components.ToArray());
     }
@@ -123,7 +137,7 @@ public sealed class TimelineObjectListSource : IDisposable
         [
             Make(notes, segment.Notes,
                 static value => new(value.Id, TimelineItemKind.DirectMidiNote, value.StartTick, value.LengthTicks,
-                    value.Key, value.NoteOnVelocity, Order: value.NoteOnOrder),
+                    value.Key, value.NoteOnVelocity, Order: value.NoteOnOrder, NoteOffVelocity: value.NoteOffVelocity),
                 candidates: (end, _) => notes.QueryTickRange(new(0, end))),
             Wrap(Make(events, segment.ChannelEvents,
                 static value => new(value.Id, TimelineItemKind.DirectMidiEvent, value.Tick,
@@ -286,6 +300,7 @@ public sealed class TimelineObjectListSource : IDisposable
         {
             if (_disposed) return;
             _disposed = true;
+            View.Cancel();
             _lifetime.Cancel();
         }
         ScheduleReleaseIfUnused();
@@ -370,7 +385,8 @@ public sealed class TimelineObjectListSource : IDisposable
         Func<MidoraProject, IReadOnlyCollection<MidoraId>, CancellationToken, IEnumerable<TimelineObjectListRow>> Selected,
         string? Label = null, Func<long, CancellationToken, IEnumerable<TimelineObjectListRow>>? Candidates = null)
     {
-        public bool Matches(Component other) => ReferenceEquals(Identity, other.Identity) && Revision == other.Revision
+        internal bool IsEnum { get; init; }
+        public bool Matches(Component other) => ReferenceEquals(Identity, other.Identity) && Revision == other.Revision && IsEnum == other.IsEnum
             && Count == other.Count && LaneId == other.LaneId && ParameterId == other.ParameterId && Label == other.Label;
     }
 
@@ -418,6 +434,5 @@ public sealed class TimelineObjectListSource : IDisposable
         : row.Kind == TimelineItemKind.TemplateEvent && row.TemplateKind == TemplateEventKind.Program
             || row.Kind == TimelineItemKind.DirectMidiEvent && row.DirectKind == DirectMidiChannelEventKind.ProgramChange
             ? $"Program {row.Value}"
-        : (row.Value + (row.Kind == TimelineItemKind.TemplateEvent ? MidiEditingValueDomain.Offset(row.TemplateKind, row.Number)
-            : row.Kind == TimelineItemKind.DirectMidiEvent ? MidiEditingValueDomain.Offset(row.DirectKind, row.Number) : 0)).ToString("G", CultureInfo.InvariantCulture);
+        : row.DisplayValue.ToString("G", CultureInfo.InvariantCulture);
 }

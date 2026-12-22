@@ -7,6 +7,7 @@ internal enum MusicType
 {
     Marker = 0x3001, Conductor = 0x3002, Opaque = 0x3003, Instrument = 0x3004,
     ParameterPoints = 0x3005, ParameterLane = 0x3006, RawChannel = 0x3007,
+    ParameterSeries = 0x3008, // Standalone Step points with explicit source domains (EP-02)
     Definition = 0x3101, Step = 0x3102, Function = 0x3103,
     EventInstrument = 0x3201,
     SubVoice = 0x3202,

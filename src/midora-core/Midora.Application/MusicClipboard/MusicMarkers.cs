@@ -15,7 +15,7 @@ internal readonly record struct MusicObjectDescriptor(Guid Session, long Revisio
     internal MusicRun Roots => new(1, RootCount, Type, 0, MusicRole.Root);
     internal MusicRun Run(int index) => index == 0 ? Roots :
         new(2, Count - 1, MusicType.ParameterPoints, 1, MusicRole.Owned);
-    internal static bool IsStandalone(MusicType type) => type is >= MusicType.Marker and <= MusicType.RawChannel
+    internal static bool IsStandalone(MusicType type) => type is >= MusicType.Marker and <= MusicType.ParameterSeries
         || IsStructureType(type);
     internal static bool IsStructureType(MusicType type) => type is >= MusicType.EventInstrument and <= MusicType.EnvelopePreset
         or >= MusicType.Segments and <= MusicType.ArrangementSegmentsWithLanes;
@@ -32,7 +32,7 @@ internal readonly record struct MusicObjectDescriptor(Guid Session, long Revisio
         MusicType.Opaque => ProjectObjectClipboardKind.OpaqueMidiEvents,
         MusicType.Instrument => ProjectObjectClipboardKind.InstrumentChanges,
         MusicType.RawChannel => ProjectObjectClipboardKind.DirectMidiEvents,
-        MusicType.ParameterPoints => ProjectObjectClipboardKind.LogicalParameterLaneContent,
+        MusicType.ParameterPoints or MusicType.ParameterSeries => ProjectObjectClipboardKind.LogicalParameterLaneContent,
         MusicType.ParameterLane => ProjectObjectClipboardKind.LogicalParameterLane,
         MusicType.EventInstrument => ProjectObjectClipboardKind.EventInstrument,
         MusicType.SubVoice => ProjectObjectClipboardKind.SubVoice,
@@ -54,11 +54,14 @@ internal readonly record struct MusicObjectDescriptor(Guid Session, long Revisio
         if (Session == Guid.Empty || Revision < 0 || Tpqn is < MidoraProject.MinimumTicksPerQuarterNote
             or > MidoraProject.MaximumTicksPerQuarterNote || Anchor < 0 || LastOffset < 0
             || LastOffset > long.MaxValue - Anchor || Count == 0 || Count == 1 && LastOffset != 0 && !IsArrangement && Type != MusicType.ValueCurveContent
-            || !IsStandalone(Type) || (IsParameter || IsStructure ? Source <= 0 : Source != 0)
+            || !IsStandalone(Type) || (IsParameter || IsStructure || Type == MusicType.ParameterSeries ? Source <= 0 : Source != 0)
             || (IsStructure ? Count != 1 || Items is <= 0 or > 100_000_000 || Missing < 0 || Missing > Items
                 || Omitted is < 0 or > 100_000_000 || Omitted != 0 && Type != MusicType.SubVoice
                 || !IsArrangement && Type != MusicType.ValueCurveContent && Anchor != 0
-                : Items != 0 || Missing != 0 || Omitted != 0)
+                : Missing != 0 || Omitted != 0 || (Type == MusicType.ParameterSeries
+                    ? Items is <= 0 or > 65536 || Items > Count || Cells < Count + 3L * Items ||
+                      Cells > Count + 36L * Items || Anchor + LastOffset == long.MaxValue
+                    : Items != 0))
             || Cells < Count || Cells > MusicLimits.Snapshot / MusicCell.Width
             || Type is MusicType.Marker or MusicType.Conductor && Cells > 33L * Count
             || Type is MusicType.RawChannel or MusicType.Instrument && Cells != Count

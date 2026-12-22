@@ -13,7 +13,10 @@ public partial class MainWindow
     private ListBox? BrowserListTarget => ActiveArea == EditorArea.Browser &&
         _session.ActiveWorkspace is TimelineWorkspaceViewModel ? CommandElement as ListBox : null;
 
-    private sealed record EditTarget(long Version, long Selection, long? HeaderSelection, long Publication, WeakReference<IInputElement>? Text);
+    private sealed record EditTarget(long Version, long Selection, long? HeaderSelection, long Publication,
+        WeakReference<IInputElement>? Text, long? ListVersion);
+    private long? ActiveListVersion => ActiveArea == EditorArea.Objects
+        ? _session.ActiveWorkspace?.ObjectList.Source?.View.Version : null;
 
     private long RegionSelectionRevision => ActiveArea == EditorArea.SegmentStrip
         && _session.ActiveWorkspace is TimelineWorkspaceViewModel timeline
@@ -25,7 +28,7 @@ public partial class MainWindow
         var text = IsTextClipboardTarget(focus) ? focus as IInputElement : null;
         var ticket = new EditTarget(_regionVersion, RegionSelectionRevision,
             HeaderHost?.TrackHeaders.SelectionVersion,
-            _session.Document?.PublicationRevision ?? -1, text == null ? null : new(text));
+            _session.Document?.PublicationRevision ?? -1, text == null ? null : new(text), ActiveListVersion);
         EditDuplicate.Tag = EditSelectAll.Tag = ticket;
         EditDuplicate.IsEnabled = false;
         EditSelectAll.IsEnabled = text != null ? ApplicationCommands.SelectAll.CanExecute(null, text)
@@ -36,6 +39,7 @@ public partial class MainWindow
     }
 
     private bool IsCurrent(EditTarget ticket) => ticket.Version == _regionVersion &&
+        ticket.ListVersion == ActiveListVersion &&
         ticket.Selection == RegionSelectionRevision
         && ticket.HeaderSelection == HeaderHost?.TrackHeaders.SelectionVersion
         && ticket.Publication == (_session.Document?.PublicationRevision ?? -1);
@@ -73,6 +77,12 @@ public partial class MainWindow
             return true;
 
         var cached = GetCachedObjectListSelection(workspace);
+        if (ActiveArea == EditorArea.Objects)
+        {
+            if (workspace.ObjectList.Source?.View is not { Current: true }) return false;
+            if (workspace.ObjectList.HasFilter && cached is null) return null;
+            if (cached is { Ids.Count: 0 }) return false;
+        }
         if (cached?.IsMixed == true) return key == Key.Delete;
         if (workspace is InstrumentWorkspaceViewModel instrument && workspace.Selection.SharedIds.Count == 1 &&
             MusicCommandContext.StructureKind(instrument, primary) != null) return false;
@@ -90,6 +100,9 @@ public partial class MainWindow
         if (cached != null)
             return ActiveArea switch
             {
+                EditorArea.Events when key is Key.C or Key.X or Key.P or Key.Delete &&
+                    CommandSurface is { } events && GetTimelineSelectionSource(workspace, events) is { } current
+                    && cached.IncludesEventLane(current) => true,
                 EditorArea.Events when workspace is TimelineWorkspaceViewModel view =>
                     view.GetActiveParameterLaneOption()?.IsOpaqueMidiLane == true && cached.Opaque.Count == cached.Ids.Count,
                 EditorArea.InstrumentChanges => cached.InstrumentMembers.Count == cached.Ids.Count,

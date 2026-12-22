@@ -57,6 +57,76 @@ public sealed class WorkspaceStateB1Tests(ITestOutputHelper output)
 
     [Theory]
     [InlineData(false)] [InlineData(true)]
+    public async Task FiltersAndTheirOrdinalsAreLocalToThisOwnerAndSessionOnly(bool midi)
+    {
+        await using var session = await CreateSession(midi);
+        var ids = SegmentIds(session, midi);
+        var owner = new EditorStateOwner(EditorStateOwnerKind.Segment, ids[0]);
+        session.Document!.MarkSaveSucceeded();
+        var publication = session.Document.PublicationRevision;
+        var history = session.Document.History.Count;
+        var a = session.OpenSegment(ids[0]);
+        a.ObjectList.IsVisible = true;
+        a.ObjectList.SetActive(true);
+        a.ObjectList.FirstRow = 46;
+        var filter = new ObjectListFilter { Types = [ObjectListType.Note] };
+        var revision = session.EditorStates.Revision;
+        a.ObjectList.ApplyFilter(filter);
+        a.ObjectList.FirstRow = 7;
+        Assert.Equal(revision, session.EditorStates.Revision);
+        session.CloseWorkspace(a);
+        var b = session.OpenSegment(ids[1]);
+        b.ObjectList.IsVisible = true;
+        b.ObjectList.SetActive(true);
+        Assert.False(b.ObjectList.HasFilter);
+        a = session.OpenSegment(ids[0]);
+        a.ObjectList.SetActive(true);
+        Assert.Same(filter, a.ObjectList.Source!.View.Filter);
+        Assert.Equal(7, a.ObjectList.FirstRow);
+        using WorkspaceStateRegistry loaded = new();
+        Assert.True(loaded.TryRestore(session.EditorStates.Freeze()));
+        Assert.Null(loaded.SessionFilters.Get(owner));
+        Assert.True(loaded.TryGetView(owner, out var saved));
+        Assert.Equal(46, saved.FirstRow);
+        a.ObjectList.ApplyFilter(null);
+        Assert.Equal(46, a.ObjectList.FirstRow);
+        Assert.Equal(publication, session.Document.PublicationRevision);
+        Assert.Equal(history, session.Document.History.Count);
+        Assert.False(session.Document!.IsModified);
+    }
+
+    [Fact]
+    public async Task SubVoiceListDoesNotCarryFiltersAcrossOwners()
+    {
+        await using var session = await CreateSession(false);
+        var project = session.Project!;
+        var instrument = project.EventInstruments[0];
+        instrument.SubVoices.Add(new(project) { Name = "Second" });
+        var v = session.OpenInstrument(instrument.Id);
+        void Activate(int index)
+        {
+            v.Selection.Replace(instrument.SubVoices[index].Id);
+            session.RefreshWorkspace(v);
+            v.ObjectList.IsVisible = true;
+            v.ObjectList.SetActive(true);
+        }
+        Activate(0);
+        v.ObjectList.FirstRow = 36;
+        var filter = new ObjectListFilter { Types = [ObjectListType.Program] };
+        v.ObjectList.ApplyFilter(filter);
+        v.ObjectList.FirstRow = 5;
+        Activate(1);
+        Assert.False(v.ObjectList.HasFilter);
+        Assert.Equal(0, v.ObjectList.FirstRow);
+        Activate(0);
+        Assert.Same(filter, v.ObjectList.Source!.View.Filter);
+        Assert.Equal(5, v.ObjectList.FirstRow);
+        v.ObjectList.ApplyFilter(null);
+        Assert.Equal(36, v.ObjectList.FirstRow);
+    }
+
+    [Theory]
+    [InlineData(false)] [InlineData(true)]
     public async Task CloseReopenRestoresValuesButNotSelectionOrViewModel(bool midi)
     {
         await using var session = await CreateSession(midi);

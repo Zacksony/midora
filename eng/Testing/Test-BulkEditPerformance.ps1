@@ -7,7 +7,7 @@ pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformance.ps1 -Suite Full -Repe
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('Quick','Full','P3','P4','P5','CC','Extras','P1P2','Controls','Partial','SplitCurve','9KX2','PostEdit','SegmentPreview')]
+    [ValidateSet('Quick','Full','P3','P4','P5','CC','Extras','P1P2','Controls','Partial','SplitCurve','9KX2','PostEdit','SegmentPreview','PointPaste')]
     [string] $Suite = 'Quick',
     [ValidateRange(4097, 1000000)] [int] $Count = 1000000,
     [ValidateRange(1, 20)] [int] $Repeat = 1,
@@ -60,6 +60,7 @@ $groups = switch ($Suite) {
     default { $Suite }
 }
 if ($Suite -eq '9KX2') { $plans['9KX2'] = 'warm-note:quant 9kx2:quant 9kx2:human' }
+if ($Suite -eq 'PointPaste') { $plans['PointPaste'] = 'warm-point-cc:cross point-cc:cross point-cc:crossreplace point-bend:cross' }
 $sizes = if ($Suite -eq 'SplitCurve') { 100000, 200000, 400000, 1000000 } else { $Count }
 
 function Read-Tree([string] $line) {

@@ -55,6 +55,7 @@ internal abstract class FrozenMusicPayload(MusicLayout layout) : MusicSource(lay
 internal abstract class MusicStaging : IDisposable
 {
     internal MusicProjection? Timing { get; set; }
+    internal bool ProjectPoints { get; set; }
     internal virtual void Seal(CancellationToken cancel) { }
     internal virtual void Begin(MusicLayout layout) { }
     internal virtual void Edge(MusicEdge edge) { }

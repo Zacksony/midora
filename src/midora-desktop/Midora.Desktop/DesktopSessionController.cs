@@ -1379,13 +1379,18 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
             progress, retainedSelectionIds);
     }
 
+    internal StagedProjectEdit PrepareListEdit(IProjectEditCommand command, WorkspaceViewModel workspace,
+        CancellationToken cancellationToken, IProgress<TimelineEditPreparationProgress>? progress,
+        CompressedMidoraIdSet? retainedSelectionIds, FilteredListEdit? filtered) =>
+        PrepareProjectEditCore(command, workspace, cancellationToken, progress, retainedSelectionIds, filtered: filtered);
+
     private StagedProjectEdit PrepareProjectEditCore(
         IProjectEditCommand command,
         WorkspaceViewModel? selectionWorkspace,
         CancellationToken cancellationToken,
         IProgress<TimelineEditPreparationProgress>? progress,
         CompressedMidoraIdSet? retainedSelectionIds,
-        bool selectCommandResult = true)
+        bool selectCommandResult = true, FilteredListEdit? filtered = null)
     {
         ArgumentNullException.ThrowIfNull(command);
         ProjectDocumentSession document = EditDocument
@@ -1413,9 +1418,14 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         StagedProjectEdit staged = document.PrepareEdit(
             command,
             cancellationToken,
-            progress is null ? null : new BeforeSelectionProjectionProgress(progress), removals);
+            progress is null ? null : new BeforeSelectionProjectionProgress(progress), (TimelineRemovalCapture?)filtered ?? removals);
         try
         {
+            if (filtered != null)
+            {
+                filtered.Prepare(cancellationToken);
+                if (retainedSelectionIds != null) retainedSelectionIds = filtered.Remaining;
+            }
             if (retainedSelectionIds is not null && staged.PreparedSelection is null)
                 throw new InvalidOperationException("A typed selection edit must publish its exact resulting selection.");
             if (selectCommandResult && staged.PreparedSelection is PreparedTimelineSelection selection)

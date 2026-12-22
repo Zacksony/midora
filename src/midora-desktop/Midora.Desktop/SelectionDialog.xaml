@@ -19,7 +19,10 @@
         <TextBlock Margin="11,0,44,0" VerticalAlignment="Center" FontWeight="SemiBold" Text="{Binding Title, RelativeSource={RelativeSource AncestorType={x:Type Window}}}" TextTrimming="CharacterEllipsis"/>
         <Button Width="46" Height="36" HorizontalAlignment="Right" Style="{StaticResource Button.Caption.Close}" Click="OnCancelClick"><ui:FluentIcon Style="{StaticResource Icon.WindowControl}" Data="{StaticResource WindowControl.Close}"/></Button>
       </Grid>
-      <TextBlock Grid.Row="1" Margin="12,12,12,8" Style="{StaticResource Text.Muted}" Text="{Binding Prompt}" TextWrapping="Wrap"/>
+      <ScrollViewer x:Name="PromptArea" Grid.Row="1" Margin="12,12,12,8" Focusable="False"
+                    VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <TextBlock Style="{StaticResource Text.Muted}" Text="{Binding Prompt}" TextWrapping="Wrap"/>
+      </ScrollViewer>
       <ListBox x:Name="OptionsList" Grid.Row="2" Margin="12,0" ItemsSource="{Binding Options}" MouseDoubleClick="OnOptionsDoubleClick">
         <ListBox.ItemTemplate><DataTemplate><StackPanel><TextBlock FontWeight="SemiBold" Text="{Binding Display}"/><TextBlock Style="{StaticResource Text.Caption}" Text="{Binding Description}" TextWrapping="Wrap"/></StackPanel></DataTemplate></ListBox.ItemTemplate>
       </ListBox>

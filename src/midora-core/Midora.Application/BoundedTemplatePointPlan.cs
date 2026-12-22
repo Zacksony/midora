@@ -60,7 +60,8 @@ internal sealed class BoundedTemplatePointPlan : IDisposable
     }
 
     public static BoundedTemplatePointPlan Append(TemplateEventQuerySnapshot source,
-        IEnumerable<TemplateEventSnapshotValue> values, Func<MidoraId> allocate, Action<TemplateEventSnapshotValue> validate)
+        IEnumerable<TemplateEventSnapshotValue> values, Func<MidoraId> allocate, Action<TemplateEventSnapshotValue> validate,
+        MusicClipboard.MusicPointPaste? points = null)
     {
         var context = BulkEditPreparationContext.Current!;
         using var selected = new BoundedEditRecordStore<BoundedLogicalNotePlanning.Selected<TemplateEventSnapshotValue>>(context.Resources);
@@ -80,7 +81,7 @@ internal sealed class BoundedTemplatePointPlan : IDisposable
             affected.Add(value.Id, context.Token);
         }
         planned.Seal(); original.Seal();
-        return Resolve(source, view, planned, deleted, original, affected, true, true, false);
+        return Resolve(source, view, planned, deleted, original, affected, true, true, false, points: points);
     }
 
     internal static BoundedTemplatePointPlan Build(TemplateEventQuerySnapshot source, IEnumerable<Row> rows)
@@ -113,7 +114,8 @@ internal sealed class BoundedTemplatePointPlan : IDisposable
         BoundedEditRecordStore<Row> planned,
         BoundedEditRecordStore<TimelineValueEdit<TemplateEventSnapshotValue>> deleted,
         BoundedEditRecordStore<MidoraId> original, BoundedEditRecordStore<MidoraId> affected,
-        bool resolveCollisions, bool duplicate, bool formalOrderWins, bool rejectCollisions = false)
+        bool resolveCollisions, bool duplicate, bool formalOrderWins, bool rejectCollisions = false,
+        MusicClipboard.MusicPointPaste? points = null)
     {
         var context = BulkEditPreparationContext.Current!;
         source.PrepareOrdinalLookup(BoundedTimelineOrdinalIndexBuilder.Instance, context.Token);
@@ -163,8 +165,10 @@ internal sealed class BoundedTemplatePointPlan : IDisposable
             bool discard = resolveCollisions && ((row.DetailCount > 0 && claimed.Contains(row.First))
                 || (row.DetailCount > 1 && claimed.Contains(row.Second)));
             if (row.Incumbent && row.Value.Kind == TemplateEventKind.Note) discard = false;
+            if (points != null && row.Created) discard = false; // Pre-resolved group.
             if (discard)
             {
+                if (row.Incumbent) points?.Replacing(row.Value, row.DetailCount);
                 if (rejectCollisions) throw new InvalidOperationException("The Instrument Change transform would create overlapping points.");
                 if (!row.Created) deleted.Add(new(row.Ordinal, true, row.Old), context.Token);
                 affected.Add(row.Value.Id, context.Token);

@@ -452,6 +452,7 @@ internal sealed class MusicRead(IDisposable transfer, FileStream lease, byte[] s
         int source = version.Objects?.Tpqn ?? version.Timeline!.Value.Tpqn;
         int destination = document.Project.TicksPerQuarterNote;
         var result = create(context.Resources, revision);
+        result.ProjectPoints = target.PointDestination;
         try
         {
             if (source != destination)

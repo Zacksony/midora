@@ -8,7 +8,9 @@ namespace Midora.Desktop;
 
 internal sealed record MusicPrompts(Func<MusicParameterQuestion, MidoraId?> Parameter,
     Func<MusicStructureQuestion, bool> Structure, Func<MusicArrangementQuestion, bool> Arrangement,
-    Func<MusicTimingReview, bool> Timing, Action<MusicTimingReview>? Summary = null);
+    Func<MusicTimingReview, bool> Timing, Action<MusicTimingReview>? Summary = null,
+    Func<MusicPointQuestion, MusicPointPolicy?>? Values = null, Func<MusicPointReview, bool>? ConfirmPoints = null,
+    Action<MusicPointReview>? PointSummary = null, Func<int, bool>? ConfirmHidden = null);
 
 public sealed partial class DesktopSessionController
 {
@@ -41,7 +43,7 @@ public sealed partial class DesktopSessionController
         bool groups = source.Family == Kind.InstrumentChanges;
         var selected = single.HasValue ? CompressedMidoraIdSet.Create([single.Value])
             : partition is null ? owner.Ids : groups ? partition.InstrumentMembers : notes ? partition.Notes : partition.Events;
-        if (partition is not null && (!ReferenceEquals(partition.Ids, owner.Ids)
+        if (partition is not null && (!ReferenceEquals(partition.AllIds, owner.Ids)
             || partition.Owner.OwnerId != source.Owner
             || partition.Owner.EventInstrumentId.GetValueOrDefault() != source.Instrument))
             throw new InvalidOperationException("The selection changed after opening the menu.");
@@ -59,9 +61,8 @@ public sealed partial class DesktopSessionController
                 }
                 // Small deletions may have no typed result; the survivors here
                 // are exactly the unoperated portion of the frozen selection.
-                var retained = partition is null ? CompressedMidoraIdSet.Empty : groups ? partition.Events.Union(partition.Notes) :
-                    (notes ? partition.Events : partition.Notes).Union(partition.InstrumentMembers);
-                bool homogeneous = partition is { InstrumentMembers.Count: 0 } && retained.Count != 0;
+                var retained = partition == null ? CompressedMidoraIdSet.Empty : partition.AllIds.Except(selected);
+                bool homogeneous = partition is { InstrumentMembers.Count: 0, Hidden.Count: 0 } && retained.Count != 0;
                 WorkspaceTimelineSelectionSource? surviving = !homogeneous ? null
                     : notes ? partition!.EventSource : partition!.NoteSource;
                 var projection = TimelineObjectSelection.MergeResult(workspace.Selection, [], retained, token,
@@ -94,6 +95,18 @@ public sealed partial class DesktopSessionController
         var request = new MusicPasteRequest(owner.Document, target, observed,
             MusicPasteTick(workspace, pasteHereTick), IsPlaybackActive, templateLane, mode);
         var token = owner.Task.CancellationToken;
+        FilteredListEdit? filtered = null;
+        var before = owner.Ids;
+        if (origin is { FilterVersion: > 0 } list && target.Owner != default && list.Owner.OwnerId == target.Owner)
+        {
+            if (workspace.ObjectList.Source?.View is not { Current: true } view || view.FilterVersion != list.FilterVersion)
+                throw new InvalidOperationException(MusicCommandContext.Changed);
+            await view.PrepareAsync(token);
+            before = await view.IntersectAsync(owner.Ids, token);
+            filtered = new(view, CompressedMidoraIdSet.Empty, owner.Ids.Except(before));
+            owner.Check(true);
+            filtered.Validate();
+        }
         T Review<T>(Func<T> ask, Func<T, bool> accepted)
         {
             T OnEditor()
@@ -116,17 +129,32 @@ public sealed partial class DesktopSessionController
                 owner.AttachStrip(edit, edit.PreparedSelection!.ResultSelectionIds, token);
                 return;
             }
-            var projection = ClipboardSelectionProjection.Prepare(owner.Document.Project, command,
-                edit.PreparedSelection!.ResultSelectionIds, workspace.Selection, token);
+            var projection = filtered is { Remaining.Count: > 0 }
+                ? TimelineObjectSelection.MergeResult(workspace.Selection, edit.PreparedSelection!.ResultSelectionIds,
+                    filtered.Remaining, token)
+                : ClipboardSelectionProjection.Prepare(owner.Document.Project, command,
+                    edit.PreparedSelection!.ResultSelectionIds, workspace.Selection, token);
             owner.Attach(edit, projection);
         }, chooseParameter: prompts == null ? null : question => Review(() => prompts.Parameter(question), value => value.HasValue),
-            originalSelection: target.Family == Kind.InstrumentChanges ? owner.Ids : null,
+            originalSelection: target.Family == Kind.InstrumentChanges ? before : null,
             confirmStructure: prompts == null ? null : question => Review(() => prompts.Structure(question), ok => ok),
             confirmArrangement: prompts == null ? null : question => Review(() => prompts.Arrangement(question), ok => ok),
             confirmTiming: prompts == null ? null : question => Review(() => prompts.Timing(question), ok => ok),
-            prepareRoots: (edit, result) => owner.AttachRoots(edit, result.Ids, token)), token);
+            prepareRoots: (edit, result) => owner.AttachRoots(edit, result.Ids, token),
+            chooseValues: prompts?.Values is not { } choose ? null : q => Review(() => choose(q), value => value.HasValue),
+            confirmPoints: prompts?.ConfirmPoints is not { } confirm ? null : q => Review(() => confirm(
+                filtered is { HiddenReplacements: > 0 } ? q with
+                { Warning = $"{q.Warning}\n{filtered.HiddenReplacements:N0} replacement(s) are hidden by the List filter.".Trim() } : q), ok => ok),
+            removals: filtered), token);
         token.ThrowIfCancellationRequested();
+        if (filtered is { HiddenReplacements: > 0 } && paste.PointReview?.NeedsConfirmation != true)
+        {
+            if (prompts?.ConfirmHidden is not { } ask) throw new InvalidOperationException("Review hidden events before pasting.");
+            Review(() => ask(filtered.HiddenReplacements), ok => ok);
+        }
+        filtered?.Validate();
         if (paste.Timing is { } timing) prompts?.Summary?.Invoke(timing);
+        if (paste.PointReview is { } points) prompts?.PointSummary?.Invoke(points);
         if (paste.NonzeroReleaseVelocitiesLost > 0 && confirmLoss is not null)
             Review(() => confirmLoss(paste.NonzeroReleaseVelocitiesLost), ok => ok);
         if (owner.IsStrip) await Task.Run(paste.VerifyPublication, token);

@@ -16,6 +16,7 @@ internal sealed class EditorWorkspaceStateBinding : IDisposable
     internal EditorWorkspaceStateBinding(WorkspaceViewModel workspace, WorkspaceStateRegistry registry)
     {
         _workspace = workspace; _registry = registry;
+        workspace.ObjectList.Filters = registry.SessionFilters;
         workspace.PropertyChanged += OnWorkspaceChanged;
         workspace.ObjectList.PropertyChanged += OnListChanged;
     }
@@ -207,17 +208,18 @@ internal sealed class EditorWorkspaceStateBinding : IDisposable
                 t.Strip.Restore(state.Strip);
             }
             else if (_workspace is InstrumentWorkspaceViewModel v) { v.TimelineStartTick = state.StartTick; v.TimelineFirstLane = state.FirstLane; }
-            _workspace.ObjectList.FirstRow = state.FirstRow;
+            _workspace.ObjectList.RestorePosition(_localOwner!.Value, state.FirstRow);
         }
         finally { --_applying; }
     }
     internal void CaptureLocal()
     {
         if (_applying != 0 || _disposed || _workspace.IsDisposed || _localOwner is not { } owner) return;
+        int first = _workspace.ObjectList.SavedPosition(owner);
         var state = _workspace is TimelineWorkspaceViewModel t
-            ? new EditorLocalView(t.StartTick, t.FirstLane, _workspace.ObjectList.FirstRow, t.Strip.View)
+            ? new EditorLocalView(t.StartTick, t.FirstLane, first, t.Strip.View)
             : new(((InstrumentWorkspaceViewModel)_workspace).TimelineStartTick,
-                ((InstrumentWorkspaceViewModel)_workspace).TimelineFirstLane, _workspace.ObjectList.FirstRow);
+                ((InstrumentWorkspaceViewModel)_workspace).TimelineFirstLane, first);
         _registry.SetView(owner, state);
     }
     internal LaneTabMemory GetLaneMemory() => _localOwner is { } owner ? _registry.GetLanes(owner) : LaneTabMemory.Empty;

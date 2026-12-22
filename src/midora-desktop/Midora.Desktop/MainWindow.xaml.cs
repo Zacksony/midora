@@ -149,7 +149,6 @@ public partial class MainWindow : Window
         ContextMenuOpening += OnEditingSurfaceContextMenuOpening;
         AddHandler(TimelineSurface.SelectionActionRequestedEvent,
             new EventHandler<TimelineSelectionActionEventArgs>(OnSelectionActionRequested));
-        AddHandler(FrameworkElement.LoadedEvent, new RoutedEventHandler(OnSelectionCommandSurfaceLoaded), true);
         MainMenu.AddHandler(
             MenuItem.SubmenuOpenedEvent,
             new RoutedEventHandler(OnMainMenuSubmenuOpened),
@@ -1772,6 +1771,9 @@ public partial class MainWindow : Window
         Separator();
         bool hasSelection = _session.ActiveWorkspace?.Selection.Ids.Count > 0;
         bool hasInvertibleItems = surface.Snapshot?.HasHitTestableItems == true;
+        if (menu.Tag is not TimelineSelectionAction && _session.ActiveWorkspace is { } listPage &&
+            TryGetTimelineObjectOwner(listPage, out _))
+            Add("Locate in List", OnLocateInListClick, enabled: hasSelection);
         Add("Deselect All", OnDeselectAllTimelineObjectsClick, DeselectAllGesture, enabled: hasSelection);
         Add("Invert Selection", OnInvertTimelineSelectionClick, enabled: hasInvertibleItems);
         Separator();
@@ -6548,7 +6550,8 @@ public partial class MainWindow : Window
             ShowError(title, "The selection changed. Check the selected objects and try again.");
             return Task.FromResult(false);
         }
-        if (context.RetainedIds is { Count: > 0 } && TryGetTimelineObjectOwner(workspace, out var owner))
+        if ((context.RetainedIds is { Count: > 0 } || ActiveListView(workspace)?.Filter != null)
+            && TryGetTimelineObjectOwner(workspace, out var owner))
             command = ProjectDomainEditCommands.WithTimelineObjectSelection(command, owner, context.Ids);
         return ExecuteStagedProjectOperationAsync(title, command, workspace, sourceSurface,
             retainedSelectionIds: context.RetainedIds);
@@ -6586,10 +6589,10 @@ public partial class MainWindow : Window
         public Task<T> ReadAsync<T>(Func<MidoraProject, CancellationToken, T> read) =>
             host.ReadSelectionCoreAsync(read, token);
 
-        public async Task PublishAsync(IProjectEditCommand command)
+        public async Task PublishAsync(IProjectEditCommand command, CompressedMidoraIdSet? retained = null)
         {
             using IDisposable? commandLifetime = command as IDisposable;
-            await host.PublishTimelineEditAsync(command, workspace, token, null, null);
+            await host.PublishTimelineEditAsync(command, workspace, token, null, retained);
         }
     }
 
@@ -6601,6 +6604,16 @@ public partial class MainWindow : Window
         var task = _session.ActiveForegroundTask!;
         var document = _session.Document;
         long previousSelection = workspace.Selection.Revision;
+        FilteredListEdit? filtered = null;
+        if (ActiveListView(workspace) is { Filter: not null } view && TryGetTimelineObjectOwner(workspace, out _))
+        {
+            var selected = workspace.Selection.SharedIds;
+            await view.PrepareAsync(cancellationToken);
+            var retained = retainedSelectionIds ?? CompressedMidoraIdSet.Empty;
+            filtered = new(view, command is TimelineCreationEditCommand ? CompressedMidoraIdSet.Empty
+                : selected.Except(retained), retained);
+            filtered.Validate();
+        }
         string? detail = null;
         using DispatcherCoalescingProgress<TimelineEditPreparationProgress> progress = new(
             Dispatcher,
@@ -6613,14 +6626,15 @@ public partial class MainWindow : Window
                     value.IsIndeterminate ? null : value.OverallFraction);
             });
         using StagedProjectEdit staged = await Task.Run(
-            () => _session.PrepareProjectEdit(
+            () => _session.PrepareListEdit(
                 command,
                 workspace,
                 cancellationToken,
-                progress, retainedSelectionIds: retainedSelectionIds),
+                progress, retainedSelectionIds, filtered),
             cancellationToken);
         progress.Flush();
         cancellationToken.ThrowIfCancellationRequested();
+        filtered?.Review(this, task);
         if (!ReferenceEquals(task, _session.ActiveForegroundTask) || !ReferenceEquals(document, _session.Document)
             || !ReferenceEquals(workspace, _session.ActiveWorkspace) || previousSelection != workspace.Selection.Revision)
             throw new InvalidOperationException("The Project, editor or selection changed. No edit was applied.");
@@ -9602,10 +9616,21 @@ public partial class MainWindow : Window
 
     private async void SelectAllInFocusedScope()
     {
-        if (CommandElement is TimelineObjectListPane { Source.Count: > 0 } objectList)
+        if (CommandElement is TimelineObjectListPane objectList)
         {
-            await SelectObjectListRangeAsync(objectList,
-                new(0, objectList.Source.Count - 1, ModifierKeys.None, null, forceSingle: true));
+            if (objectList.Source?.View is not { Current: true } view) return;
+            var interaction = _objectListInteractions.GetOrCreateValue(objectList);
+            interaction.Cancel();
+            var token = interaction.Cancellation.Token;
+            try
+            {
+                await view.PrepareAsync(token);
+                if (token.IsCancellationRequested || !view.Current || CommandElement != objectList
+                    || view.Count is not int count || count == 0) return;
+                await SelectObjectListRangeAsync(objectList, new(0, count - 1, ModifierKeys.None, null, forceSingle: true));
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { ShowError("Select all objects", ex.Message); }
             return;
         }
         if (_session.ActiveWorkspace is TimelineWorkspaceViewModel { IsConductor: true } conductor
@@ -9825,9 +9850,13 @@ public partial class MainWindow : Window
         }
         await RunTimelineEditAsync("Duplicate Selection", async steps =>
         {
-            WorkspaceTimelineSelectionSource? timelineSource =
-                workspace.Selection.HomogeneousTimelineSource;
-            IReadOnlyCollection<MidoraId> ids = workspace.Selection.SharedIds;
+            var list = ActiveListView(workspace)?.Filter != null
+                ? await ReadObjectListSelectionAsync(workspace, steps.Token) ??
+                    throw new InvalidOperationException("The List selection changed. Try again.")
+                : null;
+            if (list is { Ids.Count: 0 } or { IsMixed: true }) return;
+            var timelineSource = list?.HomogeneousSource ?? workspace.Selection.HomogeneousTimelineSource;
+            IReadOnlyCollection<MidoraId> ids = list?.Ids ?? workspace.Selection.SharedIds;
             long cursor = (workspace as TimelineWorkspaceViewModel)?.EditCursorTick ?? 0;
             long firstNewStableId = project.NextStableId;
             switch (workspace)
@@ -9874,7 +9903,7 @@ public partial class MainWindow : Window
                             long target = cursor == 0
                                 ? checked(read.MinimumTick + Math.Max(1, read.MaximumLength))
                                 : cursor;
-                            await steps.PublishAsync(ProjectDomainEditCommands.DuplicateLogicalNotes(segmentId, ids, segmentId, target));
+                            await steps.PublishAsync(ProjectDomainEditCommands.DuplicateLogicalNotes(segmentId, ids, segmentId, target), list?.RetainHidden);
                         }
                         else if (TimelineWorkspaceViewModel.FindMidiSegment(project, segmentId) is { } midi)
                         {
@@ -9890,7 +9919,7 @@ public partial class MainWindow : Window
                                 segmentId,
                                 ids,
                                 checked(target - read.MinimumTick),
-                                0));
+                                0), list?.RetainHidden);
                         }
                         else throw new InvalidOperationException("The Segment no longer exists.");
                         break;
@@ -9927,12 +9956,13 @@ public partial class MainWindow : Window
                             target,
                             checked(destination - earliest),
                             valueDelta: 0,
-                            duplicate: true));
+                            duplicate: true), list?.RetainHidden);
                         break;
                     }
                 default:
                     throw new InvalidOperationException("The active selection scope does not define Duplicate.");
             }
+            if (list?.RetainHidden != null) return;
             SelectCreatedWorkspaceObjects(
                 workspace,
                 firstNewStableId,
@@ -9954,8 +9984,12 @@ public partial class MainWindow : Window
             if (IsObjectListSelectionCommandContext(workspace)
                 && TryGetTimelineObjectOwner(workspace, out var owner))
             {
+                bool filtered = ActiveListView(workspace)?.Filter != null;
+                var subset = filtered ? await ReadObjectListSelectionAsync(workspace) : null;
+                if (filtered && subset?.CanDelete != true) return;
                 await ExecuteStagedProjectOperationAsync("Delete timeline objects",
-                    ProjectDomainEditCommands.DeleteTimelineObjects(owner, ids), workspace, _lastTimelineCommandSurface);
+                    ProjectDomainEditCommands.DeleteTimelineObjects(owner, subset?.Ids ?? ids), workspace,
+                    _lastTimelineCommandSurface, retainedSelectionIds: subset?.RetainHidden);
                 return;
             }
             switch (workspace)
