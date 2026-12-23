@@ -2,13 +2,13 @@
 
 2026-12-23 · [工作台](README.md) · [分步实施](17-Batch-VI-Implementation-Plan.md#order) · [已确认取舍](18-Batch-VI-Decisions.md) · [补充决定](20-Batch-VI-Follow-up.md#questions) · [Q-AUD20 已确认 A](20-Batch-VI-Follow-up.md#q-aud20) · [研究报告](15-Batch-VI-Investigation.md#results) · [历史读数](16-Batch-VI-Observations.md)
 
-**只规划验证，不是运行报告。** VI 正式开发和候选复测尚未执行，下面的数字是历史基线、确定性预期或明确标注的候选目标。原 [UAT-EP-09/10 研究要求](04-Playback-and-Defaults.md#w8) 保留；[产品人工验收](#uat) 另列子号，届时只验已开通路径。
+**VI-0 实测另见[基线报告](21-Batch-VI-Baseline.md)。** 本文是复测协议，VI-a～i 正式开发和候选复测尚未执行，下面的数字是历史基线、确定性预期或明确标注的候选目标。原 [UAT-EP-09/10 研究要求](04-Playback-and-Defaults.md#w8) 保留；[产品人工验收](#uat) 另列子号，届时只验已开通路径。
 
 <a id="base"></a>
 
 ## 1. VI-0：把临时实验变成可重复的工程验证
 
-后续开发时在 [现有测试分组](../../eng/Testing/README.md) 下补播放专项入口、确定种子的生成器、负例、结果明细和比较器。复用正式控制器和音频测试工程，不提交用户工程、音色库、原生 DLL、缓存或整段录音。脚本仅计划，不是现有命令。
+[现有测试分组](../../eng/Testing/README.md) 下已补[播放专项入口](../../eng/Testing/PlaybackBaseline.md)、确定种子的生成器、负例、[结果明细](../../eng/Testing/Baselines/Playback-VI0/index.json)和比较器。复用正式控制器和音频测试工程，不提交用户工程、音色库、原生 DLL、缓存或整段录音。下文各产品阶段的验证门不等于 VI-0 已全部执行。
 
 | 级别 | 范围 | 什么时候跑 |
 |---|---|---|

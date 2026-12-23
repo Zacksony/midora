@@ -44,6 +44,10 @@ dotnet test src/midora-desktop/midora-desktop.slnx -c Release -e MIDORA_INTERACT
 
 [Segment 预览专项](SegmentPreviewPerformance.md)：`-Suite SegmentPreview`，合成小型 MIDI，测 Arrangement 与顶部 Segments 首屏、冷热平移、缩放回访、像素一致性和分配；不要求本地 MIDI。
 
+## 播放与音频回归
+
+[VI-0 播放基线](PlaybackBaseline.md)：重建配对主端与 Worker 后默认只跑静默投影。可以单独复核已归档的逐次数据、负例和资源上限，不需要真实设备。实窗和真实输出分开授权，组合用例必须同时明确开启。实验副本、已知失败和缺测不可并入通过数。
+
 ## 仅在用户明确同意后运行
 
 先说明要验证的范围及影响。每次只开所需项目与开关，有更小范围时按测试名继续筛选。实窗测试可能抢焦点、弹菜单和捕获鼠标；实时音频测试会访问真实输出设备，可能发声。它们不互相授权，不授权 computer-use、本地发布、提交或推送。

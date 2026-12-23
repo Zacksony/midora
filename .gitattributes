@@ -4,3 +4,8 @@ misc/lfs/** filter=lfs diff=lfs merge=lfs -text
 # Frozen Schema hashes cover raw bytes. The v1 manifest was frozen with mixed line endings.
 src/midora-core/Midora.Persistence/Schemas/Json/*.schema.json text eol=lf
 src/midora-core/Midora.Persistence/Schemas/Json/manifest-v1.schema.json -text !eol whitespace=cr-at-eol
+
+# Playback experiment provenance hashes the script bytes, including line endings.
+eng/Testing/New-PlaybackBlockExperiment.ps1 text eol=lf
+eng/Testing/New-PlaybackRangeExperiment.ps1 text eol=lf
+eng/Testing/Baselines/**/*.json.gz binary

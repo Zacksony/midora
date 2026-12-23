@@ -1,0 +1,91 @@
+#requires -Version 7.2
+# Build a paired measurement subject. Does not launch either executable.
+[CmdletBinding()]
+param(
+    [string] $BassNativeDirectory,
+    [switch] $BlockExperiment,
+    [switch] $RangeExperiment,
+    [switch] $AllowProductChanges
+)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
+if($RangeExperiment -and $BlockExperiment){throw 'Cannot combine distinct experiments.'}
+if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw 'Windows x64 required.' }
+$repo = (Resolve-Path "$PSScriptRoot/../..").Path
+if (!$BassNativeDirectory) {
+    $BassNativeDirectory = "$repo/src/midora-desktop/Midora.Desktop/bin/Release/net10.0-windows/win-x64/audio-worker"
+}
+$native = (Resolve-Path -LiteralPath $BassNativeDirectory).Path
+& "$repo/src/midora-audio/Test-BassNative.ps1" -Directory $native -Architecture win-x64 | Out-Host
+
+$inputs = @('src','assets','Directory.Build.props','global.json','eng/Version.props','eng/Midora.ProductIcon.targets','eng/Pack-ProductIcon.ps1')
+function Get-Source {
+    $commit = git rev-parse HEAD
+    if ($LASTEXITCODE) { throw 'Cannot identify the source commit.' }
+    $changed = @(git diff --name-only HEAD -- @inputs)
+    if ($LASTEXITCODE) { throw 'Cannot check source changes.' }
+    $changed += @(git ls-files --others --exclude-standard -- @inputs)
+    if ($LASTEXITCODE) { throw 'Cannot check new sources.' }
+    if ($changed.Count -and !$AllowProductChanges) { throw "Product changes require -AllowProductChanges: $changed" }
+    $differences = foreach ($file in $changed | Sort-Object -Unique) {
+        $sha = if (Test-Path -LiteralPath $file -PathType Leaf) { (Get-FileHash -LiteralPath $file).Hash } else { 'removed' }
+        [ordered]@{ Path=$file; Sha256=$sha }
+    }
+    [ordered]@{ Commit=$commit; Changes=@($differences) }
+}
+function Build-Subject($project, $destination, [switch] $Worker) {
+    $options = @('--artifacts-path', "$work/build", '-p:NuGetAudit=false','-m:1','-nr:false','-v:q')
+    if ($Worker) {
+        $options += @('-r','win-x64')
+        if($BlockExperiment){
+            & "$PSScriptRoot/New-PlaybackBlockExperiment.ps1" -Destination $work
+            $options += "-p:CustomAfterMicrosoftCommonTargets=$work/block/Block.targets"
+        }
+    }
+    if(!$Worker -and $RangeExperiment){
+        & "$PSScriptRoot/New-PlaybackRangeExperiment.ps1" -Destination $work
+        $options += "-p:CustomAfterMicrosoftCommonTargets=$work/range/Range.targets"
+    }
+    dotnet restore $project --locked-mode @options | Out-Host
+    if ($LASTEXITCODE) { throw "Locked restore failed: $project" }
+    $action = if ($Worker) { 'publish' } else { 'build' }
+    if ($Worker) { $options += "-p:BassNativeDirectory=$native" }
+    dotnet $action $project --no-restore -c Release -o $destination @options | Out-Host
+    if ($LASTEXITCODE) { throw "Build failed: $project" }
+}
+Push-Location $repo
+try {
+    $source = Get-Source
+    $parent = [IO.Directory]::CreateDirectory("$repo/.tmp")
+    if ($parent.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) { throw 'Unsafe .tmp.' }
+    $work = (New-Item -Type Directory -Path "$repo/.tmp/VI-Pair-$([guid]::NewGuid().ToString('N').Substring(0,10))").FullName
+    $pair = "$work/subject"
+    Write-Host "Building: $pair"
+    Build-Subject 'src/midora-desktop/Midora.Desktop' $pair
+    Build-Subject 'src/midora-audio/Midora.Audio.Bass.Worker' "$pair/audio-worker" -Worker
+    & "$repo/src/midora-audio/Test-BassNative.ps1" -Directory "$pair/audio-worker" -Architecture win-x64 | Out-Host
+    foreach ($file in 'Midora.exe','Midora.dll','Midora.Playback.dll','Midora.Audio.dll','audio-worker/Midora.Audio.Bass.Worker.exe','audio-worker/native-manifest.json') {
+        if (!(Test-Path -LiteralPath "$pair/$file" -PathType Leaf)) { throw "Missing: $file" }
+    }
+    if ((Get-Source | ConvertTo-Json -Depth 6) -cne ($source | ConvertTo-Json -Depth 6)) { throw 'Source changed during build.' }
+    $files = [ordered]@{}
+    foreach ($item in (Get-ChildItem -LiteralPath $pair -Recurse -File | Sort-Object FullName)) {
+        if ($item.Extension -eq '.pdb') { continue }
+        $files[[IO.Path]::GetRelativePath($pair, $item.FullName).Replace('\','/')] = (Get-FileHash -LiteralPath $item.FullName).Hash
+    }
+    $manifest = [ordered]@{
+        Schema=1; Source=$source; Sdk=(dotnet --version); BuiltUtc=[DateTime]::UtcNow.ToString('O')
+        Worker='NativeAOT/win-x64'; Configuration='Release'; Files=$files
+    }
+    if($BlockExperiment){
+        $manifest.Experiment='readblocks-1'
+        $manifest.ExperimentScript=(Get-FileHash "$PSScriptRoot/New-PlaybackBlockExperiment.ps1").Hash
+    }
+    if($RangeExperiment){
+        $manifest.Experiment='range-jit-1'
+        $manifest.ExperimentScript=(Get-FileHash "$PSScriptRoot/New-PlaybackRangeExperiment.ps1").Hash
+    }
+    $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath "$pair/subject.json" -Encoding utf8NoBOM
+    Write-Output $pair
+} finally { Pop-Location }
