@@ -296,7 +296,7 @@ public partial class MainWindow
     private MusicPrompts MusicQuestions(Action<MusicTimingReview> summary, Action<MusicPointReview> points) => new(PairMusicParameter,
         q => ConfirmMusic($"Paste {MusicCapability.Query(q.Kind).Scope}?\n" + DescribeDependencies(q)),
         q => ConfirmMusic((q.MissingReferences == 0 ? "" : $"Unresolved references: {q.MissingReferences:N0}.\n") +
-            (q.Losses.HasLoss ? FormatSegmentConversionLosses(q.Losses) : "Paste with these unresolved references?")),
+            (q.Regrouping ?? (q.Losses.HasLoss ? FormatSegmentConversionLosses(q.Losses) : "Paste with these unresolved references?"))),
         q => ConfirmMusic(DescribeTiming(q) + DescribeStructureRisks(q.Structure) +
             $"\nExtended Segments: {q.ExtendedSegments:N0}. Newly visible: {q.BecameVisible:N0}. Newly hidden: {q.BecameHidden:N0}. " +
             $"Clipping changed: {q.ClippingChanged:N0}. Lost Instrument Changes: {q.LostWrappers:N0}." +
@@ -614,7 +614,9 @@ public partial class MainWindow
                 && (request.Place != Site.SegmentStrip || ActiveArea == EditorArea.SegmentStrip)
                 && (bound?.Target == null || bound.Target.TryGetTarget(out var original) && MusicContext(original)?.Lane == request.Lane);
             bool confirmCut = action == MusicAction.Cut && request.Place is Site.Structure or Site.Header or Site.Browser or Site.WholeLane;
-            if (confirmCut && MessageDialog.Show(this, $"Copy and then delete this {MusicCapability.Query(request.Fixed.Family).Scope} from the project?",
+            if (confirmCut && MessageDialog.Show(this, request.Place == Site.Header
+                ? TrackCutQuestion(((TimelineWorkspaceViewModel)workspace).TrackHeaders)
+                : $"Copy and then delete this {MusicCapability.Query(request.Fixed.Family).Scope} from the project?",
                 "Cut Music", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
             MusicTimingReview? summary = null;
             MusicPointReview? pointSummary = null;

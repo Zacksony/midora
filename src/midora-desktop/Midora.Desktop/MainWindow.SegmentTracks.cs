@@ -128,6 +128,9 @@ public partial class MainWindow
         bool conductor = row.Kind == ArrangementLaneKind.Conductor;
         switch (e.Action)
         {
+            case TrackHeaderAction.Properties when row.CanContainSegments && row.ObjectId is { } track:
+                OpenArrangementTrackProperties(row.Kind, track, single: true);
+                return;
             case TrackHeaderAction.Mute:
             case TrackHeaderAction.Solo:
                 ToggleMonitoring(row, e.Action == TrackHeaderAction.Mute
@@ -143,11 +146,8 @@ public partial class MainWindow
                 break;
             case TrackHeaderAction.Select:
             case TrackHeaderAction.Toggle:
-                if (e.Action == TrackHeaderAction.Toggle && (conductor ? arrangement.IsConductorTrackSelected
-                    : row.ObjectId == arrangement.SelectedArrangementTrackId))
-                    ClearArrangementTrackSelection(arrangement);
-                else
-                    SelectArrangementTrack(arrangement, row);
+                arrangement.TrackHeaders.Click(row, e.Modifiers, e.Action == TrackHeaderAction.Select);
+                arrangement.SyncHeaderSelection();
                 break;
             case TrackHeaderAction.ToggleSource when row.ObjectId is { } id:
                 RunSynchronous("Change onion skin source", () => _session.ToggleTrackSource(source, id));

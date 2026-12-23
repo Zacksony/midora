@@ -208,6 +208,18 @@ internal sealed class MidiRenderEventDemandState
 
     public bool ApplyMonitoringCommands(ReadOnlySpan<MidiMonitoringCommand> commands)
     {
+        // Validate the entire batch before changing even the first owner.
+        // Bypass is monotonic for the generation and cannot be undone.
+        foreach (MidiMonitoringCommand command in commands)
+        {
+            if (command.Kind == MidiMonitoringCommandKind.SetSourceEnabled
+                && (uint)command.SourceIndex >= (uint)_sourceEnabled.Length)
+            {
+                throw new ArgumentException(
+                    "A monitoring command references an invalid event-demand source.",
+                    nameof(commands));
+            }
+        }
         bool changed = false;
         lock (_sync)
         {
@@ -218,12 +230,6 @@ internal sealed class MidiRenderEventDemandState
                     continue;
                 }
                 int sourceIndex = command.SourceIndex;
-                if ((uint)sourceIndex >= (uint)_sourceEnabled.Length)
-                {
-                    throw new ArgumentException(
-                        "A monitoring command references an invalid event-demand source.",
-                        nameof(commands));
-                }
                 if (_sourceEnabled[sourceIndex] == command.SourceEnabled)
                 {
                     continue;

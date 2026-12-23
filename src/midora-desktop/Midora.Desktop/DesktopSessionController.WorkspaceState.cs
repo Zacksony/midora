@@ -104,6 +104,7 @@ public sealed partial class DesktopSessionController
     private void CaptureWorkspacePresentationForSave()
     {
         if (Project is null || Persistence is null || EditorStates.IsDisposed) return;
+        ReconcileMonitoring();
         ProjectPresentationWorkspaceStateV4 workspace =
             EditorStates.CapturePresentationState(CaptureMonitoringPresentation());
         ProjectPresentationNavigationStateV4 navigation = CaptureWorkspaceNavigation();
@@ -128,8 +129,9 @@ public sealed partial class DesktopSessionController
         _soloSharedGroupIds.Clear();
         if (Project is not { } project) return restored;
 
-        HashSet<MidoraId> trackIds = project.ArrangementTracks
-            .Select(track => track.TrackId).ToHashSet();
+        MonitoringRestoreNotice = null;
+        HashSet<MidoraId> trackIds = project.Tracks.Select(t => t.Id)
+            .Concat(project.PureMidiTracks.Select(t => t.Id)).ToHashSet();
         HashSet<MidoraId> groupIds = project.EventInstrumentUsages.Select(item => item.Id)
             .Concat(project.MidiChannelRoots.Select(item => item.Id)).ToHashSet();
         ProjectPresentationMonitoringV4 monitoring = state.Monitoring;
@@ -138,11 +140,58 @@ public sealed partial class DesktopSessionController
         _mutedSharedGroupIds.UnionWith(monitoring.MutedGroupIds.Where(groupIds.Contains));
         _soloSharedGroupIds.UnionWith(monitoring.SoloGroupIds.Where(groupIds.Contains));
 
-        if (context.Playback is not { } playback) return restored;
-        foreach (MidoraId trackId in _mutedTrackIds) playback.SetTrackMuted(trackId, true);
-        foreach (MidoraId trackId in _soloTrackIds) playback.SetTrackSolo(trackId, true);
-        foreach (MidoraId groupId in _mutedSharedGroupIds) playback.SetSharedGroupMuted(groupId, true);
-        foreach (MidoraId groupId in _soloSharedGroupIds) playback.SetSharedGroupSolo(groupId, true);
+        if (ReconcileMonitoring(restoring: true))
+            context.Persistence.Presentation.ReplaceWorkspace(state with { Monitoring = CaptureMonitoringPresentation() });
+        else
+            context.Playback?.ReplaceMonitoringStates(_mutedTrackIds, _soloTrackIds,
+                _mutedSharedGroupIds, _soloSharedGroupIds);
         return restored;
+    }
+
+    internal string? MonitoringRestoreNotice { get; private set; }
+
+    // Inspect membership, not audible content, brace geometry or number of visible rows.
+    // Never recover retired filters from music history after a split or a deletion.
+    private bool ReconcileMonitoring(bool restoring = false)
+    {
+        if (Project is not { } project
+            || (_mutedTrackIds.Count | _soloTrackIds.Count | _mutedSharedGroupIds.Count | _soloSharedGroupIds.Count) == 0)
+            return false;
+        var tracks = project.Tracks.Select(t => (t.Id, t.Name, Group: t.EventInstrumentUsageId))
+            .Concat(project.PureMidiTracks.Select(t => (t.Id, t.Name, Group: (MidoraId?)t.MidiChannelRootId)))
+            .ToDictionary(t => t.Id);
+        int retired = _mutedTrackIds.RemoveWhere(id => !tracks.ContainsKey(id))
+            + _soloTrackIds.RemoveWhere(id => !tracks.ContainsKey(id));
+        if (_mutedSharedGroupIds.Count != 0 || _soloSharedGroupIds.Count != 0)
+        {
+            var counts = tracks.Values.Where(t => t.Group.HasValue).CountBy(t => t.Group!.Value).ToDictionary();
+            if (restoring)
+            {
+                var ignored = new List<string>();
+                int ordinal = 0;
+                foreach (var row in project.ArrangementTracks)
+                {
+                    ordinal++;
+                    if (!tracks.TryGetValue(row.TrackId, out var track) || track.Group is not { } group
+                        || counts[group] != 1) continue;
+                    bool mute = _mutedSharedGroupIds.Contains(group);
+                    bool solo = _soloSharedGroupIds.Contains(group);
+                    if (mute || solo)
+                        ignored.Add($"#{ordinal} {track.Name}: {(mute && solo ? "Mute + Solo" : mute ? "Mute" : "Solo")}");
+                }
+                if (ignored.Count > 0)
+                    MonitoringRestoreNotice = "Ignored saved group switches on single-member groups:\n\n"
+                        + string.Join("\n", ignored)
+                        + "\n\nIgnoring group Mute can make that track audible. Ignoring group Solo can make "
+                        + "other tracks audible. All other switches still apply. Save to keep the updated view.";
+            }
+            retired += _mutedSharedGroupIds.RemoveWhere(id => counts.GetValueOrDefault(id) < 2)
+                + _soloSharedGroupIds.RemoveWhere(id => counts.GetValueOrDefault(id) < 2);
+        }
+        if (retired == 0) return false;
+        _context?.Playback?.ReplaceMonitoringStates(_mutedTrackIds, _soloTrackIds,
+            _mutedSharedGroupIds, _soloSharedGroupIds);
+        _trackHeaders.RefreshMonitoring(_mutedTrackIds, _soloTrackIds);
+        return true;
     }
 }

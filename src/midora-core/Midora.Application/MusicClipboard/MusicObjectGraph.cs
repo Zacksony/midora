@@ -19,7 +19,7 @@ internal enum MusicType
     ValueCurveContent = 0x3208,
     EnvelopePreset = 0x3209,
     Segments = 0x3301, MidiSegments = 0x3302, ArrangementSegments = 0x3303, LogicalTrack = 0x3304, PureMidiTrack = 0x3305,
-    SegmentsWithLanes = 0x3306, ArrangementSegmentsWithLanes = 0x3307
+    SegmentsWithLanes = 0x3306, ArrangementSegmentsWithLanes = 0x3307, MixedTracks = 0x3308
 }
 internal enum MusicRole { Root = 1, Owned = 2, Dependency = 3, Missing = 4 }
 internal enum MusicField { Function = 1 }

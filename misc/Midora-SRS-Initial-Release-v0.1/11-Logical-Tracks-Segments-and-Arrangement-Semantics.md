@@ -28,7 +28,7 @@ Track 排序
 可空的唯一 Event Instrument Usage stable ID
 ```
 Logical Track 本身不直接持有 Note / Trigger。
-Track Mute / Solo 不属于 Project 持久内容。它们是 第 13 章《播放与预览》 播放系统确认的临时播放监听状态，由运行期会话持有，不保存进 Project，不进入 Undo / Redo，不标记 Project 已修改。
+Track 和多成员 Usage/Root 组的 Mute / Solo 属播放监听，不是音乐源。仅随显式保存记入独立 presentation，不进入 Undo / Redo，不标记音乐 Modified。见 §13.10、§16.7.5、§24.9。
 初版中：
 ```text
 Logical Note / Logical Parameter Lane 必须存在于 Segment 内
@@ -126,7 +126,7 @@ Event Instrument 定义不复制
 保留源 Usage，并把副本紧邻插入源 Track 之后、留在同一 Shared block 内
 源 Usage 原为 singleton 时，该命令建立一个两成员 Shared block
 ```
-两种命令都只产生一个 Project Undo，并原子创建/恢复 Track、全部内容、必要 Usage、global order 和 membership。普通空白 Paste 继续创建引用同一 Definition 的独立 Usage；Paste 到明确 Usage target 时加入该 Usage。完整规则见第 24.8 节。
+两种命令都只产生一个 Project Undo，并原子创建/恢复 Track、全部内容、必要 Usage、global order 和 membership。普通空白 Paste 继续创建引用同一 Definition 的独立 Usage；Paste 到明确 Usage target 时加入该 Usage。完整规则见第 24.8 节。 这是单轨规则；多轨副本与整批粘贴按 §24.8.5。
 复制后名称：
 ```text
 系统可自动生成便于识别的名称
@@ -156,12 +156,11 @@ Track 顺序不应直接成为资源分配优先级策略。
 ```text
 Mute 不属于 Project 内容。
 Solo 不属于 Project 内容。
-Mute / Solo 不保存进 Project。
+Mute / Solo 只记入独立的 presentation.monitoring。
 Mute / Solo 不进入 Undo / Redo。
 Mute / Solo 切换不标记 Project 已修改。
 Mute / Solo 切换不属于编辑 Project。
-关闭 Project 或打开新 Project 后，Mute / Solo 状态全部丢弃。
-新建或打开 Project 后，所有 Track 与共享 Usage/Root group 默认 Mute = false，Solo = false。
+切换工程时丢弃旧会话开关；新工程与未保存有效监听的轨道及组默认全部关闭。
 ```
 因此，第 11 章《Logical Track、Segment 与编曲语义》 中 Logical Track 的持久数据不应包含 Mute / Solo 状态。
 ### 11.5.2 播放监听语义
@@ -172,8 +171,7 @@ Mute / Solo 不属于 Project 内容，因此：
 ```text
 切换 Mute / Solo 不使 Project 进入已修改状态。
 切换 Mute / Solo 不进入 Undo / Redo。
-保存 Project 不保存当前 Mute / Solo 状态。
-重新打开 Project 后不恢复上次 Mute / Solo 状态。
+显式保存、重开按 §16.7.5 保存和恢复有效监听；忽略单成员组开关。
 ```
 Mute / Solo 不删除或隐藏 Project 数据。
 全项目诊断仍应检查所有 Project 内容，包括当前被临时 Mute 过滤的 Track 内部数据。
@@ -183,7 +181,7 @@ Mute / Solo 是实时监听状态，不是成品输出选择。
 ```text
 Mute / Solo 不影响 MIDI 导出。
 Mute / Solo 不影响音频文件渲染。
-Mute / Solo 不影响保存后的项目内容。
+Mute / Solo 不影响保存后的音乐内容。
 MIDI 导出和音频文件渲染仍由导出 / 渲染设置中的显式 Track 选择决定。
 ```
 因此：
@@ -1193,7 +1191,7 @@ Project End Marker 不自动裁剪 Segment
 仍可作为诊断提示来源
 因为内容实际存在
 ```
-Mute / Solo 是临时监听状态，不保存进 Project，不影响 End Marker 后内容判断。
+Mute / Solo 是监听状态，仅可进入独立视图，不影响 End Marker 后内容判断。
 ---
 ## 11.22 Segment 预览与局部播放入口
 ### 11.22.1 Segment 预览范围

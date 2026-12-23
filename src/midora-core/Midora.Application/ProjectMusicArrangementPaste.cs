@@ -14,13 +14,13 @@ public static partial class ProjectDomainEditCommands
         var plan = new ArrangementPastePlan(data, target.Owner, local);
         if (data.Whole) plan.ReviewTracks(project, scope.Token);
         else plan.ReviewSegments(project, tick, choose, scope, timing);
-        var question = new MusicArrangementQuestion(plan.Losses, plan.Missing.Count);
+        var question = new MusicArrangementQuestion(plan.Losses, plan.Missing.Count, plan.Regrouping);
         if (timing != null)
         {
             if (question.MissingReferences != 0) timing.Risks.MissingReferences = question.MissingReferences;
             timing.Losses = question.Losses;
         }
-        else if (question.Losses.HasLoss || question.MissingReferences > 0)
+        if (question.Regrouping != null || timing == null && (question.Losses.HasLoss || question.MissingReferences > 0))
         {
             if (confirm == null) throw new InvalidOperationException("Review the Arrangement paste summary before continuing.");
             if (!confirm(question)) throw new OperationCanceledException("Arrangement paste cancelled.", scope.Token);
@@ -38,6 +38,8 @@ public static partial class ProjectDomainEditCommands
         private readonly Dictionary<MusicReference, MidoraId> _reserved = [];
         private MidoraId? _shared;
         private int _insertion;
+        internal string? Regrouping { get; private set; }
+        private MusicTrackCopy[]? _grouped;
 
         private sealed class Requirement(LogicalParameterClipboardSnapshot source, EventInstrument target, CancellationToken token)
         {
@@ -113,11 +115,14 @@ public static partial class ProjectDomainEditCommands
                 int index = project.ArrangementTracks.FindIndex(r => r.TrackId == target);
                 if (index < 0) throw new InvalidOperationException("The target track is no longer available.");
                 var row = project.ArrangementTracks[index];
+                bool borrow = local && data.Tracks.Length == 1;
+                if (borrow && data.Tracks[0].Direct != (row.Kind == ArrangementTrackKind.PureMidiTrack))
+                    throw new InvalidOperationException("Select a track of the same type to share its binding.");
                 _insertion = index + 1;
                 if (row.Kind == ArrangementTrackKind.LogicalTrack)
                 {
                     var usage = FindTrack(project, target).EventInstrumentUsageId;
-                    if (local) _shared = usage;
+                    if (borrow) _shared = usage;
                     if (usage.HasValue)
                         _insertion = 1 + project.ArrangementTracks.FindLastIndex(t => t.Kind == row.Kind
                             && FindTrack(project, t.TrackId).EventInstrumentUsageId == usage);
@@ -125,7 +130,7 @@ public static partial class ProjectDomainEditCommands
                 else
                 {
                     var root = FindMidiChannelRoot(project, FindPureMidiTrack(project, target).MidiChannelRootId);
-                    if (local) _shared = root.Id;
+                    if (borrow) _shared = root.Id;
                     if (root.RoutingMode == MidiChannelRootRoutingMode.Auto)
                         _insertion = 1 + project.ArrangementTracks.FindLastIndex(t => t.Kind == row.Kind
                             && FindPureMidiTrack(project, t.TrackId).MidiChannelRootId == root.Id);
@@ -137,11 +142,10 @@ public static partial class ProjectDomainEditCommands
                 foreach (var lane in data.Parameters) Missing.Add(new(MusicDependency.Parameter, lane.Parameter));
             }
 
-            // Interleaved Fixed A/B/A cannot become two continuous Auto blocks
-            // without either splitting a Root or silently reordering the paste.
+            // The one legal discontiguous source is Fixed. On a foreign paste
+            // those tracks become Auto and require an explicit stable regroup.
             HashSet<MidoraId> seen = [];
-            // An unbound shell cannot inherit a Usage. Even the engineering
-            // multi-root path must not leave a gap in the existing target group.
+            bool regroup = false;
             MidoraId? previous = _shared;
             if (_shared.HasValue) seen.Add(_shared.Value);
             var fixedIds = data.Roots.Where(r => r.Route.RoutingMode == MidiChannelRootRoutingMode.Fixed)
@@ -150,10 +154,21 @@ public static partial class ProjectDomainEditCommands
             {
                 token.ThrowIfCancellationRequested();
                 var id = track.UsageOrRoot.HasValue ? _shared ?? track.UsageOrRoot : null;
-                if (id.HasValue && id != previous && !seen.Add(id.Value)
-                    && !(local && _shared == null && fixedIds.Contains(id.Value)))
-                    throw new InvalidOperationException("These tracks cannot be pasted as continuous shared groups in their original order.");
+                if (id.HasValue && id != previous && !seen.Add(id.Value))
+                {
+                    if (!fixedIds.Contains(id.Value))
+                        throw new InvalidOperationException("The source has a non-contiguous shared group.");
+                    regroup |= !local;
+                }
                 previous = id;
+            }
+            if (regroup)
+            {
+                _grouped = data.Tracks.GroupBy(t => t.UsageOrRoot ?? t.Id).SelectMany(g => g).ToArray();
+                static string Labels(IEnumerable<MusicTrackCopy> tracks) =>
+                    string.Join(" → ", tracks.Select(t => $"#{t.Offset + 1} {t.Name}"));
+                Regrouping = "Fixed channels become Auto in this project. Keep shared members together?\n"
+                    + $"Original: {Labels(data.Tracks)}\nProposed: {Labels(_grouped)}";
             }
         }
 
@@ -166,17 +181,7 @@ public static partial class ProjectDomainEditCommands
             {
                 // Borrow untouched owners. Only the destination Segment lists
                 // are copied; the existing Segments are never edited or sorted in place.
-                draft = new(project.TicksPerQuarterNote, project.NextStableId)
-                {
-                    Tracks = [.. project.Tracks], PureMidiTracks = [.. project.PureMidiTracks],
-                    EventInstrumentUsages = [.. project.EventInstrumentUsages], EventInstruments = [.. project.EventInstruments],
-                    MidiChannelRoots = [.. project.MidiChannelRoots], ArrangementTracks = [.. project.ArrangementTracks],
-                    DamagedLogicalTracks = [.. project.DamagedLogicalTracks],
-                    DamagedPureMidiTracks = [.. project.DamagedPureMidiTracks],
-                    DamagedMidiChannelRoots = [.. project.DamagedMidiChannelRoots],
-                    DamagedEventInstruments = [.. project.DamagedEventInstruments],
-                    DamagedEventInstrumentUsages = [.. project.DamagedEventInstrumentUsages]
-                };
+                draft = BorrowTrackDirectories(project);
                 ProjectChangeSet changes = new();
                 PreparedTimelineSelection? selection = null;
                 if (data.Whole) InstallTracks(draft, changes, roots!, scope);
@@ -312,7 +317,7 @@ public static partial class ProjectDomainEditCommands
             }
 
             List<ArrangementTrackReference> inserted = [];
-            foreach (var row in data.Tracks)
+            foreach (var row in _grouped ?? data.Tracks)
             {
                 scope.Token.ThrowIfCancellationRequested();
                 if (row.Direct)

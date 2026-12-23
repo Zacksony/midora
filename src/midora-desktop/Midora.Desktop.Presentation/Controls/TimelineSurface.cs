@@ -170,7 +170,8 @@ public enum TimelineLaneHeaderCommand
 {
     ToggleExpanded,
     ToggleMute,
-    ToggleSolo
+    ToggleSolo,
+    Properties
 }
 
 public sealed class TimelineLaneHeaderCommandEventArgs(
@@ -187,6 +188,7 @@ public sealed class TimelineLaneHeaderEventArgs(
 {
     public int Lane { get; } = lane;
     public bool IsSharedGroupTarget { get; } = isSharedGroupTarget;
+    public ModifierKeys Modifiers { get; init; }
 }
 
 public sealed class TimelineArrangementInstrumentEventArgs(MidoraId instrumentId) : RoutedEventArgs
@@ -211,6 +213,8 @@ public sealed class TimelineLaneHeaderReorderEventArgs(
     bool detachesFromSourceGroup) : RoutedEventArgs
 {
     public TrackHeaderRows? Rows { get; init; }
+    public IReadOnlySet<MidoraId>? SelectionAtPress { get; init; }
+    public bool ExteriorGap { get; init; }
     public int SourceLane { get; } = sourceLane;
     public int TargetLane { get; } = targetLane;
     public bool JoinsTargetGroup { get; } = joinsTargetGroup;
@@ -276,6 +280,14 @@ public sealed partial class TimelineSurface : Control
             FrameworkPropertyMetadataOptions.AffectsRender,
             OnRasterProjectionChanged));
 
+    public static readonly DependencyProperty SelectedTrackIdsProperty = DependencyProperty.Register(
+        nameof(SelectedTrackIds), typeof(IReadOnlySet<MidoraId>), typeof(TimelineSurface),
+        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
+    public IReadOnlySet<MidoraId>? SelectedTrackIds
+    {
+        get => (IReadOnlySet<MidoraId>?)GetValue(SelectedTrackIdsProperty);
+        set => SetValue(SelectedTrackIdsProperty, value);
+    }
     public static readonly DependencyProperty SelectedArrangementTrackIdProperty = DependencyProperty.Register(
         nameof(SelectedArrangementTrackId),
         typeof(MidoraId?),
@@ -796,6 +808,7 @@ public sealed partial class TimelineSurface : Control
     private MidoraId? _hoverSharedGroupId;
     private MidoraId? _contextSharedGroupId;
     private int? _pressedLaneHeader;
+    private ModifierKeys _headerModifiers;
     private bool _pressedLaneHeaderTargetsSharedGroup;
     private MidoraId? _pressedSharedGroupId;
     private TrackHeaderDrag? _headerDrag;
@@ -2616,11 +2629,12 @@ public sealed partial class TimelineSurface : Control
                 return;
             }
             _pressedLaneHeader = lane;
+            _headerModifiers = modifiers;
             _pressedLaneHeaderTargetsSharedGroup = targetsSharedGroup;
             _pressedSharedGroupId = targetsSharedGroup ? pressedGroupId : null;
             if (CanEdit && Snapshot is { } source &&
                 source.ArrangementLanes[lane].CanContainSegments)
-                _headerDrag = new(source.HeaderRows, lane, targetsSharedGroup, point, HeaderPainter, ScrollTrackHeaders);
+                _headerDrag = new(source.HeaderRows, lane, targetsSharedGroup, point, HeaderPainter, ScrollTrackHeaders, SelectedTrackIds);
             if (!CaptureMouse()) ClearHeaderPress();
             InvalidateVisual();
             e.Handled = true;
@@ -3832,7 +3846,7 @@ public sealed partial class TimelineSurface : Control
             if (drop is not null && CanEdit && ReferenceEquals(drop.Rows, Snapshot?.HeaderRows))
                 LaneHeaderReorderCompleted?.Invoke(this, drop);
             else if (!dragged && TryGetArrangementLaneHeader(point, out var upLane) && upLane == pressedLane)
-                LaneHeaderInvoked?.Invoke(this, new(pressedLane, group));
+                LaneHeaderInvoked?.Invoke(this, new(pressedLane, group) { Modifiers = _headerModifiers });
             InvalidateVisual();
             e.Handled = true;
             return;
@@ -8430,7 +8444,7 @@ public sealed partial class TimelineSurface : Control
                 HeaderPainter.Draw(context, HeaderView(viewport, snapshot.HeaderRows),
                     new(SelectedArrangementTrackId, IsConductorTrackSelected, _hoverLaneHeader,
                         _pressedLaneHeader, hoveredSecondaryLinkLane, _hoverSharedGroupId,
-                        _pressedSharedGroupId, _contextSharedGroupId),
+                        _pressedSharedGroupId, _contextSharedGroupId, SelectedTrackIds),
                     text, border, _penRedBrush!, _penSuccessBrush!, _penRedSubtleBrush!, _penSuccessSubtleBrush!, Monitoring);
                 _headerDrag?.Draw(context, HeaderView(viewport, snapshot.HeaderRows));
             }

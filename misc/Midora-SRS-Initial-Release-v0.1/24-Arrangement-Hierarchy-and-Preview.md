@@ -258,9 +258,11 @@ Event Instruments pane 属于 Arrangement 会话 UI，Project 打开时默认折
 
 block gutter 绘制跨全部成员的大括号。括号区域是独立 hit target：hover 时大括号及其 gutter 矩形背景整体高亮，且不得同时触发成员 Track Header 的 hover；在其右键菜单保持打开期间，同一大括号及 gutter 高亮必须保持，菜单关闭后才清除该 context highlight；按下后越过通用拖动阈值才拖动整个 block；右键提供共享状态/route、Mute/Solo group、Make Independent 等适用命令。Fixed Root members 不绘制 block。
 
-Track Header 保留类型图标、名称、route/instrument 摘要、Mute/Solo、hover/pressed 和菜单。Header 左键或右键点击形成会话内单选：普通 Track 按 stable ID 保存，固定唯一 Conductor 以其固定 lane identity 保存；对已经单选的 Header 再次普通左键单击必须取消该 Track 单选。选中项以明确但低噪声的背景与内边框显示。该选择只作为 Track 命令和快捷键目标，不替代 Segment/Note/Event 的 Workspace Selection。brace 永不成为 Track 单选目标。Arrangement 空白处左键或右键均清除 Track 单选；空白右键菜单目标必须来自本次指针 hit test，不得复用旧 Track。Track 删除或 Project 切换时失效选择必须自动清除，且该状态不持久化、不进入 Undo/Redo。
+Track Header 保留类型图标、名称、route/instrument 摘要、单轨设置、Mute/Solo、hover/pressed 和菜单。Arrangement 和 Segment 页 Tracks 共用同一工程的会话选区（实际轨 stable ID 集合、主项、范围锚点、选择修订），可混选 Logical 和 Pure MIDI。按 Arrangement 排序，不按点击顺序。普通点击单选，重复点击唯一选中行取消；按下多选成员暂不收窄，未拖松开才收窄。Ctrl 切换，Shift 替换为闭区间，Ctrl+Shift 并入范围；全选只取实际轨。右击已选保留集合，右击未选只取该轨。固定 Conductor 只可单选，brace 是组目标，损坏占位不参与批量操作。空白左、右击清选，空白菜单不得复用旧行。
 
-Logical Track Header 的 Instrument 摘要是独立命中目标：有有效 Definition 时 hover 使用强调前景并显示 Hand，单击打开或激活该 Definition Editor；无绑定时保持普通不可点击摘要。该链接不得触发 Header 单选切换、拖动或 Mute/Solo。
+选中行明确低强调显示。操作选轨不改变当前段、段条宿主、内容选择、指针、洋葱来源、导出或监听，不保存、不进入音乐 Undo；删除、切工程和换页时排除失效目标。菜单、异步提交和拖动须核验工程、修订、宿主区域及选择。行内链接、M/S、眼睛和设置按钮各自命中，不借此临时改选；M/S 左侧设置仅打开本行 Properties，右键 Properties 和 Ctrl+P 作用于当前操作选区。
+
+Logical Track Header 的 Instrument 摘要是独立命中目标：有有效 Definition 时 hover 使用强调前景并显示 Hand，单击打开或激活该 Definition Editor；无绑定时保持普通不可点击摘要。该链接不得触发 Header 选择切换、拖动或 Mute/Solo。
 
 Track 内容区在最后一个可见 Track 的底边绘制与行间一致的分割线，使 Track 区域与后续空白明确分界。
 
@@ -293,6 +295,21 @@ singleton Usage/Auto Root 没有 brace，因此其 Instrument/Auto chip 是显�
 
 不同 Definition 的 Logical Track 拖入 Usage 时，使用琥珀色虚线预览并执行 Rebind 影响审查。取消时不移动 Track。
 
+### 24.7.4 多轨排序与显式共享
+
+多选拖放先判意图，再定范围。排序以移除参与集合后的间隙为准。同一连续组内保持成员相对顺序插入，倒序只反转选中槽位。组外排序、上下移及跨组倒序按完整连续块；仅选部分时先列未选同伴，确认后补齐，块内保序，未选块相对保序。Fixed 每行独立。不得把组外排序当作拆组。
+
+显式共享只取所选实际轨，不补齐。菜单可选同类有效目标，优先可用主项；拖到共享块内部或兼容标签以命中为准。未绑定空壳可加入但不能提供目标。保留目标身份与设置，已属目标者留在原位；其余按原序追加到连续块末，Fixed 仅标签可加入且新成员插在目标轨后，不收拢原有同址行。混合类型或不兼容整批拒绝，不退化为排序。单轨脱离、组内重排和 brace 拖动仍按 §24.7.2～3。
+
+### 24.7.5 统一 Properties 与换绑
+
+- 先冻结直接目标。名称（替换、加前后缀、基名＋起号＋补零）、颜色（统一、逐轨随机、按组随机）只写直接目标；纯逻辑可清颜色覆盖并选 Definition 或解绑，纯 MIDI 可改路由、Port、Channel 和 Channel Mode。混选不提供不通用字段。先算归属与最终顺序，再按最终 Definition、Fixed 地址、Auto Root、各独立空壳分色；最后只按直接目标在最终全局顺序编号。预览列新旧关系、实际颜色、顺序与未选影响；提交、Redo 不重抽。不改色则保留继承或覆盖。
+- 逐原组决定整组换或仅迁出所选子集，不默认扩大；仅一种可行时列明原因和影响。改原 Fixed 地址自身的模式只能整组确认。迁出子集内仍共享，不合并不同来源的同 Definition 或 Auto；优先原位连续，否则置于剩余原组后，分散 Fixed 转 Auto 按首次参与位置稳定收拢。解绑者须无任何 Segment，空 Segment 也阻止；不得顺便清内容。可修复的断裂按 §11.23.4 在提交前列轨、段、参数及点数和听感影响，确认后保留引用和点、编译 Warning 并跳过失效 Lane；不可保留或必需结构损坏则整批拒绝。
+- 单改 Port 或 Channel 要求全 Fixed，各自保留另一分量。含 Auto 可只改模式或统一 Auto，转 Fixed 需完整地址。最终同址必须共用唯一 Root；逐地址列入组者、原成员、模式与共享状态影响；并入已有组须明确接受该模式，新合并冲突先指定唯一模式。连续分配从给定地址按原首位参与顺序每个源组子集或独立轨占一格，Ch16 后进下一 Port。以最终占用为准，可交换地址；有非本批占用或越过 P16.Ch16 则整批拒绝，不跳号、回绕或偷偷合并。
+- 用户确认影响后，一次提交全部字段、成员和顺序；取消、过期、拒绝、准备失败及无实际变化均不产生部分写入或空历史。全程不得暴露内部 ID。
+
+
+
 ## 24.8 Copy / Cut / Paste / Duplicate / Delete
 
 ### 24.8.1 Event Instrument Definition
@@ -314,19 +331,27 @@ Logical Track 的普通 `Duplicate` 深拷贝 Track、Segments 和全部内容�
 
 两种 Duplicate 都不复制 Definition，且必须为 Track、Segments、Notes、Lanes、Points、Curves 等 owned objects 生成新稳定 ID。创建新 Usage、global order 插入与 membership 变更必须构成一个原子 Project command 和一个 Undo；失败不得留下空 Usage 或部分副本。成功后按第 20.3.12 节选择新 Track，该 Selection 仍只属于 session UI state。
 
-Paste 到明确 Usage target 时加入目标；普通空白 Paste 创建引用同一 Definition 的新独立 Usage。未绑定空壳 Track 的 Clipboard 副本仍未绑定且必须保持无内容约束。
+同会话单轨 Paste 到明确 Usage target 时加入目标；普通空白 Paste 创建引用同一 Definition 的新独立 Usage。未绑定空壳 Track 的 Clipboard 副本仍未绑定且必须保持无内容约束。
 
 ### 24.8.3 Pure MIDI Track
 
-Pure MIDI Track Duplicate 深拷贝 Track/Segments/direct/opaque 内容并保留可见 route：Fixed 副本加入同一 Fixed Root；Auto 副本加入同一 Auto Root。普通 Paste 到 route/block target 时加入目标；空白 Paste 使用来源 route，Fixed route 已存在时加入现有 Fixed Root，不创建冲突 Root。
+单轨 Pure MIDI Track Duplicate 深拷贝 Track/Segments/direct/opaque 内容并保留可见 route：Fixed 副本加入同一 Fixed Root；Auto 副本加入同一 Auto Root。同会话普通 Paste 到 route/block target 时加入目标；空白 Paste 使用来源 route，Fixed route 已存在时加入现有 Fixed Root，不创建冲突 Root。
 
 ### 24.8.4 Cut / Delete 与自动 owner 清理
 
 Header/brace Drag Move 在一个原子命令中保持对象稳定 ID。Clipboard Cut 先冻结不可变快照再执行删除；后续 Paste 与普通 Copy 一样创建新的 Track/内容稳定 ID，避免 Cut 被 Undo 后再 Paste 时发生身份冲突。删除 Track 继续按内容确认规则执行。任一删除/移动后 Usage/Root 成员数为 0 时自动删除 owner；该删除命令的 Undo 必须恢复原 Track、owner、stable ID、global order、membership 和配置。
 
+### 24.8.5 多轨完整载荷与副本
+
+Copy/Cut 仅携带显式选中的真实轨，按全局顺序保留类型、完整段和隐藏内容、颜色、逻辑空壳、必需依赖及共享子集。逻辑与 MIDI 可在一个版本化混合整轨包中，不得拆成多次发布。跨 TPQN 沿用 §20.6 的投影与损失审查。发布失败不删源；已复制而删除失败明确报告。多轨 Paste 只在主项的完整块后插入一批；无主项则末尾。目标仅指定位置。可证明同源会话才复用 Definition；新 Usage / Auto 保持子集内部共享且与原组独立，Fixed 复用同址同模式，否则新建或拒绝冲突。跨工程或源关闭重开按新依赖、新 Auto 处理；Fixed 交错导致失去连续性时，按源身份首次出现顺序稳定收拢，须预览并经确认。
+
+多轨普通 Duplicate 复制所选共享子集，按来源建独立 Usage、Auto；Fixed 保原组，空壳仍空。可就近插于各原完整块后（Ctrl+D）或集中插于最后一个选中块后。显式共享副本仅全为已绑定逻辑轨可用，每个副本紧随原轨、加入原 Usage。Paste、Duplicate 各一次原子命令，成功只选新轨，Redo 不读现槽；单轨仍按 §24.8.2～3。
+
 ## 24.9 Mute / Solo
 
-Track Mute/Solo 仍只属于运行期，不持久化、不进入 Undo、不影响 canonical、MIDI Export 或 Audio Render。Shared block/root 可以有独立 group Mute/Solo runtime state；它不改写成员 Track 开关。
+监听只过滤实时消费；仅按 §16.7.5 显式保存独立视图，绝不进入音乐源、Undo、canonical、MIDI Export 或 Audio Render。批量开/关 Mute、开/关 Solo 只改实际所选轨的指定开关，不覆盖对方位及组开关；单行按钮只改本轨。
+
+组监听随原身份保留，仅当操作后仍有至少两名成员（含非相邻 Fixed）。迁出新组默认全关，并入已有组沿用目标；整组换地址保留原身份的监听。清空或退为单成员前说明影响，提交后清除，删除轨道亦清除其独奏/静音。取消或失败不提前清。音乐撤销重做恢复关系，不复活已清开关或覆盖后续手动监听。旧文件单成员组按 §16.7.5 处理。
 
 运行期过滤必须按来源精确释放被过滤 Track 的活动 Note并恢复重新进入成员所需状态。不得因单个 Track Mute 对整个 Usage/Root发送CC120/Reset，不得杀死 sibling Note、卡住 producer 或无限 Buffering。
 

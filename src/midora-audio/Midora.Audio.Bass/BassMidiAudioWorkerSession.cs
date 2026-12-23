@@ -341,16 +341,16 @@ public sealed class BassMidiAudioWorkerSession : IDisposable, IBassMidiAudioWork
     public void EnqueueMonitoringCommands(ReadOnlySpan<MidiMonitoringCommand> commands)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        _eventStreamProducer?.ApplyMonitoringCommands(
-            commands,
-            Math.Clamp(Status.PositionFrame, 0, _totalFrameCount));
+        if (!_control.TryEnqueueMonitoringCommands(
+                commands,
+                _eventStreamProducer,
+                _eventStreamProducer is null ? 0 : Math.Clamp(Status.PositionFrame, 0, _totalFrameCount)))
+        {
+            throw new InvalidOperationException("The bounded audio worker command ring is full.");
+        }
         if (!commands.IsEmpty)
         {
             _playbackSpanCacheStaging?.InvalidateCapture();
-        }
-        if (!_control.TryEnqueueMonitoringCommands(commands))
-        {
-            throw new InvalidOperationException("The bounded audio worker command ring is full.");
         }
     }
 

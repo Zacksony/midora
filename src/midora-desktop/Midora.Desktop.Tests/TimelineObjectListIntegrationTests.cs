@@ -83,6 +83,7 @@ public static partial class TimelineObjectListIntegrationTests
                 Assert.Null(PresentationSource.FromVisual(window));
                 return;
             }
+            VerifyRealTrackProperties();
             // The same template resource instances and binding root accompany
             // the original content when it is moved to the invisible test host.
             content.Resources.MergedDictionaries.Add(window.Resources);

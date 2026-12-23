@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Controls.Primitives;
+using Midora.Application;
 using Midora.Desktop.Presentation.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -15,6 +16,7 @@ public static partial class TimelineObjectListIntegrationTests
 {
     private static void VerifyTracks(MainWindow window, DesktopSessionController session, Segment logical, MidiSegment midi)
     {
+        VerifyTrackDraftControls();
         CurrentTestStage = "Tracks: detached Segment BAML, region routing and independent pane geometry";
         var template = (DataTemplate)window.FindResource(new DataTemplateKey(typeof(TimelineWorkspaceViewModel)));
         var root = Assert.IsType<Grid>(template.LoadContent());
@@ -86,7 +88,7 @@ public static partial class TimelineObjectListIntegrationTests
             Assert.Equal(false, Invoke(window, "AllowsRegionSelection", view, Key.Q));
             Invoke(window, "PrepareEditorMenu", new object?[] { null });
             Assert.Equal(track, window.EditDuplicate.IsEnabled);
-            Assert.False(window.EditSelectAll.IsEnabled);
+            Assert.True(window.EditSelectAll.IsEnabled);
         }
         var arrangement = session.OpenArrangement();
         root.DataContext = arrangement;
@@ -263,9 +265,33 @@ public static partial class TimelineObjectListIntegrationTests
             Assert.DoesNotContain(logicalMenu.Keys, h => h.Contains("Segment"));
             Click(new(65, body.Y + 56), right: true);
             var midiMenu = Commands(2);
-            Assert.True(midiMenu["MIDI Route Settings…"].IsEnabled);
+            Assert.False(midiMenu.ContainsKey("MIDI Route Settings…"));
+            Assert.True(midiMenu["Properties…"].IsEnabled);
             Assert.False(midiMenu.ContainsKey("Duplicate and Share State"));
             Assert.Equal(session.Project.PureMidiTracks[0].Id, Context()?.Single);
+            var state = view.TrackHeaders;
+            state.SelectAll();
+            var frozen = state.Selection;
+            var multiMenu = Commands(1);
+            Assert.True(multiMenu["Properties…"].IsEnabled);
+            Assert.True(multiMenu["Copy"].IsEnabled);
+            Assert.Equal("Ctrl+D", multiMenu["Duplicate Nearby"].InputGestureText);
+            Assert.True(multiMenu["Duplicate Together"].IsEnabled);
+            Assert.True(multiMenu["Reverse Track Order"].IsEnabled);
+            Assert.False(multiMenu.ContainsKey("Rename…"));
+            Assert.False(multiMenu.ContainsKey("Duplicate and Share State"));
+            Assert.False(multiMenu.ContainsKey("Share Instrument State With…"));
+            Assert.False(multiMenu.ContainsKey("Share MIDI Channel With…"));
+            Assert.False(multiMenu["Share State With…"].IsEnabled);
+            Assert.True(ToolTipService.GetShowOnDisabled(multiMenu["Share State With…"]));
+            Assert.Contains("only MIDI tracks", Assert.IsType<string>(multiMenu["Share State With…"].ToolTip));
+            Run(multiMenu["Mute Selected Tracks"]);
+            Assert.All(frozen.Ids, track => Assert.True(session.IsTrackMuted(track)));
+            Run(Commands(2)["Unmute Selected Tracks"]);
+            Assert.All(frozen.Ids, track => Assert.False(session.IsTrackMuted(track)));
+            Assert.Equal(frozen, state.Selection);
+            Assert.Equal(note, view.Selection.Primary);
+            state.SelectedTrackId = session.Project.PureMidiTracks[0].Id;
             Assert.False(row.Value.Matches(session.Document, view));
             Click(new(65, 39), right: true);
             VerifyArea(view, false);

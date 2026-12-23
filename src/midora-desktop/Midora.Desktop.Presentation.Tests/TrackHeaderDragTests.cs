@@ -30,6 +30,44 @@ public sealed partial class TimelineRenderingTests
 
 
     [Fact]
+    public void MultiTrackDropUsesTheOriginalSetForBothHosts()
+    {
+        RunOnSta(() =>
+        {
+            var rows = DropRows();
+            var layout = new TrackHeaderLayout();
+            layout.Update(rows, 56);
+            var painter = new TrackHeaderPainter(new SegmentTrackHeaders());
+            var view = new TrackHeaderView(rows, layout, 164, 26, 0, 11, 56, TimelineSurfaceMode.Arrangement);
+            var members = new HashSet<Midora.Domain.MidoraId> { new(2), new(4) };
+            var drag = new TrackHeaderDrag(rows, 2, false, new(65, view.RowTop(2)), painter, _ => false, members);
+            drag.Move(view, new(60, view.RowTop(3) + 45), 640, false);
+            var internalGap = drag.Complete(rows)!;
+            Assert.Same(members, internalGap.SelectionAtPress);
+            Assert.False(internalGap.ExteriorGap);
+            Assert.False(internalGap.JoinsTargetGroup);
+            Assert.True(internalGap.InsertsAfterTarget);
+            drag.Move(view, new(60, view.RowTop(5) - 1), 640, false);
+            Assert.True(drag.Complete(rows) is { ExteriorGap: true, DetachesFromSourceGroup: false });
+            var mixed = new HashSet<Midora.Domain.MidoraId> { new(1), new(6) };
+            var invalid = new TrackHeaderDrag(rows, 6, false, new(65, view.RowTop(6)), painter, _ => false, mixed);
+            invalid.Move(view, new(60, view.RowTop(3) + 24), 640, false);
+            Assert.True(invalid.Current is { Join: true, Rebind: true });
+            Assert.True(invalid.Complete(rows) is { JoinsTargetGroup: true });
+            foreach (int width in new[] { 132, 164, 216, 320 })
+            {
+                Assert.False(TrackHeaderPainter.TryGetArrangementLaneCommand(rows, width, width - 50, 0, out _));
+                Assert.True(TrackHeaderPainter.TryGetArrangementLaneCommand(rows, width, width - 50, 2, out var gear));
+                Assert.Equal(TimelineLaneHeaderCommand.Properties, gear);
+                Assert.True(TrackHeaderPainter.TryGetArrangementLaneCommand(rows, width, width - 37, 2, out var mute));
+                Assert.Equal(TimelineLaneHeaderCommand.ToggleMute, mute);
+                Assert.True(painter.TryGetArrangementSecondaryChipBounds(view with { Width = width }, 2, out _, out var chip));
+                Assert.True(chip.Right < width - 60);
+            }
+        });
+    }
+
+    [Fact]
     public void TrackHeaderDropIsTheSameSemanticTargetForOutlineLineAndRelease()
     {
         RunOnSta(() =>

@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using Midora.Application;
 using Midora.Desktop.Presentation.Controls;
 using Midora.Desktop.Presentation.Interaction;
 using Midora.Desktop.Presentation.Rendering;
@@ -219,6 +220,50 @@ public partial class MainWindow
             if (header.IsSharedGroup) return;
             Separator();
         }
+        if (header.Kind != ArrangementLaneKind.Conductor && view.TrackHeaders.SelectedIds.Count > 1 &&
+            header.ObjectId is { } hit && view.TrackHeaders.SelectedIds.Contains(hit))
+        {
+            var selected = view.TrackHeaders.SelectedIds;
+            var tracks = view.TrackHeaders.Rows!.ArrangementLanes
+                .Where(r => r.ObjectId is { } id && selected.Contains(id)).ToArray();
+            bool logical = tracks.All(t => t.Kind == ArrangementLaneKind.LogicalTrack);
+            bool midi = tracks.All(t => t.Kind == ArrangementLaneKind.PureMidiTrack);
+            Add("Properties…", OnArrangementTrackPropertiesClick, "Ctrl+P", editable);
+            if (logical || midi)
+                Add(logical ? "Share Instrument State With…" : "Share MIDI Channel With…",
+                    (_, _) => ShareSelectedTracks(), enabled: editable && (midi ||
+                        _session.Project!.Tracks.Any(t => t.EventInstrumentUsageId.HasValue)));
+            else
+            {
+                var share = Add("Share State With…", (_, _) => { }, enabled: false);
+                share.ToolTip = "Select only logical tracks or only MIDI tracks to share state.";
+                ToolTipService.SetShowOnDisabled(share, true);
+            }
+            Separator();
+            Add("Mute Selected Tracks", (_, _) => MonitorTracks(true, true), requiresEdit: false);
+            Add("Unmute Selected Tracks", (_, _) => MonitorTracks(true, false), requiresEdit: false);
+            Add("Solo Selected Tracks", (_, _) => MonitorTracks(false, true), requiresEdit: false);
+            Add("Unsolo Selected Tracks", (_, _) => MonitorTracks(false, false), requiresEdit: false);
+            Separator();
+            var cut = Add("Cut", OnCutClick, "Ctrl+X", editable);
+            var copy = Add("Copy", OnCopyClick, "Ctrl+C", requiresEdit: false);
+            var paste = Add("Paste", OnPasteClick, "Ctrl+V", enabled: false);
+            BindMusicMenu(cut, copy, paste, surface, captured: MusicCommandContext.For(document,
+                view, MusicCommandContext.Site.Header, view.TrackHeaders.SelectedTrackId), explicitOnly: true);
+            Add("Duplicate Nearby", OnArrangementHeaderDuplicateClick, "Ctrl+D", editable);
+            Add("Duplicate Together", (_, _) => DuplicateSelectedTracks(TrackCopyPlacement.Together), enabled: editable);
+            if (logical && tracks.All(t => t.ParentId.HasValue))
+                Add("Duplicate and Share State", OnArrangementHeaderDuplicateAndShareStateClick, enabled: editable);
+            Separator();
+            Add("Move Up", (_, _) => SortTracks(TrackOrderAction.Up), enabled: editable);
+            Add("Move Down", (_, _) => SortTracks(TrackOrderAction.Down), enabled: editable);
+            Add("Reverse Track Order", (_, _) => SortTracks(TrackOrderAction.Reverse), enabled: editable);
+            Separator();
+            Add("Select All Tracks", (_, _) => SelectAllTrackHeaders(true), "Ctrl+A", requiresEdit: false);
+            Add("Deselect All", (_, _) => SelectAllTrackHeaders(false), "Ctrl+Shift+A", requiresEdit: false);
+            Add("Delete…", OnArrangementHeaderDeleteClick, "Del", editable);
+            return;
+        }
         if (header.Kind == ArrangementLaneKind.Conductor)
             Add("Open", OnArrangementHeaderOpenClick, requiresEdit: false);
         if (header.Kind != ArrangementLaneKind.Conductor)
@@ -238,18 +283,17 @@ public partial class MainWindow
                 enabled: header.ParentId.HasValue, requiresEdit: false);
             Add("Change Event Instrument…", OnTrackHeaderBindClick,
                 enabled: editable && _session.Project?.EventInstruments.Count > 0);
-            Add("Share Instrument State With…", OnLogicalTrackShareStateClick,
+            Add("Share Instrument State With…", (_, _) => ShareSelectedTracks(),
                 enabled: editable && _session.Project?.Tracks.Any(t =>
                     t.Id != header.ObjectId && t.EventInstrumentUsageId.HasValue) == true);
-            Add("Make Independent", OnLogicalTrackMakeIndependentClick,
+            Add("Make Independent", OnTrackMakeIndependentClick,
                 enabled: editable && header.IsSharedGroup);
         }
         if (header.Kind == ArrangementLaneKind.PureMidiTrack)
         {
-            Add("MIDI Route Settings…", OnArrangementTrackRouteSettingsClick, enabled: editable);
-            Add("Share MIDI Channel With…", OnMidiTrackShareChannelClick,
+            Add("Share MIDI Channel With…", (_, _) => ShareSelectedTracks(),
                 enabled: editable && _session.Project?.PureMidiTracks.Count > 1);
-            Add("Make Independent", OnMidiTrackMakeIndependentClick,
+            Add("Make Independent", OnTrackMakeIndependentClick,
                 enabled: editable && header.IsSharedGroup);
         }
         if (header.Kind != ArrangementLaneKind.Conductor) Separator();

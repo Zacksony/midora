@@ -134,10 +134,10 @@ public sealed class PlaybackController : IDisposable
     private static readonly TimeSpan HeldPreviewBackendTimeout = TimeSpan.FromSeconds(5);
     private readonly ProjectCompilationSession _session;
     private readonly IRealtimePlaybackBackend _backend;
-    private readonly HashSet<MidoraId> _mutedTracks = [];
-    private readonly HashSet<MidoraId> _soloTracks = [];
-    private readonly HashSet<MidoraId> _mutedSharedGroups = [];
-    private readonly HashSet<MidoraId> _soloSharedGroups = [];
+    private HashSet<MidoraId> _mutedTracks = [];
+    private HashSet<MidoraId> _soloTracks = [];
+    private HashSet<MidoraId> _mutedSharedGroups = [];
+    private HashSet<MidoraId> _soloSharedGroups = [];
     private readonly HashSet<MidoraId> _audibleTracks = [];
     private readonly object _backendPreparationSync = new();
     private readonly object _prewarmSync = new();
@@ -857,35 +857,34 @@ public sealed class PlaybackController : IDisposable
         }
     }
 
-    public void ResetMonitoringStates()
+    public void ResetMonitoringStates() => ReplaceMonitoringStates([], [], [], []);
+
+    /// <summary>Publishes a complete monitoring snapshot in one audible transition, including rollback.</summary>
+    public void ReplaceMonitoringStates(
+        IReadOnlyCollection<MidoraId> muted, IReadOnlyCollection<MidoraId> solo,
+        IReadOnlyCollection<MidoraId> mutedGroups, IReadOnlyCollection<MidoraId> soloGroups)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_mutedTracks.Count == 0
-            && _soloTracks.Count == 0
-            && _mutedSharedGroups.Count == 0
-            && _soloSharedGroups.Count == 0)
-        {
+        if (_mutedTracks.SetEquals(muted) && _soloTracks.SetEquals(solo)
+            && _mutedSharedGroups.SetEquals(mutedGroups) && _soloSharedGroups.SetEquals(soloGroups))
             return;
-        }
 
-        HashSet<MidoraId> mutedTracks = new(_mutedTracks);
-        HashSet<MidoraId> soloTracks = new(_soloTracks);
-        HashSet<MidoraId> mutedSharedGroups = new(_mutedSharedGroups);
-        HashSet<MidoraId> soloSharedGroups = new(_soloSharedGroups);
-        _mutedTracks.Clear();
-        _soloTracks.Clear();
-        _mutedSharedGroups.Clear();
-        _soloSharedGroups.Clear();
-        try
-        {
-            ApplyMonitoringChange();
-        }
+        var project = _session.Project;
+        var tracks = project.Tracks.Select(t => t.Id).Concat(project.PureMidiTracks.Select(t => t.Id)).ToHashSet();
+        var groups = project.EventInstrumentUsages.Select(g => g.Id)
+            .Concat(project.MidiChannelRoots.Select(g => g.Id)).ToHashSet();
+        if (!tracks.IsSupersetOf(muted) || !tracks.IsSupersetOf(solo)
+            || !groups.IsSupersetOf(mutedGroups) || !groups.IsSupersetOf(soloGroups))
+            throw new InvalidOperationException("The monitoring targets have changed.");
+
+        var previous = (_mutedTracks, _soloTracks, _mutedSharedGroups, _soloSharedGroups);
+        (_mutedTracks, _soloTracks, _mutedSharedGroups, _soloSharedGroups) =
+            (new HashSet<MidoraId>(muted), new HashSet<MidoraId>(solo),
+                new HashSet<MidoraId>(mutedGroups), new HashSet<MidoraId>(soloGroups));
+        try { ApplyMonitoringChange(); }
         catch
         {
-            _mutedTracks.UnionWith(mutedTracks);
-            _soloTracks.UnionWith(soloTracks);
-            _mutedSharedGroups.UnionWith(mutedSharedGroups);
-            _soloSharedGroups.UnionWith(soloSharedGroups);
+            (_mutedTracks, _soloTracks, _mutedSharedGroups, _soloSharedGroups) = previous;
             RebuildAudibleTracks();
             throw;
         }
@@ -1784,31 +1783,30 @@ public sealed class PlaybackController : IDisposable
     {
         _audibleTracks.Clear();
         MidoraProject project = _session.Project;
-        HashSet<MidoraId> existingGroups = project.EventInstrumentUsages
-            .Select(value => value.Id)
-            .Concat(project.MidiChannelRoots.Select(value => value.Id))
-            .ToHashSet();
-        _mutedSharedGroups.IntersectWith(existingGroups);
-        _soloSharedGroups.IntersectWith(existingGroups);
-        bool hasSharedGroupSolo = _soloSharedGroups.Count != 0;
-        bool hasTrackSolo = !hasSharedGroupSolo && _soloTracks.Count != 0;
-        foreach (ArrangementTrackReference track in project.TracksInArrangementOrder())
+        if (_mutedTracks.Count + _soloTracks.Count > 0)
         {
-            if (!TryResolveSharedGroupId(project, track, out MidoraId sharedGroupId))
-            {
-                // Empty unbound Logical Tracks are legal creation shells but have
-                // no runtime monitoring identity until a Usage is assigned.
-                continue;
-            }
-            bool audible = !_mutedTracks.Contains(track.TrackId)
-                && !_mutedSharedGroups.Contains(sharedGroupId)
-                && (hasSharedGroupSolo
-                    ? _soloSharedGroups.Contains(sharedGroupId)
-                    : !hasTrackSolo || _soloTracks.Contains(track.TrackId));
-            if (audible)
-            {
-                _audibleTracks.Add(track.TrackId);
-            }
+            var ids = project.Tracks.Select(t => t.Id).Concat(project.PureMidiTracks.Select(t => t.Id)).ToHashSet();
+            _mutedTracks.IntersectWith(ids);
+            _soloTracks.IntersectWith(ids);
+        }
+        if (_mutedSharedGroups.Count + _soloSharedGroups.Count > 0)
+        {
+            var groups = project.EventInstrumentUsages.Select(g => g.Id)
+                .Concat(project.MidiChannelRoots.Select(g => g.Id)).ToHashSet();
+            _mutedSharedGroups.IntersectWith(groups);
+            _soloSharedGroups.IntersectWith(groups);
+        }
+        bool groupSolo = _soloSharedGroups.Count != 0;
+        bool trackSolo = _soloTracks.Count != 0;
+        foreach (var track in project.Tracks)
+            if (track.EventInstrumentUsageId is { } group) Include(track.Id, group);
+        foreach (var track in project.PureMidiTracks) Include(track.Id, track.MidiChannelRootId);
+
+        void Include(MidoraId id, MidoraId group)
+        {
+            if (!_mutedTracks.Contains(id) && !_mutedSharedGroups.Contains(group)
+                && (groupSolo ? _soloSharedGroups.Contains(group) : !trackSolo || _soloTracks.Contains(id)))
+                _audibleTracks.Add(id);
         }
     }
 
@@ -1821,28 +1819,7 @@ public sealed class PlaybackController : IDisposable
         }
     }
 
-    private static bool TryResolveSharedGroupId(
-        MidoraProject project,
-        ArrangementTrackReference track,
-        out MidoraId sharedGroupId)
-    {
-        if (track.Kind == ArrangementTrackKind.LogicalTrack)
-        {
-            MidoraId? usageId = project.Tracks
-                .Single(value => value.Id == track.TrackId)
-                .EventInstrumentUsageId;
-            sharedGroupId = usageId ?? default;
-            return usageId.HasValue;
-        }
-        if (track.Kind == ArrangementTrackKind.PureMidiTrack)
-        {
-            sharedGroupId = project.PureMidiTracks
-                .Single(value => value.Id == track.TrackId)
-                .MidiChannelRootId;
-            return true;
-        }
-        throw new InvalidOperationException("Unknown Arrangement Track kind.");
-    }
+
 
     private void EnsureSharedGroupExists(MidoraId sharedGroupId)
     {

@@ -32,7 +32,8 @@ public partial class MainWindow
         EditDuplicate.Tag = EditSelectAll.Tag = ticket;
         EditDuplicate.IsEnabled = false;
         EditSelectAll.IsEnabled = text != null ? ApplicationCommands.SelectAll.CanExecute(null, text)
-            : ActiveArea is EditorArea.SegmentStrip or EditorArea.Objects or EditorArea.Arrangement or EditorArea.Tempo or EditorArea.Meta
+            : HeaderHost?.TrackHeaders.Rows?.ArrangementLanes.Any(l => l.CanContainSegments) == true ||
+                ActiveArea is EditorArea.SegmentStrip or EditorArea.Objects or EditorArea.Arrangement or EditorArea.Tempo or EditorArea.Meta
                 or EditorArea.ConductorList or EditorArea.Events or EditorArea.Piano or EditorArea.Velocity or EditorArea.InstrumentChanges;
         if (workspace != null && text == null)
             EditDuplicate.IsEnabled = _session.CanEditProject && AllowsRegionSelection(workspace, Key.D) == true;
@@ -67,7 +68,8 @@ public partial class MainWindow
         if (ActiveArea == EditorArea.Browser)
             return key is Key.X or Key.C or Key.Delete or Key.D && CommandElement is ListBox { SelectedItem: not null };
         if (HeaderRegion)
-            return key is Key.P or Key.C or Key.X or Key.Delete or Key.D or Key.F2 && TrySelectedTrack(out _);
+            return (key is Key.P or Key.C or Key.X or Key.Delete or Key.D ||
+                key == Key.F2 && HeaderHost?.TrackHeaders.SelectedIds.Count == 1) && TrySelectedTrack(out _);
         if (workspace.Selection.Primary is not { } primary) return false;
         if (ActiveArea == EditorArea.Structure)
             return key is Key.P or Key.C or Key.X or Key.Delete && CommandElement is ListBox list
@@ -133,7 +135,7 @@ public partial class MainWindow
     {
         try
         {
-            if (key != Key.C && !_session.CanEditProject) return;
+            if (key != Key.C && !(key == Key.P && HeaderRegion) && !_session.CanEditProject) return;
             var allowed = AllowsRegionSelection(workspace, key);
             if (!allowed.HasValue && key is Key.C or Key.X)
             {

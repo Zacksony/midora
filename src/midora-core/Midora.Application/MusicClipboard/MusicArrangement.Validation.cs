@@ -14,6 +14,8 @@ internal sealed partial record MusicArrangement
         }
 
         Check(Tracks.Length > 0 && (!Whole || Anchor == 0));
+        if (Type == MusicType.MixedTracks)
+            Check(Tracks.Any(t => t.Direct) && Tracks.Any(t => !t.Direct));
         if (Type is MusicType.SegmentsWithLanes or MusicType.ArrangementSegmentsWithLanes)
             Check(Parameters.Length != 0);
         HashSet<MidoraId> owned = [];
@@ -23,7 +25,7 @@ internal sealed partial record MusicArrangement
         HashSet<MusicReference> missing = [];
         foreach (var item in Instruments)
         {
-            Check(Type == MusicType.LogicalTrack && owned.Add(item.Id));
+            Check(Type is MusicType.LogicalTrack or MusicType.MixedTracks && owned.Add(item.Id));
             foreach (var value in item.Instrument.Resources()) Check(owned.Add(value.Id));
             foreach (var p in item.Instrument.Parameters) contracts.Add((item.Id, p.SourceId), p);
             missing.UnionWith(item.Instrument.Missing());
@@ -33,7 +35,7 @@ internal sealed partial record MusicArrangement
         {
             token.ThrowIfCancellationRequested();
             var r = item.Route;
-            Check(Type == MusicType.PureMidiTrack && owned.Add(item.Id)
+            Check(Type is MusicType.PureMidiTrack or MusicType.MixedTracks && owned.Add(item.Id)
                 && r.Name == r.Name.Trim() && r.FixedZeroBasedPort < 16 && r.FixedZeroBasedChannel < 16
                 && (r.RoutingMode != MidiChannelRootRoutingMode.Fixed || fixedRoutes.Add((r.FixedZeroBasedPort, r.FixedZeroBasedChannel))));
         }
@@ -58,7 +60,9 @@ internal sealed partial record MusicArrangement
             Check(owned.Add(row.Id) && (Whole ? row.Offset == i
                 : row.Segments.Length != 0 && (previous == null || previous < row.Offset)));
             previous = row.Offset;
-            Check(Type is MusicType.ArrangementSegments or MusicType.ArrangementSegmentsWithLanes || row.Direct == (Type is MusicType.MidiSegments or MusicType.PureMidiTrack));
+            Check(Type is MusicType.ArrangementSegments or MusicType.ArrangementSegmentsWithLanes or MusicType.MixedTracks
+                || row.Direct == (Type is MusicType.MidiSegments or MusicType.PureMidiTrack));
+            if (row.Direct) Check(row.Definition == null && row.LastBound == null);
             if (Whole && row.Id == Primary) primary = true;
             if (row.Direct)
             {
@@ -84,6 +88,7 @@ internal sealed partial record MusicArrangement
             {
                 token.ThrowIfCancellationRequested();
                 Check(owned.Add(s.SourceId) && s.StartOffset >= end && s.TrackOffset == row.Offset);
+                Check(row.Direct == (s.Direct != null) && row.Direct == (s.Logical == null));
                 first = Math.Min(first, s.StartOffset);
                 end = checked(s.StartOffset + s.LengthTicks);
                 _ = checked(Anchor + end);

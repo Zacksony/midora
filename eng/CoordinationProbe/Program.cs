@@ -29,6 +29,7 @@ try
     bool parameterLoad = args is ["--parameter-load"];
     bool structureLoad = args is ["--structure-load"];
     bool arrangementLoad = args is ["--arrangement-load"];
+    bool mixedTracks = args is ["--mixed-tracks"];
     bool timingLoad = args is ["--timing-load"];
     bool logical = args is ["--logical-load"];
     bool load = logical || timingLoad || arrangementLoad || structureLoad || markerLoad || parameterLoad || args is ["--music-load"];
@@ -37,8 +38,8 @@ try
     bool bulk = args is ["--bulk", _, _, ..];
     bool session = bulk || args is ["--music-guard" or "--music-smoke" or "--music-soak" or "--music-matrix" or "--music-sizes"]
         or ["--music-sizes" or "--music-paste", _];
-    if (!owners && !benchmark && !resources && !music && !released && !timeline && !transactions && !load && args.Length != 0 && !session)
-        throw new ArgumentException("Use no arguments, --project-owners, --project-io, --resources, --music, --music-released, --music-baseline, --music-faults, --timeline, --transactions, --music-guard, --music-smoke, --music-soak, --music-matrix, --music-sizes [family], --music-paste local|same|reopen|cross, --music-load, --marker-load, --parameter-load, --structure-load, --arrangement-load, --timing-load, --logical-load, --batch-iii-samples <new-directory>, --open-samples, --c3h-samples, --c2-samples or --c3-samples.");
+    if (!owners && !benchmark && !resources && !music && !released && !timeline && !transactions && !load && !mixedTracks && args.Length != 0 && !session)
+        throw new ArgumentException("Use no arguments, --project-owners, --project-io, --resources, --music, --music-released, --music-baseline, --music-faults, --timeline, --transactions, --music-guard, --music-smoke, --music-soak, --music-matrix, --music-sizes [family], --music-paste local|same|reopen|cross, --music-load, --mixed-tracks, --marker-load, --parameter-load, --structure-load, --arrangement-load, --timing-load, --logical-load, --batch-iii-samples <new-directory>, --open-samples, --c3h-samples, --c2-samples or --c3-samples.");
 
     var files = new Fixtures(Guid.NewGuid());
     files.Create();
@@ -57,6 +58,11 @@ try
                 : await MusicSessionProbe.RunAsync(files, args[0], args.ElementAtOrDefault(1));
             clean = exit == 0;
             return exit;
+        }
+        if (mixedTracks)
+        {
+            try { return MusicArrangementProbe.MixedTrackLoad(files); }
+            finally { MusicProbe.CleanupStorage(files); }
         }
         if (benchmark) return await ProjectIoProbe.RunAsync(files);
         if (resources) return await ResourceProbe.RunAsync(files);

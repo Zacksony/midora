@@ -1,6 +1,6 @@
 # 编辑体验、批量操作与播放可靠性｜新批次工作台
 
-2026-12-21 · 独立编号 EP · 初查源码 `ec01c75` · **五轮共 57/57 项已答（30 + 14 + 7 + 5 + 1）。** [批次 I（W0、W1）人工验收通过](09-Batch-I-Implementation.md#uat)。[批次 II（W2、W3）人工验收通过](10-Batch-II-Implementation.md#uat)；[Segment 概览修复后 UAT-EP-04.d 复验通过](11-EP07-Preview-Performance.md#uat)。[批次 III（W4、W5）验收通过](12-Batch-III-Implementation.md#uat)，[三项追加调整](12-Batch-III-Implementation.md#follow-up)与 [05.g 浮动工具](12-Batch-III-Implementation.md#selection-tools)均复验通过。[批次 IV（W6）人工验收通过](13-Batch-IV-Implementation.md#uat)。V～VI 未实施。
+2026-12-21 · 独立编号 EP · 初查源码 `ec01c75` · **五轮共 57/57 项已答（30 + 14 + 7 + 5 + 1）。** [批次 I（W0、W1）人工验收通过](09-Batch-I-Implementation.md#uat)。[批次 II（W2、W3）人工验收通过](10-Batch-II-Implementation.md#uat)；[Segment 概览修复后 UAT-EP-04.d 复验通过](11-EP07-Preview-Performance.md#uat)。[批次 III（W4、W5）验收通过](12-Batch-III-Implementation.md#uat)，[三项追加调整](12-Batch-III-Implementation.md#follow-up)与 [05.g 浮动工具](12-Batch-III-Implementation.md#selection-tools)均复验通过。[批次 IV（W6）人工验收通过](13-Batch-IV-Implementation.md#uat)。[批次 V（W7）人工验收及两项界面复验通过](14-Batch-V-Implementation.md#uat)。[批次 VI 专项复现与实验](15-Batch-VI-Investigation.md#results)只交付报告，不进入用户验收。
 
 这批工作优先于阶段 D 的后续开发。它不是阶段 D 的改版，也不重排或关闭 [既有任务](../Midora-Next-Development-Requirements-2026-09-11/execution/00-Execution-Plan.md)。已有 OPEN / TRACK 行为是回归基线。这里不排入 FOLLOW、KEYCOLOR、WINDOW、MENU、HOTKEY、FX，也不重开已延期的逻辑参数数据模型问题。本组是计划和逐批实施记录，不替代 SRS。
 
@@ -61,8 +61,8 @@
 | II | W2a 文件路径 / W2b 图标；W3a 标尺和指针 → W3b 辅助线与红线 → W3c 力度着色 | [UAT-EP-03～04 · 全部通过](10-Batch-II-Implementation.md#uat) | 多实例覆盖、像素丢失、百万级重绘 | [已答：取消弱更新](06-Follow-up-Decisions.md#q-file03) |
 | III | W4a 粘贴合同与转换 → W4b 入口与取消；W5a 先做定位 → W5b 再加筛选 | [UAT-EP-05～06 · 原清单通过](12-Batch-III-Implementation.md#uat)；[05.b+、05.c+、05.f 复验通过](12-Batch-III-Implementation.md#follow-up)；[05.g 浮动工具复验通过](12-Batch-III-Implementation.md#selection-tools) | 改错值、隐藏选择误删 | [已答：何时询问与取整顺序](07-Remaining-Decisions.md#q-paste10) |
 | IV | W6a 反向定位 → W6b 滚动条缩放 → W6c 范围编辑；依赖 W0a | [UAT-EP-07.a～d · 全部通过](13-Batch-IV-Implementation.md#uat) | 坐标系、手势抢占、循环范围失配 | 无新增；W0a 的范围锚点共用 |
-| V | W7a 操作选轨 → W7b 移动与监听 → W7c 副本和完整剪贴板 → W7d 换绑与影响预览 → W7e 统一属性与单行入口；依赖 W1，复用 W4 安全检查 | [UAT-EP-08.a～i](03-Paste-List-and-Tracks.md#uat-ep-08) | 单行误改多轨、共享影响、地址冲突、部分提交 | [已答：单成员组旧开关](08-Track-Properties-Decisions.md#q-tr26) |
-| VI | W8 分项复现、归因、单变量复测；W9 先出实验报告，不改可听语义 | UAT-EP-09～10 | 将界面卡顿误判为音频问题、破坏硬边界 | 无新增；[仅研究 A](05-Decisions.md#q-aud01) |
+| V | W7a 操作选轨 → W7b 移动与监听 → W7c 副本和完整剪贴板 → W7d 换绑与影响预览 → W7e 统一属性与单行入口；依赖 W1，复用 W4 安全检查 | [UAT-EP-08.a～i · 已通过](14-Batch-V-Implementation.md#uat) | 单行误改多轨、共享影响、地址冲突、部分提交 | [已答：单成员组旧开关](08-Track-Properties-Decisions.md#q-tr26) |
+| VI | W8 分项复现、归因、单变量复测；W9 先出实验报告，不改可听语义 | [UAT-EP-09～10 研究证据，非用户验收](15-Batch-VI-Investigation.md) | 将界面卡顿误判为音频问题、破坏硬边界 | 无新增；[仅研究 A](05-Decisions.md#q-aud01) |
 
 ## 3. 共用验收门（拟）
 
@@ -75,6 +75,9 @@
 ## 4. 文档入口
 
 - [13 批次 IV｜双向定位、概览拖边与 Time Range](13-Batch-IV-Implementation.md)
+- [14 批次 V｜操作选轨、整轨剪贴板、监听与统一属性](14-Batch-V-Implementation.md)
+- [15 批次 VI｜停止、Tooltip、多轨与连续循环专项调查](15-Batch-VI-Investigation.md)
+- [16 批次 VI｜逐次读数附录（10 组，含缺失值和异常样本）](16-Batch-VI-Observations.md)
 - [12 批次 III｜独立事件点粘贴、List 定位与筛选](12-Batch-III-Implementation.md)
 - [11 批次 II 追加｜EP-07 概览性能回归修复与复测](11-EP07-Preview-Performance.md)
 - [10 批次 II｜W2、W3 实施、复测与人工检查](10-Batch-II-Implementation.md)

@@ -80,7 +80,10 @@ public static partial class TimelineObjectListIntegrationTests
         arrangement.Selection.AdoptMaterialized([segment]);
         Enter(surface, true);
         Assert.Equal(EditorArea.Headers, Area());
-        Assert.False(TryClear());
+        Assert.True(TryClear());
+        Assert.Empty(arrangement.TrackHeaders.SelectedIds);
+        Assert.Contains(segment, arrangement.Selection.Ids);
+        arrangement.SelectedArrangementTrackId = track;
         browser.SelectedIndex = 0;
         arrangement.SelectedBrowserInstrumentId = instrument.Id;
         Invoke(window, "TrackCommandInput", title.Inlines.FirstInline, null);
@@ -99,7 +102,10 @@ public static partial class TimelineObjectListIntegrationTests
         Assert.Equal(EditorArea.Headers, Area());
         Track(bar);
         Assert.Equal(EditorArea.Headers, Area());
-        Assert.False(TryClear());
+        Assert.True(TryClear());
+        Assert.Null(arrangement.SelectedArrangementTrackId);
+        Assert.Contains(segment, arrangement.Selection.Ids);
+        arrangement.SelectedArrangementTrackId = track;
         Track(overview);
         Assert.Equal(EditorArea.Arrangement, Area());
         Enter(browser);

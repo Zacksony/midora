@@ -5,6 +5,10 @@ Amended: 2026-08-21
 Status: Accepted
 Scope: destructive development-time replacement; no legacy `.midora` compatibility
 
+## 2026-12-23 修订：EP-W7 多轨操作
+
+[ADR-EP-W7](Midora-Editing-and-Playback-2026-12-21/14-Batch-V-Implementation.md) 与 [§24.6～9](Midora-SRS-Initial-Release-v0.1/24-Arrangement-Hierarchy-and-Preview.md) 取代下文涉及单选、单轨复制范围与监听记忆的旧约束。单轨逻辑副本仍独立、单轨 Auto 副本仍共享；多轨普通副本仅在副本内部保留来源子集关系，Fixed 除外。监听不写音乐源，只写既有视图分区；操作选区和锚点仍只属于会话。现行项目格式兼容范围以 §16 为准。
+
 ## ADR-CORE-046 / ADR-UI-041（已接受）：平铺 Arrangement 与共享执行身份
 
 ### Decision

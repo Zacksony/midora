@@ -187,10 +187,10 @@ internal sealed class PersistentBassMidiAudioWorkerSession : IBassMidiAudioWorke
         long conservativeRewindFrame = Math.Max(
             0,
             status.PositionFrame - status.ActualDeviceBufferFrameCount);
-        _eventStreamProducer?.ApplyMonitoringCommands(
-            commands,
-            Math.Clamp(conservativeRewindFrame, 0, _totalFrameCount));
-        if (!_host.Control.TryEnqueueMonitoringCommands(commands))
+        if (!_host.Control.TryEnqueueMonitoringCommands(
+                commands,
+                _eventStreamProducer,
+                Math.Clamp(conservativeRewindFrame, 0, _totalFrameCount)))
         {
             throw new InvalidOperationException("The bounded audio worker command ring is full.");
         }

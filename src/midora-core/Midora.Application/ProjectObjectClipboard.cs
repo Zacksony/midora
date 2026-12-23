@@ -26,7 +26,8 @@ public enum ProjectObjectClipboardKind
     EnvelopePreset,
     MappingFunction,
     ConductorEvents,
-    InstrumentChanges
+    InstrumentChanges,
+    MixedTracks
 }
 
 public sealed class ProjectObjectClipboardPayload : IDisposable

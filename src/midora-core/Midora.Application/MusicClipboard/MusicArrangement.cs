@@ -4,7 +4,8 @@ using Block = Midora.Application.BoundedOpaqueMidiSource.PayloadBlock;
 
 namespace Midora.Application.MusicClipboard;
 
-internal sealed record MusicArrangementQuestion(SegmentConversionLossSummary Losses, int MissingReferences);
+internal sealed record MusicArrangementQuestion(SegmentConversionLossSummary Losses, int MissingReferences,
+    string? Regrouping = null);
 internal sealed record MusicLaneCopy(MidoraId Definition, MidoraId Parameter, LogicalParameterClipboardSnapshot? Contract);
 internal sealed record MusicInstrumentCopy(MidoraId Id, MusicStructure Instrument);
 internal sealed record MusicRootCopy(MidoraId Id, MidiRouteClipboardSnapshot Route);
@@ -17,9 +18,9 @@ internal sealed partial record MusicArrangement(MusicType Type, MidoraId Primary
     MusicLaneCopy[] Parameters)
 {
     internal const string StripOnly = "Paste Segments from a single source track here. Use Arrangement for multiple tracks.";
-    internal bool Whole => Type is MusicType.LogicalTrack or MusicType.PureMidiTrack;
+    internal bool Whole => Type is MusicType.LogicalTrack or MusicType.PureMidiTrack or MusicType.MixedTracks;
     internal IEnumerable<ArrangementSegmentClipboardSnapshot> Segments => Tracks.SelectMany(t => t.Segments);
-    internal static bool Header(Kind kind) => kind is Kind.LogicalTrack or Kind.PureMidiTrack;
+    internal static bool Header(Kind kind) => kind is Kind.LogicalTrack or Kind.PureMidiTrack or Kind.MixedTracks;
     private static bool Segment(Kind kind) => kind is Kind.Segments or Kind.MidiSegments or Kind.ArrangementSegments;
 
     internal static MusicDecision CheckTarget(MidoraProject project, MusicEndpoint target, MusicObjectDescriptor info,
@@ -32,8 +33,8 @@ internal sealed partial record MusicArrangement(MusicType Type, MidoraId Primary
             if (owner == default) return default;
             var track = project.ArrangementTracks.Find(t => t.TrackId == owner);
             if (track.TrackId != owner) return new("The target track is no longer available.");
-            if (local && (track.Kind == ArrangementTrackKind.PureMidiTrack) != (info.Family == Kind.PureMidiTrack))
-                return new("Select a track of the same type to share its binding.");
+            // The legacy structure header describes one bundle, not its track count.
+            // Recheck single-track binding compatibility against the decoded directory.
             return default;
         }
         if (!Segment(target.Family) || !project.ArrangementTracks.Any(t => t.TrackId == owner))
@@ -48,10 +49,10 @@ internal sealed partial record MusicArrangement(MusicType Type, MidoraId Primary
         List<Func<MidoraProject, IProjectEditCommand>> edits = [];
         if (Header(source.Family))
         {
-            foreach (var row in project.ArrangementTracks.Where(t => ids.Contains(t.TrackId)))
-                edits.Add(_ => row.Kind == ArrangementTrackKind.LogicalTrack
-                    ? ProjectDomainEditCommands.DeleteLogicalTrack(row.TrackId, confirmed)
-                    : ProjectDomainEditCommands.DeletePureMidiTrack(row.TrackId, confirmed));
+            var batch = new TrackBatch(project, ids);
+            if (!confirmed && batch.Selected.Any(t => t.SegmentCount > 0))
+                throw new InvalidOperationException("Cutting non-empty tracks requires confirmation.");
+            return batch.Delete();
         }
         else
         {

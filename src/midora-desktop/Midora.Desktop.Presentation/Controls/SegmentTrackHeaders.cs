@@ -17,13 +17,14 @@ public sealed class TrackOnionIndicators(IReadOnlyList<MidoraId> manual, IReadOn
     public string Status => "Onion: " + ModeLabel;
 }
 
-public enum TrackHeaderAction { Clear, Select, Toggle, Navigate, ToggleSource, OpenChip, Mute, Solo, Group }
+public enum TrackHeaderAction { Clear, Select, Toggle, Navigate, ToggleSource, OpenChip, Mute, Solo, Group, Properties }
 public sealed class TrackHeaderRequest(TrackHeaderRows rows, int lane, TrackHeaderAction action) : EventArgs
 {
     public TrackHeaderRows Rows { get; } = rows;
     public int Lane { get; } = lane;
     public TrackHeaderAction Action { get; } = action;
     public Point? MenuPosition { get; init; }
+    public ModifierKeys Modifiers { get; init; }
 }
 
 // Shares header rendering and drop resolution with Arrangement, not the content timeline.
@@ -57,6 +58,13 @@ public sealed class SegmentTrackHeaders : FrameworkElement
         typeof(MidoraId?), typeof(SegmentTrackHeaders), new FrameworkPropertyMetadata(null, Render, UpdateLayoutState));
     public static readonly DependencyProperty SelectedTrackProperty = DependencyProperty.Register(nameof(SelectedTrack),
         typeof(MidoraId?), typeof(SegmentTrackHeaders), new FrameworkPropertyMetadata(null, Render));
+    public static readonly DependencyProperty SelectedTrackIdsProperty = TimelineSurface.SelectedTrackIdsProperty
+        .AddOwner(typeof(SegmentTrackHeaders), new FrameworkPropertyMetadata(null, Render));
+    public IReadOnlySet<MidoraId>? SelectedTrackIds
+    {
+        get => (IReadOnlySet<MidoraId>?)GetValue(SelectedTrackIdsProperty);
+        set => SetValue(SelectedTrackIdsProperty, value);
+    }
     public static readonly DependencyProperty ConductorSelectedProperty = DependencyProperty.Register(nameof(ConductorSelected),
         typeof(bool), typeof(SegmentTrackHeaders), new FrameworkPropertyMetadata(false, Render));
     public static readonly DependencyProperty SourcesProperty = DependencyProperty.Register(nameof(Sources),
@@ -96,6 +104,7 @@ public sealed class SegmentTrackHeaders : FrameworkElement
     private Rect _chipBounds;
     private double _chipDpi;
     private bool _double, _right;
+    private ModifierKeys _modifiers;
     private TrackHeaderDrag? _drag;
     private MidoraId? _menuGroup;
     private int _wheel;
@@ -218,18 +227,19 @@ public sealed class SegmentTrackHeaders : FrameworkElement
         InvalidateVisual();
     }
 
-    internal void BeginPress(Point point, int clickCount, bool right = false)
+    internal void BeginPress(Point point, int clickCount, bool right = false, ModifierKeys modifiers = ModifierKeys.None)
     {
         _drag?.Stop();
         _drag = null;
         _origin = point;
         _pressed = HitAt(point);
         _right = right;
+        _modifiers = modifiers;
         _double = clickCount == 2 && _pressed.Part == Part.Body && _previousClick == _pressed;
         _previousClick = default;
         if (!right && CanEdit && _pressed.Part is Part.Body or Part.Brace &&
             Rows is { } rows && rows.ArrangementLanes[_pressed.Lane].CanContainSegments)
-            _drag = new(rows, _pressed.Lane, _pressed.Part == Part.Brace, point, _painter, ScrollDrag);
+            _drag = new(rows, _pressed.Lane, _pressed.Part == Part.Brace, point, _painter, ScrollDrag, SelectedTrackIds);
         InvalidateVisual();
     }
 
@@ -294,6 +304,7 @@ public sealed class SegmentTrackHeaders : FrameworkElement
                 { IsSharedGroup: false, SharedGroupId: not null } => TrackHeaderAction.Group,
             Part.Source when !right => TrackHeaderAction.ToggleSource,
             Part.Chip when !right => TrackHeaderAction.OpenChip,
+            Part.Monitoring when !right && pressed.Command == TimelineLaneHeaderCommand.Properties => TrackHeaderAction.Properties,
             Part.Monitoring when !right && pressed.Command == TimelineLaneHeaderCommand.ToggleMute => TrackHeaderAction.Mute,
             Part.Monitoring when !right && pressed.Command == TimelineLaneHeaderCommand.ToggleSolo => TrackHeaderAction.Solo,
             Part.Body or Part.Chip or Part.Monitoring when right => TrackHeaderAction.Select,
@@ -303,7 +314,7 @@ public sealed class SegmentTrackHeaders : FrameworkElement
         };
         if (action == TrackHeaderAction.Toggle) _previousClick = pressed;
         if (action.HasValue) Requested?.Invoke(this, new(rows, pressed.Lane, action.Value)
-            { MenuPosition = right ? point : null });
+            { MenuPosition = right ? point : null, Modifiers = _modifiers });
     }
 
     protected override void OnMouseDown(MouseButtonEventArgs e)
@@ -312,7 +323,7 @@ public sealed class SegmentTrackHeaders : FrameworkElement
         if (e.ChangedButton is not (MouseButton.Left or MouseButton.Right)) return;
         if (IsMouseCaptured) { ResetInput(); return; }
         Focus();
-        BeginPress(e.GetPosition(this), e.ClickCount, e.ChangedButton == MouseButton.Right);
+        BeginPress(e.GetPosition(this), e.ClickCount, e.ChangedButton == MouseButton.Right, Keyboard.Modifiers);
         if (_pressed != default && !CaptureMouse()) ResetInput();
     }
 
@@ -390,7 +401,7 @@ public sealed class SegmentTrackHeaders : FrameworkElement
             _hover.Part == Part.Body ? _hover.Lane : null, _pressed.Part == Part.Body ? _pressed.Lane : null,
             _hover.Part == Part.Chip ? _hover.Lane : null,
             _hover.Part == Part.Brace ? rows.ArrangementLanes[_hover.Lane].SharedGroupId : null,
-            _pressed.Part == Part.Brace ? rows.ArrangementLanes[_pressed.Lane].SharedGroupId : null, _menuGroup),
+            _pressed.Part == Part.Brace ? rows.ArrangementLanes[_pressed.Lane].SharedGroupId : null, _menuGroup, SelectedTrackIds),
             text, border, red, success, _painter.Brush("Brush.Red.Subtle", Color.FromRgb(44, 17, 20)),
             _painter.Brush("Brush.Success.Subtle", Color.FromRgb(16, 37, 27)), Monitoring);
         _drag?.Draw(dc, view);

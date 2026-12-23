@@ -492,6 +492,7 @@ schema 5 根新增两个必需数组。各以实际 owner 稳定 ID 升序唯一
 
 - `trackSidebars`：`trackId` 为实际 Logical/Pure MIDI Track，`visible` 为布尔偏好，`width` 为有限 164～600 DIP（默认开、232）。临时导航强制显示不覆盖偏好。
 - `segmentStrips`：`segmentId` 为实际 Logical/MIDI Segment，`expanded` 为布尔，`height` 为画布有限 64～240 DIP，不含底部滚动条；`startTick`、`tickSpan`、`editCursorTick` 为整数，起点和蓝线取非负 Int64，全曲坐标，跨度 16～2^50，起点加跨度不得超出 Int64。蓝线无需在本段或屏内。无记录收起，首次展开才从本段初始化；有记录优先，收起保留有效值。
+- `monitoring`：只记轨道及组 M/S；成员计数不依赖可听性、内容或相邻位置。先做既有分区及引用校验，坏引用仍按原隔离规则处理；合法但已只剩一轨的组不是损坏。首次下发前剔除这种组的已开开关；在打开成功后一次提示轨道序号、名称、忽略项和可能的听感影响。仅忽略实际打开的开关时记一笔独立视图待保存，不补写源文件，不转移给单轨。普通 Save 成功且该区已写入才清此待保存状态；取消、失败、省略该区和 Save Copy 均不得清原件基线。
 
 workspace 的稳定 ID 只作为 owner/reference 保存，绝不把 ViewModel、WPF 控件、选择、Undo、任务、位图、编译结果或缓存写入项目。当前 presentation JSON 总预算为 64 MiB，profiles/views/lanes 各最多 131,072 条，单 owner 的 Lane target 总数最多 65,536。writer 在预算内确定排序并输出，超出时必须保留音乐及仍可表达的 presentation section，并以 `MIDORA-PERSIST-PRESENTATION-SECTION-OMITTED` 明确记录被省略的完整 section，不得静默截断。 接纳顺序为 Onion/All-Tracks、profiles、views、lanes、monitoring、导航、trackSidebars、segmentStrips；后续小区仍可保留。运行时 registry 另按 64 MiB、131,072 项计费，侧栏并入轨道 profile，段条按已有 Segment 局部条目另计 64 字节。
 

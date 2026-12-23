@@ -135,14 +135,14 @@ absolute tick
 Pure MIDI Track 的 Mute / Solo 与 Logical Track 相同，属于运行期监听状态：
 
 ```text
-not persisted
+not in music source; only in presentation.monitoring on explicit save (§16.7.5)
 not undoable
 does not mark Modified
 does not change canonical source semantics
 does not affect MIDI Export or Audio Render
 ```
 
-Root 源数据不保存 Mute/Solo。Arrangement 中可见的 shared Root block 可按第 24.9 节拥有独立 group Mute/Solo 运行时状态，且不得改写成员 Track 开关。Root 级共享 Channel 状态意味着单独 Mute 某个成员 Track 可能改变其他成员在监听时收到的共享状态；播放层必须按 canonical 来源追踪执行受控过滤和恢复，不得修改 Project 或重新分配 Root Unit。
+Root 源数据不保存 Mute/Solo。Arrangement 中可见的 shared Root block 可按第 24.9 节拥有独立 group Mute/Solo 运行时状态，且不得改写成员 Track 开关。Root 级共享 Channel 状态意味着单独 Mute 某个成员 Track 可能改变其他成员在监听时收到的共享状态；播放层必须按 canonical 来源追踪执行受控过滤和恢复，不得修改 Project 或重新分配 Root Unit。 多成员 Fixed 即使分散也按同一组计。
 
 ## 23.5 Midi Segment
 

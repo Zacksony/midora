@@ -62,7 +62,7 @@ internal sealed partial class MusicStructureCodec
     private MusicArrangement Arrangement(MusicType type, MidoraId primary, long anchor, MusicArrangement? value)
     {
         ArrangementHeader(type, primary, anchor);
-        bool whole = type is MusicType.LogicalTrack or MusicType.PureMidiTrack;
+        bool whole = type is MusicType.LogicalTrack or MusicType.PureMidiTrack or MusicType.MixedTracks;
         var instruments = ArrayOf(value?.Instruments, item =>
         {
             var id = Id(item?.Id);

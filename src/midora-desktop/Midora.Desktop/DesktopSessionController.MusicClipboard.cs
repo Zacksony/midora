@@ -41,7 +41,9 @@ public sealed partial class DesktopSessionController
         bool notes = source.Family is Kind.DirectMidiNotes or Kind.LogicalNotes
             || source.Lane is { Shape: MusicShape.TemplateNote };
         bool groups = source.Family == Kind.InstrumentChanges;
-        var selected = single.HasValue ? CompressedMidoraIdSet.Create([single.Value])
+        CompressedMidoraIdSet selected = owner.IsTrack && origin is { Place: MusicCommandContext.Site.Header }
+            ? CompressedMidoraIdSet.Create(((TimelineWorkspaceViewModel)workspace).TrackHeaders.SelectedIds)
+            : single.HasValue ? CompressedMidoraIdSet.Create([single.Value])
             : partition is null ? owner.Ids : groups ? partition.InstrumentMembers : notes ? partition.Notes : partition.Events;
         if (partition is not null && (!ReferenceEquals(partition.AllIds, owner.Ids)
             || partition.Owner.OwnerId != source.Owner
@@ -54,7 +56,7 @@ public sealed partial class DesktopSessionController
             token.ThrowIfCancellationRequested();
             return request.Publish(slot, token, progress, edit =>
             {
-                if (owner.IsStrip || source.Family is Kind.LogicalTrack or Kind.PureMidiTrack or Kind.EventInstrument)
+                if (owner.IsStrip || owner.IsTrack || source.Family == Kind.EventInstrument)
                 {
                     owner.AttachRoots(edit, [], token);
                     return;
@@ -186,7 +188,7 @@ public sealed partial class DesktopSessionController
 
         private readonly Func<bool>? _validate;
         private readonly MusicCommandContext? _origin;
-        internal bool IsTrack => _endpoint.Family is Kind.LogicalTrack or Kind.PureMidiTrack;
+        internal bool IsTrack => MusicArrangement.Header(_endpoint.Family);
         internal SegmentStripTarget? StripTarget { get; }
         internal bool IsStrip => StripTarget != null;
         internal MusicEditor(DesktopSessionController session, WorkspaceViewModel workspace, MusicEndpoint endpoint,
@@ -225,7 +227,7 @@ public sealed partial class DesktopSessionController
                     header.Fixed == _endpoint && header.Matches(Document, _workspace),
                 TimelineWorkspaceViewModel { IsArrangement: true } =>
                     _endpoint.Family is Kind.Segments or Kind.MidiSegments or Kind.ArrangementSegments
-                        or Kind.LogicalTrack or Kind.PureMidiTrack or Kind.EventInstrument,
+                        or Kind.LogicalTrack or Kind.PureMidiTrack or Kind.MixedTracks or Kind.EventInstrument,
                 LibraryWorkspaceViewModel => _endpoint.Family == Kind.EventInstrument,
                 TimelineWorkspaceViewModel { IsConductor: true } => _endpoint == MusicEndpoint.Conductor,
                 TimelineWorkspaceViewModel { IsSegment: true } segment =>
@@ -286,7 +288,7 @@ public sealed partial class DesktopSessionController
             }
             // Track headers and the browser are independent selections, never
             // insert their IDs into the set of selected Arrangement Segments.
-            bool header = _endpoint.Family is Kind.LogicalTrack or Kind.PureMidiTrack;
+            bool header = IsTrack;
             if (!header && _endpoint.Family != Kind.EventInstrument)
             {
                 Attach(edit, _workspace.Selection.PrepareProjection(roots, null, null, token));
@@ -299,9 +301,7 @@ public sealed partial class DesktopSessionController
                 {
                     if (header)
                     {
-                        var editor = _session.Workspaces.OfType<TimelineWorkspaceViewModel>().First(w => w.IsArrangement);
-                        editor.SelectedArrangementTrackId = id;
-                        editor.IsConductorTrackSelected = false;
+                        arrangement.TrackHeaders.Select(roots, id);
                     }
                     else arrangement.SelectedBrowserInstrumentId = id;
                 }

@@ -1004,30 +1004,25 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         _trackHeaders.RefreshMonitoring(_mutedTrackIds, _soloTrackIds);
     }
 
-    private void SetTrackMonitoringState(MidoraId trackId, bool enabled, bool isSolo)
+    private void SetTrackMonitoringState(MidoraId trackId, bool enabled, bool isSolo) =>
+        SetTracksMonitoringState([trackId], enabled, isSolo);
+
+    internal void SetTracksMonitoringState(IReadOnlyCollection<MidoraId> ids, bool enabled, bool isSolo)
     {
-        if (Project is not MidoraProject project
-            || (!project.Tracks.Any(track => track.Id == trackId)
-                && !project.PureMidiTracks.Any(track => track.Id == trackId)))
-        {
-            throw new InvalidOperationException("The Arrangement Track no longer exists.");
-        }
-        HashSet<MidoraId> states = isSolo ? _soloTrackIds : _mutedTrackIds;
-        bool wasEnabled = states.Contains(trackId);
-        if (wasEnabled == enabled) return;
-        if (enabled) states.Add(trackId);
-        else states.Remove(trackId);
-        try
-        {
-            if (isSolo) _context?.Playback?.SetTrackSolo(trackId, enabled);
-            else _context?.Playback?.SetTrackMuted(trackId, enabled);
-        }
-        catch
-        {
-            if (wasEnabled) states.Add(trackId);
-            else states.Remove(trackId);
-            throw;
-        }
+        if (Project is not { } project || ids.Count == 0
+            || !project.Tracks.Select(t => t.Id).Concat(project.PureMidiTracks.Select(t => t.Id))
+                .ToHashSet().IsSupersetOf(ids))
+            throw new InvalidOperationException("The Arrangement Track selection has changed.");
+        var states = isSolo ? _soloTrackIds : _mutedTrackIds;
+        var next = new HashSet<MidoraId>(states);
+        if (enabled) next.UnionWith(ids);
+        else next.ExceptWith(ids);
+        if (states.SetEquals(next)) return;
+
+        _context?.Playback?.ReplaceMonitoringStates(isSolo ? _mutedTrackIds : next,
+            isSolo ? next : _soloTrackIds, _mutedSharedGroupIds, _soloSharedGroupIds);
+        states.Clear();
+        states.UnionWith(next);
         _trackHeaders.RefreshMonitoring(_mutedTrackIds, _soloTrackIds);
     }
 
@@ -1037,8 +1032,8 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         bool isSolo)
     {
         if (Project is not MidoraProject project
-            || (!project.EventInstrumentUsages.Any(value => value.Id == sharedGroupId)
-                && !project.MidiChannelRoots.Any(value => value.Id == sharedGroupId)))
+            || project.Tracks.Count(value => value.EventInstrumentUsageId == sharedGroupId)
+                + project.PureMidiTracks.Count(value => value.MidiChannelRootId == sharedGroupId) < 2)
         {
             throw new InvalidOperationException("The shared Track group no longer exists.");
         }
@@ -1458,6 +1453,22 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
                     staged,
                     new(selectionWorkspace?.Selection, projection, frozenSelectionRevision));
             }
+            else if (command is ProjectPresentationCloneCommand { BatchMap: { } copies })
+            {
+                var ids = document.Project.ArrangementTracks
+                    .Where(t => copies.ContainsKey(t.TrackId)).Select(t => copies[t.TrackId]).ToArray();
+                _stagedWorkspaceSelectionProjections.Add(staged,
+                    new(null, null, SelectRoot: () => _trackHeaders.Select(ids)));
+            }
+            else if (selectionWorkspace is TimelineWorkspaceViewModel &&
+                     staged.PresentationClone is { Kind: PresentationCloneKind.LogicalTrack or PresentationCloneKind.MidiTrack } clone)
+            {
+                _stagedWorkspaceSelectionProjections.Add(staged, new(null, null, SelectRoot: () =>
+                {
+                    if (clone.Resolve(document.Project).TryGetValue(clone.Source, out var id))
+                        _trackHeaders.Select([id]);
+                }));
+            }
             else if (removals is not null || command is SegmentStripEditCommand)
             {
                 removals?.Prepare(cancellationToken);
@@ -1863,12 +1874,8 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         if (_context.Playback is not null)
         {
             _context.Playback.SetLoop(_context.Loop?.Range);
-            foreach (MidoraId trackId in _mutedTrackIds) _context.Playback.SetTrackMuted(trackId, true);
-            foreach (MidoraId trackId in _soloTrackIds) _context.Playback.SetTrackSolo(trackId, true);
-            foreach (MidoraId sharedGroupId in _mutedSharedGroupIds)
-                _context.Playback.SetSharedGroupMuted(sharedGroupId, true);
-            foreach (MidoraId sharedGroupId in _soloSharedGroupIds)
-                _context.Playback.SetSharedGroupSolo(sharedGroupId, true);
+            _context.Playback.ReplaceMonitoringStates(_mutedTrackIds, _soloTrackIds,
+                _mutedSharedGroupIds, _soloSharedGroupIds);
             _context.Playback.StateChanged += OnPlaybackStateChanged;
         }
         try
@@ -2127,24 +2134,23 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
     private WorkspaceSelectionBookmark CaptureSelection(WorkspaceViewModel workspace)
     {
         WorkspaceSelection selection = workspace.Selection;
-        var arrangement = _retainMusicRootSelection ? workspace as TimelineWorkspaceViewModel : null;
-        var header = arrangement?.SelectedArrangementTrackId;
-        var conductor = arrangement?.IsConductorTrackSelected == true;
-        var browser = arrangement?.SelectedBrowserInstrumentId;
+        var arrangement = workspace as TimelineWorkspaceViewModel;
+        var header = arrangement is { IsArrangement: true } ? arrangement.TrackHeaders.Selection : null;
+        var browser = _retainMusicRootSelection ? arrangement?.SelectedBrowserInstrumentId : null;
         var strip = (workspace as TimelineWorkspaceViewModel)?.Strip.Bookmark;
         if (_workspaceSelectionBookmarkCache.TryGetValue(
                 workspace.Key,
                 out CachedWorkspaceSelectionBookmark cached)
             && cached.SelectionRevision == selection.Revision && cached.Bookmark.Header == header
             && ReferenceEquals(cached.Bookmark.Strip, strip)
-            && cached.Bookmark.Conductor == conductor && cached.Bookmark.Browser == browser)
+            && cached.Bookmark.Browser == browser)
         {
             return cached.Bookmark;
         }
         WorkspaceSelectionBookmark bookmark = new(
             selection.SharedIds,
             selection.Primary,
-            selection.Anchor, header, conductor, browser, strip);
+            selection.Anchor, header, browser, strip);
         _workspaceSelectionBookmarkCache[workspace.Key] = new(
             selection.Revision,
             bookmark);
@@ -2220,7 +2226,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         WorkspaceSelectionBookmark right) =>
         ReferenceEquals(left, right)
         || left.Primary == right.Primary
-        && left.Header == right.Header && left.Conductor == right.Conductor && left.Browser == right.Browser
+        && left.Header == right.Header && left.Browser == right.Browser
         && left.Anchor == right.Anchor
         && ReferenceEquals(left.Strip, right.Strip)
         && (ReferenceEquals(left.Ids, right.Ids)
@@ -2275,11 +2281,14 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
             if (workspace is null) continue;
             if (workspace is TimelineWorkspaceViewModel { IsSegment: true } segment)
                 segment.Strip.RestoreSelection(bookmark.Strip);
-            if (_retainMusicRootSelection && workspace is TimelineWorkspaceViewModel { IsArrangement: true } arrangement)
+            if (workspace is TimelineWorkspaceViewModel { IsArrangement: true } arrangement)
             {
-                arrangement.SelectedArrangementTrackId = bookmark.Header;
-                arrangement.IsConductorTrackSelected = bookmark.Conductor;
-                arrangement.SelectedBrowserInstrumentId = bookmark.Browser;
+                if (bookmark.Header != null && bookmark.Header != arrangement.TrackHeaders.Selection)
+                {
+                    arrangement.TrackHeaders.Restore(bookmark.Header);
+                    arrangement.SyncHeaderSelection();
+                }
+                if (_retainMusicRootSelection) arrangement.SelectedBrowserInstrumentId = bookmark.Browser;
             }
             if (workspace.Selection.Primary == bookmark.Primary
                 && workspace.Selection.Anchor == bookmark.Anchor
@@ -3465,7 +3474,11 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         ProjectContext? context = _context;
         if (context is null || !ReferenceEquals(sender, context.Document)) return;
         // Do not coalesce a trim that clears the loop with an immediate Undo.
-        if (_uiDispatcher?.CheckAccess() != false) ReprojectLoop();
+        if (_uiDispatcher?.CheckAccess() != false)
+        {
+            ReprojectLoop();
+            ReconcileMonitoring();
+        }
         ScheduleModelRefresh(
             ModelRefreshKind.Content,
             ToChangeSet(e),
@@ -3589,6 +3602,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
             if ((kinds & ModelRefreshKind.Content) != 0)
             {
                 _revision++;
+                ReconcileMonitoring();
                 rebuilt = RefreshChanged(changes ?? ProjectChangeSet.Everything);
                 ReprojectLoop();
                 if (IsLoopEnabled) Raise(nameof(LoopToolTip));
@@ -3790,7 +3804,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         CompressedMidoraIdSet Ids,
         MidoraId? Primary,
         MidoraId? Anchor,
-        MidoraId? Header = null, bool Conductor = false, MidoraId? Browser = null,
+        HeaderSelection? Header = null, MidoraId? Browser = null,
         StripBookmark? Strip = null);
 
     private readonly record struct CachedWorkspaceSelectionBookmark(

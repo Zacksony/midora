@@ -489,7 +489,16 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
         return TryEnqueue(new(kind, default, generation));
     }
 
-    public bool TryEnqueueMonitoringCommands(ReadOnlySpan<MidiMonitoringCommand> commands)
+    public bool TryEnqueueMonitoringCommands(ReadOnlySpan<MidiMonitoringCommand> commands) =>
+        TryEnqueueMonitoringCommands(commands, producer: null, rewindFrame: 0);
+
+    // The session is the sole writer. Keep the validated slots unpublished until
+    // the matching MIDI generation is ready. In particular a full ring must not
+    // change source demand or permanently bypass PCM while the UI rolls back.
+    internal bool TryEnqueueMonitoringCommands(
+        ReadOnlySpan<MidiMonitoringCommand> commands,
+        MidiRenderEventStreamProducer? producer,
+        long rewindFrame)
     {
         using ViewLease lease = new(this);
         if (commands.IsEmpty)
@@ -517,6 +526,7 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
         {
             WriteCommand(write + i, new(AudioWorkerControlCommandKind.Monitoring, commands[i]));
         }
+        producer?.ApplyMonitoringCommands(commands, rewindFrame);
         Volatile.Write(ref Int64At(CommandWritePositionOffset), write + commands.Length);
         return true;
     }

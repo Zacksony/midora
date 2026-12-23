@@ -13,6 +13,7 @@ $out = "$project/bin/Release/net10.0-windows"
 $versions = @{
     C2 = '5aae1e29a93823d48e7d7261148644fc007baa79'
     C3a = 'ae268b685699589c11ea6410a87e47fc10c5951c'
+    BatchIV = '3c6bf3bdfffcca6c428ec4cea34f372e1607cf87'
 }
 $bins = @{ Current = Join-Path $repo $out }
 if (!(Test-Path -LiteralPath $root)) { New-Item -ItemType Directory -Path $root | Out-Null }
@@ -106,6 +107,13 @@ try {
     Invoke-Peer Current 'structure EventInstrument cut' Cut
     Invoke-Peer C3a 'marker paste first' Unsupported
     Invoke-Peer Current 'structure EventInstrument paste' Redone
+    Invoke-Peer BatchIV 'arrangement LogicalTrack cut' Cut
+    Invoke-Peer Current 'arrangement LogicalTrack paste' Redone
+    Invoke-Peer Current 'arrangement PureMidiTrack cut' Cut
+    Invoke-Peer BatchIV 'arrangement PureMidiTrack paste' Redone
+    Invoke-Peer Current 'arrangement MixedTracks cut' Cut
+    Invoke-Peer BatchIV 'arrangement PureMidiTrack paste' Unsupported
+    Invoke-Peer Current 'arrangement MixedTracks paste' Redone
 } finally { $signal.Dispose() }
 Start-Case
 try {

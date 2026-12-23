@@ -101,6 +101,7 @@ internal readonly record struct MusicCommandContext(Guid Session, long Publicati
     internal Site Place { get; init; }
     internal WorkspaceKey Key { get; init; }
     internal long HeaderSelection { get; init; }
+    internal MidoraId? ArrangementPrimary { get; init; }
     internal long FilterVersion { get; init; }
     // Even an unfiltered List can be replaced by the time a delayed
     // clipboard command runs. Canvas contexts have no List version.
@@ -145,6 +146,10 @@ internal readonly record struct MusicCommandContext(Guid Session, long Publicati
                     || !doc.Project.ArrangementTracks.Any(t => t.TrackId == id))) return null;
                 endpoint = new(single.HasValue && doc.Project.PureMidiTracks.Any(t => t.Id == id)
                     ? Kind.PureMidiTrack : Kind.LogicalTrack, id);
+                if (headers.TrackHeaders.SelectedIds.Count > 1 && doc.Project.ArrangementTracks.Any(t =>
+                    headers.TrackHeaders.SelectedIds.Contains(t.TrackId) &&
+                    (t.Kind == ArrangementTrackKind.PureMidiTrack) != (endpoint.Family == Kind.PureMidiTrack)))
+                    endpoint = new(Kind.MixedTracks, id);
                 break;
             case Site.Browser when view is TimelineWorkspaceViewModel { IsArrangement: true } or LibraryWorkspaceViewModel:
                 endpoint = new(Kind.EventInstrument, default, InsertionIndex: single.HasValue
@@ -186,7 +191,8 @@ internal readonly record struct MusicCommandContext(Guid Session, long Publicati
             {
                 Place = place, Key = view.Key, Single = single, Fixed = endpoint, ActiveIndex = Index(view),
                 Points = place == Site.WholeLane ? Destination(view, owner) : null,
-                HeaderSelection = place == Site.Header && view is TimelineWorkspaceViewModel headerView
+                ArrangementPrimary = place == Site.Arrangement ? ((TimelineWorkspaceViewModel)view).TrackHeaders.SelectedTrackId : null,
+                HeaderSelection = place is Site.Header or Site.Arrangement && view is TimelineWorkspaceViewModel headerView
                     ? headerView.TrackHeaders.SelectionVersion : 0
             };
     }
@@ -242,6 +248,8 @@ internal readonly record struct MusicCommandContext(Guid Session, long Publicati
         if (Place == Site.WholeLane && Points != Destination(workspace, Owner)) return false;
         if (Place is Site.Inst or Site.Opaque or Site.WholeLane or Site.Arrangement
             && ActiveIndex != Index(workspace)) return false;
+        if (Place == Site.Arrangement && workspace is TimelineWorkspaceViewModel arrangement &&
+            arrangement.TrackHeaders.SelectionVersion != HeaderSelection) return false;
         if (Place == Site.Header)
             return workspace is TimelineWorkspaceViewModel host && (host.IsArrangement || host.ShowTracks) &&
                 !host.TrackHeaders.ConductorSelected && host.TrackHeaders.SelectedTrackId == Single &&
@@ -284,7 +292,7 @@ internal readonly record struct MusicCommandContext(Guid Session, long Publicati
                     if (cut && source.Family == Kind.MappingChain && instrument.MappingChains.Any(c => c.Id == id && !c.CanDelete))
                         return new("Required mapping chains cannot be cut.");
                 }
-                count = 1;
+                count = Place == Site.Header ? ((TimelineWorkspaceViewModel)workspace).TrackHeaders.SelectedIds.Count : 1;
             }
             return MusicTimelinePolicy.Copy(document, source, count, cut, playing);
         }
@@ -362,8 +370,8 @@ internal readonly record struct MusicCommandContext(Guid Session, long Publicati
                 Site.WholeLane when current.Objects?.Family == Kind.LogicalParameterLaneContent =>
                     Fixed with { Family = Kind.LogicalParameterLaneContent },
                 Site.WholeLane => Fixed with { ParameterLane = default },
-                Site.Arrangement when current.Objects?.Family is Kind.LogicalTrack or Kind.PureMidiTrack =>
-                    new(current.Objects.Value.Family, default),
+                Site.Arrangement when current.Objects?.Family is Kind.LogicalTrack or Kind.PureMidiTrack or Kind.MixedTracks =>
+                    new(current.Objects.Value.Family, ArrangementPrimary ?? default),
                 _ => Fixed
             };
             if (Place == Site.Structure && current.Objects is { Family: Kind.MappingStep } && Fixed.Family == Kind.MappingChain)

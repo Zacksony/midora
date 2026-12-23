@@ -85,14 +85,16 @@ public sealed partial class TimelineRenderingTests
             headers.EndPress(body, false);
             Click(new(5, 100), 2); Click(new(177, 100), 2); Click(new(52, 124), 2);
             Click(new(200, 166));
+            Click(new(130, 100));
             Assert.Equal([TrackHeaderAction.Toggle, TrackHeaderAction.Navigate, TrackHeaderAction.Select,
-                TrackHeaderAction.Group, TrackHeaderAction.Solo, TrackHeaderAction.OpenChip, TrackHeaderAction.ToggleSource], actions);
+                TrackHeaderAction.Group, TrackHeaderAction.Solo, TrackHeaderAction.OpenChip, TrackHeaderAction.ToggleSource,
+                TrackHeaderAction.Properties], actions);
             headers.BeginPress(body, 1);
             headers.Scroll(-60);
             Assert.Equal(0, headers.ScrollPosition);
             headers.Scroll(-60);
             headers.EndPress(body, false);
-            Assert.Equal(7, actions.Count);
+            Assert.Equal(8, actions.Count);
             Assert.Equal(1, headers.ScrollPosition);
             Assert.Equal(2, headers.HitAt(body).Lane);
             headers.OwnerTrack = new(count);
@@ -277,6 +279,10 @@ public sealed partial class TimelineRenderingTests
         foreach (var host in new FrameworkElement[] { pane, timeline })
         {
             host.Resources.MergedDictionaries.Add(icons);
+            // A filled design canvas makes the settings icon size measurable independently of
+            // the Fluent path's own margins. At other DPIs exercise the real curved glyph.
+            if (scale == 1)
+                host.Resources["Fluent.Settings20Regular"] = new RectangleGeometry(new Rect(0, 0, 20, 20));
             host.Resources["Brush.Text.Tertiary"] = Brushes.White;
             host.Resources["Brush.Red"] = Brushes.Red;
             host.Resources["Brush.Success"] = Brushes.Lime;
@@ -291,6 +297,17 @@ public sealed partial class TimelineRenderingTests
             image.CopyPixels(data, width * 4, 0);
             int Pixel(int x, int y) => data[width * y + x] & 0xFFFFFF;
             int Px(int dip) => (int)Math.Round(scale * dip);
+
+            if (scale == 1)
+            {
+                foreach (int center in new[] { 116, 508 }) // Logical and MIDI.
+                    for (int offset = -10; offset < 10; offset++)
+                    {
+                        bool inside = offset is >= -8 and < 8;
+                        Assert.Equal(inside, Pixel(200 + offset, center) == 0xffffff);
+                        Assert.Equal(inside, Pixel(200, center + offset) == 0xffffff);
+                    }
+            }
 
             // Wrench, music note and MIDI. Hard edges have no intermediate white coverage.
             foreach (int lane in new[] { 0, 1, 8 })

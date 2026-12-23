@@ -19,7 +19,7 @@
 | INV-008 | SoundFont 是程序级有序启停列表，不属于 Project；它不改变编译和 MIDI 导出语义，只影响本机实际发声。 |
 | INV-009 | Canonical Compiled Result 是所有正式输出消费者的唯一音乐语义来源。 |
 | INV-010 | 增量编译结果必须等价于同一上下文的确定性全量编译。 |
-| INV-011 | Mute/Solo 是运行期监听状态，不属于 Project，也不影响成品输出。 |
+| INV-011 | M/S 是监听，不是音乐内容。只随显式保存进入独立视图，不改音乐 Undo、Modified、编译或成品。 |
 | INV-012 | `.midora` 保存 Project 源数据，不保存编译结果、播放缓存、输出产物或 Undo/Redo 历史。 |
 | INV-013 | 保存从当前内存 Project 重建完整 package，不保留未知或孤立文件。 |
 | INV-014 | UI 只呈现和操作系统语义，不得重新解释编译、生命周期、资源或输出规则。 |
@@ -67,8 +67,8 @@
 | INV-056 | `.midora` 分别以 `midi-channel-roots/mcr_<id>.pb`、`midi-tracks/mt_<id>.pb` 与单 Track `midi-content/mt_<id>.mpk` 保存 Root/Track metadata 和 Direct/Opaque source pages；Auto 分配、canonical 投影、运行期 checkpoint 和 PCM 不持久化。本次未发布开发格式为破坏性替换，不提供旧开发格式迁移或双写。 |
 | INV-057 | SMF 多 Channel/Port MTrk 拆分时，每个 opaque SysEx/Meta 必须恰好归属一个同 source MTrk/effective Port 的派生 Track，不得复制或丢弃；无 Channel bucket 但必须保留 opaque/空结构时创建确定的 structure-only Track，纯 Conductor 的 Format 1 MTrk 0 除外。 |
 | INV-058 | Arrangement 的正式结构固定为唯一 Conductor 第一行与一个混排 Logical/Pure MIDI Track 的 global tagged order。Event Instrument Definition order、Usage/Root membership 与 Track order 正交；Arrangement 不显示 Event Instrument/Root 空白 parent row。 |
-| INV-059 | Event Instrument Definition 的 Copy/Paste/Duplicate 只深拷贝定义及内部对象，不复制 Track/Usage。Logical Track 普通 Duplicate 深拷贝 Track subtree、创建引用同一 Definition 的新独立 Usage并插入完整源 block 之后；只有显式 `Duplicate and Share State` 保留源 Usage并紧邻源 Track 插入。Pure MIDI Track Duplicate 按第 24.8.3 节保留 route membership。Copy/Paste 与 Clipboard Cut 后 Paste 的新对象使用新稳定 ID；只有单命令 Header/brace Drag Move 保持 ID。owner 自动创建/删除与对应 Track 变更必须是一个 Undo。 |
-| INV-060 | Track 与共享 Usage/Root block 的 Mute/Solo 仅属运行期且相互独立；过滤必须按来源精确释放和恢复，不得因单 Track 变化向整个共享 Unit 发送 CC120/Reset、杀死 sibling Note 或改变 Project/canonical。 |
+| INV-059 | Event Instrument Definition 的 Copy/Paste/Duplicate 只深拷贝定义及内部对象，不复制 Track/Usage。单条 Logical Track 普通 Duplicate 深拷贝 Track subtree、创建引用同一 Definition 的新独立 Usage并插入完整源 block 之后；只有显式 `Duplicate and Share State` 保留源 Usage并紧邻源 Track 插入。单条 Pure MIDI Track Duplicate 按第 24.8.3 节保留 route membership。多轨副本按 §24.8.5。Copy/Paste 与 Clipboard Cut 后 Paste 的新对象使用新稳定 ID；只有单命令 Header/brace Drag Move 保持 ID。owner 自动创建/删除与对应 Track 变更必须是一个 Undo。 |
+| INV-060 | Track 与共享 Usage/Root block 的 Mute/Solo 仅用于监听（可随视图显式保存）且相互独立；过滤必须按来源精确释放和恢复，不得因单 Track 变化向整个共享 Unit 发送 CC120/Reset、杀死 sibling Note 或改变音乐源或 canonical。组开关按身份只保留多成员，单成员不继承、不复活；§13.10、§16.7.5、§24.9。 |
 | INV-061 | Logical Note 与 Direct MIDI Note 跨类型剪贴板只转换 relative tick、gate、key 和 NoteOn/instance velocity；Logical→Direct 的 NoteOff velocity 为 0，Direct→Logical 丢弃 NoteOff velocity，Direct→Direct 以及 Project/canonical SMF/export 必须保留原 Direct NoteOff velocity。 |
 | INV-062 | `.midora` 分别保存 ordered Definition/Usage/Root indexes 与唯一 ordered tagged Arrangement Track index；Track 保存唯一 owner ID，Definition/Root 不再保存第二套 child order。Usage/Root 无成员、Track order 缺失/重复或 owner 不一致时打开失败。 |
 | INV-063 | Pure MIDI Segment 概览的 non-Note event 线与 Logical Segment 概览的 Logical Parameter point 线固定绘制在 Note 上层、透明度 50%、最小宽度 1 device pixel，并按各自正式值域归一化高度。Arrangement Segment 概览最高精度使用 `96 pixels / quarter note` 固定基准、256-pixel tile、64-pixel 高度；较低精度只允许固定半八度 `1 / 2^(n/2)` LOD，精确 viewport zoom 不得直接形成 cache identity。正式目标显示层必须选择不向下采样 source pixel 的固定层，全部 tile 从同一 device-pixel-snapped 完整 Segment 变换派生。最多两个后台 worker 为每个 Segment 预热完整且不超过 4 tile 的固定 LOD；可见 Segment fallback 比该预热层提高一倍水平分辨率且最多 8 tile，必须整帧发布，其 LOD 不得依赖 viewport。当前显示层更粗时允许缩放复用该 fallback，禁止缩小视图时清空概览。全部可见 fallback 就绪后才准入新的当前 LOD 请求；目标 tile 就绪后独占其横向范围，禁止在其下叠画 fallback，粗缓存不得因此删除。缓存不得成为命中、编译或导出语义来源。 |
@@ -137,11 +137,12 @@
 | INV-124 | 当前 `settings/project-presentation.json` writer 使用 schema 5，继续读 1/2/3 和带 B3 导航的 4；`workspaceNavigation` 只保存有序 Workspace key、ActiveTab 和批准的页面/viewport 纯值，不保存 VM、选择、Undo/Redo、任务、焦点、菜单、缓存、编译结果或音频资源。Arrangement 始终首位；失效 owner、重复/非法 key 或失效 ActiveTab 不创建幽灵 Workspace，活动项回退 Arrangement 并给出独立状态提示。打开只物化 Arrangement 与 Active Workspace，其余 Tab 以有限轻量描述懒激活；隐藏页不预热大型内容，Active Compiled 只沿既有可取消后台链路准备。导航 section 参加 64 MiB presentation 总预算，超限完整省略而不静默截断。导航恢复不改变音乐 source、canonical、Project Modified、Undo、MIDI/WAV 或音频语义。 |
 | INV-125 | 文件实际身份与名字共同保护唯一可写会话，冲突定位不授予写权。普通外改须经 §16.22 冲突处理；迁移保护优先。 |
 | INV-126 | 同根配置防丢更新，Recent 合并；音频任务按实例冻结，其他实例空闲后接收。reusable 合计受限，临时目录跨进程清理不得误删。 |
-| INV-127 | §20.6 同根同用户持久音乐单槽，独立版本/数值/能力校验；可靠原子发布、读者保护、非当前且无人使用才回收。损坏重置须按 §20.6.3 单独确认、复核归属及占用、保留原证据后才发布空代；未知或不确定时拒绝。 |
+| INV-127 | §20.6 同根同用户持久音乐单槽，独立版本/数值/能力校验；可靠原子发布、读者保护、非当前且无人使用才回收。损坏重置须按 §20.6.3 单独确认、复核归属及占用、保留原证据后才发布空代；未知或不确定时拒绝。混合整轨有独立类型，老读者明确拒绝。 |
 | INV-128 | Cut 发布后才删源；Paste 独立原子提交与 Undo。跨项目依赖显式重映射，不能按名称或数字 ID 猜绑定，不能降低 ABI 或资源限制。 |
 | INV-129 | 跨 TPQN 的逻辑整轨、Segment、事件乐器和内部结构按 §20.6.11 换算并预审。完整核验后以原始边界一次投影，按身份去重依赖，保留表达式与初始值；新模板碰撞、时间读取等风险确认后才可提交。独立 SubVoice 所需的最小扩长与新增必须在同一事务（§10.14.5），不改既有 Loop。 |
 | INV-130 | 外部单文件按扩展名选择唯一读取器（`.midora`／`.zip` 项目，`.mid`／`.midi` SMF），其他拒绝；格式仍须严格验证。启动用新进程，主窗拖入及窗口内打开只替换本窗；同项目只定位。手选先选文件，真正切换时执行 Stop 和未保存保护。拒绝不排队，导入不能覆盖 MIDI 来源。 |
 | INV-131 | 段条永远只属于本页实际轨。上下选择分离，命令只使用活动区域。按右击切割不越过命中段，按蓝线切割不再次吸附；均限严格内点，成功只选实际新右段，撤销不复活隐藏选择或已关闭页。上方只贴来自单一实际轨的整段包，最早段对齐上方蓝线或右击位置，不跨轨和跨区。视图 5 的 trackSidebars 属于实际轨，segmentStrips 属于各段，按 §16.7.5 分别恢复；选择、焦点、临时展开和工具显隐覆盖一律不保存。 |
+| INV-132 | 两栏按同一组稳定 ID、主项、锚点操作轨道，不污染内容、段条宿主或导出。分清排序补整块、共享仅所选、换绑逐原组审查、行内设置只改本行直接字段。整批预览和一次原子提交；混合整轨既不拆包也不丢类型，粘贴不借目标改绑。见 §24.6～9。 |
 
 ## 22.2 常用主题定位
 | 需要查找的主题 | 主要章节 |
@@ -151,6 +152,7 @@
 | Project、保存入口、修改状态 | 第 3 章 |
 | 多实例、写资格、音乐单槽与跨项目依赖 | §3.3、§16.17/22/34、§20.6、INV-019/125～128 |
 | 文件启动、系统打开方式、拖入与项目切换 | §3.3、§16.17、§19.2/3/10/11、§20.5、§23.11、INV-019/054/078/125/130 |
+| 操作选轨、排序与共享、统一 Properties、多轨剪贴板/副本、有效监听 | §11.5、§13.10、§16.7.5、§17.4、§18.1.3/2.11、§20.6～7/12/18、§23.4、§24.6～9、INV-011/059/060/127/132 |
 | Segment 页 Tracks、Segments、上下选区、两种切割及单轨剪贴、独立视图 5 | §3.11、§11.10.6、§16.7.5／33、§18.2.11、§20.4.8/12、§20.6.7/11/14、§20.7.10.3、INV-131 |
 | 跨 TPQN 逻辑粘贴、模板及时间映射预审、声部扩长 | §10.14.5、§20.6.11/14、INV-127～129 |
 | Project Format 1/2/3/4、presentation、旧格式原路径升级、ProgramRoot portable storage | 第 3、16、17、19～21 章；关联组件见 §16.35 |

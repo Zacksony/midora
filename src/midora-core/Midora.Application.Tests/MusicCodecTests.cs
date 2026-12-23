@@ -40,7 +40,7 @@ public sealed class MusicCodecTests
     public void OnlyExplicitTimelineKindsHaveAdapters()
     {
         var kinds = Enum.GetValues<ProjectObjectClipboardKind>();
-        Assert.Equal(23, kinds.Length);
+        Assert.Equal(24, kinds.Length);
         foreach (var kind in kinds)
         {
             var capability = MusicCapability.Query(kind);

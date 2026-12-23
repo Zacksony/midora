@@ -47,14 +47,14 @@ Solo
 Track validation summary
 ```
 Track 的 Mute / Solo 固定可见，属于播放期运行状态：
-- 不保存；
+- 不写入音乐源；显式保存时按 §16.7.5 记入独立视图；
 - 不进入 Undo / Redo；
 - 不标记 Project Modified；
 - 不影响 MIDI Export；
 - 不影响 Audio Render。
 Track 高度属于 UI 状态；Track 正式顺序属于 Project Content。
 
-Header 是独立交互目标。鼠标悬停时使用低强调高亮，按下时背景变暗，松开恢复；越过通用拖动阈值后才开始重排并显示准确插入线。全部 Logical / Pure MIDI Track 平铺且右侧承载 Segment。连续共享 Auto Root 或共享 Usage 的 Track 在 Header 左侧以 brace gutter 表示一个共享块；Fixed route 只作为 Pure MIDI Track 的路由属性呈现。完整 Header 字段、菜单、复制删除、拖动、加入/移出共享组和命中区见第 24.3～24.7 节。
+Header 是独立交互目标。鼠标悬停时使用低强调高亮，按下时背景变暗，松开恢复；越过通用拖动阈值后才开始重排并显示准确插入线。全部 Logical / Pure MIDI Track 平铺且右侧承载 Segment。连续共享 Auto Root 或共享 Usage 的 Track 在 Header 左侧以 brace gutter 表示一个共享块；Fixed route 只作为 Pure MIDI Track 的路由属性呈现。完整 Header 字段、菜单、复制删除、拖动、加入/移出共享组和命中区见第 24.3～24.7 节。 两栏共用 §24.6 的多选和 §24.7 的单行设置、批量操作。M/S 左侧为本轨 Properties，手柄、眼睛、标签和开关不得触发选轨。
 
 Logical Track 可处于未绑定空壳状态，也可绑定独立或共享 Event Instrument Usage；Header 菜单提供选择 Definition、共享状态与拆分为独立 Usage。Pure MIDI Track 名称左侧必须显示 MIDI 图标；Header 菜单与拖放可改变 Auto 共享组或 Fixed route。Track Mute/Solo 不改变 Usage/Root 源数据。
 ### 18.1.4 Segment 显示
@@ -279,7 +279,7 @@ MIDI Segment、Logical Segment、SubVoice 除 Vel.／Inst. 外的全部 Lane 默
 
 ### 18.2.11 Segment 页的 Tracks 与 Segments
 
-Logical／MIDI Segment 页仍只编辑一个 Segment 的内容。Tracks 侧栏默认显示，按真实轨导航、监听及切换洋葱皮，不将侧栏的操作选轨用作段条目标。可收起的上方 Segments 默认隐藏，按全曲 Tick 只显示本页所属实际轨的全部段，独立水平视口、蓝线、选区和手动工具；与下方共用主卷帘工具及网格，不读 Lane 网格。下方仍按本段局部坐标编辑。收起清除上层选择与浮动工具，不改音乐和下方选择。 侧栏按实际轨、段条按 Segment 独立恢复；段条蓝线是唯一获准随该区保存的编辑指针，不影响播放指针。见 §16.7.5。
+Logical／MIDI Segment 页仍只编辑一个 Segment 的内容。Tracks 侧栏默认显示，按真实轨导航、监听及切换洋葱皮，不将侧栏的操作选轨用作段条目标。可收起的上方 Segments 默认隐藏，按全曲 Tick 只显示本页所属实际轨的全部段，独立水平视口、蓝线、选区和手动工具；与下方共用主卷帘工具及网格，不读 Lane 网格。下方仍按本段局部坐标编辑。收起清除上层选择与浮动工具，不改音乐和下方选择。 侧栏按实际轨、段条按 Segment 独立恢复；段条蓝线是唯一获准随该区保存的编辑指针，不影响播放指针。见 §16.7.5。 侧栏和 Arrangement 共用同一选轨、主项和范围锚点；不借此改下方内容选择。
 
 段条直接编辑沿用 Arrangement 的建段、移动、复制拖动、裁剪和擦除。空位建段可截至下个段开始前的正空隙；上方单段右界及下方本段结束手柄在原始拖动到达或吸附越过时恰停在同轨下一段起点。多段、左界、移动、复制不使用此例外。下方手柄不代理上方多选。Select 单击段条定位蓝线，双击非当前段可打开并定位对应页。整段命令见 §20.4.8、§20.7.10.3；不创建跨段 Note／Event／List 选区。
 

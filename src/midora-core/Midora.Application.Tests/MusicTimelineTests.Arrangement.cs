@@ -306,6 +306,16 @@ public sealed partial class MusicTimelineTests
         Assert.Throws<InvalidOperationException>(() => Request(b, Header(true)).Prepare(_slot));
         Assert.Single(b.Project.MidiChannelRoots);
         Assert.False(b.Doc.CanUndo);
+        Assert.Throws<OperationCanceledException>(() => Request(b, Header(true)).Prepare(_slot,
+            confirmArrangement: q => q.Regrouping == null));
+        using (var approved = Request(b, Header(true)).Prepare(_slot,
+            confirmArrangement: q => q.Regrouping!.Contains("#3 In → #2 Other", StringComparison.Ordinal)))
+        {
+            approved.Commit(b.Doc);
+            Assert.Equal(["In", "Other"], b.Project.PureMidiTracks.Skip(2).Select(t => t.Name));
+            Assert.Equal(b.Project.PureMidiTracks[1].MidiChannelRootId, b.Project.PureMidiTracks[2].MidiChannelRootId);
+            b.Doc.Undo();
+        }
         Share(a, Header(true, selected.Id), selected.Id, track.Id);
         var endpoint = Header(false, b.Project.Tracks[0].Id);
         var first = Insert(b, endpoint, long.MaxValue);
@@ -573,7 +583,7 @@ public sealed partial class MusicTimelineTests
         Assert.False(b.Doc.CanUndo);
     }
     [Fact]
-    public void ArrangementLocalSharedPasteCannotPutAnUnboundShellInsideAnExistingBlock()
+    public void ArrangementLocalMultiTrackPasteDoesNotPutAnUnboundShellInsideAnExistingBlock()
     {
         using Song a = new();
         var shell = new LogicalTrack(a.Project) { Name = "Empty" };
@@ -581,8 +591,12 @@ public sealed partial class MusicTimelineTests
         a.Project.ArrangementTracks.Insert(0, new(ArrangementTrackKind.LogicalTrack, shell.Id));
         var owner = a.Project.Tracks[0];
         Share(a, Header(false, owner.Id), shell.Id, owner.Id);
-        Assert.Throws<InvalidOperationException>(() => Request(a, Header(false, owner.Id)).Prepare(_slot));
-        Assert.False(a.Doc.CanUndo);
+        Insert(a, Header(false, owner.Id), 0);
+        Assert.Null(a.Project.Tracks[^2].EventInstrumentUsageId);
+        Assert.NotEqual(owner.EventInstrumentUsageId, a.Project.Tracks[^1].EventInstrumentUsageId);
+        Assert.Equal(owner.Id, a.Project.ArrangementTracks[1].TrackId);
+        Assert.Equal(a.Project.Tracks[^2].Id, a.Project.ArrangementTracks[2].TrackId);
+        a.Doc.Undo();
         Share(a, Header(false), shell.Id);
         Insert(a, Header(false, owner.Id), 0);
         Assert.Null(a.Project.Tracks.Last().EventInstrumentUsageId);

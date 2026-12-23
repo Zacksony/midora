@@ -566,7 +566,7 @@ Segment 全部子对象获得新稳定 ID；Logical Note 获得新稳定 ID；Te
 #### 20.5.6.2 Event Instrument Definition Browser
 Event Instruments pane 内的 Definition 越过通用阈值后只重排独立 Definition order，不移动任何 Track/Usage。拖 Definition 到 Arrangement 全局 gap 会原子创建独立 Usage + Logical Track；拖动取消或失败不创建对象。Definition Copy/Paste/Duplicate 只复制定义本体。
 #### 20.5.6.3 Arrangement Track 与 Shared block
-Track Header 越过通用阈值后在唯一 global mixed Track order 中拖动；初版不使用 Ctrl+Drag Track 复制。Logical 与 Pure MIDI Track 不能互相加入共享组。
+Track Header 越过通用阈值后在唯一 global mixed Track order 中拖动；初版不使用 Ctrl+Drag Track 复制。Logical 与 Pure MIDI Track 不能互相加入共享组。 多轨手势按 §24.7.4 先判排序或共享；多选排序不复用单轨离组语义。
 
 Shared Usage / Auto Root block 的 brace 是整体移动 hit target；Track body、上下约 8 DIP 外部插入区、singleton Instrument/Auto chip 与 Fixed route chip 的加入/脱离语义、hysteresis、失败原子性按第 24.7 节执行。不同 Definition 的 Logical 加入显示不同颜色预览并执行 rebind 审查。Fixed Root 不显示 brace且成员可分散。hover、pressed、join outline 与插入线只属于 transient UI state。
 #### 20.5.6.4 SubVoice、Mapping 等有序结构
@@ -614,6 +614,8 @@ Clipboard 是 Copy 时的不可变快照。
 - Context Reference 改为目标上下文；
 - Broken Reference 保留原 ID 和 Last Known Name。
 不按名称自动修复。上述保留外部引用 ID 的规则只适用于可证明的同一源会话。跨项目须携带必要依赖，单份载荷内共享依赖只复制一次，每次 Paste 默认独立；不得凭数字或名称连接源项目。既有目标不私自改绑。跨项目 Track 复制保留所选共享子集与 Channel Mode，新 Root 默认 Auto，不自动加入目标同 Port.Channel。
+
+多轨完整快照按 §24.8.5。混合整轨使用独立类型能力（结构协议 v3，0x3308），同一包要求两种 Track 同时存在且根与依赖闭合。新版继续接受已有单类，未实现此能力的读者必须明确拒绝，不得当作混合段、只读一类、清槽或降级。
 
 上述规则同样适用于 Cut 先写入的快照；Cut 后 Paste 创建新稳定 ID。只有 Header/brace 拖动这种单一原子 Move 保留原 stable ID；Cut、Paste 各自是独立 Undo，且 Undo Cut 后仍然 Paste 时不得制造 ID 冲突。
 ### 20.6.5 初版支持的普通对象
@@ -784,6 +786,7 @@ Piano Pitch Ruler、轨头、brace、ruler 不纳入内容右拖；只读 All Tr
 Open
 Preview
 Add Logical Track Using This Instrument
+Properties...
 Copy / Cut / Paste
 Duplicate
 Rename
@@ -807,9 +810,11 @@ Delete
 ```
 `Edit Event Instrument...` 打开当前 Usage 引用的 Definition；未绑定 Track 没有目标，因此该命令 Disabled 或隐藏。`Duplicate` 创建引用同一 Definition 的新独立 Usage；`Duplicate and Share State` 仅对已绑定 Track 可用，并保留源 Usage。Definition-only 复制只由 Event Instruments pane 的普通 Definition `Duplicate` 提供，Track/Usage 上下文不再提供 `Duplicate Instrument Only`。
 
-`Change Instrument` 原子修改当前 Usage 的 Definition；未绑定空壳可通过该入口建立独立 Usage。`Share Instrument State With` 与 `Make Independent` 显式改变 Usage membership；不提供独立可见 Usage 管理器。Duplicate 的插入位置、稳定 ID 和 Undo 规则见第 24.8 节。
+`Change Instrument` 按 §24.7.5 确认范围并原子换绑；未绑定空壳可通过该入口建立独立 Usage。`Share Instrument State With` 与 `Make Independent` 显式改变 Usage membership；不提供独立可见 Usage 管理器。Duplicate 的插入位置、稳定 ID 和 Undo 规则见第 24.8 节。
 #### 20.7.10.2.1 Pure MIDI Track / Shared group
-Pure MIDI Track 菜单至少提供 Copy/Cut/Paste、Duplicate、Rename、MIDI Route Settings、Share MIDI Channel With、Make Independent、Move Up/Down、Delete；不得显示 Event Instrument binding 命令。任一共享 Fixed Root 成员的 MIDI Route Settings 都可编辑唯一 Root 的 Channel Mode；多成员时必须先明确提示影响范围并确认，不要求转到另一个命名为 `Shared MIDI Route Settings` 的入口。共享 brace 菜单按类型提供 group Mute/Solo、Route/Instrument Settings、Move Shared Group 与 Make All Tracks Independent。Root 不显示独立菜单。
+Pure MIDI Track 普通菜单提供 Properties、Copy/Cut/Paste、Duplicate、Rename、Share MIDI Channel With、Make Independent、Move Up/Down、Delete 等适用命令；不显示单独的 MIDI Route Settings 或逻辑轨绑定项。左击 Route Tag 仍进专用路由窗，Properties 合并显示路由字段。共享 Fixed 同址模式影响全组，须确认。brace 或无 brace 的组标签菜单保留整组监听、整组路由/乐器设置及适用的整组移动和独立化操作，不改为操作选轨。
+
+两类轨多选菜单仅开放适用集合命令：统一属性、复制剪切粘贴、多轨副本、删除、排序和倒序、同类显式共享、批量开关监听、全选与取消。禁止对不支持的混合选择暗中只执行一部分。见 §24.6～9。
 #### 20.7.10.3 Segment
 ```text
 Open in Segment Editor
@@ -1423,7 +1428,7 @@ Project 对象区域使用 Project Clipboard 命令。
 Text / Code Editor 不触发 Project Duplicate、Delete 或 Rename。
 F2 在 Segment、Project End Marker、Conductor 固定行、Damaged Placeholder、多选或文本编辑器中 No Action。Event Instruments pane 的 Definition 与 Arrangement Logical/Pure MIDI Track 支持 F2 Rename；Usage/Root 不可直接重命名。
 
-`Ctrl+D` 作用于 Logical Track 时执行普通独立 `Duplicate`，不得隐式加入源 Usage。`Duplicate and Share State` 是显式 Track 命令，初版不为其注册默认全局快捷键。
+`Ctrl+D` 作用于单条 Logical Track 时执行普通独立 `Duplicate`，不得隐式加入源 Usage。`Duplicate and Share State` 是显式 Track 命令，初版不为其注册默认全局快捷键。 在两栏轨头多选时执行 §24.8.5 就近副本。Ctrl+A / Ctrl+Shift+A 全选 / 取消操作选轨；Ctrl+P 编辑这些轨的共同属性。
 ### 20.12.6 Space
 主窗口没有活动 Modal、Popup、Menu 或本地编辑会话，且焦点不在 TextBox、PasswordBox、RichTextBox 或代码编辑器时：
 ```text
@@ -1882,7 +1887,7 @@ MIDI, audio or arbitrary-file import by generic drag-and-drop
 - Damaged Placeholder 存在时两者均禁止。
 ### 20.18.4 Mute / Solo
 - 只属于播放运行期；
-- 不保存；
+- 只随显式保存记入独立视图，按 §16.7.5 和 §24.9 恢复有效开关；
 - 不进入 Undo / Redo；
 - 不影响 MIDI Export 或 Audio Render；
 - 正式输出只服从显式 Track Selection。

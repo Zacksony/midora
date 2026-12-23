@@ -11,6 +11,84 @@ namespace Midora.CoordinationProbe;
 
 internal static class MusicArrangementProbe
 {
+    internal static int MixedTrackLoad(Fixtures files)
+    {
+        const int rows = 100, notes = 10_000;
+        var paths = MidoraProgramData.Resolve(files.A);
+        MidoraProgramData.EnsureReadyAndProbe(paths);
+        var slot = new MusicSlot(paths);
+        slot.EnsureStorageReady();
+        var resources = new BoundedEditResources(temporaryRoot: paths.CompilerRunsDirectory);
+        using var scope = BulkEditPreparationContext.Enter(resources: resources);
+        using var p = new MidoraProject(480);
+        var instrument = EventInstrumentLibrary.Create(p, "Synth");
+        for (int i = 0; i < rows; i++)
+        {
+            if (i % 2 == 0)
+            {
+                var logical = new LogicalTrack(p) { Name = $"Track {i}" };
+                ProjectGraphConstruction.AddIndependentLogicalTrack(p, logical, instrument.Id);
+                var segment = new Segment(p) { LengthTicks = notes * 4 };
+                logical.Segments.Add(segment);
+                segment.Notes.AddRange(Enumerable.Range(0, notes).Select(n => new LogicalNote(p)
+                    { Note = n % 128, StartTick = n * 4, LengthTicks = 2, Velocity = 94 }));
+            }
+            else
+            {
+                var direct = new PureMidiTrack(p) { Name = $"Track {i}" };
+                ProjectGraphConstruction.AddPureMidiTrack(p, new(p) { Name = "MIDI" }, direct, addRoot: true);
+                var segment = new MidiSegment(p) { LengthTicks = notes * 4 };
+                direct.Segments.Add(segment);
+                MusicLoadProbe.SourcePages(paths, p, segment, notes, n => n * 4, 2, 99);
+            }
+        }
+        using var compilation = new ProjectCompilationSession(p, executionMode: ProjectCompilationExecutionMode.Background,
+            backgroundDebounce: TimeSpan.FromMinutes(10));
+        using var doc = new ProjectDocumentSession(compilation);
+        var ids = p.ArrangementTracks.Select(t => t.TrackId).ToFrozenSet();
+        var endpoint = new MusicEndpoint(Kind.MixedTracks, p.ArrangementTracks[^1].TrackId);
+        using var process = Process.GetCurrentProcess();
+        void Measure(string action, Action run, int factor)
+        {
+            long allocation = GC.GetTotalAllocatedBytes(true);
+            var clock = Stopwatch.StartNew();
+            run();
+            clock.Stop();
+            allocation = GC.GetTotalAllocatedBytes(true) - allocation;
+            var tracks = p.ArrangementTracks;
+            if (tracks.Count != rows * factor || tracks.Skip(rows).Any(t => ids.Contains(t.TrackId))
+                || p.EventInstruments.Count != 1 || p.EventInstrumentUsages.Count != rows * factor / 2
+                || p.MidiChannelRoots.Count != rows * factor / 2
+                || p.Tracks.Any(t => t.Segments.Single().Notes.Count != notes)
+                || p.PureMidiTracks.Any(t => t.Segments.Single().Notes.Count != notes))
+                throw new InvalidDataException(action + " lost a track, member, dependency or note.");
+            process.Refresh();
+            Console.WriteLine($"{action} ms={clock.Elapsed.TotalMilliseconds:F2} alloc={allocation} private={process.PrivateMemorySize64} peakWorking={process.PeakWorkingSet64}");
+        }
+        Measure("copy", () =>
+        {
+            using var receipt = new MusicCopyRequest(doc, endpoint, ids, cut: false).Publish(slot);
+            if (receipt.Complete(doc).Outcome != MusicOutcome.Copied) throw new InvalidDataException();
+        }, 1);
+        Measure("paste", () =>
+        {
+            using var paste = new MusicPasteRequest(doc, endpoint, slot.Query(), 0).Prepare(slot);
+            if (paste.ResultIds.Count != rows || !paste.Commit(doc).Changed) throw new InvalidDataException();
+        }, 2);
+        foreach (string action in new[] { "paste", "duplicate" })
+        {
+            if (action == "duplicate")
+                Measure(action, () => doc.Execute(ProjectDomainEditCommands.DuplicateTracks(
+                    new TrackBatch(p, ids), TrackCopyPlacement.Together)), 2);
+            var after = TrackRow.Read(p);
+            Measure(action + ".undo", () => doc.Undo(), 1);
+            Measure(action + ".redo", () => doc.Redo(), 2);
+            if (!after.SequenceEqual(TrackRow.Read(p))) throw new InvalidDataException("Unexpected Redo topology.");
+            doc.Undo();
+        }
+        return 0;
+    }
+
     internal static async Task RunAsync(Fixtures files)
     {
         foreach (var kind in Enum.GetValues<Kind>().Where(k => MusicCapability.Query(k).Adapter == MusicAdapter.ArrangementV3))
@@ -73,7 +151,7 @@ internal static class MusicArrangementProbe
             doc.Undo();
             doc.Redo();
             return project.Tracks.All(t => t.Segments.Count == 0) && project.PureMidiTracks.All(t => t.Segments.Count == 0)
-                && project.ArrangementTracks.Count == (whole ? 1 : 2) ? "Cut" : "Bad cut";
+                && project.ArrangementTracks.Count == (whole ? 2 - ids.Count : 2) ? "Cut" : "Bad cut";
         }
         var seen = slot.Query();
         var endpoint = whole ? new MusicEndpoint(kind, default)

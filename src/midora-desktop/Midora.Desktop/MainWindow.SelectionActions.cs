@@ -19,11 +19,16 @@ public partial class MainWindow
     {
         if (key != Key.A || modifiers != (ModifierKeys.Control | ModifierKeys.Shift) || repeat
             || IsSelectionToolsInputBlocked(focus) || !CanUseSelectionCommands()
-            || ActiveArea is not (EditorArea.SegmentStrip or EditorArea.Arrangement or EditorArea.Piano or EditorArea.Velocity
+            || ActiveArea is not (EditorArea.Headers or EditorArea.SegmentTracks or EditorArea.SegmentStrip or EditorArea.Arrangement or EditorArea.Piano or EditorArea.Velocity
                 or EditorArea.Events or EditorArea.InstrumentChanges or EditorArea.Objects
                 or EditorArea.Tempo or EditorArea.Meta or EditorArea.ConductorList)
             || _session.ActiveWorkspace is not { } workspace)
             return false;
+        if (HeaderRegion)
+        {
+            SelectAllTrackHeaders(false);
+            return true;
+        }
         if (ActiveArea == EditorArea.SegmentStrip && workspace is TimelineWorkspaceViewModel segment)
         {
             segment.Strip.Deselect();

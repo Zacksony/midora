@@ -4,8 +4,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
         xmlns:ui="clr-namespace:Midora.Desktop.Presentation.Controls;assembly=Midora.Desktop.Presentation"
-        Title="Track Properties" Width="480" Height="336" MinWidth="440" MinHeight="320"
-        MaxHeight="620" ResizeMode="CanResizeWithGrip"
+        Title="Track Properties" Width="680" Height="690" MinWidth="600" MinHeight="640" ResizeMode="CanResizeWithGrip"
         Background="{StaticResource Brush.Surface.0}" WindowStyle="None"
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
         UseLayoutRounding="True" SnapsToDevicePixels="True">
@@ -29,43 +28,72 @@
                          Data="{StaticResource WindowControl.Close}"/>
         </Button>
       </Grid>
-      <ScrollViewer Grid.Row="1" Padding="18,16" HorizontalScrollBarVisibility="Disabled"
-                    VerticalScrollBarVisibility="Auto">
-        <StackPanel>
-          <TextBlock Margin="0,0,0,4" Style="{StaticResource Text.Caption}" Text="NAME"/>
-          <TextBox x:Name="NameTextBox" Margin="0,0,0,14"/>
-          <CheckBox x:Name="UseInstrumentColorCheckBox" Margin="0,0,0,14"
-                    Content="Use Event Instrument color"
-                    Click="OnUseInstrumentColorClick"/>
-          <TextBlock Margin="0,0,0,4" Style="{StaticResource Text.Caption}" Text="COLOR"/>
-          <Button x:Name="SelectColorButton" Height="34" HorizontalContentAlignment="Stretch"
-                  Style="{StaticResource Button.Ghost}" Click="OnSelectColorClick">
-            <Grid>
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="*"/>
-              </Grid.ColumnDefinitions>
-              <Border Width="18" Height="18" Margin="1,0,10,0" VerticalAlignment="Center"
-                      BorderBrush="{StaticResource Brush.Border.Strong}" BorderThickness="1"
-                      CornerRadius="2">
-                <Rectangle x:Name="ColorSwatch" Margin="2"/>
-              </Border>
-              <TextBlock x:Name="ColorText" Grid.Column="1" VerticalAlignment="Center"/>
-            </Grid>
-          </Button>
-          <TextBlock x:Name="ColorHintText" Margin="0,6,0,0"
-                     Style="{StaticResource Text.Caption}" TextWrapping="Wrap"/>
-          <TextBlock x:Name="ErrorTextBlock" Margin="0,10,0,0"
-                     Foreground="{StaticResource Brush.Red.Hover}" TextWrapping="Wrap"/>
-        </StackPanel>
-      </ScrollViewer>
+      <DockPanel Grid.Row="1" Margin="18,16" SizeChanged="OnBodySizeChanged">
+        <ScrollViewer x:Name="EditorScroll" DockPanel.Dock="Top" HorizontalScrollBarVisibility="Disabled"
+                      VerticalScrollBarVisibility="Auto" Focusable="False">
+          <StackPanel>
+            <TextBlock x:Name="Instructions" TextWrapping="Wrap" Style="{StaticResource Text.Caption}" Margin="0,0,0,6"/>
+            <StackPanel x:Name="Fields"/>
+            <StackPanel x:Name="ScopePanel" Visibility="Collapsed" Margin="0,12,0,0">
+              <TextBlock Style="{StaticResource Text.Overline}" Text="PARTIAL GROUPS"/>
+              <TextBlock Text="Binding scope only. Names and colors always apply just to selected tracks."
+                         TextWrapping="Wrap" Style="{StaticResource Text.Caption}" Margin="0,5"/>
+              <WrapPanel x:Name="ScopeActions" Margin="0,3">
+                <Button Content="Detach selected in all" Margin="0,0,6,0" Click="OnAllSubset"/>
+                <Button Content="Change all groups" Click="OnAllWhole"/>
+              </WrapPanel>
+              <StackPanel x:Name="Scopes"/>
+            </StackPanel>
+          </StackPanel>
+        </ScrollViewer>
+        <Border x:Name="PreviewPanel" Background="{StaticResource Brush.Surface.1}" Padding="10"
+                BorderBrush="{StaticResource Brush.Border}" BorderThickness="1" CornerRadius="4" Margin="0,14,0,0">
+          <DockPanel>
+            <TextBlock DockPanel.Dock="Top" Style="{StaticResource Text.Overline}" Text="PREVIEW" Margin="0,0,0,5"/>
+            <ItemsControl x:Name="Results" Focusable="False"
+                          VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.ScrollUnit="Pixel"
+                          VirtualizingPanel.VirtualizationMode="Recycling">
+              <ItemsControl.Template>
+                <ControlTemplate TargetType="ItemsControl">
+                  <ScrollViewer x:Name="PreviewScroll" Background="Transparent" CanContentScroll="True" Focusable="False"
+                                HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                    <ItemsPresenter/>
+                  </ScrollViewer>
+                </ControlTemplate>
+              </ItemsControl.Template>
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <DockPanel Margin="11,9,9,9" IsHitTestVisible="False">
+                    <Border x:Name="Chip" Width="13" Height="13" Background="{Binding Swatch}" VerticalAlignment="Center"
+                            CornerRadius="2" Margin="0,0,8,0"/>
+                    <TextBlock x:Name="Label" Text="{Binding Label}" Foreground="{StaticResource Brush.Text.Secondary}"
+                               TextWrapping="Wrap" VerticalAlignment="Center"/>
+                  </DockPanel>
+                  <DataTemplate.Triggers>
+                    <DataTrigger Binding="{Binding Swatch}" Value="{x:Null}">
+                      <Setter TargetName="Chip" Property="Visibility" Value="Collapsed"/>
+                      <Setter TargetName="Label" Property="Foreground" Value="{StaticResource Brush.Warning}"/>
+                    </DataTrigger>
+                    <DataTrigger Binding="{Binding IsError}" Value="True">
+                      <Setter TargetName="Label" Property="Foreground" Value="{StaticResource Brush.Red.Hover}"/>
+                    </DataTrigger>
+                  </DataTemplate.Triggers>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </DockPanel>
+        </Border>
+      </DockPanel>
       <Border Grid.Row="2" Padding="12,10" Background="{StaticResource Brush.Surface.1}"
               BorderBrush="{StaticResource Brush.Border}" BorderThickness="0,1,0,0">
         <StackPanel HorizontalAlignment="Right" VerticalAlignment="Center" Orientation="Horizontal">
           <Button Margin="0,0,6,0" IsCancel="True"
                   Style="{StaticResource Button.Dialog.Cancel}" Content="Cancel"
                   Click="OnCancelClick"/>
-          <Button IsDefault="True" Style="{StaticResource Button.Dialog.Confirm}"
+          <Button x:Name="ConfirmButton" IsDefault="True" Style="{StaticResource Button.Dialog.Confirm}"
                   Content="OK" Click="OnConfirmClick"/>
         </StackPanel>
       </Border>

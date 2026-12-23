@@ -32,7 +32,7 @@ public sealed partial class MusicTimelineTests
     public void MarkerCapabilitiesAreNotBlanketPermissionForConductorEvents()
     {
         var kinds = Enum.GetValues<Kind>();
-        Assert.Equal(23, kinds.Length);
+        Assert.Equal(24, kinds.Length);
         foreach (var kind in kinds)
         {
             var row = MusicCapability.Query(kind);
@@ -45,7 +45,7 @@ public sealed partial class MusicTimelineTests
                 or Kind.LogicalParameterLane or Kind.LogicalParameterLaneContent
                 or Kind.EventInstrument or Kind.SubVoice or Kind.LogicalParameterDefinition or Kind.LogicalParameterMapping
                 or Kind.MappingChain or Kind.MappingStep or Kind.MappingFunction or Kind.ValueCurveContent or Kind.EnvelopePreset
-                or Kind.Segments or Kind.MidiSegments or Kind.ArrangementSegments or Kind.LogicalTrack or Kind.PureMidiTrack
+                or Kind.Segments or Kind.MidiSegments or Kind.ArrangementSegments or Kind.LogicalTrack or Kind.PureMidiTrack or Kind.MixedTracks
                 ? 3 : 2, row.Protocol);
         }
         using Song song = new(), prior = new();

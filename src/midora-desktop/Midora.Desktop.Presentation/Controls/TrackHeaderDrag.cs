@@ -3,6 +3,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using Midora.Desktop.Presentation.Interaction;
 using Midora.Desktop.Presentation.Rendering;
+using Midora.Domain;
 
 namespace Midora.Desktop.Presentation.Controls;
 
@@ -12,8 +13,28 @@ internal readonly record struct TrackHeaderDrop(int Lane, bool After, bool Join 
     bool Chip = false, bool Rebind = false, bool Exterior = false, bool Detach = false);
 
 internal sealed class TrackHeaderDrag(TrackHeaderRows rows, int source, bool wholeGroup,
-    Point origin, TrackHeaderPainter painter, Func<int, bool> scroll)
+    Point origin, TrackHeaderPainter painter, Func<int, bool> scroll, IReadOnlySet<MidoraId>? selected = null)
 {
+    // Resolve group membership once, before auto-scroll can change a lane's screen position.
+    private readonly Batch? _batch = Batch.Capture(rows, source, wholeGroup, selected);
+    internal sealed record Batch(MidoraId? InternalGroup, bool Mixed, bool DifferentDefinitions)
+    {
+        internal static Batch? Capture(TrackHeaderRows rows, int source, bool whole, IReadOnlySet<MidoraId>? ids)
+        {
+            if (whole || ids is not { Count: > 1 } || (uint)source >= (uint)rows.ArrangementLanes.Count) return null;
+            var first = rows.ArrangementLanes[source];
+            if (first.ObjectId is not { } id || !ids.Contains(id)) return null;
+            bool same = first.IsSharedGroup, mixed = false, different = false;
+            foreach (var member in rows.ArrangementLanes)
+            {
+                if (member.ObjectId is not { } other || !ids.Contains(other)) continue;
+                same &= first.SharedGroupId == member.SharedGroupId;
+                mixed |= first.Kind != member.Kind;
+                different |= first.ParentId != member.ParentId;
+            }
+            return new(same ? first.SharedGroupId : null, mixed, different);
+        }
+    }
     private DispatcherTimer? _timer;
     private int _direction;
     internal bool Activated { get; private set; }
@@ -26,7 +47,7 @@ internal sealed class TrackHeaderDrag(TrackHeaderRows rows, int source, bool who
         Pointer = point;
         Activated |= (point - _origin).LengthSquared >= 100;
         if (!Activated) return;
-        Current = Resolve(view, source, wholeGroup, point, painter, Current);
+        Current = Resolve(view, source, wholeGroup, point, painter, Current, _batch);
         double band = Math.Clamp((height - view.Top) * .12, 0, 16);
         _direction = point.Y < view.Top + band ? -1 : point.Y >= height - band ? 1 : 0;
         if (!captured || _direction == 0 || height <= view.Top)
@@ -57,11 +78,12 @@ internal sealed class TrackHeaderDrag(TrackHeaderRows rows, int source, bool who
     {
         Stop();
         if (!Activated || !ReferenceEquals(latest, rows) || Current is not { } target) return null;
-        return new(source, target.Lane, target.Join, wholeGroup, target.After, target.Detach) { Rows = rows };
+        return new(source, target.Lane, target.Join, wholeGroup, target.After, target.Detach)
+            { Rows = rows, SelectionAtPress = selected, ExteriorGap = target.Exterior };
     }
 
     internal static TrackHeaderDrop? Resolve(TrackHeaderView view, int sourceLane, bool whole,
-        Point point, TrackHeaderPainter painter, TrackHeaderDrop? previous)
+        Point point, TrackHeaderPainter painter, TrackHeaderDrop? previous, Batch? batch = null)
     {
         var lanes = view.Rows.ArrangementLanes;
         if ((uint)sourceLane >= (uint)lanes.Count || !lanes[sourceLane].CanContainSegments ||
@@ -72,10 +94,12 @@ internal sealed class TrackHeaderDrag(TrackHeaderRows rows, int source, bool who
         var to = lanes[lane];
         if (to.Kind == ArrangementLaneKind.Conductor) return new(lane, true);
         if (!to.CanContainSegments || to.ObjectId is null) return null;
-        bool after = lane > sourceLane;
-        bool sameGroup = from.SharedGroupId.HasValue && from.SharedGroupId == to.SharedGroupId;
-        bool eligible = !whole && from.Kind == to.Kind && point.X >= 0 && point.X < view.Width;
-        bool rebind = from.Kind == ArrangementLaneKind.LogicalTrack && from.ParentId != to.ParentId;
+        bool after = batch == null ? lane > sourceLane : point.Y >= (view.RowTop(lane) + view.RowTop(lane + 1)) / 2;
+        bool sameGroup = batch != null ? batch.InternalGroup.HasValue && batch.InternalGroup == to.SharedGroupId
+            : from.SharedGroupId.HasValue && from.SharedGroupId == to.SharedGroupId;
+        bool eligible = !whole && (batch != null || from.Kind == to.Kind) && point.X >= 0 && point.X < view.Width;
+        bool rebind = batch is { Mixed: true } || from.Kind != to.Kind ||
+            from.Kind == ArrangementLaneKind.LogicalTrack && (from.ParentId != to.ParentId || batch is { DifferentDefinitions: true });
         if (to.IsSharedGroup)
         {
             var (first, end) = view.Layout.GroupAt(lane);
@@ -91,7 +115,7 @@ internal sealed class TrackHeaderDrag(TrackHeaderRows rows, int source, bool who
                 if (zone != ArrangementSharedGroupDropZone.Body)
                 {
                     bool below = zone == ArrangementSharedGroupDropZone.After;
-                    return new(below ? end - 1 : first, below, Exterior: true, Detach: sameGroup);
+                    return new(below ? end - 1 : first, below, Exterior: true, Detach: sameGroup && batch == null);
                 }
                 if (!sameGroup) return new(lane, true, Join: true, Rebind: rebind);
             }
@@ -107,7 +131,7 @@ internal sealed class TrackHeaderDrag(TrackHeaderRows rows, int source, bool who
         {
             return new(lane, true, Join: true, Chip: true, Rebind: rebind);
         }
-        return lane == sourceLane ? null : new(lane, after);
+        return lane == sourceLane && batch == null ? null : new(lane, after);
     }
 
     private Pen? _line, _thick, _outline, _warning;
@@ -121,7 +145,7 @@ internal sealed class TrackHeaderDrag(TrackHeaderRows rows, int source, bool who
         {
             for (int i = view.First; i < Math.Min(view.End, lanes.Count); i++)
             {
-                if (!lanes[i].IsSharedGroup || lanes[i].Kind != lanes[source].Kind) continue;
+                if (!lanes[i].IsSharedGroup || _batch == null && lanes[i].Kind != lanes[source].Kind) continue;
                 if (lanes[i].IsSharedGroupStart) DrawStrip(view.RowTop(i));
                 if (lanes[i].IsSharedGroupEnd) DrawStrip(view.RowTop(i + 1) - 3);
             }

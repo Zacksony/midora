@@ -185,7 +185,7 @@ Mute / Solo 都属于临时播放监听状态，不属于 Project 内容。
 因此播放期间允许切换 Mute / Solo。
 规则：
 ```text
-Mute / Solo 不保存进 Project。
+Mute / Solo 不写音乐源，只随显式保存写入独立视图。
 Mute / Solo 不进入 Undo / Redo。
 Mute / Solo 不标记 Project 已修改。
 Mute / Solo 切换不属于编辑 Project。
@@ -432,22 +432,20 @@ UI 辅助
 ```text
 Mute 不属于 Project 内容。
 Solo 不属于 Project 内容。
-Mute / Solo 不保存进 Project。
+Mute / Solo 只随显式保存记入独立 presentation，见 §16.7.5。
 Mute / Solo 不进入 Undo / Redo。
 Mute / Solo 切换不标记 Project 已修改。
-关闭 Project 或打开新 Project 后，Mute / Solo 状态全部丢弃。
-新建或打开 Project 后，所有 Logical Track 与 Pure MIDI Track 默认 Mute = false，Solo = false。
+切换工程先清空会话开关，再于首次播放前按 §24.9 恢复多成员组和轨道自己的有效状态，其余默认关闭。
 ```
 ### 13.10.2 播放过滤规则
 主时间线播放默认包含全部结构有效的 Logical Track 与 Pure MIDI Track。
 初版主播放不提供独立于 Mute / Solo 的显式 Track 选择。
 
-平铺 Arrangement 只为实际 Track 提供 Mute / Solo；不可见的 Event Instrument Usage 与 MIDI Channel Root 不再拥有第二套运行时开关。候选集合固定按以下规则计算：
+实际 Track 和共享 Usage / Root 各有独立监听开关，组开关不改写 Track。Conductor 不参与。对当前工程重建有效集合，不计已删除的轨道、已失效的组和没有多名成员的组：
 
-1. 至少一个 Track Solo 时，在全 Project 只保留 `Track Solo && !Track Mute` 的 Track。
-2. 否则，保留全部未 Mute 的结构有效 Track。
-
-Mute 始终胜过 Solo；多个 Track 可以同时 Solo。Conductor Track 不参与该集合。
+1. 有组 Solo 时，仅 Solo 组成员作为候选；此时不再以轨道 Solo 进行二次收窄。
+2. 否则，若有轨道 Solo，仅这些轨道为候选；两类都没有时取所有可播放轨道。
+3. 在候选中排除本轨或所属组 Mute 的所有轨道。批量设置一类轨道开关只发布一次最终过滤；失败还原。
 
 每次主播放任务在取得 Project edit lock、确认当前 canonical 可消费之后，必须根据**当前** Project Track 集合和当前 Mute/Solo 状态重新冻结候选集合，再生成 realtime plan。候选集合不得只在 Playback Controller、Project Session 或窗口创建时计算一次；播放控制器存活期间新建、删除、改绑或改变共享组归属的 Track 必须从下一次播放开始正确参与。
 ### 13.10.3 Mute / Solo 不改变 compiled result

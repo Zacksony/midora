@@ -141,7 +141,8 @@ internal readonly record struct TrackHeaderView(
 
 internal readonly record struct TrackHeaderInteraction(
     MidoraId? SelectedTrackId, bool ConductorSelected, int? Hovered, int? Pressed,
-    int? HoveredChip, MidoraId? HoverGroup, MidoraId? PressedGroup, MidoraId? MenuGroup);
+    int? HoveredChip, MidoraId? HoverGroup, MidoraId? PressedGroup, MidoraId? MenuGroup,
+    IReadOnlySet<MidoraId>? Selection = null);
 
 internal sealed class TrackHeaderPainter(FrameworkElement host)
 {
@@ -160,7 +161,14 @@ internal sealed class TrackHeaderPainter(FrameworkElement host)
     private Brush? _penRedSubtleBrush, _penSuccessSubtleBrush;
     private TimelineGlyphCache? _icons;
     private const double TrackIconSize = 20;
-    internal void ClearIcons() => _icons?.Clear();
+    private const double SettingsIconSize = 16;
+    private const string SettingsIconKey = "Fluent.Settings20Regular";
+    private GeometryGroup? _settingsIcon;
+    internal void ClearIcons()
+    {
+        _icons?.Clear();
+        _settingsIcon = null;
+    }
 
     internal void Draw(DrawingContext context, TrackHeaderView view, TrackHeaderInteraction input,
         Brush text, Brush border, Brush red, Brush success, Brush redSubtle, Brush successSubtle, IReadOnlyList<TimelineLaneState>? monitoring = null)
@@ -324,7 +332,8 @@ internal sealed class TrackHeaderPainter(FrameworkElement host)
                     2,
                     2);
             }
-            double labelRightInset = view.Mode == TimelineSurfaceMode.Conductor ? 14 : 52;
+            double labelRightInset = view.Mode == TimelineSurfaceMode.Conductor ? 14 :
+                arrangementLane is { CanContainSegments: true } ? 71 : 52;
             context.PushClip(new RectangleGeometry(new Rect(6 + contentIndent, laneTop, Math.Max(0, laneHeaderWidth - labelRightInset - contentIndent), headerVisualHeight)));
             context.DrawText(formatted, new Point(8 + contentIndent, y));
             if (secondaryFormatted is not null)
@@ -341,6 +350,9 @@ internal sealed class TrackHeaderPainter(FrameworkElement host)
                     ? states[lane]
                     : TimelineLaneState.None;
                 double commandY = laneTop + Math.Max(0, (headerVisualHeight - 16) / 2);
+                if (commandDescriptor.CanContainSegments)
+                    DrawFluentTrackIcon(context, SettingsIconKey, laneTop, headerVisualHeight,
+                        secondaryText, laneHeaderWidth - 50 - TrackIconSize / 2);
                 DrawArrangementLaneCommand(
                     context,
                     "M",
@@ -403,6 +415,11 @@ internal sealed class TrackHeaderPainter(FrameworkElement host)
             command = TimelineLaneHeaderCommand.ToggleExpanded;
             return true;
         }
+        if (descriptor is { CanContainSegments: true } && x >= width - 60 && x < width - 41)
+        {
+            command = TimelineLaneHeaderCommand.Properties;
+            return true;
+        }
         if (descriptor is not null
             && IsMonitorableArrangementLane(descriptor.Value.Kind)
             && x >= width - 41 && x < width - 21)
@@ -462,7 +479,7 @@ internal sealed class TrackHeaderPainter(FrameworkElement host)
 
         double contentIndent = descriptor.IsSharedGroup ? 33 : 23;
         double textX = 8 + contentIndent;
-        double maximumRight = view.Width - 46;
+        double maximumRight = view.Width - 65;
         double width = Math.Min(secondary.Width + 6, maximumRight - textX + 3);
         if (width <= 4) return false;
         double primaryY = laneTop + Math.Max(0, (headerHeight - combinedHeight) / 2);
@@ -489,8 +506,8 @@ internal sealed class TrackHeaderPainter(FrameworkElement host)
     private static bool IsSelectedArrangementTrackLane(ArrangementLaneDescriptor descriptor, TrackHeaderInteraction input) =>
         descriptor.Kind == ArrangementLaneKind.Conductor
             ? input.ConductorSelected
-            : input.SelectedTrackId is MidoraId selectedTrackId
-                && descriptor.ObjectId == selectedTrackId
+            : descriptor.ObjectId is MidoraId id
+                && (input.Selection?.Contains(id) ?? input.SelectedTrackId == id)
                 && IsSelectableArrangementTrackLane(descriptor.Kind);
 
     private void DrawArrangementDisclosure(
@@ -639,6 +656,21 @@ internal sealed class TrackHeaderPainter(FrameworkElement host)
         double iconLeft)
     {
         if (host.TryFindResource(resourceKey) is not Geometry geometry || geometry.Bounds.IsEmpty) return;
+        if (resourceKey == SettingsIconKey)
+        {
+            // Scale the vector inside the existing cell before either renderer rasterizes it.
+            if (_settingsIcon is null || !ReferenceEquals(_settingsIcon.Children[0], geometry))
+            {
+                const double scale = SettingsIconSize / TrackIconSize;
+                _settingsIcon = new GeometryGroup
+                {
+                    Children = new GeometryCollection { geometry },
+                    Transform = new ScaleTransform(scale, scale, TrackIconSize / 2, TrackIconSize / 2)
+                };
+                if (geometry.IsFrozen) _settingsIcon.Freeze();
+            }
+            geometry = _settingsIcon;
+        }
         double translateY = Math.Round(laneTop + (laneHeight - TrackIconSize) / 2);
         if (RenderOptions.GetEdgeMode(host) == EdgeMode.Aliased)
         {

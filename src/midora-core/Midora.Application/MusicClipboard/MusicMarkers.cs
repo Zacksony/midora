@@ -18,8 +18,8 @@ internal readonly record struct MusicObjectDescriptor(Guid Session, long Revisio
     internal static bool IsStandalone(MusicType type) => type is >= MusicType.Marker and <= MusicType.ParameterSeries
         || IsStructureType(type);
     internal static bool IsStructureType(MusicType type) => type is >= MusicType.EventInstrument and <= MusicType.EnvelopePreset
-        or >= MusicType.Segments and <= MusicType.ArrangementSegmentsWithLanes;
-    internal bool IsArrangement => Type is >= MusicType.Segments and <= MusicType.ArrangementSegmentsWithLanes;
+        or >= MusicType.Segments and <= MusicType.MixedTracks;
+    internal bool IsArrangement => Type is >= MusicType.Segments and <= MusicType.MixedTracks;
     internal bool IsStructure => IsStructureType(Type);
     internal ProjectObjectClipboardKind Family => Type switch
     {
@@ -27,6 +27,7 @@ internal readonly record struct MusicObjectDescriptor(Guid Session, long Revisio
         MusicType.MidiSegments => ProjectObjectClipboardKind.MidiSegments,
         MusicType.ArrangementSegments or MusicType.ArrangementSegmentsWithLanes => ProjectObjectClipboardKind.ArrangementSegments,
         MusicType.LogicalTrack => ProjectObjectClipboardKind.LogicalTrack,
+        MusicType.MixedTracks => ProjectObjectClipboardKind.MixedTracks,
         MusicType.PureMidiTrack => ProjectObjectClipboardKind.PureMidiTrack,
         MusicType.Marker or MusicType.Conductor => ProjectObjectClipboardKind.ConductorEvents,
         MusicType.Opaque => ProjectObjectClipboardKind.OpaqueMidiEvents,

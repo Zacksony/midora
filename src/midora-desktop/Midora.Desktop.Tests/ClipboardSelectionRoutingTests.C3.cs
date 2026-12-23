@@ -98,6 +98,50 @@ public sealed partial class ClipboardSelectionRoutingTests
     }
 
     [Fact]
+    public async Task MixedTracksPreserveSelectionAndInsertOnceAfterThePrimaryInBothHeaderHosts()
+    {
+        using var storage = new PrivateSlot();
+        string root = storage.Paths.TemporaryRoot;
+        await MusicSamples.CreateTrioAsync(root);
+        await using var session = new DesktopSessionController();
+        await session.OpenProjectAsync(Path.Combine(root, "A-480.midora"));
+        var exchange = new Exchange(session, storage.Slot);
+        var p = session.Project!;
+        var original = p.ArrangementTracks.ToArray();
+        Assert.Equal(2, original.Length);
+        var headers = exchange.Arrangement.TrackHeaders;
+        var view = session.OpenSegment(p.Tracks[0].Segments[0].Id);
+        view.ShowTracks = true;
+        headers.Select(original.Select(t => t.TrackId).ToArray(), original[0].TrackId);
+        MusicCommandContext Context() =>
+            MusicCommandContext.For(session.Document, view, Site.Header, headers.SelectedTrackId)!.Value;
+        var source = Context();
+        Assert.Equal(Kind.MixedTracks, source.Fixed.Family);
+        await exchange.Copy(source);
+        Assert.Equal(Kind.MixedTracks, storage.Slot.Query().Objects?.Family);
+        await exchange.Paste(Context());
+        Assert.Same(view, session.ActiveWorkspace);
+        Assert.Equal(4, p.ArrangementTracks.Count);
+        var copies = p.ArrangementTracks.Skip(1).Take(2).ToArray();
+        Assert.Equal(original.Select(t => t.Kind), copies.Select(t => t.Kind));
+        Assert.True(headers.SelectedIds.SetEquals(copies.Select(t => t.TrackId)));
+        Assert.Empty(view.Selection.Ids);
+        Assert.Single(p.EventInstruments);
+        Assert.Equal(2, p.EventInstrumentUsages.Count);
+        session.Undo();
+        Assert.True(headers.SelectedIds.SetEquals(original.Select(t => t.TrackId)));
+        session.Redo();
+        Assert.True(headers.SelectedIds.SetEquals(copies.Select(t => t.TrackId)));
+        var arrangement = exchange.Arrangement;
+        await exchange.Copy(MusicCommandContext.For(session.Document, arrangement, Site.Header,
+            headers.SelectedTrackId)!.Value, cut: true);
+        Assert.Equal(original, p.ArrangementTracks);
+        Assert.Empty(headers.SelectedIds);
+        session.Undo();
+        Assert.True(headers.SelectedIds.SetEquals(copies.Select(t => t.TrackId)));
+    }
+
+    [Fact]
     public async Task C3HeadersIsolateDependenciesKeepRootSelectionAndHistoryAfterClear()
     {
         using var storage = new PrivateSlot();

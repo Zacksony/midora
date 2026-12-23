@@ -4,6 +4,83 @@ namespace Midora.Audio.Bass.Tests;
 
 public sealed class MidiRenderEventStreamProtocolTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void InvalidLastSourceDoesNotChangeDemandOrPermanentlyBypassCachedOwners(bool cacheHit)
+    {
+        MidiRenderEventDemandState demand = new(CreateCachedPlan(new DemandAwarePeriodicProvider(), cacheHit));
+        Assert.Throws<ArgumentException>(() => demand.ApplyMonitoringCommands(
+            [MidiMonitoringCommand.DisableSource(0), MidiMonitoringCommand.DisableSource(1)]));
+        Assert.False(demand.ApplyMonitoringCommands([MidiMonitoringCommand.EnableSource(0)]));
+        Assert.Equal(!cacheHit, demand.Capture().MayDemandSource(0, 0, 10_000));
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    [Theory]
+    [InlineData(0, SharedAudioWorkerControl.CommandCapacity + 1)]
+    [InlineData(SharedAudioWorkerControl.CommandCapacity - 1, 2)]
+    [InlineData(SharedAudioWorkerControl.CommandCapacity, 1)]
+    public void FullControlRingRejectsWholeBatchBeforeChangingTheRollingEventGeneration(
+        int queuedCount,
+        int rejectedCount)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string directory = CreateDirectory();
+        try
+        {
+            using SharedAudioWorkerControl control = SharedAudioWorkerControl.Create($"Midora-{Guid.NewGuid():N}");
+            using SharedAudioWorkerControl worker = SharedAudioWorkerControl.Open(control.Name);
+            DemandAwarePeriodicProvider provider = new();
+            MidiRenderPlan plan = CreateCachedPlan(provider, cacheHit: true);
+            using MidiRenderEventStreamProducer producer = Assert.IsType<MidiRenderEventStreamProducer>(
+                MidiRenderEventStreamProducer.Create(plan, directory));
+            using MidiRenderEventStreamReader reader = new(producer.Descriptor);
+            reader.RequestThrough(10_000);
+            Assert.True(SpinWait.SpinUntil(() => reader.IsCompleted, TimeSpan.FromSeconds(5)));
+
+            MidiMonitoringCommand enable = MidiMonitoringCommand.EnableSource(0);
+            MidiMonitoringCommand disable = MidiMonitoringCommand.DisableSource(0);
+            Assert.True(control.TryEnqueueMonitoringCommands(Enumerable.Repeat(enable, queuedCount).ToArray()));
+            Assert.False(control.TryEnqueueMonitoringCommands(
+                Enumerable.Repeat(disable, rejectedCount).ToArray(), producer, rewindFrame: 2_000));
+            for (int i = 0; i < queuedCount; i++)
+            {
+                Assert.True(worker.TryDequeue(out AudioWorkerControlCommand queued));
+                Assert.Equal(enable, queued.MonitoringCommand);
+            }
+            Assert.False(worker.TryDequeue(out _));
+            Assert.Throws<ArgumentException>(() => control.TryEnqueueMonitoringCommands(
+                [disable, MidiMonitoringCommand.EnableSource(1)], producer, rewindFrame: 2_000));
+            Assert.False(worker.TryDequeue(out _));
+
+            // Reaffirming the original state must still be a no-op. A leaked
+            // disable would force permanent synthesis on the following enable.
+            Assert.True(control.TryEnqueueMonitoringCommands([enable], producer, rewindFrame: 2_000));
+            Assert.True(worker.TryDequeue(out AudioWorkerControlCommand unchanged));
+            Assert.Equal(enable, unchanged.MonitoringCommand);
+            Assert.True(reader.IsCompleted);
+            Assert.False(reader.TryPeek(out _));
+            Assert.Equal(0, provider.DemandedQueryCount);
+
+            Assert.True(control.TryEnqueueMonitoringCommands([disable, enable], producer, rewindFrame: 3_000));
+            Assert.True(worker.TryDequeue(out AudioWorkerControlCommand first));
+            Assert.True(worker.TryDequeue(out AudioWorkerControlCommand second));
+            Assert.False(worker.TryDequeue(out _));
+            Assert.Equal(disable, first.MonitoringCommand);
+            Assert.Equal(enable, second.MonitoringCommand);
+            reader.Seek(3_000);
+            reader.RequestThrough(10_000);
+            Assert.True(SpinWait.SpinUntil(() => reader.IsCompleted, TimeSpan.FromSeconds(5)));
+            Assert.True(reader.TryDequeue(out ScheduledPortMidiMessage value));
+            Assert.Equal(3_000L, value.Scheduled.SampleFrame);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     [Fact]
     public void RoundTripsChannelModeSystemExclusivePayload()
     {

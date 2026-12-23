@@ -1380,7 +1380,7 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
         get => IsArrangement ? TrackHeaders.SelectedTrackId : null;
         set
         {
-            if (!IsArrangement || value == TrackHeaders.SelectedTrackId) return;
+            if (!IsArrangement || value == TrackHeaders.SelectedTrackId && TrackHeaders.SelectedIds.Count <= 1) return;
             TrackHeaders.SelectedTrackId = value;
             ActiveLane = value is { } id
                 ? TrackHeaders.Rows?.ArrangementLanes.FirstOrDefault(row => row.ObjectId == id) is { ObjectId: not null } hit
@@ -1388,6 +1388,15 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
                 : IsConductorTrackSelected ? 0 : null;
             Raise();
         }
+    }
+    internal void SyncHeaderSelection()
+    {
+        if (!IsArrangement) return;
+        ActiveLane = IsConductorTrackSelected ? 0 : SelectedArrangementTrackId is { } id &&
+            TrackHeaders.Rows?.ArrangementLanes.FirstOrDefault(l => l.ObjectId == id) is { ObjectId: not null } row
+                ? row.Lane : null;
+        Raise(nameof(SelectedArrangementTrackId));
+        Raise(nameof(IsConductorTrackSelected));
     }
     public bool IsConductorTrackSelected
     {
@@ -2136,14 +2145,7 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
         {
             _segmentPreviewCache.Remove(staleId);
         }
-        if (SelectedArrangementTrackId is MidoraId selectedTrackId)
-        {
-            var selected = lanes.FirstOrDefault(value => value.ObjectId == selectedTrackId &&
-                value.Kind is ArrangementLaneKind.LogicalTrack or ArrangementLaneKind.PureMidiTrack
-                    or ArrangementLaneKind.DamagedLogicalTrack or ArrangementLaneKind.DamagedPureMidiTrack);
-            if (!selected.ObjectId.HasValue) SelectedArrangementTrackId = null;
-            else ActiveLane = selected.Lane;
-        }
+        bool hadTrack = SelectedArrangementTrackId.HasValue;
         Context = $"{lanes.Count - 1} tracks · {items.Count(item => item.Kind == TimelineItemKind.Segment)} segments";
         Snapshot = new(
             revision,
@@ -2157,6 +2159,7 @@ public sealed partial class TimelineWorkspaceViewModel : WorkspaceViewModel, IPl
             lanes,
             conductorPreviewSource: conductor.ArrangementSource);
         TrackHeaders.Rows = Snapshot.HeaderRows;
+        if (hadTrack) SyncHeaderSelection();
         RulerSnapshot = conductor.RulerSnapshot;
     }
 

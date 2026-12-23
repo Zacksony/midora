@@ -383,6 +383,7 @@ public static class HostedWorkspaceLifecycleTests
         Assert.Equal(2, workspace.Strip.Selection.Ids.Count);
         Assert.Equal(revision, session.Document.PublicationRevision);
         Assert.Equal(history, session.Document.History.Count);
+        VerifyHeaderDialogTargets(window, session, shell, workspace);
 
         void Check(TimelineSurface source, Window dialog)
         {
@@ -406,6 +407,111 @@ public static class HostedWorkspaceLifecycleTests
             Assert.Same(source, FocusManager.GetFocusedElement(FocusManager.GetFocusScope(source)));
             Assert.Same(source, Keyboard.FocusedElement);
             Assert.Same(source, typeof(MainWindow).GetProperty("CommandSurface", Private)!.GetValue(window));
+        }
+    }
+
+    private static void VerifyHeaderDialogTargets(MainWindow window, DesktopSessionController session,
+        FrameworkElement shell, TimelineWorkspaceViewModel segment)
+    {
+        InteractiveDesktop.Require();
+        session.Execute(ProjectDomainEditCommands.CreateLogicalTrack("Other"));
+        session.Execute(ProjectDomainEditCommands.CreatePureMidiTrackWithNewRoot("Drums"));
+        var project = session.Project!;
+        var midi = project.PureMidiTracks.Single();
+        var selected = project.Tracks.Select(t => t.Id).ToArray();
+        var names = project.Tracks.Select(t => t.Name).ToArray();
+        segment.ShowTracks = true;
+        Layout(shell);
+        var headers = segment.TrackHeaders;
+        headers.Select(selected, selected.Last(), selected.First());
+        var initial = headers.Selection;
+        var notes = segment.Selection.Ids.ToArray();
+        int history = session.Document!.History.Count;
+        var sidebar = Assert.Single(Descendants<SegmentTrackHeaders>(shell), h => h.IsVisible);
+        var lane = headers.Rows!.ArrangementLanes.Single(l => l.ObjectId == midi.Id).Lane;
+        // Use the hit test and press/release path, not a preselected row.
+        var gear = Enumerable.Range(0, (int)sidebar.ActualWidth)
+            .Select(x => new Point(x, SegmentTrackHeaders.Header + (lane + 0.5) * sidebar.RowHeight))
+            .First(p => sidebar.HitAt(p) is { Command: TimelineLaneHeaderCommand.Properties } hit && hit.Lane == lane);
+        // OnMouseDown focuses the pane before BeginPress. Otherwise WPF quite
+        // correctly returns keyboard focus to the previously active strip.
+        Assert.True(sidebar.Focus());
+        Check(segment, () => { sidebar.BeginPress(gear, 1); sidebar.EndPress(gear, false); }, [midi.Id], "Edited MIDI");
+        Assert.Equal("Edited MIDI", midi.Name);
+        Assert.True(sidebar.IsKeyboardFocusWithin);
+        Check(segment, Shortcut, selected);
+        Check(segment, MenuProperties, selected);
+        Check(segment, () => Invoke(window, "OnSegmentTrackRequested", sidebar,
+            new TrackHeaderRequest(headers.Rows!, lane, TrackHeaderAction.OpenChip)), null);
+        Assert.Equal(notes, segment.Selection.Ids);
+
+        var arrangement = session.OpenArrangement();
+        Layout(shell);
+        var timeline = Assert.Single(Descendants<TimelineSurface>(shell), t =>
+            t.IsVisible && t.SurfaceMode == TimelineSurfaceMode.Arrangement);
+        Assert.True(timeline.Focus());
+        Check(arrangement, () => Invoke(window, "OnTimelineLaneHeaderCommandInvoked", timeline,
+            new TimelineLaneHeaderCommandEventArgs(lane, TimelineLaneHeaderCommand.Properties)), [midi.Id]);
+        Assert.True(timeline.IsKeyboardFocusWithin);
+        Check(arrangement, Shortcut, selected);
+        Check(arrangement, MenuProperties, selected);
+        var selectedRow = headers.Rows!.ArrangementLanes.Single(l => l.ObjectId == selected[0]);
+        Check(arrangement, () => Invoke(window, "OnTimelineLaneHeaderCommandInvoked", timeline,
+            new TimelineLaneHeaderCommandEventArgs(selectedRow.Lane, TimelineLaneHeaderCommand.Properties)), [selected[0]]);
+        Check(arrangement, () => Invoke(window, "OnArrangementMidiRouteInvoked", timeline,
+            new TimelineArrangementMidiRouteEventArgs(midi.Id, midi.MidiChannelRootId)), null);
+        Assert.Equal(names, project.Tracks.Select(t => t.Name));
+        Assert.Equal(history + 1, session.Document.History.Count);
+
+        void Shortcut() => Assert.Equal(true, Invoke(window, "TryOpenActiveProperties"));
+
+        void MenuProperties()
+        {
+            // The row under the menu isn't the primary, but is a member.
+            var row = headers.Rows!.ArrangementLanes.Single(l => l.ObjectId == selected[0]);
+            var menu = new ContextMenu();
+            Invoke(window, "PopulateTrackHeaderMenu", menu, row, null);
+            var properties = Assert.Single(menu.Items.OfType<MenuItem>(), item => Equals(item.Header, "Properties…"));
+            Assert.True(properties.IsEnabled);
+            properties.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, properties));
+        }
+
+        void Check(TimelineWorkspaceViewModel host, Action open, MidoraId[]? ids, string? name = null)
+        {
+            Exception? failure = null;
+            bool seen = false;
+            var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(20) };
+            void Inspect(object? sender, EventArgs e)
+            {
+                var dialog = window.OwnedWindows.OfType<Window>().FirstOrDefault(w => w.IsVisible);
+                if (dialog == null) return;
+                try
+                {
+                    Assert.False(seen, "A second dialog opened unexpectedly.");
+                    seen = true;
+                    if (ids == null) Assert.IsType<MidiChannelRootSettingsDialog>(dialog);
+                    else
+                    {
+                        var properties = Assert.IsType<TrackPropertiesDialog>(dialog);
+                        Assert.True(properties.PreviewPlan!.Direct.SetEquals(ids));
+                        if (name == null) return;
+                        var field = properties.Fields.Children.OfType<Grid>().Single(g => Equals(g.Tag, "Name"));
+                        Descendants<TextBox>(field).First().Text = name;
+                        properties.ConfirmButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }
+                }
+                catch (Exception error) { failure ??= error; }
+                finally { if (dialog.IsVisible) dialog.Close(); }
+            }
+            timer.Tick += Inspect;
+            timer.Start();
+            try { open(); }
+            finally { timer.Stop(); timer.Tick -= Inspect; }
+            Assert.Null(failure);
+            Assert.True(seen);
+            Layout(shell);
+            Assert.Same(host, session.ActiveWorkspace);
+            Assert.Equal(initial, host.TrackHeaders.Selection);
         }
     }
 

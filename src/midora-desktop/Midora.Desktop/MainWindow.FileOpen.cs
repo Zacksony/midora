@@ -149,6 +149,8 @@ public partial class MainWindow
         }
 
         if (!midi) RecordRecentProject(file.FullPath);
+        if (!midi && _session.MonitoringRestoreNotice is { } notice)
+            MessageDialog.Show(this, notice, "Track Monitoring", MessageBoxButton.OK, MessageBoxImage.Warning);
         if (diagnostics is { Count: > 0 })
         {
             int warningCount = diagnostics.Count(value => value.Severity == DiagnosticSeverity.Warning);

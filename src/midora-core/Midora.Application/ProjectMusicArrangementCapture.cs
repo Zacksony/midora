@@ -19,6 +19,7 @@ public static partial class ProjectObjectClipboard
             Kind.ArrangementSegments => MusicType.ArrangementSegments,
             Kind.LogicalTrack => MusicType.LogicalTrack,
             Kind.PureMidiTrack => MusicType.PureMidiTrack,
+            Kind.MixedTracks => MusicType.MixedTracks,
             _ => throw new NotSupportedException()
         };
         ClipboardCaptureScope.ReserveMetadata(ids.Count, 2048);

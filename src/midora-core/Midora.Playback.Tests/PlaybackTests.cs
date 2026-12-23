@@ -822,6 +822,35 @@ public sealed class PlaybackTests
     }
 
     [Fact]
+    public void BatchMonitoringCommitsOneFinalTransitionAndRollsBackAllBits()
+    {
+        string soundFont = CreateTemporarySoundFont();
+        try
+        {
+            var (project, second) = CreateMonitoringRoutingProject();
+            var first = project.Tracks[0];
+            FakeBackend backend = new() { ThrowMonitoringCommands = true };
+            using PlaybackController controller = new(new ProjectCompilationSession(project, soundFont), backend);
+            controller.Start();
+            void Change() => controller.ReplaceMonitoringStates([first.Id, second.Id], [second.Id], [], []);
+            Assert.Throws<InvalidOperationException>(Change);
+            backend.ThrowMonitoringCommands = false;
+            Change();
+            Assert.Equal(2, backend.MonitoringApplyCount);
+            Assert.Equal(2, backend.MonitoringCommands.Count(command =>
+                command.Kind == MidiMonitoringCommandKind.SetSourceEnabled && !command.SourceEnabled));
+            Change();
+            Assert.Throws<InvalidOperationException>(() =>
+                controller.ReplaceMonitoringStates([], [new MidoraId(50000)], [], []));
+            Assert.Equal(2, backend.MonitoringApplyCount);
+            controller.ResetMonitoringStates();
+            Assert.Equal(3, backend.MonitoringApplyCount);
+            controller.Stop();
+        }
+        finally { File.Delete(soundFont); }
+    }
+
+    [Fact]
     public void FailedMonitoringCommandRollsBackRuntimeFilterState()
     {
         string soundFont = CreateTemporarySoundFont();

@@ -460,7 +460,7 @@ internal sealed class MusicRead(IDisposable transfer, FileStream lease, byte[] s
                 var host = target.Instrument != default ? target.Resolve(document.Project) : default;
                 result.Timing = new(new(source, destination, mode!.Value),
                     version.Objects is { IsStructure: true, IsArrangement: false, Type: not MusicType.ValueCurveContent }
-                        or { Type: MusicType.PureMidiTrack or MusicType.LogicalTrack } ? 0 : tick, host.TemplateLength);
+                        or { Type: MusicType.PureMidiTrack or MusicType.LogicalTrack or MusicType.MixedTracks } ? 0 : tick, host.TemplateLength);
             }
             checkpoint?.Invoke(MusicStage.Reading);
             MusicCodec.Read(lease, scope, version, result, context.Token, pageRead: pageRead);

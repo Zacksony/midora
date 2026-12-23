@@ -305,6 +305,8 @@ Unavailable
 
 `Unavailable` 不得伪装成 `Mixed`。`Mixed` 字段初始 Disabled，并在右侧提供单图标“编辑为统一值”入口；启用后清空或使用安全默认值。每个已经修改或启用统一值的字段都提供单图标“恢复原值”入口；原始状态为 `Mixed` 时，恢复后重新 Disabled 并重新显示统一值入口。没有可展示字段时 `Properties...` Disabled；仅有只读字段时仍允许打开只读 Properties 对话框。
 
+轨道多选即使字段同值也默认保持各自原值，逐项显式启用、逐项 Restore。名称、颜色直接目标与换绑影响范围按 §24.7.5 分开。预览不得触发音乐编辑；仅确认后一次提交，校验错误须留窗。
+
 ### 17.4.4 属性提交
 
 Properties 对话框中的文本、Toggle、Combo、枚举与引用选择全部只修改本地 Draft，不得因键入、选择、Enter 或失焦直接改 Project。底部固定提供 `OK` 与 `Cancel`：

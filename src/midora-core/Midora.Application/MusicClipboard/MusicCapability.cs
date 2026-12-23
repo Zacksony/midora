@@ -53,6 +53,8 @@ internal readonly record struct MusicCapability(
             "whole Segments", "compatible relative tracks", "conversion loss or parameter binding", ArrangementV3),
         Kind.LogicalTrack => new(Header, TrackRelative, NewRoots, "logical track", "removable track",
             "an Arrangement position", "nonempty track or unresolved dependencies", ArrangementV3),
+        Kind.MixedTracks => new(Header, TrackRelative, NewRoots, "mixed tracks", "removable tracks",
+            "an Arrangement position", "track regrouping or unresolved dependencies", ArrangementV3),
         Kind.PureMidiTrack => new(Header, TrackRelative, NewRoots, "MIDI track", "removable track",
             "an Arrangement position", "nonempty track", ArrangementV3),
         Kind.EventInstrument => new(Browser, Structure, NewRoots, "Event Instrument", "deletable definition",
