@@ -1,6 +1,8 @@
 # 04｜播放状态、默认值和性能专项
 
-[工作台](README.md) · [首轮答复](05-Decisions.md#play) · [W0 人工验收通过（UAT-EP-01.a）](09-Batch-I-Implementation.md#uat)；下文保留实施前调查。[W8、W9 的复现、对照、归因与可行性报告](15-Batch-VI-Investigation.md#results)已另列；本轮不做产品修改或用户验收。对照 [SRS 13](../Midora-SRS-Initial-Release-v0.1/13-Playback-and-Preview.md) 与 [SRS 18](../Midora-SRS-Initial-Release-v0.1/18-Editing-Workspaces-and-Editors.md)。
+[工作台](README.md) · [首轮答复](05-Decisions.md#play) · [W0 人工验收通过（UAT-EP-01.a）](09-Batch-I-Implementation.md#uat)；下文保留实施前调查。[W8、W9 的复现、对照、归因与可行性报告](15-Batch-VI-Investigation.md#results)已另列；尚未实施 VI 产品改动。对照 [SRS 13](../Midora-SRS-Initial-Release-v0.1/13-Playback-and-Preview.md) 与 [SRS 18](../Midora-SRS-Initial-Release-v0.1/18-Editing-Workspaces-and-Editors.md)。
+
+**调查后的下一步：** [修订 6 已确认 11/11](18-Batch-VI-Decisions.md) · [修订 7 已确认 7/7](20-Batch-VI-Follow-up.md#questions) · [修订 8 已确认 1/1](20-Batch-VI-Follow-up.md#q-aud20) · [实施顺序与退出条件](17-Batch-VI-Implementation-Plan.md#order) · [复测与未来人工验收](19-Batch-VI-Verification.md#uat)。以下 W8、W9 保留调查背景，现行实施取舍以第 17～20 篇为准，不是已实现行为。
 
 <a id="w0"></a>
 
@@ -17,7 +19,7 @@
 **[Q-LOOP01](05-Decisions.md#q-loop01) 已定：** 只有当前工程有合法、有效的循环来源才能开启。新建、打开、导入、拖放或最近项目**成功接管后** 置关并通知界面，关闭同样清空；接管前失败/取消保留旧工程。若新工程已提交但音频预热失败，也不回流旧循环。旧回调按会话代次作废，未播放也必须同步。
 
 - 按 [现行坐标换算](../../src/midora-desktop/Midora.Desktop/PresentationModels.cs)，段内局部 Tick 先夹到有效内容边界，再按 `工程起点 + (局部 − 内容偏移)` 转换。循环由工程播放会话持有，显示来源与绝对区间。只切 Tab 或改变焦点不关；另一页显式设新范围可接管。仅清除非来源页的范围不干扰当前循环；清除、关闭、删除当前来源或来源范围失效就关。不是每次切页都拿新页空范围覆盖。
-- [Q-RANGE02](05-Decisions.md#q-range02)：标尺新建、改端点、平移与从对象设置使用同一更新入口；拖动中只给预览，取消不改，松手一次提交。[播放控制器 SetLoop](../../src/midora-core/Midora.Playback/PlaybackController.cs) 当前会在播放中对变化后的范围调用 RestartAt；“继续前行”指起播 Tick，不代表换范围时已经能无缝供帧。已开循环时，若播放位置已到或超过新右端，回新起点；在新起点之前则继续前行。按 §13.6.2，Project End Marker 是默认终点，不是显式范围硬上限。区分项目循环、预览键盘、SubVoice 模板 Loop。
+- [Q-RANGE02](05-Decisions.md#q-range02)：标尺新建、改端点、平移与从对象设置使用同一更新入口；拖动中只给预览，取消不改，松手一次提交。[播放控制器 SetLoop](../../src/midora-core/Midora.Playback/PlaybackController.cs) 当前会在播放中对变化后的范围调用 RestartAt；“继续前行”指起播 Tick，不代表换范围时已经能无缝供帧。已开循环且没有待播跳转时，若播放位置已到或超过新右端，回新起点；在新起点之前则继续前行。批次 VI 引入异步交接时，有待播跳转的组合按 [Q-AUD20](20-Batch-VI-Follow-up.md#handoff) 判断。按 §13.6.2，Project End Marker 是默认终点，不是显式范围硬上限。区分项目循环、预览键盘、SubVoice 模板 Loop。
 - [Q-LOOP02 已选 A](06-Follow-up-Decisions.md#q-loop02)：段内来源跟随**原段、原局部范围** ，工程标尺的绝对范围不跟段走。仅在编辑、Undo、Redo 正式生效时，把原区间与当前有效内容区间取交集，再投影为工程时间。只裁去一部分时不要把临时交集覆盖回原锚；若来源消失或交集为空（包括恰好端点相接），关循环并解除来源。Undo 不自动重开或抢回已交给另一页的来源。
 - **复算例：** 段起点 1000、内容偏移 100，局部 [120,220) → 工程 [1020,1120)。整体移到 2000 → [2020,2120)；再裁去左侧 70 Tick（新起点 2070、内容偏移 170）→ [2070,2120)。此时撤销裁剪还原 [2020,2120)；若裁到偏移 220 已关闭，则撤销也保持关。超大 Tick 沿用既有安全换算，不把空区间补成一 Tick。
 
@@ -33,6 +35,8 @@
 <a id="w8"></a>
 
 ## W8　先采基线，再按瓶颈修；性能调查不是预判结果
+
+调查后拆分为 [VI-a 停止与缓存](17-Batch-VI-Implementation-Plan.md#stop)、[VI-b 曲尾与零帧](17-Batch-VI-Implementation-Plan.md#end)、[VI-c 提示](17-Batch-VI-Implementation-Plan.md#tip)、[VI-d～f 冷播、热播与监听](17-Batch-VI-Implementation-Plan.md#cold)。本节编号不变。
 
 共享时间轴：以单调时钟统一关联 UI、控制器、Worker 和设备帧位置。记录累计帧、音频欠载、Buffering 次数/时长、UI 消息排队和帧间隔、CPU 分进程、分配/GC、文件访问量、缓存冷热及停止耗时；设备回调不加分配、锁、磁盘或逐事件日志。提前冻结工程、编译结果、SF、设备/采样率、缓冲配置、音量与 Limiter、线程设置；区分离线可重放逻辑与实时结果。
 
@@ -65,7 +69,9 @@
 
 ## W9　EP-15：循环无额外等待的可行性实验
 
-[Q-AUD01](05-Decisions.md#q-aud01) 仅选 A：本批是连续供帧的可行性研究，不承诺实施新播放链，不研究跨圈延音、混合上一圈尾音、交叉淡化或补发跨界 NoteOn。
+研究已交付。[08 A、09 B、10 B、11 A](18-Batch-VI-Decisions.md#q-aud08) 已决定后续做 [短圈、长圈及手动交接](17-Batch-VI-Implementation-Plan.md#loop)。自动回绕准备充足时必须连续，已知无法连续就明确拒绝、停播但保留有效来源和 Loop。手动切换优先保持设备运行，到安全边界仍未就绪就冻结等待。仅可独立起播却无法安全交接的手动请求允许重开一次。先跳转再改范围或关 Loop 时，按[20 A](20-Batch-VI-Follow-up.md#q-aud20)优先用仍有效的待播目标判断下一步，不以它代替实际进度。详见[切换结果表](20-Batch-VI-Follow-up.md#transitions)。
+
+[Q-AUD01](05-Decisions.md#q-aud01) 最初仅选 A：当时是连续供帧的可行性研究，现在仍不引入跨圈延音、混合上一圈尾音、交叉淡化或补发跨界 NoteOn。
 
 **目标不是消除乐曲本身的停顿。** §13.7.2 要求在末端精确关闭活动音、必要清理，回起点按冷启动恢复非音符状态；§13.8 不补发更早的 NoteOn。起点本来就无新音、音色有起音延时、截掉混响或有相位跳变，与“设备断供”不是同一件事。
 
@@ -73,6 +79,6 @@
 
 1. 记录当前一圈头尾的调度、渲染、排队、消费帧与 UI 光标；单圈离线参考给出正式期望 NoteOff/Reset 及起点状态，分别量化额外静音/重帧、正确但天然的静音。
 2. 优先评估同一输出设备上，提前准备下一圈有限首块、按样本边界连续供帧，后台生产端负责换圈，UI 只消费位置。沿用 canonical、按 §4.1.4 / §13.9.1 对完整相对 Tempo 区间积分且只在末端取整的 tick→frame、同 Tick 顺序、非音符状态、独立干净 Unit/池和资源上限。明确 Limiter 前瞻、内部状态、首尾延迟如何保持，不能每圈再塞一次启动延迟。若需改变听感先单独提案。
-3. 对短而稳定的循环可评估有界重用已核验的循环内容，不依赖整曲常驻 PCM；与连续预备比较占用和失效成本。超预算/未就绪用明确 Buffering 或回退原来正确路径，不能漏音、无限忙等或循环输出旧块。Mute/Solo、改范围、关闭 Loop、Seek、Stop、设备丢失、切项目要作废旧轮次，不能把过期帧接进新会话。
+3. 对短而稳定的循环可评估有界重用已核验的循环内容，不依赖整曲常驻 PCM；与连续预备比较占用和失效成本。原研究曾考虑回退旧路径；10 B 已排除此退路。暂时未就绪按既有 Buffering，已知不支持时拒绝，不能漏音、无限忙等或循环输出旧块。Mute/Solo、改范围、关闭 Loop、Seek、Stop、设备丢失、切项目要作废旧轮次，不能把过期帧接进新会话。
 
 **UAT-EP-10（研究门）：** 短于一个回调块、非整块、长循环、极短正 Tick 映射零帧、变速、非零起点、共享状态、跨界音符、静音开头、数千次回绕。记录期望与实得帧序、漂移、欠载、峰值及中断恢复；准备充分时目标为零额外空帧、漏帧和重复帧。先提交可行性、代价与退路，不预先承诺所有设备零延迟，也不默认引入跨边界延音或交叉淡化。
