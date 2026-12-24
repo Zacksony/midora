@@ -6,6 +6,93 @@ namespace Midora.Audio.Bass.Tests;
 public sealed class UnitPcmCacheIoBridgeTests
 {
     [Fact]
+    public unsafe void RepeatedSeekToIdenticalOffsetCannotBeLostAfterConsumingData()
+    {
+        const int frames = 65_536;
+        using var file = new TemporaryFile(SequencePayload(frames));
+        var plan = CreateSingleFragmentPlan(frames, cacheHit: true);
+        using var reader = new UnitPcmCacheIoBridge(file.Path, plan);
+        var fragment = plan.UnitFragments[0];
+        float* output = stackalloc float[257 * 2];
+        foreach (int start in new[] { 31_200, 31_200, 31_200, 0, 0, 16_380, frames - 257, 8_000, 0 })
+        {
+            Assert.True(SpinWait.SpinUntil(() => reader.IsReadReady(fragment, start, 257),
+                TimeSpan.FromSeconds(3)), $"Seek to {start} lost.");
+            Assert.True(reader.TryReadFrames(fragment, start, output, 257));
+            Assert.Equal((float)start, output[0]);
+            Assert.Equal(-(float)(start + 256), output[513]);
+        }
+        Assert.False(reader.ReadFaulted);
+    }
+
+    [Fact]
+    public unsafe void EmptyRingAndRepositionCannotInvalidateAReadyPairOfParallelHits()
+    {
+        const int frames = 1_048_576;
+        byte[] payload = SequencePayload(frames);
+        using var file = new TemporaryFile([.. payload, .. payload]);
+        MidiSegmentRenderPlan[] segments =
+        [
+            new(1, 3, 0, 0, frames, new string('a', 64), new string('c', 64), 0, true),
+            new(2, 4, 1, 0, frames, new string('b', 64), new string('d', 64), payload.Length, true)
+        ];
+        MidiRenderPlan plan = new(48_000, frames,
+            [new MidiPortRenderPlan(0, [new(0, MidiMessage.ProgramChange(0, 0), 0),
+                new(0, MidiMessage.ProgramChange(1, 0), 1)])], [1, 2], segments: segments);
+        using var bridge = new SegmentPcmCacheIoBridge(file.Path, null, plan);
+        float* output = stackalloc float[512];
+        TestReadPair(bridge, segments, output, 0, 1);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        TestReadPair(bridge, segments, output, 1, frames);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(0, allocated);
+        // A second reposition may race the first request. Only the final
+        // demand is consumed, and a fully ready pair is stable until copied.
+        _ = bridge.IsReadReady(segments[0], 222, 64);
+        _ = bridge.IsReadReady(segments[1], 333, 64);
+        TestReadPair(bridge, segments, output, 16_372, 65_539);
+        Assert.False(bridge.ReadFaulted);
+    }
+
+    private static unsafe void TestReadPair(SegmentPcmCacheIoBridge bridge,
+        MidiSegmentRenderPlan[] segments, float* output, int start, int end)
+    {
+        for (int pos = start; pos < end;)
+        {
+            int n = Math.Min(256, end - pos);
+            long deadline = Environment.TickCount64 + 5_000;
+            while (!(bridge.IsReadReady(segments[0], pos, n) & bridge.IsReadReady(segments[1], pos, n)))
+            {
+                if (bridge.ReadFaulted || Environment.TickCount64 >= deadline)
+                    throw new TimeoutException($"No progress at {pos}.", bridge.ReadFault);
+                Thread.Yield();
+            }
+            foreach (var segment in segments)
+            {
+                if (!bridge.TryReadFrames(segment, pos, output, n))
+                    throw new InvalidOperationException($"Lost ready source {segment.SourceIndex} at {pos}.");
+                for (int i = 0; i < n; i++)
+                {
+                    if (output[2 * i] != pos + i || output[2 * i + 1] != -(pos + i))
+                        throw new InvalidOperationException($"Incorrect sample at {pos + i}.");
+                }
+            }
+            pos += n;
+        }
+    }
+
+    private static byte[] SequencePayload(int frames)
+    {
+        float[] samples = new float[2 * frames];
+        for (int i = 0; i < frames; i++)
+        {
+            samples[2 * i] = i;
+            samples[2 * i + 1] = -i;
+        }
+        return AudioPcmCachePayload.Encode(new(48_000, 2, AudioSampleFormat.Float32), samples);
+    }
+
+    [Fact]
     public unsafe void ReadAheadSwitchesSequentialFragmentsWithoutRenderThreadFileIoOrAllocation()
     {
         AudioFormat format = new(48_000, 2, AudioSampleFormat.Float32);

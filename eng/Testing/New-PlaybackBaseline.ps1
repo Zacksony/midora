@@ -5,12 +5,17 @@ param(
     [string] $BassNativeDirectory,
     [switch] $BlockExperiment,
     [switch] $RangeExperiment,
+    [switch] $StopExperiment,
+    [switch] $ReleaseTimings,
     [switch] $AllowProductChanges
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
-if($RangeExperiment -and $BlockExperiment){throw 'Cannot combine distinct experiments.'}
+if ($ReleaseTimings -and !$StopExperiment) { throw 'Release timings extend the isolated Stop experiment.' }
+if(($RangeExperiment -and $BlockExperiment) -or ($StopExperiment -and ($RangeExperiment -or $BlockExperiment))){
+    throw 'Cannot combine distinct experiments.'
+}
 if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw 'Windows x64 required.' }
 $repo = (Resolve-Path "$PSScriptRoot/../..").Path
 if (!$BassNativeDirectory) {
@@ -47,6 +52,7 @@ function Build-Subject($project, $destination, [switch] $Worker) {
         & "$PSScriptRoot/New-PlaybackRangeExperiment.ps1" -Destination $work
         $options += "-p:CustomAfterMicrosoftCommonTargets=$work/range/Range.targets"
     }
+    if($StopExperiment){ $options += "-p:CustomAfterMicrosoftCommonTargets=$work/stop-timing/Stop.targets" }
     dotnet restore $project --locked-mode @options | Out-Host
     if ($LASTEXITCODE) { throw "Locked restore failed: $project" }
     $action = if ($Worker) { 'publish' } else { 'build' }
@@ -62,6 +68,8 @@ try {
     $work = (New-Item -Type Directory -Path "$repo/.tmp/VI-Pair-$([guid]::NewGuid().ToString('N').Substring(0,10))").FullName
     $pair = "$work/subject"
     Write-Host "Building: $pair"
+    if($ReleaseTimings){ & "$PSScriptRoot/New-PlaybackReleaseExperiment.ps1" -Destination $work }
+    elseif($StopExperiment){ & "$PSScriptRoot/New-PlaybackStopExperiment.ps1" -Destination $work }
     Build-Subject 'src/midora-desktop/Midora.Desktop' $pair
     Build-Subject 'src/midora-audio/Midora.Audio.Bass.Worker' "$pair/audio-worker" -Worker
     & "$repo/src/midora-audio/Test-BassNative.ps1" -Directory "$pair/audio-worker" -Architecture win-x64 | Out-Host
@@ -85,6 +93,14 @@ try {
     if($RangeExperiment){
         $manifest.Experiment='range-jit-1'
         $manifest.ExperimentScript=(Get-FileHash "$PSScriptRoot/New-PlaybackRangeExperiment.ps1").Hash
+    }
+    if($StopExperiment){
+        $manifest.Experiment='journal-timing-1'
+        $manifest.ExperimentScript=(Get-FileHash "$PSScriptRoot/New-PlaybackStopExperiment.ps1").Hash
+        if ($ReleaseTimings) {
+            $manifest.Experiment='journal-release-1'
+            $manifest.ReleaseScript=(Get-FileHash "$PSScriptRoot/New-PlaybackReleaseExperiment.ps1").Hash
+        }
     }
     $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath "$pair/subject.json" -Encoding utf8NoBOM
     Write-Output $pair

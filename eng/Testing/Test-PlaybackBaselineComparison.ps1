@@ -3,7 +3,8 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Projection,[Parameter(Mandatory)][string]$Boundary,
     [string]$WindowEnd,[string]$WindowLoop,[string]$Tooltip,[string]$Buffers,[string]$Restart,[string]$Prototype,[string]$End,
-    [string]$Interrupt,[string]$IndexReport,[string]$RestoreTrace,[string]$Simulated,[string]$Offline)
+    [string]$Interrupt,[string]$IndexReport,[string]$RestoreTrace,[string]$Simulated,[string]$Offline,
+    [string]$StopTrace, [string]$SeekTrace, [string]$ReleaseTrace, [string]$MatrixReview)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $compare=Join-Path $PSScriptRoot 'Compare-PlaybackBaseline.ps1'
@@ -122,6 +123,35 @@ $leak.Runs[0].ResidualBytes=4096
 $leak | ConvertTo-Json -Depth 32 -Compress | Set-Content -LiteralPath $copy -Encoding utf8NoBOM
 Assert-Review $copy 'incomplete cleanup'
 # Archived WPF runs can be checked without touching the desktop.
+if($StopTrace){
+    $timings=@(& "$PSScriptRoot/Read-PlaybackStopTimings.ps1" -Path $StopTrace)
+    if(!$timings.Count -or !$timings[0].Passed -or !$timings[0].LastVolumeAfterDrain) {
+        throw 'Expected a full cold stop trace as the first case.'
+    }
+    Reject 'unpaired stop trace' {param($r) $r.Runs[0].Remove('workerStops')} 'production mix' -Report $StopTrace
+    Reject 'missing worker reply' {param($r) $r.Runs[0].workerStops=@()} 'missing stop timings' -Report $StopTrace
+    Reject 'different request in main and worker' {param($r) $r.Runs[0].mainStops[0].Generation++} 'invalid stop order' -Report $StopTrace
+    Reject 'same counters attributed to a different command' {
+        param($r)
+        $r.Runs[0].mainStops[0].Generation++
+        $r.Runs[0].workerStops[0].Generation++
+    } 'stop command' -Report $StopTrace
+    Reject 'unpaired monotonic clocks' {param($r) $r.Runs[0].workerStops[0].Frequency++} 'invalid stop order' -Report $StopTrace
+    Reject 'writer join before drain' {param($r) $r.Runs[0].workerStops[0].Values[6]=1} 'writer drain' -Report $StopTrace
+    Reject 'seal without forced flush' {param($r) $r.Runs[0].workerStops[0].Values[15]=0} 'directory seal' -Report $StopTrace
+    Reject 'last volume omitted' {param($r) $r.Runs[0].workerStops[0].Values[28]=0} 'volume flush' -Report $StopTrace
+    Reject 'stale checkpoint timestamp' {param($r) $r.Runs[0].mainStops[0].Values[24]=1} 'index checkpoint' -Report $StopTrace
+    Reject 'entire directory flush omitted' {
+        param($r)
+        foreach ($i in 9,14,15){ $r.Runs[0].workerStops[0].Values[$i]=0 }
+    } 'stop flush counts' -Report $StopTrace
+    Reject 'entire generation flush omitted' {
+        param($r)
+        foreach ($i in 18,19){ $r.Runs[0].mainStops[0].Values[$i]=0 }
+    } 'stop flush counts' -Report $StopTrace
+    Reject 'missing header timing' {param($r) $r.Runs[0].workerStops[0].Values[16]=0} 'worker flush duration' -Report $StopTrace
+    Reject 'missing checkpoint timing' {param($r) $r.Runs[0].mainStops[0].Values[20]=0} 'main flush duration' -Report $StopTrace
+}
 if($WindowEnd){
     function FirstUi($r){ @($r.Runs[0].Rows | Where-Object { $_.data.test -eq 'ui' })[0].data }
     Reject 'UI stopped but locked' {param($r) (FirstUi $r).released=$false} 'UI stop' -Report $WindowEnd
@@ -297,6 +327,74 @@ if($Interrupt){
     Reject 'missing device re-selection case' {param($r) (InterruptionRow $r).Stops--} 'interruption' -Report $Interrupt
     Reject 'lost cancellation guard' {param($r) (InterruptionRow $r).aborts=0} 'interruption' -Report $Interrupt
     Reject 'omitted command timing' {param($r) (InterruptionRow $r).bumps=@(0)} 'interruption' -Report $Interrupt
+    if ((Read-PlaybackReport $Interrupt).Contains('InterruptTimings')) {
+        Reject 'wrong shutdown sample kind' {param($r) $r.InterruptTimings='?' } 'interruption timing version' -Report $Interrupt
+        Reject 'omitted shutdown breakdown' {param($r) (InterruptionRow $r).Remove('releaseTime')} 'interruption timing scope' -Report $Interrupt
+        Reject 'truncated shutdown duration' {param($r) (InterruptionRow $r).inStop=0} 'interruption timing coverage' -Report $Interrupt
+        Reject 'discarded shutdown wait' {param($r) (InterruptionRow $r).waitExit+=1} 'interruption timing coverage' -Report $Interrupt
+        Reject 'missing final replay' {param($r) (InterruptionRow $r).shutdownFrame=0} 'interruption timing coverage' -Report $Interrupt
+        if ((Read-PlaybackReport $Interrupt).InterruptTimings -ceq 'restart-2') {
+            Reject 'missing restart timing' {param($r) (InterruptionRow $r).Remove('restarts')} 'restart timing scope' -Report $Interrupt
+            Reject 'short restart vector' {param($r) (InterruptionRow $r).restarts=@(0)} 'restart timing count' -Report $Interrupt
+            Reject 'skipped seek stop' {param($r) (InterruptionRow $r).restarts[1]=0} 'restart timing coverage' -Report $Interrupt
+            Reject 'shifted range preparation' {param($r) (InterruptionRow $r).restarts[7]+=1} 'restart timing coverage' -Report $Interrupt
+            Reject 'skipped loop release' {param($r) (InterruptionRow $r).restarts[18]=0} 'restart timing coverage' -Report $Interrupt
+        }
+    }
+}
+if ($SeekTrace) {
+    $seekReport=Read-PlaybackReport $SeekTrace
+    if ($seekReport.Suite -cne 'interrupt' -or $seekReport.Subject.Experiment -cne 'journal-timing-1') {
+        throw 'Expected an instrumented mid-play seek.'
+    }
+    $null=& $compare -Candidate $SeekTrace -SummaryOnly
+    Reject 'missing seek command' {param($r) $r.Runs[0].mainStops=@()} 'missing stop timings' -Report $SeekTrace
+    Reject 'different seek generation' {
+        param($r) (@($r.Runs[0].Rows | Where-Object { $_.data.test -ceq 'interrupt' })[0].data).seekGeneration++
+    } 'seek stop interval' -Report $SeekTrace
+    Reject 'wrong seek lead' {
+        param($r) (@($r.Runs[0].Rows | Where-Object { $_.data.test -ceq 'interrupt' })[0].data).seekStop+=5000
+    } 'seek stop interval' -Report $SeekTrace
+    Reject 'wrong seek stop timing' {
+        param($r) (@($r.Runs[0].Rows | Where-Object { $_.data.test -ceq 'interrupt' })[0].data).restarts[1]=0
+    } 'seek stop interval' -Report $SeekTrace
+    Reject 'wrong seek clock' {
+        param($r) $r.Runs[0].mainStops[8].Frequency++; $r.Runs[0].workerStops[8].Frequency++
+    } 'restart trace order' -Report $SeekTrace
+}
+if ($ReleaseTrace) {
+    $trace=Read-PlaybackReport $ReleaseTrace
+    if ($trace.Suite -cne 'interrupt' -or $trace.Subject.Experiment -cne 'journal-release-1') {
+        throw 'Expected an instrumented release.'
+    }
+    $null=& $compare -Candidate $ReleaseTrace -SummaryOnly
+    Reject 'invalid release provenance' {param($r) $r.Subject.ReleaseScript='other'} 'release experiment scope' -Report $ReleaseTrace
+    Reject 'mismatched release generation' {param($r) $r.Runs[0].mainStops[0].Values[15]++} 'release command' -Report $ReleaseTrace
+    Reject 'false stream source' {param($r) $r.Runs[0].mainStops[8].Values[11]=1} 'producer presence' -Report $ReleaseTrace
+    Reject 'absent producer has data' {param($r) $r.Runs[0].mainStops[8].Values[6]=1} 'unexpected producer measurement' -Report $ReleaseTrace
+    Reject 'missing cancellation marker' {param($r) $r.Runs[0].mainStops[0].Values[14]=0} 'producer exit' -Report $ReleaseTrace
+    Reject 'reversed release order' {param($r) $r.Runs[0].mainStops[0].Values[4]=1} 'release order' -Report $ReleaseTrace
+    Reject 'release after stop' {param($r) $r.Runs[0].mainStops[0].Values[10]=[long]::MaxValue} 'release interval' -Report $ReleaseTrace
+}
+if ($MatrixReview) {
+    $review=Read-PlaybackReport $MatrixReview
+    if ($review.Suite -cne 'matrix' -or $review.MatrixReview -cne 'stop-review-1') {
+        throw 'Expected a focused stop matrix.'
+    }
+    $null=& $compare -Candidate $MatrixReview -SummaryOnly
+    Reject 'wrong review marker' {param($r) $r.MatrixReview='other'} 'matrix review scope' -Report $MatrixReview
+    Reject 'focused matrix presented as full' {param($r) $r.Remove('MatrixReview')} 'row count' -Report $MatrixReview
+    Reject 'review pair in wrong order' {
+        param($r)
+        $pair=@($r.Runs[0].Rows | Where-Object { $_.data.test -ceq 'play' })
+        $pair[0].data,$pair[1].data=$pair[1].data,$pair[0].data
+    } 'matrix review schedule' -Report $MatrixReview
+    Reject 'review playback clock beyond sample' {
+        param($r)
+        $play=@($r.Runs[0].Rows | Where-Object { $_.data.test -ceq 'play' })[0].data
+        $play.stop+=5000
+        $play.wall+=5000
+    } 'transport timing' -Report $MatrixReview
 }
 if($IndexReport){
     function IndexRow($r){ @($r.Runs[0].Rows | Where-Object { $_.data.test -ceq 'index' })[-1].data }

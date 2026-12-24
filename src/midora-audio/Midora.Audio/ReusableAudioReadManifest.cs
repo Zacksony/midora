@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Collections.ObjectModel;
 using System.Text;
 
@@ -16,7 +17,32 @@ public readonly record struct ReusableAudioReadExtent(
     long FileOffset,
     long PayloadLength,
     int BlockIndex,
-    int BlockCount);
+    int BlockCount)
+{
+    // Independently retained from the writer, not reconstructed from a
+    // possibly replaced record when opening the direct read handle.
+    internal AudioBlockDigest Checksum { get; init; }
+}
+
+internal readonly record struct AudioBlockDigest(ulong A, ulong B, ulong C, ulong D)
+{
+    internal static AudioBlockDigest From(ReadOnlySpan<byte> bytes) => new(
+        BinaryPrimitives.ReadUInt64LittleEndian(bytes),
+        BinaryPrimitives.ReadUInt64LittleEndian(bytes[8..]),
+        BinaryPrimitives.ReadUInt64LittleEndian(bytes[16..]),
+        BinaryPrimitives.ReadUInt64LittleEndian(bytes[24..]));
+
+    internal void Write(BinaryWriter writer)
+    {
+        writer.Write(A);
+        writer.Write(B);
+        writer.Write(C);
+        writer.Write(D);
+    }
+
+    internal static AudioBlockDigest Read(BinaryReader reader) => new(
+        reader.ReadUInt64(), reader.ReadUInt64(), reader.ReadUInt64(), reader.ReadUInt64());
+}
 
 public sealed record ReusableAudioReadEntry(
     string Key,
@@ -26,16 +52,25 @@ public sealed record ReusableAudioReadEntry(
 public sealed class ReusableAudioReadLease : IDisposable
 {
     private Action? _release;
+    private readonly Action<ReusableAudioReadEntry>? _isolate;
 
     internal ReusableAudioReadLease(
         IReadOnlyDictionary<string, ReusableAudioReadEntry> entries,
-        Action release)
+        Action release, Action<ReusableAudioReadEntry>? isolate = null)
     {
         Entries = entries;
         _release = release;
+        _isolate = isolate;
     }
 
     public IReadOnlyDictionary<string, ReusableAudioReadEntry> Entries { get; }
+
+    internal void IsolateCorruptPack(string key)
+    {
+        if (_release is not null && Entries.TryGetValue(key, out var leased)
+            && leased.Extents[0].Kind == ReusableAudioReadExtentKind.PackBlock)
+            _isolate?.Invoke(leased);
+    }
 
     public void Dispose()
     {
@@ -47,10 +82,13 @@ public sealed class ReusableAudioReadLease : IDisposable
 public static class ReusableAudioReadManifest
 {
     private const uint Magic = 0x4D52414D; // MARM, little-endian.
-    private const int Version = 1;
+    private const int Version = 2;
     private const int MaximumEntryCount = 1_000_000;
     private const int MaximumExtentCount = 16_000_000;
     private const int MaximumPathByteCount = 32_767;
+    private const int MinimumExtentBytes = 40 + 1; // fixed fields + nonempty path
+    private const int MinimumEntryBytes = 48 + MinimumExtentBytes;
+    internal const string CorruptionSuffix = ".corrupt";
     private static readonly UTF8Encoding StrictUtf8 = new(
         encoderShouldEmitUTF8Identifier: false,
         throwOnInvalidBytes: true);
@@ -104,6 +142,8 @@ public static class ReusableAudioReadManifest
                 writer.Write(extent.BlockIndex);
                 writer.Write(extent.BlockCount);
                 writer.Write(0);
+                if (extent.Kind == ReusableAudioReadExtentKind.PackBlock)
+                    extent.Checksum.Write(writer);
                 writer.Write(pathBytes);
             }
         }
@@ -127,7 +167,8 @@ public static class ReusableAudioReadManifest
             throw new InvalidDataException("The reusable-audio read manifest header is invalid.");
         }
         int entryCount = reader.ReadInt32();
-        if (entryCount < 0 || entryCount > MaximumEntryCount || reader.ReadInt32() != 0)
+        if (entryCount < 0 || entryCount > MaximumEntryCount || reader.ReadInt32() != 0
+            || entryCount > (stream.Length - stream.Position) / MinimumEntryBytes)
         {
             throw new InvalidDataException("The reusable-audio read manifest entry count is invalid.");
         }
@@ -143,7 +184,8 @@ public static class ReusableAudioReadManifest
             if (payloadLength < 0
                 || extentCount <= 0
                 || extentCount > MaximumExtentCount - totalExtentCount
-                || reader.ReadInt32() != 0)
+                || reader.ReadInt32() != 0
+                || extentCount > (stream.Length - stream.Position) / MinimumExtentBytes)
             {
                 throw new InvalidDataException("A reusable-audio read manifest entry is invalid.");
             }
@@ -166,6 +208,8 @@ public static class ReusableAudioReadManifest
                     throw new InvalidDataException(
                         "A reusable-audio read manifest extent is invalid.");
                 }
+                AudioBlockDigest checksum = kind == ReusableAudioReadExtentKind.PackBlock
+                    ? AudioBlockDigest.Read(reader) : default;
                 byte[] pathBytes = reader.ReadBytes(pathLength);
                 if (pathBytes.Length != pathLength)
                 {
@@ -180,7 +224,7 @@ public static class ReusableAudioReadManifest
                     fileOffset,
                     extentLength,
                     blockIndex,
-                    blockCount);
+                    blockCount) { Checksum = checksum };
             }
             ReusableAudioReadEntry entry = new(key, payloadLength, extents);
             ValidateEntry(entry);

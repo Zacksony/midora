@@ -1176,6 +1176,8 @@ realtime plan 必须为全部 Pure MIDI Track（无论其内容由内存集合�
 
 缓存 miss 的 PCM 以 16,384-frame block 直接顺序追加到当前 reusable generation journal；不得先形成完整随机写 sparse spool，再为发布复制一遍完整 payload。每个 block 在追加前计算并写入 checksum，journal 结构、block index/count/length 与 completed-key集合经校验后，完整 generation 通过同卷原子移动和索引提交变为可命中 Pack。未完成 generation、缺失/重复 block、任务取消或崩溃留下的文件只是不在索引内的 dead/orphan bytes，由后续重整回收；任何部分 block 均不得单独命中或被解释为可恢复 BASS voice state。
 
+直接 Pack journal 必须在追加时生成本代连续目录，数据卷逐卷强制落盘后才允许封存目录并强制落盘。接收按会话与本代身份、分卷顺序和实际边界、目录完整性、记录顺序及可发布完成集合校验，不为发布逐块跳读 PCM 文件；不接收旧代、损坏或未封存目录。命中时仍校验实际记录头与实际 payload checksum，错配不得交付。该目录只属于当前运行时，不改变可复用 PCM 的身份与额度。
+
 播放期间允许 journal writer 对专用非音频线程施加有界背压以保证稳定产生缓存；WASAPI callback与BASS native decode线程仍不得直接做磁盘 I/O。必须分别记录 journal 已提交 entry/live bytes、cache read wait 与 cache write wait，使事件生产落后、缓存读取等待和缓存写入背压可区分。
 
 ### 13.19.12 约 200 ms 性能基准

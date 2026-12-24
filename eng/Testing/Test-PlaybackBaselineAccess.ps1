@@ -28,4 +28,11 @@ Expect-Refusal @{Suite='projection';Ahead=101} 'Only buffers'
 Expect-Refusal @{Suite='journal';First=2;Repeat=2} 'journal: indices'
 Expect-Refusal @{Suite='loops';SoundFont='unused.sf2'} 'Extra SF2'
 Expect-Refusal @{Suite='boundary';RangeExperiment=$true} 'Range instrumentation'
-Write-Host "Rejected $($devices.Count+$windows.Count) live groups without permissions, and 4 invalid requests; no executable invoked."
+Expect-Refusal @{Suite='journal';StopExperiment=$true} 'Stop instrumentation'
+Expect-Refusal @{Suite='windowend';StopExperiment=$true} 'Missing -AllowRealtimeAudio'
+Expect-Refusal @{Suite='boundary';InterruptTimings=$true} 'Interrupt timings'
+Expect-Refusal @{Suite='interrupt';InterruptTimings=$true} 'Missing -AllowRealtimeAudio'
+Expect-Refusal @{Suite='interrupt';StopExperiment=$true;InterruptTimings=$true} 'Missing -AllowRealtimeAudio'
+Expect-Refusal @{Suite='projection';MatrixReview=$true} 'Matrix review'
+Expect-Refusal @{Suite='matrix';MatrixReview=$true} 'Missing -AllowRealtimeAudio'
+Write-Host "Rejected $($devices.Count+$windows.Count) live groups without permissions, and 11 invalid requests; no executable invoked."

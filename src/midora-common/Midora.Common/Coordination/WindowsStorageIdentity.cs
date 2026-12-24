@@ -82,6 +82,39 @@ internal static class WindowsStorageIdentity
     private static extern bool GetFileInformationByHandleEx(SafeFileHandle handle,
         int infoClass, out StorageIdentity identity, uint size);
 
+    // FILE_STANDARD_INFO: AllocationSize, EndOfFile, NumberOfLinks, DeletePending,
+    // Directory, padding. Never rewrite a staging header through a hard link.
+    [StructLayout(LayoutKind.Sequential, Size = 24)]
+    private struct FileStandardInfo
+    {
+        public long AllocationSize, EndOfFile;
+        public uint NumberOfLinks;
+        public byte DeletePending, Directory;
+    }
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandleEx(SafeFileHandle handle,
+        int infoClass, out FileStandardInfo info, uint size);
+
+    internal static StorageIdentity ReadPrivateFileAt(string path)
+    {
+        const uint openReparsePoint = 0x00200000;
+        using var handle = CreateFileW(NativePath(path), 0, FileShare.ReadWrite | FileShare.Delete,
+            0, OpenExisting, openReparsePoint, 0);
+        if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastPInvokeError());
+        return ReadPrivateFile(handle);
+    }
+
+    internal static StorageIdentity ReadPrivateFile(SafeFileHandle handle)
+    {
+        if (!GetFileInformationByHandleEx(handle, 1 /* FileStandardInfo */, out FileStandardInfo info, 24))
+            throw new Win32Exception(Marshal.GetLastPInvokeError());
+        if (info.Directory != 0 || info.DeletePending != 0 || info.NumberOfLinks != 1)
+            throw new IOException("A private staging file is shared or pending deletion.");
+        return Read(handle);
+    }
+
     internal static StorageIdentity Read(SafeFileHandle handle)
     {
         if (!GetFileInformationByHandleEx(handle, FileIdInfo, out StorageIdentity identity, 24))

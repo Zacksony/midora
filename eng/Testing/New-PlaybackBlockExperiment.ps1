@@ -34,10 +34,20 @@ $bridge=Edit $bridge '                    Span<byte> header = pcmHeader;' @'
                         _retained.Add(entry.Key, new LastBlock());
                     Span<byte> header = pcmHeader;
 '@
-$bridge=Edit $bridge @'
-                    ReadAndValidatePackExtent(key, entry.PayloadLength, extent);
-                    _blockBuffer.AsSpan(relative, copied).CopyTo(destination[completed..]);
-'@ @'
+$checkedRead=@'
+                    try { ReadAndValidatePackExtent(key, entry.PayloadLength, extent); }
+                    catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException)
+                    {
+                        ReportCorruption(key);
+                        throw;
+                    }
+'@
+$checkedRead=$checkedRead.Replace([string][char]13,'')
+if(!$bridge.Contains($checkedRead,[StringComparison]::Ordinal)){
+    $checkedRead='                    ReadAndValidatePackExtent(key, entry.PayloadLength, extent);'
+}
+# Preserve VI-a1's corruption report as well as the physical check on a miss.
+$body=@'
                     BlockExperiment.Requests++;
                     if (_retained.TryGetValue(key, out var slot) && slot.Index == extent.BlockIndex)
                     {
@@ -45,7 +55,7 @@ $bridge=Edit $bridge @'
                     }
                     else
                     {
-                        ReadAndValidatePackExtent(key, entry.PayloadLength, extent);
+CHECK_REAL_BLOCK
                         BlockExperiment.Blocks++;
                         BlockExperiment.Bytes += extent.PayloadLength;
                         if (slot != null)
@@ -56,6 +66,7 @@ $bridge=Edit $bridge @'
                         _blockBuffer.AsSpan(relative, copied).CopyTo(destination[completed..]);
                     }
 '@
+$bridge=Edit $bridge ($checkedRead + [char]10 + '                    _blockBuffer.AsSpan(relative, copied).CopyTo(destination[completed..]);') ($body.Replace('CHECK_REAL_BLOCK',$checkedRead))
 $bridge += @'
 
 internal static class BlockExperiment

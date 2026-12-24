@@ -10,6 +10,9 @@ param(
     [string] $SoundFont,
     [string] $ProbeReference,
     [switch] $RangeExperiment,
+    [switch] $StopExperiment,
+    [switch] $InterruptTimings,
+    [switch] $MatrixReview,
     [switch] $AllowRealtimeAudio,
     [switch] $AllowWindow
 )
@@ -29,6 +32,11 @@ if ($Suite -eq 'journal' -and $First+$Repeat -gt 3) { throw 'journal: indices 0.
 if ($Suite -ne 'buffers' -and ($Ahead -ne 100 -or $Request -ne 50)) { throw 'Only buffers accepts other settings.' }
 
 if ($RangeExperiment -and $Suite -notin 'restore','range'){throw 'Range instrumentation requires range or restore.'}
+if ($StopExperiment -and $Suite -notin 'windowend','windowcontrol' -and !($Suite -eq 'interrupt' -and $InterruptTimings)){
+    throw 'Stop instrumentation requires windowend, windowcontrol or interrupt with -InterruptTimings.'
+}
+if ($InterruptTimings -and $Suite -ne 'interrupt'){throw 'Interrupt timings require interrupt.'}
+if ($MatrixReview -and $Suite -ne 'matrix'){throw 'Matrix review requires matrix.'}
 $bank=''
 if($SoundFont){
     if ($Suite -ne 'buffers') { throw 'Extra SF2 allowed only with buffers.' }
@@ -43,7 +51,11 @@ function Assert-Subject([string]$pair) {
     if ($stamp.Schema -ne 1 -or $stamp.Worker -cne 'NativeAOT/win-x64' -or $stamp.Configuration -cne 'Release') {
         throw 'Unrecognized subject manifest.'
     }
-    if($stamp.Contains('Experiment') -ne ($Suite -eq 'block' -or $RangeExperiment) -or
+    if($stamp.Contains('Experiment') -ne ($Suite -eq 'block' -or $RangeExperiment -or $StopExperiment) -or
+        ($StopExperiment -and ($stamp.Experiment -cnotin 'journal-timing-1','journal-release-1' -or
+        ($stamp.Experiment -ceq 'journal-release-1' -and (!$InterruptTimings -or
+        $stamp.ReleaseScript -cne (Get-FileHash "$PSScriptRoot/New-PlaybackReleaseExperiment.ps1").Hash)) -or
+        $stamp.ExperimentScript -cne (Get-FileHash "$PSScriptRoot/New-PlaybackStopExperiment.ps1").Hash)) -or
         ($RangeExperiment -and ($stamp.Experiment -cne 'range-jit-1' -or
         $stamp.ExperimentScript -cne (Get-FileHash "$PSScriptRoot/New-PlaybackRangeExperiment.ps1").Hash)) -or
         ($Suite -eq 'block' -and ($stamp.Experiment -cne 'readblocks-1' -or
@@ -66,6 +78,7 @@ function Invoke-Guard($directory,$index) {
     $psi.WorkingDirectory="$directory/host"
     $psi.Environment['MIDORA_VI_TEST_BANK']=$bank
     $psi.Environment['MIDORA_VI_RANGE_TRACE']=[string][int]$RangeExperiment.IsPresent
+    $psi.Environment['MIDORA_VI_STOP_TRACE']=[string][int]$StopExperiment.IsPresent
     $psi.UseShellExecute=$false
     $psi.CreateNoWindow=$true
     $psi.Environment['MIDORA_INTERACTIVE_TESTS']=[string][int]$window
@@ -99,7 +112,167 @@ try {
     $work=(New-Item -ItemType Directory -Path "$repo/.tmp/VI-$Suite-$([guid]::NewGuid().ToString('N').Substring(0,10))").FullName
     Write-Host "Run: $work"
     $bin="$work/probe"
-    dotnet build eng/PlaybackProbe -c Release -m:1 -nr:false -v:q -p:NuGetAudit=false -p:RestoreLockedMode=true "-p:PlaybackSubject=$reference" -o $bin
+    $probeOptions=@()
+    if ($MatrixReview) {
+        # Repeat the five configurations queried by the VI-a1 investigation.
+        # Preserve fixture generation, exact duration, cold/hot pairs and sampling.
+        $matrix=Get-Content -LiteralPath "$repo/eng/PlaybackProbe/Matrix.cs" -Raw
+        $anchor='var (tracks, kind) = Layouts[i];'
+        $review=@'
+if (!(rate == 1600 && i is 0 or 6 or 7 || rate == 16000 && i is 1 or 7)) continue;
+                var (tracks, kind) = Layouts[i];
+'@
+        if ($matrix.IndexOf($anchor,[StringComparison]::Ordinal) -lt 0 -or
+            $matrix.IndexOf($anchor,[StringComparison]::Ordinal) -ne $matrix.LastIndexOf($anchor,[StringComparison]::Ordinal)) {
+            throw 'Review matrix instrumentation.'
+        }
+        $matrix.Replace($anchor,$review) | Set-Content -LiteralPath "$work/Matrix.cs" -Encoding utf8NoBOM
+        @'
+<Project>
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'PlaybackProbe'">
+    <PathMap>$(MSBuildThisFileDirectory)=/_/probe-matrix/,$(PathMap)</PathMap>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'PlaybackProbe'">
+    <Compile Remove="Matrix.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Matrix.cs" />
+  </ItemGroup>
+</Project>
+'@ | Set-Content -LiteralPath "$work/Matrix.targets" -Encoding utf8NoBOM
+        $probeOptions+="-p:CustomAfterMicrosoftCommonTargets=$work/Matrix.targets"
+    }
+    if ($InterruptTimings) {
+        # Extra timestamps on a copy of the probe only. Keep the standard
+        # interrupt executable comparable with the original VI-0 report.
+        $source=Get-Content -LiteralPath "$repo/eng/PlaybackProbe/Interruptions.cs" -Raw
+        $patch=[ordered]@{
+            'List<double> bumps = [];'="List<double> bumps = []; double[] restarts = new double[4 * 5];"
+            'bumps.Add(Ms(clock));'=@'
+double completed = Now;
+            if (expect)
+            {
+                int index = (bumps.Count - 4) * 5;
+                restarts[index] = backend.EnterStop - clock;
+                restarts[index + 1] = backend.LeaveStop - backend.EnterStop;
+                restarts[index + 2] = backend.EnterStart - backend.LeaveStop;
+                restarts[index + 3] = backend.LeaveStart - backend.EnterStart;
+                restarts[index + 4] = completed - backend.LeaveStart;
+            }
+            bumps.Add(Math.Round(completed - clock, 3));
+'@
+            'var exit = worker.WaitForExit(5000);'="double disposed = Now;`n        var exit = worker.WaitForExit(5000);`n        double exited = Now;"
+            'shutdown = Ms(before)'=@'
+shutdown = Ms(before),
+            restarts,
+            beforeStop = backend.EnterStop - before,
+            inStop = backend.LeaveStop - backend.EnterStop,
+            afterStop = disposed - backend.LeaveStop,
+            waitExit = exited - disposed,
+            releaseTime = exited - before,
+            shutdownFrame = backend.LastFrame
+'@
+        }
+        if ($StopExperiment) {
+            # The first backend Stop is a mid-play seek (not a natural end).
+            # Identify that interval even when a second host reuses generation ids.
+            $patch['Restart(() => c.Seek(1250), true);']=@'
+long seekGeneration = Field<long>(Field<object>(backend.Device, "_session"), "_generation");
+        Restart(() => c.Seek(1250), true);
+        double seekStop = backend.EnterStop;
+'@
+            $patch['backend.Allocation,']="seekStop, seekGeneration, backend.Allocation,"
+        }
+        foreach ($item in $patch.GetEnumerator()) {
+            $at=$source.IndexOf($item.Key, [StringComparison]::Ordinal)
+            if ($at -lt 0 -or $at -ne $source.LastIndexOf($item.Key, [StringComparison]::Ordinal)) {
+                throw 'Review interruption timing anchors.'
+            }
+            $source=$source.Replace($item.Key, $item.Value)
+        }
+        $source | Set-Content -LiteralPath "$work/Interruptions.cs" -Encoding utf8NoBOM
+        @'
+<Project>
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'PlaybackProbe'">
+    <PathMap>$(MSBuildThisFileDirectory)=/_/probe-shutdown/,$(PathMap)</PathMap>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'PlaybackProbe'">
+    <Compile Remove="Interruptions.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Interruptions.cs" />
+  </ItemGroup>
+</Project>
+'@ | Set-Content -LiteralPath "$work/Interruptions.targets" -Encoding utf8NoBOM
+        $probeOptions+="-p:CustomAfterMicrosoftCommonTargets=$work/Interruptions.targets"
+    }
+    if($window){
+        # SetFollowPlaybackEnabled saves a new desktop preference revision.
+        # A subsequent shared-settings poll can replace a private controller-only
+        # override. Use the isolated store and the real window refresh path.
+        # This is only compiled for interactive window suites; keep the other
+        # VI-0 probes byte-identical for A/B comparisons.
+        $cases=Get-Content -LiteralPath "$repo/eng/PlaybackProbe/WindowCases.cs" -Raw
+        $anchor='pb.ConfigurePlaybackPreferences(new(-90, true), mode.Contains("stay") ? StopCursorBehavior.StayAtStoppedTick : StopCursorBehavior.ReturnToPlaybackStart);'
+        if($cases.IndexOf($anchor,[StringComparison]::Ordinal) -lt 0 -or
+            $cases.IndexOf($anchor,[StringComparison]::Ordinal) -ne $cases.LastIndexOf($anchor,[StringComparison]::Ordinal)){
+            throw 'Review the window preference adapter.'
+        }
+        $configure=@'
+var desired = mode.Contains("stay") ? StopCursorBehavior.StayAtStoppedTick : StopCursorBehavior.ReturnToPlaybackStart;
+                var preferences = new ApplicationPreferencesStore();
+                var snapshot = preferences.Load();
+                var expected = new PlaybackPreferences(-90, true, desired);
+                if (snapshot.Preferences.Playback != expected)
+                    Require(preferences.Save(snapshot.Preferences with { Playback = expected }, snapshot).Succeeded, "Isolated preferences failed");
+                var refresh = typeof(MainWindow).GetMethod("ApplyLatestSettingsAsync", flags)!;
+                Require(await (Task<bool>)refresh.Invoke(w, [true])!, "Window settings refresh failed");
+                Require(Field<StopCursorBehavior>(pb, "_stopCursorBehavior") == desired, "Window stop mode was not applied");
+'@
+        $cases.Replace($anchor,$configure) | Set-Content -LiteralPath "$work/WindowCases.cs" -Encoding utf8NoBOM
+        @'
+<Project>
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'PlaybackProbe'">
+    <PathMap>$(MSBuildThisFileDirectory)=/_/probe-window/,$(PathMap)</PathMap>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'PlaybackProbe'">
+    <Compile Remove="WindowCases.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)WindowCases.cs" />
+  </ItemGroup>
+</Project>
+'@ | Set-Content -LiteralPath "$work/WindowSettings.targets" -Encoding utf8NoBOM
+        $probeOptions+="-p:CustomAfterMicrosoftCommonTargets=$work/WindowSettings.targets"
+    }
+    if($Suite -eq 'cache'){
+        # ReadSlices alone uses a private constructor whose signature changed
+        # in VI-a1. Build the *same* adapter on both sides and leave all other
+        # suites' frozen test assemblies byte-identical to VI-0.
+        $reader=Get-Content -LiteralPath "$repo/eng/PlaybackProbe/CacheCases/CacheBench.cs" -Raw
+        $anchor='using var reader = (IDisposable)Activator.CreateInstance(type, lease.Entries)!;'
+        if($reader.IndexOf($anchor,[StringComparison]::Ordinal) -lt 0 -or
+            $reader.IndexOf($anchor,[StringComparison]::Ordinal) -ne $reader.LastIndexOf($anchor,[StringComparison]::Ordinal)){
+            throw 'Cache reader binding changed; review the compatibility adapter.'
+        }
+        $compatibility=@'
+object[] args = type.GetConstructors().Single().GetParameters().Length switch
+        {
+            1 => [lease.Entries],
+            2 => [lease.Entries, Path.Combine(directory, "slices.marm")],
+            _ => throw new MissingMethodException(type.FullName, ".ctor")
+        };
+        using var reader = (IDisposable)Activator.CreateInstance(type, args)!;
+'@
+        $reader.Replace($anchor,$compatibility) | Set-Content -LiteralPath "$work/CacheBench.cs" -Encoding utf8NoBOM
+        @'
+<Project>
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'CacheCases'">
+    <PathMap>$(MSBuildThisFileDirectory)=/_/probe-adapter/,$(PathMap)</PathMap>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'CacheCases'">
+    <Compile Remove="CacheBench.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)CacheBench.cs" />
+  </ItemGroup>
+</Project>
+'@ | Set-Content -LiteralPath "$work/CacheReader.targets" -Encoding utf8NoBOM
+        $probeOptions+="-p:CustomAfterMicrosoftCommonTargets=$work/CacheReader.targets"
+    }
+    dotnet build eng/PlaybackProbe -c Release -m:1 -nr:false -v:q -p:NuGetAudit=false -p:RestoreLockedMode=true "-p:PlaybackSubject=$reference" @probeOptions -o $bin
     if ($LASTEXITCODE) { throw 'Probe build failed' }
     $files=foreach ($leaf in 'Midora.Desktop.Tests.dll','Midora.Desktop.Tests.deps.json',
         'Midora.Desktop.Tests.runtimeconfig.json','Midora.Audio.Bass.Tests.dll') {
@@ -114,6 +287,8 @@ try {
         ProbeSha256=(Get-FileHash -LiteralPath "$bin/Midora.Desktop.Tests.dll").Hash; Runs=$runs
     }
     if($ProbeReference){ $report.ProbeReferenceSha256=(Get-FileHash -LiteralPath "$reference/subject.json").Hash }
+    if($InterruptTimings){ $report.InterruptTimings='restart-2' }
+    if($MatrixReview){ $report.MatrixReview='stop-review-1' }
     function Save-Report {
         $report | ConvertTo-Json -Depth 22 | Set-Content -LiteralPath "$work/results.new" -Encoding utf8NoBOM
         [IO.File]::Move("$work/results.new","$work/results.json",$true)
@@ -156,6 +331,16 @@ try {
             })
             if(!$samples.Count){throw 'Missing range counters.'}
             $part.Compiles=$samples
+        }
+        if($StopExperiment){
+            foreach($trace in 'worker','main'){
+                $traceDir=if($trace -eq 'worker'){"$programDir/audio-worker"}else{$programDir}
+                $part[$trace+'Stops']=@(Get-Content -LiteralPath "$traceDir/$trace-stop.csv" | ForEach-Object {
+                    $numbers=[long[]]$_.Split(',')
+                    if($numbers.Count -ne 34){throw "Invalid $trace stop counters."}
+                    [ordered]@{ Generation=$numbers[0]; Frequency=$numbers[1]; Values=$numbers[2..33] }
+                })
+            }
         }
         $runs.Add($part)
         Save-Report

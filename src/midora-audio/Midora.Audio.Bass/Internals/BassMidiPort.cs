@@ -322,6 +322,9 @@ public sealed unsafe class BassMidiRenderer
     public AudioRenderFault Fault => _fault;
 
     public bool CacheCaptureInvalidated => _cacheCaptureInvalidated;
+    internal void MarkInvalidCacheCapture(string path) =>
+        AudioSegmentCacheStaging.MarkInvalidCapture(path, _cacheIo?.WriteFaulted == true,
+            _cacheIo?.UsesJournal == true);
 
     internal long NativeSynthesisFrameCountForDiagnostics => _nativeSynthesisFrameCount;
     internal long CacheReadWaitCountForDiagnostics => _cacheReadWaitCount;
@@ -344,7 +347,7 @@ public sealed unsafe class BassMidiRenderer
 
     internal void FinalizeCacheCapture()
     {
-        _cacheIo?.CompleteWritesAndWait();
+        _cacheIo?.CompleteWritesAndWait(discardJournal: _cacheCaptureInvalidated);
         _cacheCaptureInvalidated |= _cacheIo?.WriteFaulted == true;
     }
 

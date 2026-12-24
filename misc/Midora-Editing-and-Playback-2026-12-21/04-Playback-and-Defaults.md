@@ -1,6 +1,6 @@
 # 04｜播放状态、默认值和性能专项
 
-[工作台](README.md) · [首轮答复](05-Decisions.md#play) · [W0 人工验收通过（UAT-EP-01.a）](09-Batch-I-Implementation.md#uat)；下文保留实施前调查。[W8、W9 的复现、对照、归因与可行性报告](15-Batch-VI-Investigation.md#results)已另列；尚未实施 VI 产品改动。对照 [SRS 13](../Midora-SRS-Initial-Release-v0.1/13-Playback-and-Preview.md) 与 [SRS 18](../Midora-SRS-Initial-Release-v0.1/18-Editing-Workspaces-and-Editors.md)。
+[工作台](README.md) · [首轮答复](05-Decisions.md#play) · [W0 人工验收通过（UAT-EP-01.a）](09-Batch-I-Implementation.md#uat)；下文保留实施前调查。[W8、W9 的复现、对照、归因与可行性报告](15-Batch-VI-Investigation.md#results)已另列；[VI-a1 停止接收](22-Batch-VI-a1.md)已实施，后续步骤未实施。对照 [SRS 13](../Midora-SRS-Initial-Release-v0.1/13-Playback-and-Preview.md) 与 [SRS 18](../Midora-SRS-Initial-Release-v0.1/18-Editing-Workspaces-and-Editors.md)。
 
 **调查后的下一步：** [修订 6 已确认 11/11](18-Batch-VI-Decisions.md) · [修订 7 已确认 7/7](20-Batch-VI-Follow-up.md#questions) · [修订 8 已确认 1/1](20-Batch-VI-Follow-up.md#q-aud20) · [实施顺序与退出条件](17-Batch-VI-Implementation-Plan.md#order) · [复测与未来人工验收](19-Batch-VI-Verification.md#uat)。以下 W8、W9 保留调查背景，现行实施取舍以第 17～20 篇为准，不是已实现行为。
 

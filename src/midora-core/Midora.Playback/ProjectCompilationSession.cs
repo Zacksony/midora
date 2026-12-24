@@ -249,7 +249,7 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
             lock (_sync)
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
-                return _audioCacheWarning;
+                return _audioCacheStore?.Warning ?? _audioCacheWarning;
             }
         }
     }
@@ -1291,19 +1291,22 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
         ArgumentNullException.ThrowIfNull(spool);
         ArgumentException.ThrowIfNullOrWhiteSpace(journalDirectory);
         ArgumentNullException.ThrowIfNull(completedKeys);
+        if (!string.Equals(AudioCachePackJournal.GetDirectoryPath(spool.Path),
+            Path.GetFullPath(journalDirectory), StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Invalid journal directory.", nameof(journalDirectory));
+        AudioCacheSessionStore? owner;
+        lock (_sync) { owner = _disposed ? null : _audioCacheStore; }
+        if (owner is null || !spool.BelongsTo(owner))
+        {
+            spool.Dispose();
+            return;
+        }
+        owner.AdoptOwnedJournal(spool, AudioCachePackJournal.GetDirectoryPath(spool.Path),
+            completedKeys, _sync, () => !_disposed && ReferenceEquals(_audioCacheStore, owner));
         lock (_sync)
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_audioCacheStore is null)
-            {
-                spool.Dispose();
-                return;
-            }
-            _audioCacheStore.AdoptReusableAudioPackJournals(
-                spool,
-                journalDirectory,
-                completedKeys);
-            _audioCacheWarning = _audioCacheStore.GetSnapshot().Warning;
+            if (!_disposed && ReferenceEquals(_audioCacheStore, owner))
+                _audioCacheWarning = owner.GetSnapshot().Warning;
         }
     }
 

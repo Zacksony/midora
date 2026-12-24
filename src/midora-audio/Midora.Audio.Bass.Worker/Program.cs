@@ -1138,7 +1138,7 @@ public static class Program
         renderer.FinalizeCacheCapture();
         if (cacheStagingPath is not null && renderer.CacheCaptureInvalidated)
         {
-            File.WriteAllText(cacheStagingPath + ".invalidated", "monitoring-generation\n");
+            renderer.MarkInvalidCacheCapture(cacheStagingPath);
         }
         if (playbackSpanCacheStagingPath is not null
             && playbackSpanSource?.CacheCaptureInvalidated == true)

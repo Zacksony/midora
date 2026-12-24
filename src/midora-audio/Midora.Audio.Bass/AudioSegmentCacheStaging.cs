@@ -90,7 +90,7 @@ internal sealed class AudioSegmentCacheStaging : IDisposable
         }
         List<ReusableAudioReadEntry> directEntries = [];
         AudioCacheSessionStore.AudioRecoverySpool spool =
-            cache.CreateSparseTransientAudioSpool(stagingByteLength);
+            CreateSpool(cache, readLease, stagingByteLength);
         List<Entry> entries = [];
         MidiSegmentRenderPlan[] segments = new MidiSegmentRenderPlan[plan.Segments.Length];
         try
@@ -176,6 +176,46 @@ internal sealed class AudioSegmentCacheStaging : IDisposable
                         segment.SourceIndex)));
             }
             staging.Flush(flushToDisk: true);
+            if (entries.Count == 0)
+            {
+                spool.Dispose();
+                readLease?.Dispose();
+                return null;
+            }
+
+            MidiRenderPlan stagedPlan = new(
+                plan.SampleRate,
+                plan.TotalFrameCount,
+                plan.Ports,
+                plan.SourceIds,
+                plan.InitiallyDisabledSourceIndices,
+                plan.UnitFragments,
+                segments,
+                plan.UnitDescriptors,
+                plan.EventPageProvider,
+                plan.EventStreamDescriptor,
+                plan.CacheSourceBindings,
+                plan.ReferencedPresetKeys);
+            string? readManifestPath = null;
+            if (directEntries.Count != 0)
+            {
+                readManifestPath = Path.Combine(
+                    Path.GetFullPath(manifestDirectory),
+                    "segment-cache-read.marm");
+                ReusableAudioReadManifest.Write(readManifestPath, directEntries);
+            }
+            string? journalDirectory = null;
+            if (usePackJournal && entries.Any(static entry => !entry.Hit))
+            {
+                journalDirectory = spool.CreateJournalDirectory();
+            }
+            return new(
+                stagedPlan,
+                spool,
+                entries.ToArray(),
+                readLease,
+                readManifestPath,
+                journalDirectory);
         }
         catch
         {
@@ -183,58 +223,65 @@ internal sealed class AudioSegmentCacheStaging : IDisposable
             readLease?.Dispose();
             throw;
         }
-
-        if (entries.Count == 0)
-        {
-            spool.Dispose();
-            readLease?.Dispose();
-            return null;
-        }
-        MidiRenderPlan stagedPlan = new(
-            plan.SampleRate,
-            plan.TotalFrameCount,
-            plan.Ports,
-            plan.SourceIds,
-            plan.InitiallyDisabledSourceIndices,
-            plan.UnitFragments,
-            segments,
-            plan.UnitDescriptors,
-            plan.EventPageProvider,
-            plan.EventStreamDescriptor,
-            plan.CacheSourceBindings,
-            plan.ReferencedPresetKeys);
-        string? readManifestPath = null;
-        if (directEntries.Count != 0)
-        {
-            readManifestPath = Path.Combine(
-                Path.GetFullPath(manifestDirectory),
-                "segment-cache-read.marm");
-            ReusableAudioReadManifest.Write(readManifestPath, directEntries);
-        }
-        string? journalDirectory = null;
-        if (usePackJournal && entries.Any(static entry => !entry.Hit))
-        {
-            journalDirectory = AudioCachePackJournal.GetDirectoryPath(spool.Path);
-            Directory.CreateDirectory(journalDirectory);
-        }
-        return new(
-            stagedPlan,
-            spool,
-            entries.ToArray(),
-            readLease,
-            readManifestPath,
-            journalDirectory);
     }
+
+    private static AudioCacheSessionStore.AudioRecoverySpool CreateSpool(
+        IAudioPcmCacheSessionAccess cache, ReusableAudioReadLease? readLease, long length)
+    {
+        try { return cache.CreateSparseTransientAudioSpool(length); }
+        catch
+        {
+            readLease?.Dispose();
+            throw;
+        }
+    }
+
+    internal static void MarkInvalidCapture(string path, bool writeFailed, bool journaled)
+    {
+        try
+        {
+            File.WriteAllText(path + ".invalidated",
+                writeFailed ? "cache-io-failure\n" : "monitoring-generation\n");
+        }
+        catch (Exception ex) when (journaled && AudioCacheJournalDirectory.IsFailure(ex)
+            && !HasSeal(AudioCachePackJournal.GetDirectoryPath(path)))
+        {
+            // A full disk can also reject the warning marker. The direct
+            // writer never seals a bypassed or failed generation. Its absence
+            // suffices to reject it even if this last write failed.
+        }
+    }
+
+    private static bool HasSeal(string journalDirectory) =>
+        File.Exists(Path.Combine(journalDirectory, AudioCacheJournalDirectory.Name));
 
     public void PublishCompleted(
         IAudioPcmCacheSessionAccess cache,
         long completedRenderFrame)
     {
         ArgumentNullException.ThrowIfNull(cache);
-        if (File.Exists(FilePath + ".invalidated")
-            || _entries.All(entry => !entry.PublishEligible
-                || entry.Hit
-                || entry.EndFrame > completedRenderFrame))
+        if (File.Exists(FilePath + ".invalidated"))
+        {
+            // Monitoring bypass is normal, a retention I/O failure isn't.
+            // Never issue a warning against a replacement cache session.
+            try
+            {
+                using var input = File.OpenRead(FilePath + ".invalidated");
+                Span<byte> marker = stackalloc byte[32];
+                int bytes = input.ReadAtLeast(marker, marker.Length, throwOnEndOfStream: false);
+                if (marker[..bytes].SequenceEqual("monitoring-generation\n"u8)) return;
+            }
+            catch (Exception ex) when (AudioCacheJournalDirectory.IsFailure(ex)) { }
+            _spool?.ReportJournalFailure();
+            return;
+        }
+        if (_journalDirectory is not null && !HasSeal(_journalDirectory))
+        {
+            _spool?.ReportJournalFailure();
+            return;
+        }
+        if (_entries.All(entry => !entry.PublishEligible
+            || entry.Hit || entry.EndFrame > completedRenderFrame))
         {
             return;
         }
@@ -260,10 +307,13 @@ internal sealed class AudioSegmentCacheStaging : IDisposable
         string? journalDirectory = Interlocked.Exchange(ref _journalDirectory, null);
         if (journalDirectory is not null)
         {
-            cache.AdoptReusableAudioPackJournals(
-                spool,
-                journalDirectory,
-                slices.Select(static slice => slice.Key).ToArray());
+            try
+            {
+                spool.ExpectedLengths = slices.ToDictionary(
+                    static slice => slice.Key, static slice => slice.PayloadLength, StringComparer.Ordinal);
+                cache.AdoptReusableAudioPackJournals(spool, journalDirectory, spool.ExpectedLengths.Keys);
+            }
+            finally { spool.Dispose(); }
             return;
         }
         cache.QueueReusableAudioBatch(spool, slices);
@@ -272,13 +322,36 @@ internal sealed class AudioSegmentCacheStaging : IDisposable
     public void Dispose()
     {
         ReusableAudioReadLease? lease = Interlocked.Exchange(ref _readLease, null);
-        lease?.Dispose();
+        if (lease is not null)
+        {
+            try
+            {
+                if (ReadManifestPath is not null)
+                    ConsumeCorruptionReport(lease, ReadManifestPath + ReusableAudioReadManifest.CorruptionSuffix);
+            }
+            finally { lease.Dispose(); }
+        }
         AudioCacheSessionStore.AudioRecoverySpool? spool =
             Interlocked.Exchange(ref _spool, null);
         spool?.Dispose();
-        string? journalDirectory = Interlocked.Exchange(ref _journalDirectory, null);
-        TryDeleteDirectory(journalDirectory);
+        _journalDirectory = null;
         TryDelete(FilePath + ".invalidated");
+    }
+
+    private static void ConsumeCorruptionReport(ReusableAudioReadLease lease, string path)
+    {
+        if (!File.Exists(path)) return;
+        try
+        {
+            AudioCacheJournalDirectory.CheckFile(path);
+            using var marker = File.OpenRead(path);
+            if (marker.Length != 32) return;
+            Span<byte> key = stackalloc byte[32];
+            marker.ReadExactly(key);
+            lease.IsolateCorruptPack(Convert.ToHexStringLower(key));
+        }
+        catch (Exception ex) when (AudioCacheJournalDirectory.IsFailure(ex)) { }
+        finally { TryDelete(path); }
     }
 
     private static MidiSegmentRenderPlan Clone(
@@ -359,27 +432,6 @@ internal sealed class AudioSegmentCacheStaging : IDisposable
         }
         while (changed);
         return bypassed;
-    }
-
-    private static void TryDeleteDirectory(string? path)
-    {
-        if (path is null)
-        {
-            return;
-        }
-        try
-        {
-            if (Directory.Exists(path))
-            {
-                Directory.Delete(path, recursive: true);
-            }
-        }
-        catch (IOException)
-        {
-        }
-        catch (UnauthorizedAccessException)
-        {
-        }
     }
 
     private readonly record struct Entry(

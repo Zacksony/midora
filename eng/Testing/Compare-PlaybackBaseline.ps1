@@ -174,6 +174,16 @@ function Read-Playback([string] $path) {
     Assert-True ($r.CacheProbeSha256 -cmatch '^[0-9A-F]{64}$') 'no cache probe fingerprint'
     Check 'CacheProbe' $r.CacheProbeSha256
     $suite=$r.Suite
+    $matrixReview=$r.Contains('MatrixReview')
+    if ($matrixReview) {
+        Assert-True ($suite -ceq 'matrix' -and $r.MatrixReview -ceq 'stop-review-1') 'matrix review scope'
+        Check 'MatrixReview' $r.MatrixReview
+    }
+    $shutdownTimes=$r.Contains('InterruptTimings')
+    if ($shutdownTimes) {
+        Assert-True ($suite -ceq 'interrupt' -and $r.InterruptTimings -cin 'shutdown-1','restart-2') 'interruption timing version'
+        Check 'InterruptTimings' $r.InterruptTimings
+    }
     $silent=$suite -cin 'projection','range','slices','query','simulated','boundary','journal','cache','loops','index'
     $window=$suite -cin 'screen','window','tooltip','windowend','windowcontrol','windowloop','monitor','restore'
     Assert-True ($r.Audio -is [bool] -and $r.Window -is [bool] -and $r.Audio -eq !$silent -and
@@ -184,7 +194,19 @@ function Read-Playback([string] $path) {
         ($suite -ne 'journal' -or $r.First+$r.Repeat -le 3)) 'test group or configuration'
     Check 'SDK' $r.Subject.Sdk
     $traced=$r.Subject.Contains('Experiment') -and $r.Subject.Experiment -ceq 'range-jit-1'
-    Assert-True ($r.Subject.Contains('Experiment') -eq ($suite -eq 'block' -or $traced)) 'experiment/production mix'
+    $releaseTrace=$r.Subject.Contains('Experiment') -and $r.Subject.Experiment -ceq 'journal-release-1'
+    $stopTrace=$releaseTrace -or ($r.Subject.Contains('Experiment') -and $r.Subject.Experiment -ceq 'journal-timing-1')
+    Assert-True ($r.Subject.Contains('Experiment') -eq ($suite -eq 'block' -or $traced -or $stopTrace)) 'experiment/production mix'
+    if($stopTrace){
+        $interruptTrace=$suite -ceq 'interrupt' -and $shutdownTimes -and $r.InterruptTimings -ceq 'restart-2'
+        if($releaseTrace){
+            Assert-True ($interruptTrace -and $r.Subject.ReleaseScript -cmatch '^[0-9A-F]{64}$') 'release experiment scope'
+            Check ReleaseScript $r.Subject.ReleaseScript
+        }
+        Assert-True (($suite -cin 'windowend','windowcontrol' -or $interruptTrace) -and
+            $r.Subject.ExperimentScript -cmatch '^[0-9A-F]{64}$') 'invalid stop experiment'
+        Check Experiment @($r.Subject.Experiment,$r.Subject.ExperimentScript)
+    }
     if($traced){
         Assert-True ($suite -cin 'range','restore' -and $r.Subject.ExperimentScript -cmatch '^[0-9A-F]{64}$') 'invalid range experiment'
         Check Experiment @($r.Subject.Experiment,$r.Subject.ExperimentScript)
@@ -197,6 +219,127 @@ function Read-Playback([string] $path) {
     $num=$r.First
     foreach($run in $r.Runs){
         $g=$run.Guard
+        Assert-True ($run.Contains('workerStops') -eq $stopTrace -and $run.Contains('mainStops') -eq $stopTrace) 'stop trace/production mix'
+        if($stopTrace){
+            $expected=if($interruptTrace){16}elseif($suite -eq 'windowend'){4}else{6}
+            $uiStops=@($run.Rows.data | Where-Object { $_.test -ceq 'ui' })
+            $starts=@($run.Rows.data | Where-Object { $_.test -ceq 'started' })
+            Assert-True ($run.workerStops.Count -eq $expected -and $run.mainStops.Count -eq $expected) 'missing stop timings'
+            if ($interruptTrace) {
+                $seeks=@($run.Rows.data | Where-Object { $_.test -ceq 'interrupt' })
+                Assert-True ($seeks.Count -eq 2 -and $seeks[0].n -eq 64 -and $seeks[1].n -eq 16) 'missing interruption timings'
+            } else {
+                Assert-True ($uiStops.Count -eq $expected -and $starts.Count -eq $expected) 'missing stop timings'
+            }
+            for($i=0; $i -lt $expected; $i++){
+                $w=$run.workerStops[$i]
+                $m=$run.mainStops[$i]
+                $v=$w.Values
+                $h=$m.Values
+                Assert-True ($w.Generation -eq $m.Generation -and $w.Generation -gt 0 -and
+                    $w.Frequency -eq $m.Frequency -and $w.Frequency -gt 0 -and $v.Count -eq 32 -and $h.Count -eq 32 -and
+                    $v[0] -gt 0 -and $v[1] -ge $v[0] -and $v[2] -ge $v[1] -and
+                    $v[10] -ge $v[8] -and $v[8] -ge $v[2] -and $v[11] -ge $v[10] -and
+                    $h[22] -ge $v[11] -and $h[23] -ge $h[22]) "invalid stop order $num/$i"
+                # Generation numbers restart with a fresh host. Bind each pair to the
+                # actual command and its monotonic time interval, not its ordinal alone.
+                if ($interruptTrace) {
+                    $scale=1000.0/$w.Frequency
+                    Assert-True ($w.Frequency -eq $run.Rows[0].data.frequency -and
+                        ($i -eq 0 -or $v[0] -gt $run.mainStops[$i-1].Values[23]) -and
+                        $v[3] -ge $v[2] -and $v[7] -ge $v[3] -and $v[8] -ge $v[7]) "restart trace order $num/$i"
+                    if ($releaseTrace) {
+                        Assert-True ($h[15] -eq $w.Generation -and $h[0] -ge $h[23] -and
+                            ($i -eq 0 -or $v[0] -gt $run.mainStops[$i-1].Values[10])) "release command $num/$i"
+                        # 64 imported tracks use a rolling event producer. The
+                        # 16-track non-paged project has none on any command.
+                        $hasProducer=$seeks[$i -shr 3].n -eq 64
+                        Assert-True ($h[11] -eq ($hasProducer ? 1 : -1)) "producer presence $num/$i"
+                        if ($hasProducer) {
+                            Assert-True ($h[12] -in (1..6) -and $h[13] -in (1..6) -and
+                                $h[14] -ge $h[3] -and $h[16] -ge $h[14] -and $h[16] -le $h[5]) "producer exit $num/$i"
+                        } else {
+                            foreach($empty in 3,4,5,6,12,13,14,16) {
+                                Assert-True ($h[$empty] -eq 0) "unexpected producer measurement $num/$i/$empty"
+                            }
+                        }
+                        $lastStep=0
+                        for ($index=1;$index -le 10;$index++) {
+                            if (!$hasProducer -and $index -ge 3 -and $index -le 6){continue}
+                            Assert-True ($h[$index] -ge $h[$lastStep]) "release order $num/$i/$index"
+                            $lastStep=$index
+                        }
+                    }
+                    if ($i % 8 -eq 0) {
+                        $s=$seeks[[int]($i/8)]
+                        $lead=$v[0]*$scale-$s.seekStop
+                        $tail=$s.seekStop+$s.restarts[1]-$h[23]*$scale
+                        Assert-True ($s.seekGeneration -eq $w.Generation -and $s.seekStop -gt 0 -and
+                            $lead -ge 0 -and $tail -ge 0) "seek stop interval $num/$i"
+                        $label="interrupt/$($s.n)/seek"
+                        Metric "$label/untilDevice" $lead
+                        Metric "$label/deviceStop" (($v[1]-$v[0])*$scale)
+                        Metric "$label/producer" (($v[2]-$v[1])*$scale)
+                        Metric "$label/capture" (($v[7]-$v[2])*$scale)
+                        Metric "$label/teardown" (($v[11]-$v[7])*$scale)
+                        Metric "$label/response" (($h[22]-$v[11])*$scale)
+                        Metric "$label/publish" (($h[23]-$h[22])*$scale)
+                        Metric "$label/return" $tail
+                        if ($releaseTrace) {
+                            $remaining=$s.seekStop+$s.restarts[1]-$h[10]*$scale
+                            Assert-True ($remaining -ge 0) "release interval $num/$i"
+                            Metric "$label/untilDispose" (($h[0]-$h[23])*$scale)
+                            Metric "$label/releaseCache" (($h[2]-$h[0])*$scale)
+                            if ($hasProducer) {
+                                Metric "$label/releaseProducer" (($h[7]-$h[2])*$scale)
+                                Metric "$label/joinProducer" (($h[5]-$h[4])*$scale)
+                                Metric "$label/observeCancellation" (($h[14]-$h[3])*$scale)
+                            }
+                            Metric "$label/exchange" (($h[8]-$h[7])*$scale)
+                            Metric "$label/recovery" (($h[10]-$h[9])*$scale)
+                            Metric "$label/returnWithTrace" $remaining
+                        }
+                    }
+                    continue
+                }
+                $uiStop=$uiStops[$i]
+                Assert-True ($w.Generation -eq $uiStop.command -and
+                    ($v[0]*1000.0/$w.Frequency) -ge $uiStop.T0 -and
+                    ($h[23]*1000.0/$m.Frequency) -le $uiStop.Stopped -and
+                    $v[3] -ge $v[2] -and $v[7] -ge $v[3] -and $v[8] -ge $v[7] -and
+                    $h[26] -ge $h[22] -and $h[27] -ge $h[26] -and $h[23] -ge $h[27] -and
+                    $v[30] -ge 0 -and $v[31] -ge 0) "stop command or timing $num/$i"
+                Assert-True (($v[4] -eq 0 -and $v[5] -eq 0 -and $v[6] -eq 0) -or
+                    ($v[4] -ge $v[3] -and $v[5] -ge $v[4] -and $v[6] -ge $v[5] -and $v[7] -ge $v[6])) "writer drain $num/$i"
+                Assert-True (($h[24] -eq 0 -and $h[25] -eq 0) -or
+                    ($h[24] -ge $h[26] -and $h[25] -ge $h[24] -and $h[27] -ge $h[25])) "index checkpoint $num/$i"
+                Assert-True (($v[9] -eq 0 -and $v[15] -eq 0) -or
+                    ($v[15] -eq 1 -and $v[9] -ge $v[5] -and $v[9] -le $v[6])) "directory seal $num/$i"
+                Assert-True (($v[13] -eq 0 -and $v[28] -eq 0 -and $v[29] -eq 0) -or
+                    ($v[13] -gt 0 -and $v[28] -gt 0 -and $v[29] -ge $v[28] -and
+                    $v[12] -ge ($v[29]-$v[28]) -and $v[29] -le $v[6])) "volume flush $num/$i"
+                # These fixtures have 16 equal-length owners. The only two-volume
+                # operation is the full 600 s cold take. An entirely absent trace
+                # of a flush is not the same as a hit with no work to publish.
+                $start=$starts[$i]
+                $cold=[int](!$start.hot)
+                $volumes=if($suite -eq 'windowend' -and !$i){2}else{$cold}
+                Assert-True ($start.name -ceq $uiStop.name -and $start.Bound -eq 16 -and
+                    !$start.Span -and $start.Hits -eq 16*(1-$cold) -and
+                    $v[13] -eq $volumes -and $v[17] -eq $volumes -and $v[15] -eq $cold -and
+                    $h[19] -eq $volumes -and $h[21] -eq $cold -and
+                    ($h[24] -gt 0) -eq [bool]$cold) "stop flush counts $num/$i"
+                foreach($n in 12,14,16){
+                    Assert-True (($v[$n] -gt 0) -eq [bool]$cold -and $v[$n] -ge 0) "worker flush duration $num/$i"
+                }
+                foreach($n in 18,20){
+                    Assert-True (($h[$n] -gt 0) -eq [bool]$cold -and $h[$n] -ge 0) "main flush duration $num/$i"
+                }
+                Metric "stop.$i.deviceStopMs" (($v[1]-$v[0])*1000.0/$w.Frequency)
+                Metric "stop.$i.deviceDisposeMs" (($v[10]-$v[8])*1000.0/$w.Frequency)
+                Metric "stop.$i.publishMs" (($h[23]-$h[22])*1000.0/$w.Frequency)
+            }
+        }
         Assert-True ($run.Index -eq $num -and $g.kind -ceq 'guard-complete' -and $g.exitCode -eq 0 -and !$g.stopReason -and $g.samples -gt 0 -and
             $g.peakTreePrivateBytes -gt 0 -and $g.peakTreeWorkingSetBytes -gt 0 -and $g.peakTreeWorkingSetBytes -lt $g.limitBytes -and $g.peakTreePrivateBytes -lt $g.limitBytes -and $g.limitBytes -eq 8GB -and $g.reserveBytes -eq 2GB) "memory guard or order $num"
         Assert-True ($run.Contains('ResidualFiles') -and $run.Contains('ResidualBytes')) "missing cleanup $num"
@@ -264,6 +407,19 @@ function Read-Playback([string] $path) {
         $lastStop=@{}
         $needsRecovery=@{}
         $cycleFrames=@{tiny=24;one=1;sub=216;odd=7925;silent=21432;tempo=98800;limit=7224;long=724152}
+        # Establish the focused workload before interpreting row clocks or
+        # individual cold/hot receipts. Both checks are required independently.
+        if ($matrixReview) {
+            $wanted=switch ($num%3) {
+                0 { '1600-16-active','1600-400-empty','1600-400-segments','16000-32-active','16000-400-segments' }
+                1 { '1600-400-segments','1600-400-empty','1600-16-active','16000-400-segments','16000-32-active' }
+                2 { '1600-400-segments','1600-400-empty','1600-16-active','16000-400-segments','16000-32-active' }
+            }
+            $pairs=@($wanted | ForEach-Object { "$num-$_-full-C"; "$num-$_-full-H" })
+            $reviewPlays=@($run.Rows.data | Where-Object test -CEQ 'play')
+            Assert-True (($reviewPlays.name -join ',') -ceq ($pairs -join ',') -and
+                !@($reviewPlays | Where-Object seconds -ne 18).Count) 'matrix review schedule'
+        }
         foreach($row in $run.Rows){
             $seq++
             Assert-True ($row.seq -eq $seq -and $row.timestamp -ge $stamp -and $row.session.Length -gt 0) "broken sequence $num/$seq"
@@ -866,6 +1022,37 @@ function Read-Playback([string] $path) {
                         Metric "interrupt/$($d.n)/$($actions[$i])/ms" $d.bumps[$i]
                     }
                     Metric "interrupt/$($d.n)/shutdown" $d.shutdown
+                    Assert-True ($d.Contains('releaseTime') -eq $shutdownTimes) 'interruption timing scope'
+                    $restartTimes=$shutdownTimes -and $r.InterruptTimings -ceq 'restart-2'
+                    Assert-True ($d.Contains('seekStop') -eq $stopTrace -and
+                        $d.Contains('seekGeneration') -eq $stopTrace) 'seek trace scope'
+                    Assert-True ($d.Contains('restarts') -eq $restartTimes) 'restart timing scope'
+                    if ($restartTimes) {
+                        $pieces='enter','stop','prepare','start','finish'
+                        Assert-True ($d.restarts.Count -eq 20) 'restart timing count'
+                        for ($j=0;$j -lt 4;$j++) {
+                            $sum=0.0
+                            for ($a=0;$a -lt 5;$a++) {
+                                $elapsed=$d.restarts[5*$j+$a]
+                                Metric "interrupt/$($d.n)/$($actions[4+$j])/$($pieces[$a])" $elapsed
+                                $sum+=$elapsed
+                            }
+                            Assert-True ($d.restarts[5*$j+1] -gt 0 -and $d.restarts[5*$j+3] -gt 0 -and
+                                [Math]::Abs($sum-$d.bumps[4+$j]) -lt 0.001) 'restart timing coverage'
+                        }
+                    }
+                    if ($shutdownTimes) {
+                        $sum=0.0
+                        foreach ($k in 'beforeStop','inStop','afterStop','waitExit') {
+                            Metric "interrupt/$($d.n)/$k" $d[$k]
+                            $sum+=$d[$k]
+                        }
+                        Metric "interrupt/$($d.n)/releaseTime" $d.releaseTime
+                        Assert-True ($d.shutdownFrame -ge 6240 -and $d.shutdownFrame -le 48000 -and
+                            $d.inStop -gt 0 -and $d.afterStop -gt 0 -and
+                            [Math]::Abs($sum-$d.releaseTime) -lt 0.001 -and
+                            $d.releaseTime -le $d.shutdown+0.001) 'interruption timing coverage'
+                    }
                 }
                 'index' {
                     $identity="$($d.item)/$($d.i)"
@@ -921,7 +1108,9 @@ function Read-Playback([string] $path) {
             'block' {@{input=4;play=20;block=20}}
             'slices' {@{experiment=8;pre=8}}
             'prefetch' {@{experiment=8;pre=8;play=8}}
-            'matrix' {@{input=16;play=32}}
+            'matrix' {
+                if ($matrixReview) { @{input=5;play=10} } else { @{input=16;play=32} }
+            }
             'smoke' {@{input=2;play=4}}
             'buffers' {@{input=1;play=2}}
             'calibrate' {@{input=2;play=4}}

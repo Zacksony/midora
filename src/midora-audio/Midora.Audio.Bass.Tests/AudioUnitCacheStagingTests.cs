@@ -253,6 +253,140 @@ public sealed class AudioUnitCacheStagingTests
             store.GetSnapshot().RetentionState);
     }
 
+    [Theory]
+    [InlineData("ok")]
+    [InlineData("bad-data-and-checksum")]
+    [InlineData("bad-header-and-checksum")]
+    [InlineData("truncated-data")]
+    [InlineData("missing-pack")]
+    [InlineData("report-truncated")]
+    [InlineData("report-foreign-key")]
+    [InlineData("opening-failure")]
+    [InlineData("seal-failure")]
+    [InlineData("marker-failure")]
+    [InlineData("cancelled")]
+    [InlineData("monitoring")]
+    [InlineData("stopped-early")]
+    public unsafe void JournalIoIsIndependentOfSynthesisAndDirectHitsRecheckSealedDigests(string scenario)
+    {
+        using TemporaryDirectory directory = new();
+        string cacheRoot = Path.Combine(directory.Path, "cache");
+        string native = Path.Combine(directory.Path, "native");
+        string manifests = Path.Combine(directory.Path, "manifests");
+        Directory.CreateDirectory(native);
+        Directory.CreateDirectory(manifests);
+        _ = WriteFile(native, "bass.dll", [2]);
+        _ = WriteFile(native, "bassmidi.dll", [3]);
+        _ = WriteFile(native, "basswasapi.dll", [4]);
+        using AudioCacheSessionStore store = new(cacheRoot, 4096);
+        CacheAccess access = new(store, direct: true);
+        using var cold = Assert.IsType<AudioSegmentCacheStaging>(AudioSegmentCacheStaging.Create(
+            CreateSegmentPlan(), access, SoundFontSetCacheIdentity, native, 500, manifests));
+        var fragment = cold.Plan.Segments[0];
+        string key = fragment.PcmCacheKey!;
+        string directoryPath = AudioCachePackJournal.GetDirectoryPath(cold.FilePath);
+        string seal = Path.Combine(directoryPath, AudioCacheJournalDirectory.Name);
+        if (scenario == "opening-failure") Directory.CreateDirectory(seal);
+        bool failed = scenario is "opening-failure" or "seal-failure" or "marker-failure";
+        float* samples = stackalloc float[4] { 0.25f, 0.75f, -0.5f, -1 };
+        using (var io = new SegmentPcmCacheIoBridge(cold.FilePath, null, cold.Plan))
+        {
+            if (scenario is "seal-failure" or "marker-failure") Directory.CreateDirectory(seal);
+            int frames = scenario == "stopped-early" ? 1 : 2;
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            bool queued = io.TryQueueWrite(fragment, 0, samples, frames);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.True(queued);
+            Assert.Equal(0, allocated);
+            if (scenario == "cancelled")
+            {
+                io.Dispose();
+                Assert.False(File.Exists(seal));
+                Assert.Equal(AudioCacheRetentionState.Enabled, store.GetSnapshot().RetentionState);
+                return;
+            }
+            io.CompleteWritesAndWait(discardJournal: scenario == "monitoring");
+            Assert.Equal(failed, io.WriteFaulted);
+            Assert.Equal(!failed && scenario != "monitoring", File.Exists(seal));
+        }
+        if (scenario == "marker-failure") Directory.CreateDirectory(cold.FilePath + ".invalidated");
+        if (failed || scenario == "monitoring")
+            AudioSegmentCacheStaging.MarkInvalidCapture(cold.FilePath, failed, journaled: true);
+        cold.PublishCompleted(access, scenario == "stopped-early" ? 1 : 2);
+        if (failed || scenario is "monitoring" or "stopped-early")
+        {
+            Assert.Equal(failed ? AudioCacheRetentionState.DisabledByWriteFailure : AudioCacheRetentionState.Enabled,
+                store.GetSnapshot().RetentionState);
+            Assert.False(store.TryReadReusable(key, out _));
+            return;
+        }
+        using var hot = Assert.IsType<AudioSegmentCacheStaging>(AudioSegmentCacheStaging.Create(
+            CreateSegmentPlan(), access, SoundFontSetCacheIdentity, native, 500, manifests));
+        Assert.True(hot.Plan.Segments[0].PcmCacheHit);
+        Assert.NotNull(hot.ReadManifestPath);
+        var entry = ReusableAudioReadManifest.Read(hot.ReadManifestPath)[key];
+        if (scenario is "report-truncated" or "report-foreign-key")
+        {
+            File.WriteAllBytes(hot.ReadManifestPath + ".corrupt", new byte[scenario == "report-truncated" ? 31 : 32]);
+            hot.Dispose();
+            Assert.True(store.TryReadReusable(key, out _));
+            return;
+        }
+        if (scenario == "missing-pack")
+            File.Delete(entry.Extents[0].Path);
+        else if (scenario == "truncated-data")
+        {
+            using var broken = File.OpenWrite(entry.Extents[0].Path);
+            broken.SetLength(broken.Length - 1);
+        }
+        else if (scenario != "ok")
+        {
+            int index = scenario == "bad-header-and-checksum" ? 0 : 1;
+            var extent = entry.Extents[index];
+            using var pack = File.Open(extent.Path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+            byte[] data = new byte[extent.PayloadLength];
+            pack.Position = extent.FileOffset + AudioCachePackStore.EntryHeaderSize;
+            pack.ReadExactly(data);
+            data[^1] ^= 1;
+            pack.Position = extent.FileOffset + 64;
+            pack.Write(SHA256.HashData(data));
+            pack.Write(data);
+        }
+        if (scenario == "bad-header-and-checksum")
+        {
+            Assert.Throws<InvalidDataException>(() =>
+                new SegmentPcmCacheIoBridge(hot.FilePath, hot.ReadManifestPath, hot.Plan));
+        }
+        else if (scenario == "missing-pack")
+        {
+            Assert.Throws<FileNotFoundException>(() =>
+                new SegmentPcmCacheIoBridge(hot.FilePath, hot.ReadManifestPath, hot.Plan));
+        }
+        else
+        {
+            using var reader = new SegmentPcmCacheIoBridge(hot.FilePath, hot.ReadManifestPath, hot.Plan);
+            var hit = hot.Plan.Segments[0];
+            Assert.True(SpinWait.SpinUntil(() => reader.ReadFaulted || reader.IsReadReady(hit, 0, 2),
+                TimeSpan.FromSeconds(5)));
+            Assert.Equal(scenario != "ok", reader.ReadFaulted);
+            if (!reader.ReadFaulted)
+            {
+                float* actual = stackalloc float[4];
+                Assert.True(reader.TryReadFrames(hit, 0, actual, 2));
+                Assert.True(new ReadOnlySpan<float>(actual, 4).SequenceEqual(new ReadOnlySpan<float>(samples, 4)));
+                return;
+            }
+        }
+        Assert.True(File.Exists(hot.ReadManifestPath + ".corrupt"));
+        hot.Dispose();
+        Assert.False(File.Exists(hot.ReadManifestPath + ".corrupt"));
+        Assert.Equal(AudioCacheWarningCode.AudioCacheCorruptAndRebuilt, store.GetSnapshot().Warning.Code);
+        Assert.Null(store.AcquireReusableReadLease([key]));
+        using var retry = Assert.IsType<AudioSegmentCacheStaging>(AudioSegmentCacheStaging.Create(
+            CreateSegmentPlan(), access, SoundFontSetCacheIdentity, native, 500, manifests));
+        Assert.False(retry.Plan.Segments[0].PcmCacheHit);
+    }
+
     private static MidiRenderPlan CreatePlan(byte port, byte channel)
     {
         const long sourceId = 101;
@@ -383,8 +517,15 @@ public sealed class AudioUnitCacheStagingTests
             payload.GetBuffer().AsSpan(0, checked((int)payload.Length))));
     }
 
-    private sealed class CacheAccess(AudioCacheSessionStore store) : IAudioPcmCacheSessionAccess
+    private sealed class CacheAccess(AudioCacheSessionStore store, bool direct = false) : IAudioPcmCacheSessionAccess
     {
+        public bool SupportsReusableAudioPackJournals => direct;
+        public ReusableAudioReadLease? AcquireReusableAudioReadLease(IReadOnlyList<string> keys) =>
+            direct ? store.AcquireReusableReadLease(keys) : null;
+        public void AdoptReusableAudioPackJournals(AudioCacheSessionStore.AudioRecoverySpool spool,
+            string directory, IReadOnlyCollection<string> completed) =>
+            store.AdoptReusableAudioPackJournals(spool, directory, completed);
+
         public AudioCacheSessionSnapshot? AudioCacheSnapshot => store.GetSnapshot();
 
         public void InvalidateReusableAudio(string key) => store.InvalidateReusable(key);

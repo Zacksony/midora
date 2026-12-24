@@ -9,14 +9,24 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/PlaybackReport.ps1"
+. "$PSScriptRoot/PlaybackJournalReport.ps1"
 
 function Describe([string]$file) {
     $report=Read-PlaybackReport $file
-    $summary=(& "$PSScriptRoot/Compare-PlaybackBaseline.ps1" -Candidate $file -SummaryOnly) | ConvertFrom-Json
     # Intrusive machine paths do not belong in the checked-in reference.
     if(($report | ConvertTo-Json -Compress -Depth 32) -match '(?i)\b[a-z]:[\\/]|\\\\\\\\[^\\]'){
         throw "Possible absolute path in $file. Audit before archiving."
     }
+    if ($report.Suite -cin 'paired-journal','coordinated-journal','stem-journal','rollback-journal') {
+        Assert-JournalEvidence $report
+        return [ordered]@{
+            Suite=$report.Suite; First=0; Repeat=1; Revision=$report.Commit
+            Audio=$report.Audio; Probe=$report.Probe; Violations=0; Missing=0
+            Rows=$report.Rows.Count; Bytes=(Get-Item -LiteralPath $file).Length
+            Sha256=(Get-FileHash -LiteralPath $file).Hash
+        }
+    }
+    $summary=(& "$PSScriptRoot/Compare-PlaybackBaseline.ps1" -Candidate $file -SummaryOnly) | ConvertFrom-Json
     [ordered]@{
         Suite=$summary.Suite
         First=$report.First

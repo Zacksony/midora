@@ -186,8 +186,9 @@ public sealed class AudioCacheSessionStore : IDisposable
     private bool _disposed;
     private bool _publishStopRequested;
     private bool _compactionRequested;
+    private bool _compactionInProgress;
     private int _activeReusableReadLeaseCount;
-    private int _outstandingSpools;
+    private readonly HashSet<AudioRecoverySpool> _outstandingSpools = [];
     private bool _writerClosed;
     private bool _compactionStopped;
     private TimeSpan _compactionIdleDuration;
@@ -280,6 +281,8 @@ public sealed class AudioCacheSessionStore : IDisposable
             return 0;
         }
     }
+
+    internal AudioCacheWarning Warning { get { lock (_sync) return _warning; } }
 
     public AudioCacheSessionSnapshot GetSnapshot()
     {
@@ -416,7 +419,11 @@ public sealed class AudioCacheSessionStore : IDisposable
         ArgumentNullException.ThrowIfNull(keys);
         lock (_sync)
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
+            // A compactor may already have passed the no-readers check but
+            // not yet have acquired the Pack lock. Never hand out old paths
+            // between those two operations.
+            while (_compactionInProgress && !_publishStopRequested) Monitor.Wait(_sync);
+            ObjectDisposedException.ThrowIf(_disposed || _publishStopRequested, this);
             Dictionary<string, ReusableAudioReadEntry> entries = new(
                 StringComparer.Ordinal);
             foreach (string key in keys.Distinct(StringComparer.Ordinal))
@@ -462,7 +469,24 @@ public sealed class AudioCacheSessionStore : IDisposable
             _activeReusableReadLeaseCount++;
             return new ReusableAudioReadLease(
                 entries,
-                () => ReleaseReusableReadLease(leasedPendingPaths));
+                () => ReleaseReusableReadLease(leasedPendingPaths), IsolateLeasedPack);
+        }
+    }
+
+    private void IsolateLeasedPack(ReusableAudioReadEntry lease)
+    {
+        lock (_sync)
+        {
+            if (_disposed || _publishStopRequested) return;
+            try { _packStore.IsolateLeasedPack(lease); }
+            catch (Exception ex) when (AudioCacheJournalDirectory.IsFailure(ex))
+            {
+                CapturePackCorruptionWarning();
+                DisableRetention(AudioCacheRetentionState.DisabledByWriteFailure,
+                    "The corrupt Pack record could not be checkpointed. " + ex.Message);
+                return;
+            }
+            CapturePackCorruptionWarning();
         }
     }
 
@@ -567,56 +591,72 @@ public sealed class AudioCacheSessionStore : IDisposable
                 nameof(journalDirectory));
         }
 
-        spool.ReleaseFileHandleForExternalUse();
+        AdoptOwnedJournal(spool, expectedDirectory, completedKeys, _sync, null);
+    }
+
+    // The optional outer ownership gate belongs to ProjectCompilationSession.
+    // It must follow the ordinary project -> session -> Pack lock order, but
+    // covers only final authorization / publication, never the directory read.
+    internal void AdoptOwnedJournal(AudioRecoverySpool spool, string directory,
+        IReadOnlyCollection<string> completedKeys, object gate, Func<bool>? isCurrent)
+    {
+        if (!spool.TryClaimJournal(this)) return;
         try
         {
+            spool.ReleaseFileHandleForExternalUse();
             lock (_sync)
             {
-                ObjectDisposedException.ThrowIf(_disposed, this);
+                if (_disposed || _publishStopRequested) return;
                 AllowSharedQuotaRetry();
-                if (_retentionState != AudioCacheRetentionState.Enabled)
+                if (_retentionState != AudioCacheRetentionState.Enabled || completedKeys.Count == 0) return;
+            }
+            StorageIdentity id = spool.JournalIdentity ??= AudioCacheJournalDirectory.Identity(directory);
+            var journal = AudioCachePackStore.PrepareJournal(directory, id, completedKeys, spool.ExpectedLengths);
+            lock (gate)
+            {
+                if (isCurrent?.Invoke() == false) return;
+                lock (_sync)
                 {
-                    return;
-                }
-                long reserved = 0;
-                try
-                {
-                    AudioCachePackJournalAdoptionResult result =
-                        _packStore.AdoptJournalDirectory(fullDirectory, completedKeys, amount =>
-                        {
-                            if (!TryReserve(amount)) return false;
-                            reserved = amount;
-                            return true;
-                        });
-                    _journalPublishedEntryCount = checked(
-                        _journalPublishedEntryCount + result.PublishedEntryCount);
-                    _journalPublishedLiveBytes = checked(
-                        _journalPublishedLiveBytes + result.PublishedLiveBytes);
-                    if (result.QuotaFull && _retentionState == AudioCacheRetentionState.Enabled)
+                    if (_disposed || _publishStopRequested) return;
+                    _peakTransientBytes = Math.Max(_peakTransientBytes,
+                        checked(_transientBytes + journal.PackBytes + journal.DirectoryBytes));
+                    AllowSharedQuotaRetry();
+                    if (_retentionState != AudioCacheRetentionState.Enabled) return;
+                    long reserved = 0;
+                    try
                     {
-                        DisableRetention(
-                            AudioCacheRetentionState.DisabledByQuota,
-                            "Reusable audio cache live-byte quota is full; new entries will be rendered without retention.");
+                        var result = _packStore.AdoptJournal(journal,
+                            key => _pendingPublishes.ContainsKey(key) || spool.IsInvalidated(key),
+                            amount =>
+                            {
+                                if (!TryReserve(amount)) return false;
+                                reserved = amount;
+                                return true;
+                            });
+                        _journalPublishedEntryCount += result.PublishedEntryCount;
+                        _journalPublishedLiveBytes += result.PublishedLiveBytes;
+                        if (result.QuotaFull && _retentionState == AudioCacheRetentionState.Enabled)
+                            DisableRetention(AudioCacheRetentionState.DisabledByQuota,
+                                "Reusable audio cache live-byte quota is full; new entries will be rendered without retention.");
                     }
+                    finally { if (reserved > 0) Settle(reserved); }
                 }
-                catch (Exception exception) when (exception is IOException
-                    or UnauthorizedAccessException
-                    or InvalidDataException
-                    or NotSupportedException)
-                {
-                    DisableRetention(
-                        AudioCacheRetentionState.DisabledByWriteFailure,
-                        "A completed reusable audio Pack journal could not be adopted. "
-                            + exception.Message);
-                }
-                finally { Settle(reserved); }
             }
         }
-        finally
+        catch (Exception exception) when (AudioCacheJournalDirectory.IsFailure(exception))
         {
-            TryDeleteDirectory(fullDirectory);
-            spool.Dispose();
+            lock (gate)
+            {
+                if (isCurrent?.Invoke() == false) return;
+                lock (_sync)
+                {
+                    if (!_disposed && !_publishStopRequested && _retentionState == AudioCacheRetentionState.Enabled)
+                        DisableRetention(AudioCacheRetentionState.DisabledByWriteFailure,
+                            "A completed reusable audio Pack journal could not be adopted. " + exception.Message);
+                }
+            }
         }
+        finally { spool.ReleaseJournal(); }
     }
 
     public AudioCachePublishResult PublishReusable(
@@ -698,6 +738,7 @@ public sealed class AudioCacheSessionStore : IDisposable
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            foreach (AudioRecoverySpool spool in _outstandingSpools) spool.Invalidate(key);
             try { _packStore.Invalidate(key); }
             finally { Settle(); }
             _warning = new(
@@ -799,8 +840,9 @@ public sealed class AudioCacheSessionStore : IDisposable
                 }
                 _transientBytes = checked(_transientBytes + lengthBytes);
                 _peakTransientBytes = Math.Max(_peakTransientBytes, _transientBytes);
-                _outstandingSpools++;
-                return new AudioRecoverySpool(this, path, stream, lengthBytes);
+                var spool = new AudioRecoverySpool(this, path, stream, lengthBytes);
+                _outstandingSpools.Add(spool);
+                return spool;
             }
             catch (Exception exception) when (exception is IOException
                 or UnauthorizedAccessException
@@ -879,7 +921,7 @@ public sealed class AudioCacheSessionStore : IDisposable
 
     private void TryReleaseDirectory()
     {
-        if (_writerClosed && _activeReusableReadLeaseCount == 0 && _outstandingSpools == 0)
+        if (_writerClosed && _activeReusableReadLeaseCount == 0 && _outstandingSpools.Count == 0)
         {
             _budget.Dispose();
             _owner.Dispose();
@@ -908,6 +950,7 @@ public sealed class AudioCacheSessionStore : IDisposable
                 }
                 else if (_compactionRequested && _activeReusableReadLeaseCount == 0)
                 {
+                    _compactionInProgress = true;
                     compact = true;
                     compactStopped = _compactionStopped;
                     compactIdle = _compactionIdleDuration;
@@ -944,6 +987,8 @@ public sealed class AudioCacheSessionStore : IDisposable
                     lock (_sync)
                     {
                         _reusableBytes = _packStore.LiveBytes;
+                        _compactionInProgress = false;
+                        Monitor.PulseAll(_sync);
                     }
                 }
                 continue;
@@ -1256,7 +1301,7 @@ public sealed class AudioCacheSessionStore : IDisposable
         return payloadLength;
     }
 
-    private void ReleaseRecoverySpool(string path, FileStream? stream, long lengthBytes)
+    private void ReleaseRecoverySpool(AudioRecoverySpool spool, FileStream? stream, long journalRemainder)
     {
         lock (_sync)
         {
@@ -1266,9 +1311,13 @@ public sealed class AudioCacheSessionStore : IDisposable
             }
             finally
             {
-                TryDeleteFile(path);
-                _transientBytes = Math.Max(0, _transientBytes - lengthBytes);
-                _outstandingSpools--;
+                TryDeleteFile(spool.Path);
+                // Covers abandoned, failed and bypassed writes. The full peak
+                // on success is sampled before ownership moves to the Pack.
+                if (journalRemainder <= long.MaxValue - _transientBytes)
+                    _peakTransientBytes = Math.Max(_peakTransientBytes, _transientBytes + journalRemainder);
+                _transientBytes = Math.Max(0, _transientBytes - spool.LengthBytes);
+                _outstandingSpools.Remove(spool);
                 TryReleaseDirectory();
             }
         }
@@ -1364,24 +1413,6 @@ public sealed class AudioCacheSessionStore : IDisposable
         }
     }
 
-    private static void TryDeleteDirectory(string path)
-    {
-        try
-        {
-            if (Directory.Exists(path))
-            {
-                Directory.Delete(path, recursive: true);
-            }
-        }
-        catch (IOException)
-        {
-        }
-        catch (UnauthorizedAccessException)
-        {
-        }
-    }
-
-
     private static void MarkSparse(FileStream stream)
     {
         const uint FsctlSetSparse = 0x000900c4;
@@ -1426,6 +1457,38 @@ public sealed class AudioCacheSessionStore : IDisposable
     {
         private AudioCacheSessionStore? _owner;
         private FileStream? _stream;
+        private int _state; // 0: client owns, 1: adopter owns, 2: released
+        private HashSet<string>? _invalidated;
+        internal StorageIdentity? JournalIdentity { get; set; }
+        internal Dictionary<string, long>? ExpectedLengths { get; set; }
+
+        internal string CreateJournalDirectory()
+        {
+            string path = AudioCachePackJournal.GetDirectoryPath(Path);
+            try { JournalIdentity = WindowsStorageIdentity.CreateStagingDirectory(path); }
+            catch (System.ComponentModel.Win32Exception ex)
+            {
+                throw new IOException("The audio journal directory could not be verified.", ex);
+            }
+            return path;
+        }
+
+        internal void ReportJournalFailure()
+        {
+            if (Volatile.Read(ref _owner) is not { } owner) return;
+            lock (owner._sync)
+            {
+                if (!owner._disposed && !owner._publishStopRequested && BelongsTo(owner))
+                    owner.DisableReusableRetention("The audio worker could not write reusable PCM. "
+                        + "Playback can continue without retaining new entries.");
+            }
+        }
+
+        internal bool BelongsTo(AudioCacheSessionStore owner) => ReferenceEquals(Volatile.Read(ref _owner), owner);
+        internal bool TryClaimJournal(AudioCacheSessionStore owner) =>
+            BelongsTo(owner) && Interlocked.CompareExchange(ref _state, 1, 0) == 0;
+        internal void Invalidate(string key) => (_invalidated ??= new(StringComparer.Ordinal)).Add(key);
+        internal bool IsInvalidated(string key) => _invalidated?.Contains(key) == true;
 
         internal AudioRecoverySpool(
             AudioCacheSessionStore owner,
@@ -1454,13 +1517,19 @@ public sealed class AudioCacheSessionStore : IDisposable
             stream?.Dispose();
         }
 
-        public void Dispose()
+        public void Dispose() => Release(0);
+        internal void ReleaseJournal() => Release(1);
+
+        private void Release(int fromState)
         {
+            if (Interlocked.CompareExchange(ref _state, 2, fromState) != fromState) return;
             AudioCacheSessionStore? owner = Interlocked.Exchange(ref _owner, null);
             FileStream? stream = Interlocked.Exchange(ref _stream, null);
             if (owner is not null)
             {
-                owner.ReleaseRecoverySpool(Path, stream, LengthBytes);
+                long remainder = JournalIdentity is null ? 0 :
+                    AudioCacheJournalDirectory.Clean(AudioCachePackJournal.GetDirectoryPath(Path), JournalIdentity);
+                owner.ReleaseRecoverySpool(this, stream, remainder);
             }
             else
             {

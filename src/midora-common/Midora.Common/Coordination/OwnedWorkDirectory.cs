@@ -205,6 +205,8 @@ internal sealed class OwnedWorkDirectory : IDisposable
             {
                 WorkArea.Content => Numbered(name, "mt_", ".mpk"),
                 WorkArea.AudioCache => depth == 0 ? name == "quota.v1" :
+                    depth == 2 && Unique(Path.GetFileName(path), "recovery-", ".spool.journal")
+                        && name is "directory.mcjd" or "directory.mcjd.part" ||
                     name is "pack-index.mcix" or "pack-index.mcix.tmp" ||
                     Numbered(name, "pack-", ".mcap") || Numbered(name, "journal-", ".mcap") ||
                     Unique(name, "recovery-", ".spool") || Unique(name, "recovery-", ".spool.invalidated") ||
@@ -213,7 +215,7 @@ internal sealed class OwnedWorkDirectory : IDisposable
                         && name.AsSpan(0, 64).IndexOfAnyExcept("0123456789abcdefABCDEF") < 0,
                 _ => name is "records.pages" or "detached-edit.pages" or "incomplete-pages.bin" or
                     "smf-channel.runs" or "midi-render.runs" or "compiled-audio-plan.mdap" or
-                    "segment-cache-read.marm" or "soundfonts.masf" ||
+                    "segment-cache-read.marm" or "segment-cache-read.marm.corrupt" or "soundfonts.masf" ||
                     Numbered(name, "values-", ".pages") || Numbered(name, "run-", ".ids") ||
                     Numbered(name, "smf-channel-pass-", ".runs") || Numbered(name, "opaque-pass-", ".runs") ||
                     Numbered(name, "midi-render-pass-", ".runs") || Numbered(name, "held-preview-plan-", ".mdap") ||

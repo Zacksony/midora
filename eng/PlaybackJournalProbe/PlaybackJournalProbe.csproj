@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <PlatformTarget>x64</PlatformTarget>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>Midora.Application.Tests</AssemblyName>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <EnableSourceLink>false</EnableSourceLink>
+    <PlaybackSubject Condition="'$(PlaybackSubject)' == ''">$(MSBuildThisFileDirectory)..\..\src\midora-desktop\Midora.Desktop\bin\Release\net10.0-windows\win-x64</PlaybackSubject>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="$(PlaybackSubject)\Midora.Audio.dll;$(PlaybackSubject)\Midora.Common.dll;$(PlaybackSubject)\Midora.AudioDevice.dll;$(PlaybackSubject)\Midora.Midi.dll" />
+    <Compile Include="..\PlaybackProbe\CacheCases\Reader.cs" Link="OldReader.cs" />
+    <Compile Include="..\PlaybackProbe\ProcessSnapshot.cs" Link="ProcessSnapshot.cs" />
+    <Compile Include="..\MemoryStage5Probe\MemoryGuard.cs" Link="MemoryGuard.cs" />
+  </ItemGroup>
+</Project>

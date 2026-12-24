@@ -1,8 +1,8 @@
-# 播放与音频验证包 · VI-0
+# 播放与音频验证包 · VI-0 / VI-a1
 
 [测试总入口](README.md) · [基线实测和已知失败](../../misc/Midora-Editing-and-Playback-2026-12-21/21-Batch-VI-Baseline.md) · [复测协议](../../misc/Midora-Editing-and-Playback-2026-12-21/19-Batch-VI-Verification.md)
 
-这是一组独立的测量程序和校验器，不是播放功能开关。程序通过原有测试友元访问生产程序集，**不会**把探针编入主端或音频 Worker。产品目标、故障注入、连续供帧实验各自分组。只有明确授权才能开真实窗口或使用真实设备。无系统输入注入、录音或系统音量调整。测量不要并行运行。
+这是一组独立的测量程序和校验器，不是播放功能开关。程序通过原有测试友元访问生产程序集，**正式配对不会**把探针编入主端或音频 Worker；为归因另编译的插桩副本须单列。产品目标、故障注入、连续供帧实验各自分组。只有明确授权才能开真实窗口或使用真实设备。无系统输入注入、录音或系统音量调整。测量不要并行运行。
 
 ## 按问题复测
 
@@ -67,7 +67,7 @@ $test = './eng/Testing/Test-PlaybackBaseline.ps1'
 - `loops`：8 个单圈、两种离线块长逐字节比对、14 组短缓存/重新预备的流式实验、1,024 次模拟切代及主动欠载。实验准备允许分配，记录但不计作产品热路径；没有实际产品跨圈实现。
 - `query`：3 s、16 种布局，依次以 512、2,400、12,000 帧分窗，三轮交错，逐条比较，单列查询线程分配。只在 24 帧/Tick 的此样本用整读辅助核对，不用相互有同一错误的两份分页数据作金值。
 - `cache`：16 个租约读取流，部分尾块；同一读法逐片读和实验每流保留一个已校验块，按种子 19～34 逐字节校验。与真实播放的 Worker 读取量分开。
-- `journal`：第 0 轮为真实 PCM journal 的 4 档 × 5 种参数 × 3 遍，1、2 轮分别重写大文件后先 B / 先 A。比较文件序号、块号、大小和偏移；另跑未改的正式接收。会在测试目录写入数 GiB 并产生大量逻辑读取，非日常快速测试。
+- `journal`：第 0 轮为真实 PCM journal 的 4 档 × 5 种参数 × 3 遍，1、2 轮分别重写大文件后先 B / 先 A。比较文件序号、块号、大小和偏移；另跑各自版本的正式接收。会在测试目录写入数 GiB 并产生大量逻辑读取，非日常快速测试。
 - `index`：仅合成目录实验，1 / 16 路 × 1 / 10 / 30 分钟，逐项对照，6 遍，每档 5 类故障。没有用它替换生产读写器，不能用它的时间作为 Stop 耗时。
 
 ## 3. 真实输出 A、实窗 W+A
@@ -83,6 +83,8 @@ $test = './eng/Testing/Test-PlaybackBaseline.ps1'
 & $test -Subject $pair -Suite end -Repeat 6 -AllowRealtimeAudio
 & $test -Subject $pair -Suite restart -Repeat 3 -AllowRealtimeAudio
 & $test -Subject $pair -Suite interrupt -Repeat 3 -AllowRealtimeAudio
+# 可选：另跑同探针的原版 / 新版，保留总计时并拆开最后一次关闭。仅有 A 授权时运行。
+& $test -Subject $pair -ProbeReference $original -Suite interrupt -Repeat 6 -InterruptTimings -AllowRealtimeAudio
 & $test -Subject $pair -Suite endpoint -Repeat 3 -AllowRealtimeAudio
 & $test -Subject $pair -Suite prototype -Repeat 3 -AllowRealtimeAudio
 & $test -Subject $pair -Suite buffers -Repeat 3 -Ahead 20 -Request 5 -AllowRealtimeAudio
@@ -185,3 +187,148 @@ $cmp = './eng/Testing/Compare-PlaybackBaseline.ps1'
 - `Test-PlaybackBaselineComparison` 通过离线篡改结果副本复核校验器。包括缺行、重复、错误版本/时钟/部署、设备读数未覆盖播放前后、缺失或复用回执、仿真尾块位置与补零错误、错误终点与工作锁、漏分配、同一会话错误归因、跨圈串代、错误恢复帧、伪造冷热命中、把已知反例标成通过、残留文件和人工增加的耗时。不会启动产品或替代重新采样。
 - `Compare` 未指定严格门时输出 JSON，数据自身不可靠仍会抛错。先看 Passed / Failures、Missing 和两次版本；每个指标显示样本数、中位、最坏，N ≥20 列 p95、N ≥100 列 p99（最近秩）。同一播放的总 CPU 先分别除以各进程墙钟，再相加，单位单核 ms/s。每次内容、冷热、主端和 Worker 见原始行。`first` / `firstRender` 是主端开始观察以后首次看见正提交位置 / 正生成位置的相对时间，`renderToSubmit` 为末次有效提交与末次生成的观察差，均非扬声器测量。程序返回值、匿名设备、显示设置、轮次与观测方法都须配对，不能在不同版本的测量工具间硬算收益。工具必须改动时在同一工具下重新生成前后两组；不同实验不是同一对照。
 - `-FailOnRegression` 要求提供基线。缺测、失败或筛查超线都会返回非零；无变化的历史失败也不自动豁免。N ≥3 个值且中位增加 >10% 与绝对差 >0.1（原单位）并存时，选定的 CPU/时间、读量、分配与查询等指标进入 Investigate。接近零和仅有一轮的长样本看逐次值；其他关键路径由[复测协议 §2](../../misc/Midora-Editing-and-Playback-2026-12-21/19-Batch-VI-Verification.md#evidence)另验。**这不是自动放行标准**。先查同条件 A/A 噪声，再用另一独立轮次复验。不能为了平滑而移除首次慢调用或出错行。
+
+<a id="journal-receive"></a>
+
+## 6. 直接缓存的接收与等待 · VI-a1
+
+[改动、计时及局限](../../misc/Midora-Editing-and-Playback-2026-12-21/22-Batch-VI-a1.md)。仍在仓库根目录以 PowerShell 7.2+ 串行运行。原版和候选均须用同源配对的 Release，不要混用各自 Worker、读清单或目录。不要向已冻结的 VI-0 目录写文件。
+
+**离线 S。** 以下 `$pair` 是正常候选，`$original` 为同机可信基线构建目录，按 §1 生成。只验单版可去掉 `-ProbeReference`，但不能跨不同探针摘要比较。校验器不会因为产品有变化就接受探针差异。
+
+```powershell
+& ./eng/Testing/Test-PlaybackJournal.ps1 -Subject $pair
+& ./eng/Testing/Test-PlaybackJournal.ps1 -Subject $pair -Coordination
+& ./eng/Testing/Test-PlaybackJournal.ps1 -Subject $pair -VolumeFault
+& ./eng/Testing/Test-PlaybackStem.ps1 -Subject $pair
+# 可选：只有本轮允许使用指定本地 SF2 时才传此参数
+& ./eng/Testing/Test-PlaybackStem.ps1 -Subject $pair -SoundFont $sf2
+$measure = './eng/Testing/Test-PlaybackBaseline.ps1'
+& $measure -Subject $pair -ProbeReference $original -Suite journal -Repeat 3
+& $measure -Subject $original -ProbeReference $original -Suite cache -Repeat 3
+& $measure -Subject $pair -ProbeReference $original -Suite cache -Repeat 3
+```
+
+- `Test-PlaybackJournal` 使用独立的[六档离线程序](../PlaybackJournalProbe/Program.cs)。只跑已实现新目录的正式配对。按档检查可用空间，最大档需约 20 GB 剩余空间；每次总计约 16 GB 实体写入与逐块读回。受 8 GiB 进程树内存门和 2 GiB 系统保留门约束。会话目录随档释放，测试日志、进程树和 `results.json` 在控制台列出的 `.tmp/VI-dual-*`。核对六档计数、真实字节、三十次故障拒绝、实际分卷、配额与清理。这是独立的 `paired-journal` 结果，不是 `Compare` 的播放报告。
+- `journal` 的 `real` 行才是正式接收，`read` 行始终是历史读法实验，不能从其时间推断候选仍走该扫描。VI-a1 的 `cache` 测试需要按私有读取器构造签名提供隔离损坏报告路径；仅该组在临时目录内构建兼容输入，新旧两侧都需要重跑，不能把新探针与 VI-0 原 `cache` 直接算比值。用 `-Candidate`、`-Baseline` 指向这两份新结果。
+
+- [实际合成逐帧检查](../PlaybackStemProbe/Program.cs) 通过 BASSMIDI decode 而非 WASAPI，使用两路 48 kHz 输出和真实的 Segment 暂存、租约、目录与接收器。默认现场合成短音色，长样本 2,896 s + 1,433 帧，首次封存跨两卷；可选用户指定本地 SF2 时只跑 7 s + 1,433 帧。五遍为旁路参考、首次写入、全命中、后一路失效重建、再次全命中，比较每个字节和实际合成量，参考流随句柄关闭删除。建议至少 12 GiB 剩余空间。不是实窗、设备输出或性能对照。
+
+- 仅对双读专用进程的 `parse` 与 `adopt`，除了核对整份目录的读量下限，还检查读取次数和字节上限，防止重新逐块读头或改成整卷顺读。两段分别最多 `2 × ceil(目录字节 / 49,152) + 2 × 卷数 + 32` 次、`2 × 目录字节 + 64 KiB`。给整页重读、卷头和进程采样留量，最小档 177 块仍能排除每块一次的跳读。此处是测试进程的逻辑 I/O，不是 SSD 的物理 I/O；若同进程有额外文件活动，应重新隔离采集，不以放宽门槛代替调查。
+- `-Coordination` 独立启动受限子进程，48 轮同键竞争校验单次计费，再让持租约和已封存暂存文件的测试子进程按约定的 73 退出，重新检查孤儿回收。此组不写大样本、不接触产品数据和输出设备。
+- `-VolumeFault` [跨卷失败](../PlaybackJournalProbe/VolumeRollback.cs)另需至少 9 GiB 剩余空间。在第二卷目标位置创建冲突目录，核对两个新键均不发布、旧租约保持、共享预留清零、物理空间如实计费，释放租约后压实、清理。以上四组各有结构与硬门，不输入通用比较器。
+
+分别将双读、进程竞争、实际合成与跨卷失败日志中的 `Result:` 路径作为 `$dualReport`、`$raceReport`、`$stemReport` 和 `$faultReport`。以下命令只读文件；[损坏反例](Test-PlaybackJournalEvidence.ps1)在内存中修改副本，验证缺轮、缺探针摘要、字节数、卷数、残留、重复胜者等异常不能获得通过。进程异常退出、磁盘实体损坏和 PCM 相等性由上面的探针直接检查。归档时可把它们与普通报告一起传给 `Export-PlaybackBaseline.ps1 -Reports`；`-Check` 复验目录内的摘要和各自的结构。
+
+```powershell
+& ./eng/Testing/Test-PlaybackJournalEvidence.ps1 -Dual $dualReport -Coordination $raceReport -Stem $stemReport -VolumeFault $faultReport
+# .json 和 .json.gz 均支持
+$a1 = './eng/Testing/Baselines/Playback-VIa1'
+& ./eng/Testing/Export-PlaybackBaseline.ps1 -Check $a1
+& ./eng/Testing/Test-PlaybackJournalEvidence.ps1 -Dual "$a1/dual.json.gz" -Coordination "$a1/coordination.json.gz" -Stem "$a1/stem-long.json.gz" -VolumeFault "$a1/volume-fault.json.gz"
+```
+
+**定位、回绕、重播中关闭 A。** 可选 `-InterruptTimings` 只编译独立探针。对定位、改范围、回绕、解除循环，分别记录发起至后端 Stop、Stop、Stop 返回至后端 Start、Start、之后至返回五段。第三段是两次后端调用之间的全部工作，不等于纯编译。对第 8 次播放主动退出，记录 Dispose 发起至后端 Stop、Stop 调用、之后至 Dispose 返回、返回后等待 Worker 退出，以及实际发起停止的帧。后两段不能等同于停止接收。每项核对分段之和及未改动的启停与错误断言。两侧需用同版本探针：`shutdown-1` 仅退出（D/E），`restart-2` 另含前述四次重启（F/G，`-Repeat 5`）；普通 `interrupt` 与 VI-0 相同。给 `Test-PlaybackBaselineComparison.ps1` 的 `-Interrupt` 传对应报告可追加 5 或 10 个反例。
+
+**停止分段 W+A。** 仅当本次同时获实窗、实时音频授权时才运行下列含两项 opt-in 的命令。各自保存路径；`windowend` 含完整 10 分钟，`windowcontrol` 另含两次从长曲末尾开始的短播放。对照正式结果时使用相同的正式探针，诊断组不作正式耗时。窗口探针现在将 Stop 行为保存到每次隔离测试的偏好，显式走真实窗口同步路径，避免 Follow 导致的偏好刷新覆盖测试。保留原停止 Tick 和所有帧数断言。**窗口组两侧都要重跑**，不要把新探针与旧窗口报告直接比较。除专门的分段探针、`-MatrixReview`、`cache` 和窗口组外，其他组不改变 VI-0 探针程序集。
+
+```powershell
+& $measure -Subject $original -ProbeReference $original -Suite windowend -AllowWindow -AllowRealtimeAudio
+& $measure -Subject $original -ProbeReference $original -Suite windowcontrol -AllowWindow -AllowRealtimeAudio
+& $measure -Subject $pair -ProbeReference $original -Suite windowend -AllowWindow -AllowRealtimeAudio
+& $measure -Subject $pair -ProbeReference $original -Suite windowcontrol -AllowWindow -AllowRealtimeAudio
+# 构建不访问设备。未提交的本地产品改动需另核对并加 -AllowProductChanges。
+$timed = & ./eng/Testing/New-PlaybackBaseline.ps1 -StopExperiment
+& $measure -Subject $timed -Suite windowend -StopExperiment -AllowWindow -AllowRealtimeAudio
+& $measure -Subject $timed -Suite windowcontrol -StopExperiment -AllowWindow -AllowRealtimeAudio
+```
+
+[计时注入](New-PlaybackStopExperiment.ps1)只修改 `.tmp` 内的构建输入，锚点、脚本摘要、计时记录和产品标志须吻合。Worker、主端计时数组各 32 项，按同主机单调时钟、命令代次和每次窗口测量区间匹配，线程结束后落日志。计时副本会产生额外文件 I/O 和分配；不可将同一行的包含区间直接相加。总分卷刷盘含播放中换卷，`LastVolumeAfterDrain` 标明末卷刷盘是否在排空后；`CaptureMs` 包含排空和封存，`PublishMs` 包含 `StageMs`，后者又包含索引 checkpoint。等待计数表示尝试次数，不是毫秒。缺失/不适用的区间留空。
+
+```powershell
+# 只读本机已有的 JSON 或 JSON.gz。$stopReport 是计时副本的结果文件。
+& ./eng/Testing/Read-PlaybackStopTimings.ps1 -Path $stopReport | Format-List
+# §5 的反例可增加 StopTrace；不启用窗口或音频。
+& ./eng/Testing/Test-PlaybackBaselineComparison.ps1 @controls -StopTrace $stopReport
+```
+
+**定位收尾（独立计时副本，A）。** 完整 `interrupt` 仍走普通探针；加 `-InterruptTimings` 可分辨停止和准备。进一步定位时只对 `journal-timing-1` 配对加下列命令。复用上面的 `$timed` 和 `$measure`，不启动窗口。每轮两条主机生命周期，各 8 次正式启停；只展开每个项目的首个中途定位，不将后续改范围、回绕、模拟设备丢失或退出混在一起。计时本身含观测开销，不能和正式候选比较绝对时间。
+
+```powershell
+& $measure -Subject $timed -Suite interrupt -Repeat 6 -InterruptTimings -StopExperiment -AllowRealtimeAudio
+& ./eng/Testing/Read-PlaybackStopTimings.ps1 -Path "$a1/trace-interrupt.json.gz"
+```
+
+`UntilDeviceMs` 从探针进入 Stop 计到 Worker 开始停设备，含主端发指令前、跨进程响应和被占用的 Worker 控制线程；`ResponseMs` 是 Worker 完成到主端开始发布前，含写探针 CSV、回复及主端接收；`AfterPublishMs` 还含会话释放。传 `-SeekTrace` 可验证缺命令、时钟和代次错配反例。
+
+### 发布后释放与指定布局复测
+
+若 Seek 期间 `AfterPublishMs` 很长，改用[释放计时副本](New-PlaybackReleaseExperiment.ps1)（`journal-release-1`）。它仍使用上面的停止计时锚点；为跟踪发布后的区间，把主端 CSV 写出移至释放完成后，不会用于正式候选或原来的分段对照。主端 0～10 记录释放边界、15 为命令代次；每组 16 条 Stop 都验证次序与代次，Seek 的末标记还须在外层 Stop 时间之内。`ProducerReleaseMs` 含取消、等待、关闭和清理，不能把它与子项再相加。
+
+```powershell
+# 构建不占设备；产品有未提交更改时须独立核对后加 -AllowProductChanges。
+$releaseTrace = & ./eng/Testing/New-PlaybackBaseline.ps1 -StopExperiment -ReleaseTimings
+# 以下均需当次实时音频授权，不需要实窗；不要并发运行。
+& $measure -Subject $releaseTrace -Suite interrupt -Repeat 6 -InterruptTimings -StopExperiment -AllowRealtimeAudio
+& ./eng/Testing/Read-PlaybackStopTimings.ps1 -Path "$a1/trace-release.json.gz"
+
+& $measure -Subject $pair -ProbeReference $original -Suite matrix -MatrixReview -Repeat 3 -AllowRealtimeAudio
+& $measure -Subject $original -ProbeReference $original -Suite matrix -MatrixReview -Repeat 3 -AllowRealtimeAudio
+```
+
+`-MatrixReview` 只复核两次完整矩阵共同提示的五格：1,600 音符/s 的 16 active、400 empty、400 segments，16,000 音符/s 的 32 active、400 segments。保留每段 18 秒、冷后热和原顺序的子序列；每轮 5 个输入、10 段实播。探针只在临时目录增加过滤条件，报告须标记 `stop-review-1`，只能和同一分组比较。它改变了相邻用例及进程预热历史，**不能**替代完整的 16 输入、32 段矩阵。
+
+计时数组使用从 0 开始的下标（CSV 原始行还在数组前有代次和时钟频率两列）。主端第 11 项为本次是否有分页事件生产任务（1 有、−1 无）；12、13 分别为请求取消前和生产任务进入取消处理时所在的阶段，14、16 是进入处理和退出任务体的计数器值。阶段：1 循环头、2 检查回退、3 等请求或检查完成、4 取需求和准备查询、5 枚举及其循环体、6 枚举后检查和提交。它们标识区段，不提供行级归因。没有生产任务时不把缺席填成 0 ms。
+
+`CancellationObservedMs` 从取消前到进入异常处理；`JoinMs` 从取消并唤醒后到任务等待返回。**两段时间重叠，不能相加。** `HandlerMs` 和 `UntilJoinedMs` 在有生产任务时分别看异常处理到 finally、finally 到等待返回。插桩副本只用于定位，不能当成正式延迟样本。
+
+## VI-a1 冻结归档：只读复算
+
+在仓库根目录用 PowerShell 7.2+ 执行以下各块，无需设备或实窗授权。归档包括两套对照、首版、最终候选和独立计时副本，不是每个文件都应为绿色。先按名称核对失败与缺测，再读报告；不得用过滤后的数值冒充全量。若复测新版本，下面写死的旧版缺测位置**不可**直接用作新样本豁免。
+
+```powershell
+$inv=& ./eng/Testing/Export-PlaybackBaseline.ps1 -Check ./eng/Testing/Baselines/Playback-VIa1
+$inv | Measure-Object Runs, Rows, Violations, Missing, Bytes -Sum | Select-Object Property, Sum
+$inv | Where-Object { $_.Violations -or $_.Missing } | Format-Table
+# 复算 16 路、10 分钟、全长首播。输入排队取停止观察窗 end，不取播放区间 during。
+# 比较器先检查同探针、输入、冷热、版本、命令、计时、帧和回执完整性。
+$vi = './eng/Testing/Baselines/Playback-VIa1'
+$cmp = './eng/Testing/Compare-PlaybackBaseline.ps1'
+$main = '600-16-160-normal-0-arrfollow'
+foreach ($suffix in '', '-b', '-c') {
+    $x = (& $cmp -Candidate "$vi/windowend$suffix.json.gz" -Baseline "$vi/windowend-old$suffix.json.gz") | ConvertFrom-Json -AsHashtable
+    $known=switch($suffix) { '' {'windowend-0-1/end/audio','windowend-0-3/end/audio'} '-b' {'windowend-0-1/end/audio'} }
+    if (!$x.Passed -or !$x.Baseline.Passed -or $x.Missing.Count -or
+        ($x.Baseline.Missing -join ',') -cne ($known -join ',')) { throw "Review $suffix before using values" }
+    if ($known) { Write-Warning "Unmeasured end-of-playback audio interval in control: $known" }
+    foreach ($metric in 'ack', 'postAck', 'input', 'end/input', 'mainReadMiB') {
+        $m = $x.Metrics["$main/$metric"]
+        if (!$m -or $m.Candidate.N -ne 1 -or $m.Baseline.N -ne 1) { throw "Wrong cell: $main/$metric" }
+        [pscustomobject]@{ Round="A1$suffix"; Metric=$metric; Old=$m.Baseline.Median; New=$m.Candidate.Median }
+    }
+}
+```
+
+连同 VI-0 的反例一起跑；以下样本只用于检查证据完整性。
+
+```powershell
+$base='eng/Testing/Baselines/Playback-VI0'
+$controls = @{
+    Projection="$base/projection.json.gz"; Boundary="$base/boundary.json.gz"
+    WindowEnd="$base/windowend.json.gz"; Tooltip="$base/tooltip.json.gz"
+    WindowLoop="$base/windowloop.json.gz"
+    Buffers="$base/buffers-min.json.gz"; Restart="$base/restart.json.gz"
+    Prototype="$base/prototype.json.gz"; End="$base/end.json.gz"
+    Interrupt="$base/interrupt.json.gz"; IndexReport="$base/index.json.gz"; RestoreTrace="$base/restore-jit.json.gz"
+    Simulated="$base/simulated.json.gz"; Offline="$base/loops.json.gz"
+}
+$controls.StopTrace='eng/Testing/Baselines/Playback-VIa1/trace-end.json.gz'
+$controls.Interrupt='eng/Testing/Baselines/Playback-VIa1/interrupt-f.json.gz'
+$controls.SeekTrace='eng/Testing/Baselines/Playback-VIa1/trace-interrupt.json.gz'
+$controls.ReleaseTrace='eng/Testing/Baselines/Playback-VIa1/trace-release.json.gz'
+$controls.MatrixReview='eng/Testing/Baselines/Playback-VIa1/review-c.json.gz'
+& ./eng/Testing/Test-PlaybackBaselineComparison.ps1 @controls
+& ./eng/Testing/Test-PlaybackJournalEvidence.ps1 -Dual eng/Testing/Baselines/Playback-VIa1/dual-c.json.gz -Coordination eng/Testing/Baselines/Playback-VIa1/coordination-c.json.gz -Stem eng/Testing/Baselines/Playback-VIa1/stem-long.json.gz -VolumeFault eng/Testing/Baselines/Playback-VIa1/volume-fault.json.gz
+```
+
+[VI-a1 结果和限制](../../misc/Midora-Editing-and-Playback-2026-12-21/22-Batch-VI-a1.md)另列；以上脚本不运行任何新播放。

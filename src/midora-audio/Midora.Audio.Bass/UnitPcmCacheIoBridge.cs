@@ -118,6 +118,7 @@ internal sealed unsafe class SegmentPcmCacheIoBridge : IDisposable
     private readonly AudioFormat _format;
     private readonly Thread _thread;
     private int _completionRequested;
+    private bool _discardJournal;
     private int _threadFinished;
     private Exception? _readFault;
     private Exception? _writeFault;
@@ -141,13 +142,14 @@ internal sealed unsafe class SegmentPcmCacheIoBridge : IDisposable
         {
             string journalDirectory = AudioCachePackJournal.GetDirectoryPath(fullPath);
             bool usePackJournal = Directory.Exists(journalDirectory);
+            UsesJournal = usePackJournal;
             IReadOnlyDictionary<string, ReusableAudioReadEntry>? directEntries =
                 string.IsNullOrWhiteSpace(readManifestPath)
                     ? null
                     : ReusableAudioReadManifest.Read(readManifestPath);
             if (directEntries is not null)
             {
-                directReader = new ReusableAudioPackReader(directEntries);
+                directReader = new ReusableAudioPackReader(directEntries, readManifestPath!);
                 _directReader = directReader;
             }
             List<MidiSegmentRenderPlan>?[] hitFragments =
@@ -197,31 +199,42 @@ internal sealed unsafe class SegmentPcmCacheIoBridge : IDisposable
             }
             if (usePackJournal)
             {
-                journalWriter = new AudioCachePackJournalWriter(journalDirectory);
-                Span<byte> pcmHeader = stackalloc byte[AudioPcmCachePayload.HeaderByteCount];
-                HashSet<string> initializedKeys = new(StringComparer.Ordinal);
-                foreach (MidiSegmentRenderPlan fragment in plan.Segments)
+                try
                 {
-                    if (fragment.PcmCacheKey is null
-                        || fragment.PcmCacheHit
-                        || !initializedKeys.Add(fragment.PcmCacheKey))
+                    journalWriter = new AudioCachePackJournalWriter(journalDirectory);
+                    Span<byte> pcmHeader = stackalloc byte[AudioPcmCachePayload.HeaderByteCount];
+                    HashSet<string> initializedKeys = new(StringComparer.Ordinal);
+                    foreach (MidiSegmentRenderPlan fragment in plan.Segments)
                     {
-                        continue;
+                        if (fragment.PcmCacheKey is null
+                            || fragment.PcmCacheHit
+                            || !initializedKeys.Add(fragment.PcmCacheKey))
+                        {
+                            continue;
+                        }
+                        pcmHeader.Clear();
+                        AudioPcmCachePayload.WriteHeader(
+                            pcmHeader,
+                            _format,
+                            fragment.FrameCount);
+                        journalWriter.WriteBlock(
+                            fragment.PcmCacheKey!,
+                            blockIndex: 0,
+                            checked((int)AudioCachePackStore.ComputeBlockCount(
+                                fragment.PcmPayloadByteCount)),
+                            fragment.PcmPayloadByteCount,
+                            pcmHeader);
                     }
-                    pcmHeader.Clear();
-                    AudioPcmCachePayload.WriteHeader(
-                        pcmHeader,
-                        _format,
-                        fragment.FrameCount);
-                    journalWriter.WriteBlock(
-                        fragment.PcmCacheKey!,
-                        blockIndex: 0,
-                        checked((int)AudioCachePackStore.ComputeBlockCount(
-                            fragment.PcmPayloadByteCount)),
-                        fragment.PcmPayloadByteCount,
-                        pcmHeader);
+                    _journalWriter = journalWriter;
                 }
-                _journalWriter = journalWriter;
+                catch (Exception ex) when (AudioCacheJournalDirectory.IsFailure(ex))
+                {
+                    // Read leases and live rendering remain usable even when
+                    // the optional write side fails before the thread starts.
+                    _writeFault = ex;
+                    DisposeJournal(journalWriter);
+                    journalWriter = null;
+                }
             }
             _file = file = new FileStream(
                 fullPath,
@@ -243,7 +256,7 @@ internal sealed unsafe class SegmentPcmCacheIoBridge : IDisposable
         {
             file?.Dispose();
             directReader?.Dispose();
-            journalWriter?.Dispose();
+            DisposeJournal(journalWriter);
             DisposeBuffers();
             throw;
         }
@@ -256,6 +269,7 @@ internal sealed unsafe class SegmentPcmCacheIoBridge : IDisposable
     internal string? ReadFaultText => _readFault?.ToString();
 
     public bool WriteFaulted => Volatile.Read(ref _writeFault) is not null;
+    internal bool UsesJournal { get; }
 
     public bool TryReadFrames(
         MidiSegmentRenderPlan fragment,
@@ -298,26 +312,18 @@ internal sealed unsafe class SegmentPcmCacheIoBridge : IDisposable
         {
             return false;
         }
+        // SPSC. While seeking, both cursors belong to the I/O thread. A
+        // pending seek must never race a successful multi-source readiness
+        // check or rewind one input after another has already been consumed.
+        if (Volatile.Read(ref slot.RequestedStreamPosition) >= 0) return false;
         if (Volatile.Read(ref slot.ConsumerPosition) != streamStart)
         {
-            if (Volatile.Read(ref slot.RequestedStreamPosition) != streamStart)
-            {
-                Volatile.Write(ref slot.RequestedStreamPosition, streamStart);
-                Interlocked.Increment(ref slot.RequestVersion);
-            }
-            return false;
-        }
-        if (Volatile.Read(ref slot.ProducerPosition) == streamStart
-            && Volatile.Read(ref slot.RequestVersion) == slot.ActiveRequestVersion)
-        {
             Volatile.Write(ref slot.RequestedStreamPosition, streamStart);
-            Interlocked.Increment(ref slot.RequestVersion);
-        }
-        if (Volatile.Read(ref slot.ProducerPosition) - streamStart < frameCount)
-        {
             return false;
         }
-        return true;
+        // Empty is normal backpressure. FillOneReader keeps appending; a
+        // sequential read must never submit a seek just to wake the producer.
+        return Volatile.Read(ref slot.ProducerPosition) - streamStart >= frameCount;
     }
 
     public bool CanWriteFrames(
@@ -379,9 +385,10 @@ internal sealed unsafe class SegmentPcmCacheIoBridge : IDisposable
         return true;
     }
 
-    public void CompleteWritesAndWait()
+    public void CompleteWritesAndWait(bool discardJournal = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        _discardJournal = discardJournal;
         Volatile.Write(ref _completionRequested, 1);
         if (Volatile.Read(ref _threadFinished) == 0)
         {
@@ -396,6 +403,8 @@ internal sealed unsafe class SegmentPcmCacheIoBridge : IDisposable
             return;
         }
         _disposed = true;
+        // Disposal without explicit successful finalization is cancellation.
+        _discardJournal = true;
         Volatile.Write(ref _completionRequested, 1);
         if (Volatile.Read(ref _threadFinished) == 0)
         {
@@ -403,8 +412,17 @@ internal sealed unsafe class SegmentPcmCacheIoBridge : IDisposable
         }
         _file.Dispose();
         _directReader?.Dispose();
-        _journalWriter?.Dispose();
+        DisposeJournal(_journalWriter);
         DisposeBuffers();
+    }
+
+    private void DisposeJournal(AudioCachePackJournalWriter? writer)
+    {
+        try { writer?.Dispose(); }
+        catch (Exception ex) when (AudioCacheJournalDirectory.IsFailure(ex))
+        {
+            Volatile.Write(ref _writeFault, ex);
+        }
     }
 
     private void Run()
@@ -436,7 +454,7 @@ internal sealed unsafe class SegmentPcmCacheIoBridge : IDisposable
             {
                 if (_journalWriter is not null)
                 {
-                    _journalWriter.Complete();
+                    if (!_discardJournal && !ReadFaulted) _journalWriter.Complete();
                 }
                 else
                 {
@@ -530,13 +548,12 @@ internal sealed unsafe class SegmentPcmCacheIoBridge : IDisposable
         {
             return false;
         }
-        int requestedVersion = Volatile.Read(ref slot.RequestVersion);
-        if (slot.ActiveRequestVersion != requestedVersion)
+        long requestedPosition = Volatile.Read(ref slot.RequestedStreamPosition);
+        if (requestedPosition >= 0)
         {
-            long requestedPosition = Volatile.Read(ref slot.RequestedStreamPosition);
-            Volatile.Write(ref slot.ConsumerPosition, requestedPosition);
+            slot.ConsumerPosition = requestedPosition;
             slot.ProducerPosition = requestedPosition;
-            slot.ActiveRequestVersion = requestedVersion;
+            Volatile.Write(ref slot.RequestedStreamPosition, -1);
         }
 
         long consumed = Volatile.Read(ref slot.ConsumerPosition);
@@ -903,17 +920,21 @@ internal sealed unsafe class SegmentPcmCacheIoBridge : IDisposable
         private readonly byte[] _blockBuffer = new byte[MaximumBlockPayloadBytes];
         private readonly byte[] _headerBuffer = new byte[EntryHeaderSize];
         private readonly byte[] _digestBuffer = new byte[32];
+        private readonly string _manifestPath;
         private bool _disposed;
 
         public ReusableAudioPackReader(
-            IReadOnlyDictionary<string, ReusableAudioReadEntry> entries)
+            IReadOnlyDictionary<string, ReusableAudioReadEntry> entries, string manifestPath)
         {
             _entries = entries;
+            _manifestPath = manifestPath;
             byte[] pcmHeader = new byte[AudioPcmCachePayload.HeaderByteCount];
+            string? checking = null;
             try
             {
                 foreach (ReusableAudioReadEntry entry in entries.Values)
                 {
+                    checking = entry.Key;
                     foreach (ReusableAudioReadExtent extent in entry.Extents)
                     {
                         string fullPath = Path.GetFullPath(extent.Path);
@@ -948,11 +969,26 @@ internal sealed unsafe class SegmentPcmCacheIoBridge : IDisposable
                     }
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                if (checking is not null && ex is FileNotFoundException)
+                    ReportCorruption(checking);
                 Dispose();
                 throw;
             }
+        }
+
+        // Only called while preparing, or on the cache reader thread after
+        // rejection. Report a key, never a path or an instruction to the host.
+        private void ReportCorruption(string key)
+        {
+            try
+            {
+                using var marker = new FileStream(_manifestPath + ReusableAudioReadManifest.CorruptionSuffix,
+                    FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+                marker.Write(Convert.FromHexString(key));
+            }
+            catch (Exception ex) when (AudioCacheJournalDirectory.IsFailure(ex)) { }
         }
 
         public bool Contains(string key) => _entries.ContainsKey(key);
@@ -987,7 +1023,12 @@ internal sealed unsafe class SegmentPcmCacheIoBridge : IDisposable
                 }
                 else
                 {
-                    ReadAndValidatePackExtent(key, entry.PayloadLength, extent);
+                    try { ReadAndValidatePackExtent(key, entry.PayloadLength, extent); }
+                    catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException)
+                    {
+                        ReportCorruption(key);
+                        throw;
+                    }
                     _blockBuffer.AsSpan(relative, copied).CopyTo(destination[completed..]);
                 }
                 completed += copied;
@@ -1026,7 +1067,8 @@ internal sealed unsafe class SegmentPcmCacheIoBridge : IDisposable
                 || BinaryPrimitives.ReadInt64LittleEndian(header[16..]) != totalPayloadLength
                 || BinaryPrimitives.ReadInt32LittleEndian(header[24..]) != payloadLength
                 || BinaryPrimitives.ReadInt32LittleEndian(header[28..]) != 0
-                || !CryptographicOperations.FixedTimeEquals(header[32..64], keyBytes))
+                || !CryptographicOperations.FixedTimeEquals(header[32..64], keyBytes)
+                || AudioBlockDigest.From(header[64..96]) != extent.Checksum)
             {
                 throw new InvalidDataException(
                     "A reusable-audio Pack block header is invalid.");
@@ -1112,9 +1154,7 @@ internal sealed unsafe class SegmentPcmCacheIoBridge : IDisposable
         public CacheFragment[] Fragments { get; }
         public CacheFragment[] FragmentsByPayloadOffset { get; }
         public long TotalStreamFrameCount { get; }
-        public long RequestedStreamPosition;
-        public int RequestVersion;
-        public int ActiveRequestVersion;
+        public long RequestedStreamPosition = -1;
         public long ConsumerPosition;
         public long ProducerPosition;
 

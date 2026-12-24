@@ -11,22 +11,25 @@ namespace Midora.Audio;
 internal sealed class AudioCachePackJournalWriter : IDisposable
 {
     private readonly string _directory;
+    private readonly AudioCacheJournalDirectory.Writer _index;
     private FileStream? _stream;
     private int _journalIndex;
     private bool _completed;
+    private bool _failed;
+    private bool _disposed;
 
     public AudioCachePackJournalWriter(string directory)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
         _directory = Path.GetFullPath(directory);
         Directory.CreateDirectory(_directory);
-        foreach (string stale in Directory.EnumerateFiles(
-            _directory,
-            AudioCachePackJournal.JournalFilePattern))
+        _index = new(_directory);
+        try { _stream = CreateNextJournal(); }
+        catch
         {
-            File.Delete(stale);
+            _index.Dispose();
+            throw;
         }
-        _stream = CreateNextJournal();
     }
 
     public void WriteBlock(
@@ -36,7 +39,9 @@ internal sealed class AudioCachePackJournalWriter : IDisposable
         long totalPayloadLength,
         ReadOnlySpan<byte> payload)
     {
-        ObjectDisposedException.ThrowIf(_stream is null, this);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_completed || _failed)
+            throw new InvalidOperationException("The Pack journal is no longer writable.");
         AudioCachePackStore.ValidateKey(key);
         if (blockIndex < 0 || blockIndex >= blockCount || blockCount <= 0)
         {
@@ -47,15 +52,6 @@ internal sealed class AudioCachePackJournalWriter : IDisposable
             throw new ArgumentOutOfRangeException(nameof(totalPayloadLength));
         }
         long recordLength = checked(AudioCachePackStore.EntryHeaderSize + payload.Length);
-        if (_stream!.Length + recordLength > AudioCachePackStore.MaximumGenerationBytes)
-        {
-            // A completed generation can span multiple journal files.  Every
-            // closed predecessor must be durable before the last file is
-            // fsynced and the directory is adopted into the live Pack index.
-            _stream.Flush(flushToDisk: true);
-            _stream.Dispose();
-            _stream = CreateNextJournal();
-        }
 
         Span<byte> header = stackalloc byte[AudioCachePackStore.EntryHeaderSize];
         AudioCachePackJournal.WriteEntryHeader(
@@ -65,33 +61,44 @@ internal sealed class AudioCachePackJournalWriter : IDisposable
             blockCount,
             totalPayloadLength,
             payload);
+        _failed = true;
+        if (_stream!.Position + recordLength > AudioCachePackStore.MaximumGenerationBytes)
+        {
+            CloseVolume();
+            _stream = CreateNextJournal();
+        }
         _stream.Write(header);
         _stream.Write(payload);
+        _index.Append(header);
+        _failed = false;
+    }
+
+    private void CloseVolume()
+    {
+        FileStream stream = _stream!;
+        stream.Flush(flushToDisk: true);
+        _index.CloseVolume(stream);
+        stream.Dispose();
+        _stream = null;
     }
 
     public void Complete()
     {
-        ObjectDisposedException.ThrowIf(_stream is null, this);
-        if (_completed)
-        {
-            return;
-        }
-        _stream!.Flush(flushToDisk: true);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_completed) return;
+        if (_failed) throw new InvalidOperationException("Cannot seal a failed Pack journal.");
+        _failed = true;
+        CloseVolume();
+        _index.Complete();
         _completed = true;
     }
 
     public void Dispose()
     {
-        FileStream? stream = Interlocked.Exchange(ref _stream, null);
-        if (stream is null)
-        {
-            return;
-        }
-        if (!_completed)
-        {
-            stream.Flush(flushToDisk: false);
-        }
-        stream.Dispose();
+        if (_disposed) return;
+        _disposed = true;
+        try { _stream?.Dispose(); }
+        finally { _index.Dispose(); }
     }
 
     private FileStream CreateNextJournal()
@@ -138,7 +145,9 @@ internal static class AudioCachePackJournal
         BinaryPrimitives.WriteInt32LittleEndian(destination[12..], blockCount);
         BinaryPrimitives.WriteInt64LittleEndian(destination[16..], totalPayloadLength);
         BinaryPrimitives.WriteInt32LittleEndian(destination[24..], payload.Length);
-        Convert.FromHexString(key).CopyTo(destination[32..64]);
+        if (Convert.FromHexString(key, destination[32..64], out _, out int written)
+            != System.Buffers.OperationStatus.Done || written != 32)
+            throw new InvalidDataException("Invalid audio cache key.");
         SHA256.HashData(payload, destination[64..96]);
     }
 }

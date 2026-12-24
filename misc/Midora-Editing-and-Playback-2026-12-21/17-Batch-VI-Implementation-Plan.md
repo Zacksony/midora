@@ -2,7 +2,7 @@
 
 2026-12-23 · [工作台](README.md) · [修订 6 · 11/11](18-Batch-VI-Decisions.md) · [修订 7 · 7/7](20-Batch-VI-Follow-up.md#questions) · [修订 8 · 1/1](20-Batch-VI-Follow-up.md#q-aud20) · [工程复测与人工清单](19-Batch-VI-Verification.md) · [调查](15-Batch-VI-Investigation.md#results) / [原始读数](16-Batch-VI-Observations.md)
 
-**状态：[VI-0 工程基线](21-Batch-VI-Baseline.md)已建立，VI-a～i 产品改动未开始。** W8 调查与 W9 实验已交付。修订 6～8 的 19 项决定均已确认，连同前五轮共 76/76。06、07 的原始占位和最终答复分别保留，两处正确性缺陷并入 [b2](#zero)。本轮不修改软件、批次 I～V、阶段 D、SRS 或 ADR，不登记 UAT-EP-09/10 通过。
+**状态：[VI-0 工程基线](21-Batch-VI-Baseline.md)已建立，[VI-a1 停止接收](22-Batch-VI-a1.md)已实施，下一步 a2。** W8 调查与 W9 实验已交付。修订 6～8 的 19 项决定均已确认，连同前五轮共 76/76。06、07 的原始占位和最终答复分别保留，两处正确性缺陷并入 [b2](#zero)。本表是计划，不登记 UAT-EP-09/10 通过。
 
 **先冻结失败对照，修复会改变结果的边界，再比较速度。** 停止、提示、多轨、连续循环分步交付。可先做 VI-0、a 和 b2 的独立对照；d 的分页优化不得建立在漏事件的参考上。W9 已决定进入产品设计，手动交接按 15～20 A 设计，先做[输入次序对照](19-Batch-VI-Verification.md#handoff-order)，再接真实交付边界。
 
