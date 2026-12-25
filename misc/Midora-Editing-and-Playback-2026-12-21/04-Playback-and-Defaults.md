@@ -2,7 +2,7 @@
 
 [工作台](README.md) · [首轮答复](05-Decisions.md#play) · [W0 人工验收通过（UAT-EP-01.a）](09-Batch-I-Implementation.md#uat)；下文保留实施前调查。[W8、W9 的复现、对照、归因与可行性报告](15-Batch-VI-Investigation.md#results)已另列；[VI-a1 停止接收](22-Batch-VI-a1.md)、[VI-a2 异步停止](23-Batch-VI-a2.md)已实施，后续步骤未实施。对照 [SRS 13](../Midora-SRS-Initial-Release-v0.1/13-Playback-and-Preview.md) 与 [SRS 18](../Midora-SRS-Initial-Release-v0.1/18-Editing-Workspaces-and-Editors.md)。
 
-**调查后的下一步：** [修订 6 已确认 11/11](18-Batch-VI-Decisions.md) · [修订 7 已确认 7/7](20-Batch-VI-Follow-up.md#questions) · [修订 8 已确认 1/1](20-Batch-VI-Follow-up.md#q-aud20) · [实施顺序与退出条件](17-Batch-VI-Implementation-Plan.md#order) · [复测与未来人工验收](19-Batch-VI-Verification.md#uat)。以下 W8、W9 保留调查背景，现行实施取舍以第 17～20 篇为准，不是已实现行为。
+**调查后的下一步：** [修订 6 已确认 11/11](18-Batch-VI-Decisions.md) · [修订 7 已确认 7/7](20-Batch-VI-Follow-up.md#questions) · [修订 8 已确认 1/1](20-Batch-VI-Follow-up.md#q-aud20) · [修订 9 已确认 4/4](24-Batch-VI-d0-Startup.md#questions) · [修订 10 已确认 4/4](24-Batch-VI-d0-Startup.md#follow-up) · [修订 11 已确认 3/3](24-Batch-VI-d0-Startup.md#preview-questions) · [实施顺序与退出条件](17-Batch-VI-Implementation-Plan.md#order) · [复测与未来人工验收](19-Batch-VI-Verification.md#uat)。以下 W8、W9 保留调查背景，现行实施取舍以第 17～20、24 篇为准，不是已实现行为。
 
 <a id="w0"></a>
 
@@ -36,7 +36,7 @@
 
 ## W8　先采基线，再按瓶颈修；性能调查不是预判结果
 
-调查后拆分为 [VI-a 停止与缓存](17-Batch-VI-Implementation-Plan.md#stop)、[VI-b 曲尾与零帧](17-Batch-VI-Implementation-Plan.md#end)、[VI-c 提示](17-Batch-VI-Implementation-Plan.md#tip)、[VI-d～f 冷播、热播与监听](17-Batch-VI-Implementation-Plan.md#cold)。本节编号不变。
+调查后拆分为 [VI-a 停止与缓存](17-Batch-VI-Implementation-Plan.md#stop)、[VI-b 曲尾与零帧](17-Batch-VI-Implementation-Plan.md#end)、[VI-c 提示](17-Batch-VI-Implementation-Plan.md#tip)、[VI-d0 起播](17-Batch-VI-Implementation-Plan.md#startup)、[VI-d～f 冷播、热播与监听](17-Batch-VI-Implementation-Plan.md#cold)。本节编号不变。
 
 共享时间轴：以单调时钟统一关联 UI、控制器、Worker 和设备帧位置。记录累计帧、音频欠载、Buffering 次数/时长、UI 消息排队和帧间隔、CPU 分进程、分配/GC、文件访问量、缓存冷热及停止耗时；设备回调不加分配、锁、磁盘或逐事件日志。提前冻结工程、编译结果、SF、设备/采样率、缓冲配置、音量与 Limiter、线程设置；区分离线可重放逻辑与实时结果。
 
@@ -63,7 +63,15 @@
 
 先验算**按 Channel 的实际消费事件** （忽略本来会变的 Track 来源 ID）：每轨等长覆盖、音符无跨尾、不用同高重叠和同刻有序依赖制造伪差异；核对编译后 Unit 数、状态、NoteOff、Reset 和音频入口顺序。固定合计及每 Channel 速率，不能为每条新增轨都增加一份音符。可从 1,600 与 16,000 NoteOn/s 两档起步，视机器调低，先避开复音上限。至少三轮交错顺序，分开测准备、稳态及 UI。若存在增长再拆 Track→Unit 归并、监听投影、缓存查找、文件读写及轨道头更新；不能预设磁盘是主因。
 
-**UAT-EP-09：** 测试方先交付可重放基准、数据和归因，再请用户针对实际慢曲的自然结束、悬停 Tooltip、同负载多轨分别确认体验，不要求用户手工造 400 条轨。无复现时保留配置和采样入口，不登记为已修复。
+### EP-31　缩短主播放起播等待与各类试听响应时间
+
+[VI-d0](24-Batch-VI-d0-Startup.md) 在 VI-d 前单列。首播、停后重播、中途和编辑后立即播放分测；真实命令、控制器返回、首帧交付与端点推进不同。纯音高、事件乐器键盘、定长预览和音色选择器另测按下、换音与松键。不能把等待挪到编辑、项目打开、停止或开头欠载。按[修订 9](24-Batch-VI-d0-Startup.md#questions)直接安排短留设备和落点预备实验；前者待看过数据再决定，后者若安全有效可采用。未达理想时间可带着已定位的问题继续 d/e。
+
+[修订 10 已确认](24-Batch-VI-d0-Startup.md#follow-up)：再测工程期持有、跨正式试听交接；已受理的正常短按保留，替换或取消不补响。新增[事件乐器打开/编辑后的按键预处理实验](24-Batch-VI-d0-Startup.md#preview-preparation)，不自动实装。纯音高若证实输出链不一致，本阶段先校正再提速。
+
+[修订 11 已确认](24-Batch-VI-d0-Startup.md#preview-questions)：界面接下合法手按即保留对应松键，覆盖设置检查、同入口旧声收尾及音色选择器待处理；不允许新任务抢占。事件乐器及指定 SubVoice 底部键盘的映射统一使用实际按住时长，松键仍只影响未渲染内容。新增[空闲期精确预设预载实验](24-Batch-VI-d0-Startup.md#sample-preload)，不能证明资源有界、能及时让位和回收时不执行原生组，不影响其他实验。
+
+**UAT-EP-09：** 测试方先交付可重放基准、数据和归因，再请用户针对实际慢曲的自然结束、悬停 Tooltip、起播、试听、同负载多轨分别确认体验，不要求用户手工造 400 条轨。起播、试听与多轨合并到[人工批②](19-Batch-VI-Verification.md#uat)。无复现时保留配置和采样入口，不登记为已修复。
 
 <a id="w9"></a>
 

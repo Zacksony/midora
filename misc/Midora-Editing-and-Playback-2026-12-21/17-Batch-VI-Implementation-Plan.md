@@ -1,10 +1,12 @@
-# 17｜批次 VI 实施方案：停止、提示、多轨与区间循环
+# 17｜批次 VI 实施方案：停止、提示、起播、多轨与区间循环
 
 2026-12-23 · [工作台](README.md) · [修订 6 · 11/11](18-Batch-VI-Decisions.md) · [修订 7 · 7/7](20-Batch-VI-Follow-up.md#questions) · [修订 8 · 1/1](20-Batch-VI-Follow-up.md#q-aud20) · [工程复测与人工清单](19-Batch-VI-Verification.md) · [调查](15-Batch-VI-Investigation.md#results) / [原始读数](16-Batch-VI-Observations.md)
 
-**状态：[VI-0 工程基线](21-Batch-VI-Baseline.md)已建立，[VI-a1 停止接收](22-Batch-VI-a1.md)、[VI-a2 异步停止](23-Batch-VI-a2.md)已实施，a3 未触发。下一步 [VI-b1](#end)。** W8 调查与 W9 实验已交付。修订 6～8 的 19 项决定均已确认，连同前五轮共 76/76。06、07 的原始占位和最终答复分别保留，两处正确性缺陷并入 [b2](#zero)。本表是计划，不登记 UAT-EP-09/10 通过。
+**状态：[VI-0 工程基线](21-Batch-VI-Baseline.md)已建立，[VI-a1 停止接收](22-Batch-VI-a1.md)、[VI-a2 异步停止](23-Batch-VI-a2.md)已实施，a3 未触发。下一步 [VI-b1](#end)。** W8 调查与 W9 实验已交付。修订 6～11 的 30 项决定均已确认，连同前五轮共 87/87。06、07 的原始占位和最终答复分别保留，两处正确性缺陷并入 [b2](#zero)。本表是计划，不登记 UAT-EP-09/10 通过。
 
-**先冻结失败对照，修复会改变结果的边界，再比较速度。** 停止、提示、多轨、连续循环分步交付。可先做 VI-0、a 和 b2 的独立对照；d 的分页优化不得建立在漏事件的参考上。W9 已决定进入产品设计，手动交接按 15～20 A 设计，先做[输入次序对照](19-Batch-VI-Verification.md#handoff-order)，再接真实交付边界。
+**2026-12-25 追加 EP-31：** 已确认 VI-c → [VI-d0 起播与试听](24-Batch-VI-d0-Startup.md) → VI-d → VI-e → VI-f。[修订 9 已确认 4/4](24-Batch-VI-d0-Startup.md#questions)，[修订 10 已确认 4/4](24-Batch-VI-d0-Startup.md#follow-up)，[修订 11 已确认 3/3](24-Batch-VI-d0-Startup.md#preview-questions)。[11 项结论及采用条件](24-Batch-VI-d0-Startup.md#decisions)已整理，未实施，人工验收并入②。
+
+**先冻结失败对照，修复会改变结果的边界，再比较速度。** 停止、提示、起播、多轨、连续循环分步交付。可先做 VI-0、a 和 b2 的独立对照；d 的分页优化不得建立在漏事件的参考上。W9 已决定进入产品设计，手动交接按 15～20 A 设计，先做[输入次序对照](19-Batch-VI-Verification.md#handoff-order)，再接真实交付边界。
 
 <a id="order"></a>
 
@@ -16,14 +18,15 @@
 | [VI-a](#stop) W8·EP-17 | 连续索引、停止期间主窗可响应；按实测决定是否延后接收 | 0；a3 取决于 [02](18-Batch-VI-Decisions.md#q-aud02) | 中高 / 大 | ① |
 | [VI-b](#end) W8/W9 公共边界 | 端点收尾、任务零帧、局部零帧段、同帧事件完整性 | b1 接 a2；b2 可从 0 独立开始。[03、06、07 已定](18-Batch-VI-Decisions.md)；[13 A、14 A](20-Batch-VI-Follow-up.md#questions) 分别处理定长预览与 WAV | 高 / 大 | ① |
 | [VI-c](#tip) W8·EP-21 | 常用文字提示不新开弹出窗 | 独立于音频；[04](18-Batch-VI-Decisions.md#q-aud04) | 中 / 中 | ① |
-| [VI-d](#cold) W8·EP-23 | 减少冷播小窗口分配和重复遍历 | 0、b2.2～3；先复用工作区，再测页和目录 | 中高 / 大 | ② |
-| [VI-e](#hot) W8·EP-23 | 热播按流复用已校验的整块 | 与 d 分开测；与 a1 的 Pack 读写互验 | 中 / 中 | ② |
+| [VI-d0](#startup) W8·EP-31 | 主播放首帧与试听分别提速；验证供给、设备交接、落点和事件乐器预备 | b1、b2、c 后重建对照；[21～24 已确认](24-Batch-VI-d0-Startup.md#questions)，[25～28 已确认](24-Batch-VI-d0-Startup.md#follow-up)，[29～31 已确认](24-Batch-VI-d0-Startup.md#preview-questions) | 高 / 大 | ② |
+| [VI-d](#cold) W8·EP-23 | 减少冷播小窗口分配和重复遍历 | 0、b2.2～3 与 d0 移交；先复用工作区，再测页和目录 | 中高 / 大 | ② |
+| [VI-e](#hot) W8·EP-23 | 热播按流复用已校验的整块 | 复跑 d0 起播；与 d 分开测；与 a1 的 Pack 读写互验 | 中 / 中 | ② |
 | [VI-f](#monitor) W8·EP-23 | 监听状态求值不拖主窗；输出切换另过验证 | d/e 后；f2 取决于 [05](18-Batch-VI-Decisions.md#q-aud05) | 高 / 大 | ② |
 | [VI-g](#loop) W9·EP-15 | 单圈参考、时间坐标、配对协议与离线状态机 | b、[手动交接设计](20-Batch-VI-Follow-up.md#switch)；[08](18-Batch-VI-Decisions.md#q-aud08)、[09](18-Batch-VI-Decisions.md#q-aud09)、[20 A](20-Batch-VI-Follow-up.md#q-aud20) | 高 / 大 | 无 |
 | [VI-h](#engine) W9·EP-15 | Worker 短圈和长圈两条可独立否决的供帧路径 | g、d/e；[10](18-Batch-VI-Decisions.md#q-aud10)、[11](18-Batch-VI-Decisions.md#q-aud11) | 最高 / 很大 | 无 |
 | [VI-i](#switch) W9·EP-15 | 接入自动回绕、手动交接、失效与恢复；满足门槛后才启用 | h 和 f 的最终可用路径；回归 a～f | 最高 / 很大 | ③ |
 
-“中”通常是局部替换，“大”跨模块或涉及并发，“很大”需要可替换实现和独立的真机验证，不用未经复测的工期承诺。**每个子步骤单独保留前后结果和可撤回边界，用户最多验三批。** b/c、d/e 可独立排期，但性能采样串行且对照只改变一个因素。f2 未过可退 f1，不要求先证明监听无中断才能研究正常回绕。08 A 要求短、长圈分别交付；09 B 增加[切换设计](20-Batch-VI-Follow-up.md#handoff)和实测；10 B 不许用逐圈重启代替任一路。
+“中”通常是局部替换，“大”跨模块或涉及并发，“很大”需要可替换实现和独立的真机验证，不用未经复测的工期承诺。**每个子步骤单独保留前后结果和可撤回边界，用户最多验三批。** b/c 可独立排期；d0 先于 d，d/e 可独立对照，但性能采样串行且对照只改变一个因素。f2 未过可退 f1，不要求先证明监听无中断才能研究正常回绕。08 A 要求短、长圈分别交付；09 B 增加[切换设计](20-Batch-VI-Follow-up.md#handoff)和实测；10 B 不许用逐圈重启代替任一路。
 
 <a id="base"></a>
 
@@ -145,6 +148,21 @@
 2. 用同一处管理候选、显示、快速切换、收起、取消。保留初显 250 ms、原禁用规则、快捷键文本、键盘触发和辅助信息；离开、卸载、滚动、捕获、拖动、Esc、切 Tab、失焦、关闭、DPI 变化时重算或取消，迟到事件不得复活。不能借常驻透明 Popup、关闭全局硬件加速或光标插值掩盖问题。
 3. [04 A](18-Batch-VI-Decisions.md#q-aud04) 确定在主窗始终启用普通文字提示，不限于播放时；验证包含原生退路，单列未迁移对象。不更换音频后端或设置。若耗时热点迁移到全窗重排，先取消该承载路径。
 
+<a id="startup"></a>
+
+## 5A. VI-d0｜主播放起播与试听响应，不能以开头欠载换首帧
+
+[EP-31 细案](24-Batch-VI-d0-Startup.md#tasks)：d0.1 分别建立主窗命令与各试听入口到首帧的基线；d0.2 核查首批供给、超时、取消和首次欠载；d0.3 设备与 d0.4 编译/计划分开试验；d0.P 贯穿试听校验、短按和预处理；d0.5 复测组合并移交。不能用 Start 返回代替交付，不能预设重开设备是全部根因。
+
+- [21 B：试听独立优化](24-Batch-VI-d0-Startup.md#audition)。纯音高、底部键盘、定长、音色选择器分测。按 [28 A](24-Batch-VI-d0-Startup.md#pitch-risk)，三种钢琴卷帘先静默核对输出保护；若不一致，先修再以正确参考做提速对照，不改变音色来源。
+- [22、25 A、26 A：设备实验](24-Batch-VI-d0-Startup.md#devices)。单次只打开一次与跨次短留分开；再对比工程期持有、短留和工程期下正式试听间及主播放↔正式试听交接。均不提前占用输出，不靠持续静音保活；跨次方案**先报收益与代价，等用户确认再实装**。
+- [23：最后一个稳定落点预备](24-Batch-VI-d0-Startup.md#preparation)可在合并既有工作之前或之后单独试；提速可复证且不损害正确性、资源和交互时直接采用。
+- [27 B、29 A：从界面受理起保留正常短按](24-Batch-VI-d0-Startup.md#early-release)。P2 底部键盘与 P4 音色选择器手按都在等待设置、旧声清理或后台接手前配对输入；只有仍有效的同一手势可以继续一次，不为后来请求绕过停止锁。
+- [30 A：实际手势时长](24-Batch-VI-d0-Startup.md#gate-timing)。P2 事件乐器与指定 SubVoice 短按和普通按键一并校正；映射长度取实际按下至松开，音频仍只从尚未渲染处变化。先重建正确性参考再比较速度，不改 P4 自动定长或 P1。
+- [27 追加：d0.PW](24-Batch-VI-d0-Startup.md#preview-preparation) 在打开或编辑活动事件乐器后，独立比较共享上下文、键相关首窗的收益与浪费。与 23 共用后台总预算，不复用其直接实装授权。[31 B：PW3 单独验证原生采样预载](24-Batch-VI-d0-Startup.md#sample-preload)。先证实资源上限、可回收与前台让位，不能证明则记录具体限制，不运行原生组、不影响正式 Preparing 和 PW0～2。
+
+[工程复测](19-Batch-VI-Verification.md#startup)保留修正前和正确参考。按 [24 A](24-Batch-VI-d0-Startup.md#q-aud24)，未达性能目标仍可继续：首批供给的查询/排序、PCM 读验分别交给 d、e，沿用 d0 对照复验；其他剩余问题单列。等待设备或试听预处理实验决定不阻断无关优化，未获批准的实验方案不进入后续正式基准。硬门不变。
+
 <a id="cold"></a>
 
 ## 6. VI-d｜冷播按实际需求供给，少分配、少查页
@@ -263,9 +281,10 @@
 | a、b1 | [§13.3～9、13.14、13.19](../Midora-SRS-Initial-Release-v0.1/13-Playback-and-Preview.md)、[§19.10](../Midora-SRS-Initial-Release-v0.1/19-Project-File-Output-and-Task-Workflows.md)、INV-021/042～044/086 | 自然结束判据、后台接收所有权/取消与额度。改变内部并发或 journal 格式先补 ADR-AUDIO-009/010/014 对应记录 |
 | b2 | [§4.1.4](../Midora-SRS-Initial-Release-v0.1/04-Time-Conductor-and-Global-Musical-Events.md)、§12、§13.6～9、13.19.10/13、13.21～24、13.31、[§15.4～5](../Midora-SRS-Initial-Release-v0.1/15-Audio-File-Rendering.md)、§23.7/10、INV-009/021/042/051/066～068/070/071 | 主播放正 Tick 零帧、局部无 PCM 的状态归属、同帧不漏、缓存身份及验证；13 A 定长预览非阻塞提示、14 A 整份 WAV 准备阶段拒绝；同步核对 §15.9.4、§19 文件工作流，静音不等于零帧 |
 | c | [§20.15](../Midora-SRS-Initial-Release-v0.1/20-Common-Interaction-Validation-and-UI-Acceptance.md) | 展示承载与位置退路；不更改既有延迟、提示内容及焦点约定 |
+| d0 | §6.4、§9.7.7、§12.2.4、§13.2～11、13.14～19、13.21～24、13.31、§18.2、§19.10、§20、INV-018/021/039/067/068/070/079/082/089/119/124/126/133 | 实际设备、起始供给、主播放/试听的首帧、按键与清理。变更前核对 ADR-AUDIO-010/011/021～024、ADR-UI-032 和[纯音高旧条文冲突](24-Batch-VI-d0-Startup.md#pitch-risk)，沿用已批准分工；修订 9～11 均已确认。核对 §13.22.3、13.22.7 实际时长与生效边界及 §13.22.6 力度输入差异；不借预备改 UI 或扩展常驻资源 |
 | d～f | §13.10、13.19、[§24.9](../Midora-SRS-Initial-Release-v0.1/24-Arrangement-Hierarchy-and-Preview.md)、INV-011/060/065/067/068/070/071/132 | 工作区与读取预算、监听真实切换位置、原子拒绝和安全退路；不改 canonical 合同。改变设备重置/发布先更新相关 ADR |
 | g～i | [§4.1.4](../Midora-SRS-Initial-Release-v0.1/04-Time-Conductor-and-Global-Musical-Events.md)、§13.3～10、13.15～19、13.30、§17 状态栏与 §19.10、INV-018/021/043/067/068/070 | 首段与圈坐标、手动交接与待播跳转顺序、非循环终点、连续能力拒绝及来源保留、恢复边界、播放内存与配额、临时事件流复用、命令和状态版本。涉及正式合同才同步改正文、[定位表与不变量](../Midora-SRS-Initial-Release-v0.1/22-Requirement-Locator-and-Cross-System-Invariants.md) |
 
 **已发现的历史差异：** §13.30 仍写控制 ABI v4、单副本 seqlock 和最多 1,024 次重试。[实际控制实现](../../src/midora-audio/Midora.Audio/SharedAudioWorkerControl.cs) 与 [ADR-AUDIO-021/022](../Midora-Audio-Backend-Architecture-Decisions.md) 已到 v9：读者持有已发布快照槽，恢复命令带缺帧序号。后续按当前可工作行为保留，不能按旧描述回退。§13.19.13 事件文件的独立 seqlock 仍然有效。控制环的 **1,024 条命令容量** 和旧状态读取重试数也不是一回事。
 
-**回退单位：** a1 的读写成对撤回、a3 单独撤回，c 回到现有提示；d 的三个步骤与 e 可分别撤回；f2 可退回已验证的 Worker 重置流程；g～i 任何一项不通过，对应路径不启用，主端与 Worker 必须一同回退到同版本。这里指开发版本成对撤回，不是允许运行时在连续循环不可用时偷偷切换到旧实现。b2 的正确性断言不能随性能优化撤回。均不得靠放宽阈值、取消既有验证、增大默认缓冲或引入新的项目持久化字段通过验收。
+**回退单位：** a1 的读写成对撤回、a3 单独撤回，c 回到现有提示；d0 各项独立撤回且保留起播测量与正确性断言；d 的三个步骤与 e 可分别撤回；f2 可退回已验证的 Worker 重置流程；g～i 任何一项不通过，对应路径不启用，主端与 Worker 必须一同回退到同版本。这里指开发版本成对撤回，不是允许运行时在连续循环不可用时偷偷切换到旧实现。b2 的正确性断言不能随性能优化撤回。均不得靠放宽阈值、取消既有验证、增大默认缓冲或引入新的项目持久化字段通过验收。
