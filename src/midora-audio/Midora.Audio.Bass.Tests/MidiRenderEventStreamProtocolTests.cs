@@ -536,6 +536,92 @@ public sealed class MidiRenderEventStreamProtocolTests
         }
     }
 
+    [Fact]
+    public void TerminalContinuationCanFillTwoRingsAndBeRewoundAtTheExclusiveEnd()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        const int count = 530_003;
+        string directory = CreateDirectory();
+        try
+        {
+            var plan = new MidiRenderPlan(48000, 1, [], sourceIds: [1],
+                unitDescriptors: [new(0, 0)], eventPageProvider: new TerminalProvider(count));
+            using var producer = MidiRenderEventStreamProducer.Create(plan, directory)!;
+            using var reader = new MidiRenderEventStreamReader(producer.Descriptor);
+            for (int pass = 0; pass < 2; pass++)
+            {
+                if (pass != 0)
+                {
+                    producer.ApplyMonitoringCommands(
+                        [MidiMonitoringCommand.DisableSource(0), MidiMonitoringCommand.EnableSource(0)], 1);
+                    reader.Seek(1);
+                }
+                reader.RequestThrough(1);
+                long deadline = Environment.TickCount64 + 15_000;
+                int received = 0;
+                while (!reader.IsCompleted || reader.TryPeek(out _))
+                {
+                    Assert.False(reader.IsFaulted);
+                    Assert.True(Environment.TickCount64 < deadline);
+                    while (reader.TryDequeue(out var value))
+                    {
+                        Assert.True(value.IsTerminal);
+                        Assert.Equal(1, value.Scheduled.SampleFrame);
+                        Assert.Equal(1 + received % 4, value.Scheduled.EndingFragmentOrdinal);
+                        Assert.Equal(received % 128, value.Scheduled.Message.Byte1);
+                        received++;
+                    }
+                    Thread.Yield();
+                }
+                Assert.Equal(count, received);
+                Assert.Equal(1, reader.SafeThroughFrame);
+            }
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false, 1, 1)]
+    [InlineData(true, 0, 1)]
+    [InlineData(true, 2, 1)]
+    [InlineData(true, 1, -1)]
+    public void ACorruptTerminalSuffixCannotPublishCompletion(bool terminal, int frame, int ordinal)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string directory = CreateDirectory();
+        try
+        {
+            var plan = new MidiRenderPlan(48000, 1, [], sourceIds: [1],
+                unitDescriptors: [new(0, 0)], eventPageProvider: new TerminalProvider(1, terminal, frame, ordinal));
+            using var producer = MidiRenderEventStreamProducer.Create(plan, directory)!;
+            using var reader = new MidiRenderEventStreamReader(producer.Descriptor);
+            reader.RequestThrough(1);
+            Assert.True(SpinWait.SpinUntil(() => reader.IsFaulted || reader.IsCompleted, 5000));
+            Assert.True(reader.IsFaulted);
+            Assert.False(reader.IsCompleted);
+            Assert.False(reader.TryPeek(out _));
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    private sealed class TerminalProvider(int count, bool terminal = true, int frame = 1, int ordinal = 1)
+        : IMidiRenderEventPageProvider, IMidiRenderTerminalEventProvider
+    {
+        public IEnumerable<ScheduledPortMidiMessage> Query(long startFrame, long endFrame,
+            CancellationToken cancellationToken = default) => [];
+
+        public IEnumerable<ScheduledPortMidiMessage> QueryTerminal(
+            MidiRenderEventDemandSnapshot? demand = null, CancellationToken cancellationToken = default)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                yield return new(0, new(frame, MidiMessage.NoteOff(0, (byte)(i % 128), 0), 0)
+                    { EndingFragmentOrdinal = ordinal + i % 4 }) { IsTerminal = terminal };
+            }
+        }
+    }
+
     private sealed class RepeatedEventProvider(int eventCount) : IMidiRenderEventPageProvider
     {
         public IEnumerable<ScheduledPortMidiMessage> Query(

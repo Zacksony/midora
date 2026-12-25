@@ -4,9 +4,12 @@ namespace Midora.AudioRender.Tests;
 
 internal static class AudioRenderTestProject
 {
-    public static MidoraProject Create(params (string Name, long LengthTicks, byte Note)[] tracks)
+    public static MidoraProject Create(params (string Name, long LengthTicks, byte Note)[] tracks) =>
+        CreateAt(192, tracks);
+
+    public static MidoraProject CreateAt(int tpqn, params (string Name, long LengthTicks, byte Note)[] tracks)
     {
-        MidoraProject project = new(192);
+        MidoraProject project = new(tpqn);
         EventInstrument instrument = new(project)
         {
             Name = "Instrument",

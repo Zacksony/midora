@@ -68,6 +68,10 @@ public sealed class MidiUnitFragmentRenderPlan
                     nameof(pcmCachePayloadOffset));
             }
         }
+        else if (startFrame == endFrame)
+        {
+            throw new ArgumentException("An event-only Unit cannot bind PCM.", nameof(pcmCacheKey));
+        }
         else if (pcmCacheKey.Length != 64
             || pcmCacheKey.Any(value =>
                 value is not (>= '0' and <= '9') and not (>= 'a' and <= 'f'))
@@ -110,6 +114,7 @@ public sealed class MidiUnitFragmentRenderPlan
     public int SourceIndex { get; }
     public long StartFrame { get; }
     public long EndFrame { get; }
+    public bool HasPcmFrames => StartFrame < EndFrame;
     public string SemanticFingerprint { get; }
     public string? PcmCacheKey { get; }
     public long PcmCachePayloadOffset { get; }
@@ -118,7 +123,7 @@ public sealed class MidiUnitFragmentRenderPlan
     public bool IsPercussion { get; }
     public ReadOnlySpan<ScheduledMidiMessage> Events => _events;
 
-    public long PcmPayloadByteCount => checked(
+    public long PcmPayloadByteCount => !HasPcmFrames ? 0 : checked(
         AudioPcmCachePayload.HeaderByteCount
         + ((EndFrame - StartFrame) * 2 * sizeof(float)));
 

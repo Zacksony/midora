@@ -1503,8 +1503,25 @@ public sealed class AudioCacheSessionStore : IDisposable
         }
 
         public string Path { get; }
-        public long LengthBytes { get; }
+        public long LengthBytes { get; private set; }
         public Stream Stream => _stream ?? throw new ObjectDisposedException(nameof(AudioRecoverySpool));
+
+        // With retention disabled, hits may be copied from the pending writer,
+        // but an ineligible miss must reserve neither space nor an offset.
+        internal void AccountCopiedPayloads()
+        {
+            var owner = Volatile.Read(ref _owner)
+                ?? throw new ObjectDisposedException(nameof(AudioRecoverySpool));
+            long bytes = Stream.Length;
+            lock (owner._sync)
+            {
+                if (!BelongsTo(owner) || _state != 0 || LengthBytes != 0 || JournalIdentity is not null)
+                    throw new InvalidOperationException("Only an empty client-owned spool can accept copied payloads.");
+                owner._transientBytes = checked(owner._transientBytes + bytes);
+                owner._peakTransientBytes = Math.Max(owner._peakTransientBytes, owner._transientBytes);
+                LengthBytes = bytes;
+            }
+        }
 
         public void ReleaseFileHandleForExternalUse()
         {

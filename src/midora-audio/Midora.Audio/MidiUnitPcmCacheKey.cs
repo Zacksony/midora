@@ -5,9 +5,8 @@ namespace Midora.Audio;
 
 public static class MidiUnitPcmCacheKey
 {
-    // v4 restores shared Root/Usage state across sibling Tracks when rendering
-    // from a nonzero range. Earlier PCM may have started with incomplete state.
-    private const int RenderImplementationVersion = 4;
+    // v5: earlier plans could omit same-frame events and conflate disjoint lifecycles.
+    private const int RenderImplementationVersion = 5;
 
     public static string Create(
         MidiUnitFragmentRenderPlan fragment,
@@ -17,6 +16,8 @@ public static class MidiUnitPcmCacheKey
         int maximumSampleVoicesPerUnitStream)
     {
         ArgumentNullException.ThrowIfNull(fragment);
+        if (!fragment.HasPcmFrames)
+            throw new ArgumentException("An event-only Unit cannot have a PCM key.", nameof(fragment));
         if (sampleRate <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(sampleRate));

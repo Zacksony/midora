@@ -5,7 +5,7 @@ param([Parameter(Mandatory)][string]$Projection,[Parameter(Mandatory)][string]$B
     [string]$WindowEnd,[string]$WindowLoop,[string]$Tooltip,[string]$Buffers,[string]$Restart,[string]$Prototype,[string]$End,
     [string]$Interrupt,[string]$IndexReport,[string]$RestoreTrace,[string]$Simulated,[string]$Offline,
     [string]$StopTrace, [string]$SeekTrace, [string]$ReleaseTrace, [string]$MatrixReview,
-      [string]$StopCommands, [string]$StopBarriers, [string]$DispatchTrace, [string]$PagedSeek,
+      [string]$StopCommands, [string]$StopBarriers, [string]$DispatchTrace, [string]$PagedSeek, [string]$FrameBoundary,
       [string]$StopPairDirectory, [string]$TailTrace, [string]$DrainFaults)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
@@ -207,6 +207,13 @@ if ($StopPairDirectory) {
         }
     }
 }
+if($FrameBoundary){
+    $null=& $compare -Candidate $FrameBoundary -Baseline $FrameBoundary -SummaryOnly -FailOnRegression
+    Reject 'zero frame opened a stream' {param($r) ($r.Runs[0].Rows.data | Where-Object { $_.test -eq 'frames' -and $_.name -eq 'zero' }).generation++} 'zero frames started' -Report $FrameBoundary
+    Reject 'lost preview notification' {param($r) ($r.Runs[0].Rows.data | Where-Object { $_.test -eq 'frames' -and $_.name -eq 'preview' }).notices=0} 'zero frames started' -Report $FrameBoundary
+    Reject 'loop anchor overwritten' {param($r) ($r.Runs[0].Rows.data | Where-Object { $_.test -eq 'frames' -and $_.name -eq 'head' }).cursor=800} 'wrong frame stop anchor' -Report $FrameBoundary
+    Reject 'single frame delivery skipped' {param($r) ($r.Runs[0].Rows.data | Where-Object { $_.test -eq 'frames' -and $_.name -eq 'one' }).peak=0} 'wrong frame delivery' -Report $FrameBoundary
+}
 if($PagedSeek){
     $null=& $compare -Candidate $PagedSeek -SummaryOnly
     Reject 'nonadjacent seek request' {param($r) ($r.Runs[0].Rows.data | Where-Object test -eq 'pagedseek').generation++} 'wrong paged seek' -Report $PagedSeek
@@ -371,6 +378,15 @@ if($Buffers){
     }
     Reject 'cache miss reported hot' {param($r) (PlayArm $r 1).Hits=0; (PlayArm $r 1).Span=$false} 'incorrect execution' -Report $Buffers
     Reject 'wrong Stop acknowledgement' {param($r) (PlayArm $r 0).ack++} 'wrong acknowledgement' -Report $Buffers
+    if ((PlayArm $testReport 0).Contains('eventProtocol')) {
+        Reject 'wrong cleanup channel mask' {param($r) (PlayArm $r 0).cleanupMask=65534} 'wrong terminal cleanup' -Report $Buffers
+        Reject 'missing emitted record' {param($r) (PlayArm $r 0).ProducerAtStop.EmittedRecordCount--} 'wrong producer' -Report $Buffers
+        Reject 'cleanup resent on all-hit play' {param($r) (PlayArm $r 1).ProducerAtStop.EmittedRecordCount=16} 'wrong producer' -Report $Buffers
+        if ((PlayArm $testReport 0).eventProtocol -eq 5) {
+            Reject 'cold window reported skipped' {param($r) (PlayArm $r 0).ProducerAtStop.FullySuppressedWindowCount=1} 'wrong full-window suppression' -Report $Buffers
+            Reject 'all-hit window reported queried' {param($r) (PlayArm $r 1).ProducerAtStop.FullySuppressedWindowCount--} 'wrong full-window suppression' -Report $Buffers
+        }
+    }
     Reject 'count right but prefix incomplete' {
         param($r)
         $a=(PlayArm $r 0).ProducerAtStop
@@ -386,6 +402,14 @@ if($Buffers){
 if($Restart){
     function RestartRow($r){ @($r.Runs[0].Rows | Where-Object { $_.data.test -eq 'restart' -and $_.data.i -eq 1 })[0].data }
     $restartReport=Read-PlaybackReport $Restart
+    function ZeroArm($r){ @($r.Runs[0].Rows | Where-Object { $_.data.test -ceq 'zero-actual' })[0].data }
+    if ((ZeroArm $restartReport).Contains('accepted')) {
+        Reject 'hidden zero-frame backend start' {param($r) (ZeroArm $r).Starts++} 'zero loop backend activity' -Report $Restart
+        Reject 'forced Stop masking zero loop' {param($r) (ZeroArm $r).Stops++} 'zero loop backend activity' -Report $Restart
+        Reject 'accepted a zero loop' {param($r) (ZeroArm $r).generation++} 'zero loop backend activity' -Report $Restart
+        Reject 'zero loop retained' {param($r) (ZeroArm $r).loop=$true} 'zero loop backend activity' -Report $Restart
+        Reject 'partial zero loop evidence' {param($r) (ZeroArm $r).Remove('accepted')} 'zero loop backend activity' -Report $Restart
+    }
     if(@($restartReport.Runs[0].Rows | Where-Object { $_.data.test -ceq 'violation' }).Count){
         Reject 'zero length case attributed to another session' {
             param($r)

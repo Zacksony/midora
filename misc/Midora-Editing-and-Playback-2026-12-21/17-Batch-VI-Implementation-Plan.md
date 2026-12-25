@@ -2,7 +2,7 @@
 
 2026-12-23 · [工作台](README.md) · [修订 6 · 11/11](18-Batch-VI-Decisions.md) · [修订 7 · 7/7](20-Batch-VI-Follow-up.md#questions) · [修订 8 · 1/1](20-Batch-VI-Follow-up.md#q-aud20) · [工程复测与人工清单](19-Batch-VI-Verification.md) · [调查](15-Batch-VI-Investigation.md#results) / [原始读数](16-Batch-VI-Observations.md)
 
-**状态：[VI-0 工程基线](21-Batch-VI-Baseline.md)已建立，[VI-a1 停止接收](22-Batch-VI-a1.md)、[VI-a2 异步停止](23-Batch-VI-a2.md)已实施，a3 未触发。[VI-b1 端点排尽](25-Batch-VI-b1.md)已实施，下一步 [VI-b2](#zero)。** W8 调查与 W9 实验已交付。修订 6～11 的 30 项决定均已确认，连同前五轮共 87/87。06、07 的原始占位和最终答复分别保留，两处正确性缺陷并入 [b2](#zero)。本表是计划，不登记 UAT-EP-09/10 通过。
+**状态：[VI-0 工程基线](21-Batch-VI-Baseline.md)已建立，[VI-a1 停止接收](22-Batch-VI-a1.md)、[VI-a2 异步停止](23-Batch-VI-a2.md)已实施，a3 未触发。[VI-b1 端点排尽](25-Batch-VI-b1.md)、[VI-b2 采样边界](26-Batch-VI-b2.md)已实施，下一步 [VI-c](#tip)。** W8 调查与 W9 实验已交付。修订 6～11 的 30 项决定均已确认，连同前五轮共 87/87。06、07 的原始占位和最终答复分别保留，两处正确性缺陷并入 [b2](#zero)。本表是计划，不登记 UAT-EP-09/10 通过。
 
 **2026-12-25 追加 EP-31：** 已确认 VI-c → [VI-d0 起播与试听](24-Batch-VI-d0-Startup.md) → VI-d → VI-e → VI-f。[修订 9 已确认 4/4](24-Batch-VI-d0-Startup.md#questions)，[修订 10 已确认 4/4](24-Batch-VI-d0-Startup.md#follow-up)，[修订 11 已确认 3/3](24-Batch-VI-d0-Startup.md#preview-questions)。[11 项结论及采用条件](24-Batch-VI-d0-Startup.md#decisions)已整理，未实施，人工验收并入②。
 
@@ -92,6 +92,8 @@
 
 ### b2 · 把任务零帧、局部零帧和同帧事件分开
 
+**[已实施，Z1～Z6 证据与遗留项](26-Batch-VI-b2.md)。** 以下保留原任务分解与修复前问题。
+
 **范围已确认。** [Q-AUD06、07 均选 A，另明确把两项已复现缺陷纳入 b2](18-Batch-VI-Decisions.md#q-aud06)。建议先冻结两组失败样本，再按 b2.1～3 分步修复与复测。主播放、定长预览、文件渲染分别负责自己的任务结果，共用正式投影；不让 UI、缓存、Worker 各猜一套边界。
 
 #### b2.1 · 先判任务，再建计划
@@ -122,7 +124,7 @@
 
 #### b2.2 · BUG 1：有效任务被一个零帧段挡住
 
-**已复现，尚未修复。** [Unit 片段](../../src/midora-audio/Midora.Audio/MidiUnitFragmentRenderPlan.cs)允许起止帧相同；[适配器](../../src/midora-core/Midora.Playback/MidiRenderPlanAdapter.cs)按 Track、Segment、Source 聚合后，用最早起点、最晚终点建[段计划](../../src/midora-audio/Midora.Audio/MidiSegmentRenderPlan.cs)，后者要求正帧数。若独立组只占 [243,243)，会在进入 PCM 缓存前抛 `startFrame`，即使整曲有 2,930 帧。不同于 06。文件路径还要避免把普通投影错误误报成 RIFF 上限。详见 [Z2～Z4](19-Batch-VI-Verification.md#zero-cases)。
+**修复前，已复现。** [Unit 片段](../../src/midora-audio/Midora.Audio/MidiUnitFragmentRenderPlan.cs)允许起止帧相同；[适配器](../../src/midora-core/Midora.Playback/MidiRenderPlanAdapter.cs)按 Track、Segment、Source 聚合后，用最早起点、最晚终点建[段计划](../../src/midora-audio/Midora.Audio/MidiSegmentRenderPlan.cs)，后者要求正帧数。若独立组只占 [243,243)，会在进入 PCM 缓存前抛 `startFrame`，即使整曲有 2,930 帧。不同于 06。文件路径还要避免把普通投影错误误报成 RIFF 上限。详见 [Z2～Z4](19-Batch-VI-Verification.md#zero-cases)。
 
 1. **先保音乐语义，后安排存储。** 保持 [canonical Unit 投影](../../src/midora-core/Midora.Playback/CanonicalAudioUnitProjection.cs)和实际 Tick 连通区间：Fixed/Auto Root、Logical Usage 先合并共享状态与正式顺序。只因帧号相等不能把有间隙的两次生命周期拼在一起，也不能把无帧的子段从共享组移除。
 2. **分离事件/边界归属与正长度 PCM。** 零宽片段保留必要身份、状态、模式、精确关音与清理次序，不生成空 PCM、空命中或写盘目录，不为其推进时钟。正长度共享组照常生成真实 PCM。若同一帧发生旧组结束、零宽组与新组开始，按原 Tick 和正式事件次序执行，不能用物理槽号或 ID 排出新音乐顺序。末端清理单独验证，不新开一帧。
@@ -132,7 +134,7 @@
 
 #### b2.3 · BUG 2：分页查询起点选中了同帧的最后一个 Tick
 
-**已复现，尚未修复。** [事件分页器](../../src/midora-core/Midora.Playback/CanonicalMidiRenderEventPageProvider.cs)把光标反算用于页首。该反算取 F(t) ≤ 指定帧的最后一个 Tick，用来找第一条事件时会漏掉同帧前面的 Tick，连第 0 帧也可能受影响。只需一个长段即可复现；不能依赖缩小查询窗、调大 ring 或切回整曲预读解决。
+**修复前，已复现。** [事件分页器](../../src/midora-core/Midora.Playback/CanonicalMidiRenderEventPageProvider.cs)把光标反算用于页首。该反算取 F(t) ≤ 指定帧的最后一个 Tick，用来找第一条事件时会漏掉同帧前面的 Tick，连第 0 帧也可能受影响。只需一个长段即可复现；不能依赖缩小查询窗、调大 ring 或切回整曲预读解决。
 
 - 对页 [u,v) 单独定义下界 LB(x)：在本次正式范围内第一个 F(t) ≥ x 的 Tick，无匹配则用排他终点。普通事件枚举 [LB(u),LB(v)) 并按真实帧二次核对；含首帧从正式起点恢复一次，分页中途、缓存切片和预取不重复恢复。无 Tick 的空窗也要推进已验证水位。按单调性做 Int64 安全的二分或等价游标，不逐个向前回扫。
 - 恢复事件、CC、NoteOn/Off、Channel Mode SysEx、来源筛选与强制清理分别对照。不同 Tick 同帧仍按 Tick 升序，同 Tick 沿用 canonical 顺序。**不要把 F(t)=总帧数的所有记录都当成普通下一页事件或直接丢弃。** 区分范围内落在最后排他帧的事件、硬结束清理、真正位于 endTick 的范围外普通事件：前两者在终结处理中按序结算并核对等价释放，后者不进入范围。不得对外多输出一帧，不能把端点事件塞进只接受 [u,v) 的滚动记录。先比正式事件与终结语义，再比 PCM。

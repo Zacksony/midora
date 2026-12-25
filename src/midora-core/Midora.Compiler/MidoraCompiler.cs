@@ -3225,7 +3225,7 @@ public sealed partial class MidoraCompiler : IDisposable
             }
         }
 
-        long cleanupSequence = long.MaxValue / 2;
+        long cleanupSequence = CanonicalMidiOrdering.FirstCleanupOrder;
         foreach (AllocationGroup group in groups)
         {
             cancellationToken.ThrowIfCancellationRequested();

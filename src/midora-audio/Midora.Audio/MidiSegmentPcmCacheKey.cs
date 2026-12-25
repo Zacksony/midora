@@ -5,9 +5,8 @@ namespace Midora.Audio;
 
 public static class MidiSegmentPcmCacheKey
 {
-    // v4 restores shared Root/Usage state across sibling Tracks when rendering
-    // from a nonzero range. Earlier PCM may have started with incomplete state.
-    private const int RenderImplementationVersion = 4;
+    // v5: earlier plans could omit same-frame events and conflate disjoint lifecycles.
+    private const int RenderImplementationVersion = 5;
 
     public static string Create(
         MidiSegmentRenderPlan segment,

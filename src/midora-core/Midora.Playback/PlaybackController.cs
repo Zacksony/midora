@@ -16,6 +16,8 @@ public enum PlaybackState
     Error
 }
 
+public enum SkippedAudioRange { Playback, Loop, Preview }
+
 public enum PlaybackTaskKind
 {
     None,
@@ -246,6 +248,7 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
     public PlaybackState State { get => _state; private set => _state = value; }
     public PlaybackTaskKind ActiveTaskKind { get; private set; }
     public Exception? LastError { get; private set; }
+    public SkippedAudioRange? LastSkippedRange { get; private set; }
     public bool OutputDeviceSelectionRequired { get; private set; }
     public bool IsHeldPreviewGateOpen => _heldPreviewGateOpen;
     public HeldPreviewGateEndReport? LastHeldPreviewGateEndReport { get; private set; }
@@ -1066,8 +1069,13 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
             }
             int actualSampleRate = PrepareBackend();
             _session.InvalidateSampleDomainCaches();
-            if (compiled.EndTick <= compiled.StartTick)
+            bool shortPreview = compiled.EndTick > compiled.StartTick
+                && TempoSampleMap.ProjectFrameCount(compiled, actualSampleRate) == 0;
+            if (compiled.EndTick <= compiled.StartTick || shortPreview)
             {
+                _instrumentPresetPreviewOwner = null;
+                LastSkippedRange = shortPreview ? SkippedAudioRange.Preview : null;
+                LastError = null;
                 ReleaseEditLock();
                 ActiveTaskKind = PlaybackTaskKind.None;
                 SetState(PlaybackState.Stopped);
@@ -1360,7 +1368,9 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
             ?? throw new InvalidOperationException("The active canonical playback result is unavailable.");
         MidiRenderPlan plan = _activePlan
             ?? throw new InvalidOperationException("The active sample-domain playback plan is unavailable.");
-        long renderTick = _activeTempoMap!.SampleFrameToTick(
+        // PositionFrames is the first unconsumed frame. Never fold its earlier
+        // ticks into the restore or into the count of already pressed keys.
+        long renderTick = _activeTempoMap!.LowerBoundTick(
             _backend.PositionFrames,
             compiled.StartTick,
             _backend.ActualSampleRate,
@@ -1372,7 +1382,7 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
             return;
         }
 
-        CanonicalCompiledResult? restoreResult = newlyEnabled.Length == 0
+        CanonicalCompiledResult? restoreResult = newlyEnabled.Length == 0 || renderTick >= compiled.EndTick
             ? null
             : _session.CompileForPlayback(renderTick, EffectiveEndTick(_requestedEndTick));
         if (restoreResult is not null && !restoreResult.IsConsumable)
@@ -1404,18 +1414,24 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
             commands.Add(MidiMonitoringCommand.DisableSource(sourceIndex));
             AppendTrackCleanup(commands, compiled, trackId, renderTick);
         }
-        foreach (MidoraId trackId in newlyEnabled)
+        // Read the joint checkpoint once, even when a group Solo changes many
+        // sources. Retain only the commands we must dispatch, in source order.
+        if (newlyEnabled.Length != 0)
         {
-            int sourceIndex = plan.FindSourceIndex(trackId.Value);
-            if (sourceIndex < 0) continue;
-            commands.Add(MidiMonitoringCommand.EnableSource(sourceIndex));
-            foreach (CanonicalMidiEvent value in restoreResult!.EnumerateResidentAndLogicalEvents(
-                restoreResult.StartTick, restoreResult.StartTick, includeEnd: true))
+            Dictionary<MidoraId, List<MidiMonitoringCommand>> restores = new(newlyEnabled.Length);
+            foreach (MidoraId trackId in newlyEnabled)
             {
-                if (value.Tick == restoreResult.StartTick
-                    && value.Role == CanonicalEventRole.RangeRestore
-                    && value.Source.TrackId == trackId)
+                int sourceIndex = plan.FindSourceIndex(trackId.Value);
+                if (sourceIndex >= 0)
+                    restores.Add(trackId, [MidiMonitoringCommand.EnableSource(sourceIndex)]);
+            }
+            if (restoreResult is not null && restores.Count != 0)
+            {
+                foreach (CanonicalMidiEvent value in restoreResult.EnumerateRangeRestores())
                 {
+                    if (value.Tick != restoreResult.StartTick || value.Role != CanonicalEventRole.RangeRestore
+                        || !restores.TryGetValue(value.Source.TrackId, out var target))
+                        continue;
                     ChannelUnitAllocation activeAllocation;
                     bool routed = value.Source.MidiChannelRootId != default
                         ? activeRootRouting.TryGetValue(
@@ -1432,11 +1448,13 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
                         throw new InvalidOperationException(
                             "A monitoring restore event could not be routed to its active canonical Channel Unit.");
                     }
-                    commands.Add(MidiMonitoringCommand.Send(
+                    target.Add(MidiMonitoringCommand.Send(
                         activeAllocation.ZeroBasedPort,
                         WithChannel(value.Message, activeAllocation.ZeroBasedChannel)));
                 }
             }
+            foreach (MidoraId trackId in newlyEnabled)
+                if (restores.TryGetValue(trackId, out var group)) commands.AddRange(group);
         }
         if (commands.Count != 0)
         {
@@ -1677,6 +1695,7 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
     private void SetState(PlaybackState state)
     {
         if (State == state) return;
+        if (state != PlaybackState.Stopped) LastSkippedRange = null;
         State = state;
         StateChanged?.Invoke(this, EventArgs.Empty);
     }

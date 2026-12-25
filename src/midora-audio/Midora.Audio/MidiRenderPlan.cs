@@ -64,7 +64,8 @@ public sealed partial class MidiRenderPlan
         ValidateReferencedPresetKeys(_referencedPresetKeys);
         ValidatePorts(_ports, totalFrameCount, _sourceIds.Length);
         ValidateUnitFragments(_unitFragments, totalFrameCount, _sourceIds.Length);
-        ValidateSegments(_segments, _unitFragments, totalFrameCount, _sourceIds.Length);
+        ValidateEndingOrdinals(_units, _unitFragments);
+        ValidateSegments(_segments, _unitFragments, totalFrameCount, _sourceIds);
     }
 
     private MidiRenderPlan(MidiRenderPlan source, int[] initiallyDisabledSourceIndices)
@@ -338,7 +339,35 @@ public sealed partial class MidiRenderPlan
                     "Unit fragments assigned to one canonical stream slot must not overlap.",
                     nameof(fragments));
             }
+            foreach (ref readonly var scheduled in fragment.Events)
+                if (scheduled.SourceIndex >= sourceCount || scheduled.EndingFragmentOrdinal != 0)
+                    throw new ArgumentException("Invalid Unit-local event source or dispatch ordinal.", nameof(fragments));
             endByUnit[fragment.CanonicalUnitNumber] = fragment.EndFrame;
+        }
+    }
+
+    private static void ValidateEndingOrdinals(
+        ReadOnlySpan<MidiUnitRenderPlan> units, ReadOnlySpan<MidiUnitFragmentRenderPlan> fragments)
+    {
+        // MDAP can contain Unit-only test/preview plans. Materialize the lookup
+        // only for plans with a closing event and validate before entering BASS.
+        List<long>?[]? ends = null;
+        foreach (var unit in units)
+        {
+            foreach (ref readonly var message in unit.Events)
+            {
+                int ordinal = message.EndingFragmentOrdinal;
+                if (ordinal == 0) continue;
+                if (ends is null)
+                {
+                    ends = new List<long>?[256];
+                    foreach (var f in fragments)
+                        (ends[f.CanonicalUnitNumber] ??= []).Add(f.EndFrame);
+                }
+                var slot = ends[unit.CanonicalUnitNumber];
+                if (slot is null || ordinal < 1 || ordinal > slot.Count || slot[ordinal - 1] != message.SampleFrame)
+                    throw new ArgumentException("The event has no matching closing lifetime.", nameof(units));
+            }
         }
     }
 
@@ -346,15 +375,15 @@ public sealed partial class MidiRenderPlan
         ReadOnlySpan<MidiSegmentRenderPlan> segments,
         ReadOnlySpan<MidiUnitFragmentRenderPlan> fragments,
         long totalFrameCount,
-        int sourceCount)
+        ReadOnlySpan<long> sourceIds)
     {
-        HashSet<(long TrackId, long SegmentId)> identities = [];
+        Dictionary<(long TrackId, long SegmentId), MidiSegmentRenderPlan> owners = [];
         Dictionary<int, long> endBySource = [];
         foreach (MidiSegmentRenderPlan segment in segments)
         {
             if (segment.EndFrame > totalFrameCount
-                || segment.SourceIndex >= sourceCount
-                || !identities.Add((segment.TrackId, segment.SegmentId)))
+                || segment.SourceIndex >= sourceIds.Length
+                || !owners.TryAdd((segment.TrackId, segment.SegmentId), segment))
             {
                 throw new ArgumentException(
                     "The Segment cache plan contains an invalid boundary, source, or duplicate identity.",
@@ -370,25 +399,20 @@ public sealed partial class MidiRenderPlan
             endBySource[segment.SourceIndex] = segment.EndFrame;
         }
 
-        if (segments.IsEmpty)
-        {
-            return;
-        }
-
         foreach (MidiUnitFragmentRenderPlan fragment in fragments)
         {
-            MidiSegmentRenderPlan? owner = null;
-            foreach (MidiSegmentRenderPlan segment in segments)
+            if (!fragment.HasPcmFrames && sourceIds[fragment.SourceIndex] !=
+                (fragment.MidiChannelRootId != 0 ? fragment.MidiChannelRootId : fragment.TrackId))
+                throw new ArgumentException("The event-only Unit has an inconsistent source.", nameof(fragments));
+
+            if (!owners.TryGetValue((fragment.TrackId, fragment.SegmentId), out MidiSegmentRenderPlan? owner))
             {
-                if (segment.TrackId == fragment.TrackId
-                    && segment.SegmentId == fragment.SegmentId)
-                {
-                    owner = segment;
-                    break;
-                }
+                // Unit-only plans have no Segment cache. An isolated zero-width
+                // lifetime owns events itself; it must never reserve PCM.
+                if (segments.IsEmpty || !fragment.HasPcmFrames) continue;
+                throw new ArgumentException("A PCM Unit requires its owning Segment cache plan.", nameof(segments));
             }
-            if (owner is null
-                || owner.SourceIndex != fragment.SourceIndex
+            if (owner.SourceIndex != fragment.SourceIndex
                 || fragment.StartFrame < owner.StartFrame
                 || fragment.EndFrame > owner.EndFrame)
             {

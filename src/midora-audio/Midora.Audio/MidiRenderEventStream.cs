@@ -16,6 +16,7 @@ public readonly record struct ScheduledPortMidiMessage
 
     public byte ZeroBasedPortNumber { get; }
     public ScheduledMidiMessage Scheduled { get; }
+    public bool IsTerminal { get; init; }
 }
 
 public interface IMidiRenderEventPageProvider
@@ -40,23 +41,36 @@ public interface IMidiRenderEventDemandAwarePageProvider : IMidiRenderEventPageP
         CancellationToken cancellationToken = default);
 }
 
+/// <summary>Not another half-open page. Emits the in-range suffix at F(end)
+/// followed by canonical releases, without advancing the sample clock.</summary>
+public interface IMidiRenderTerminalEventProvider
+{
+    IEnumerable<ScheduledPortMidiMessage> QueryTerminal(
+        MidiRenderEventDemandSnapshot? demand = null, CancellationToken cancellationToken = default);
+}
+
 public sealed class MidiRenderEventDemandSnapshot
 {
     private readonly bool[] _sourceEnabled;
     private readonly bool[] _cacheOwnerBypassed;
     private readonly int[][] _cacheOwnersBySource;
     private readonly MidiRenderSourceCacheInterval[][] _cacheIntervalsByOwner;
+    private readonly HashSet<(long Track, long Segment)> _hits;
+    private readonly long[][] _uncachedEnds;
 
     internal MidiRenderEventDemandSnapshot(
         bool[] sourceEnabled,
         bool[] cacheOwnerBypassed,
         int[][] cacheOwnersBySource,
-        MidiRenderSourceCacheInterval[][] cacheIntervalsByOwner)
+        MidiRenderSourceCacheInterval[][] cacheIntervalsByOwner,
+        HashSet<(long Track, long Segment)> hits, long[][] uncachedEnds)
     {
         _sourceEnabled = sourceEnabled;
         _cacheOwnerBypassed = cacheOwnerBypassed;
         _cacheOwnersBySource = cacheOwnersBySource;
         _cacheIntervalsByOwner = cacheIntervalsByOwner;
+        _hits = hits;
+        _uncachedEnds = uncachedEnds;
     }
 
     public int SourceCount => _sourceEnabled.Length;
@@ -88,6 +102,13 @@ public sealed class MidiRenderEventDemandSnapshot
         return false;
     }
 
+    public bool IsClosingEventDemanded(int sourceIndex, MidiUnitFragmentRenderPlan fragment) =>
+        (sourceIndex == -1 || (uint)sourceIndex < (uint)_sourceEnabled.Length && _sourceEnabled[sourceIndex])
+        && (_cacheOwnerBypassed[fragment.SourceIndex] || !_hits.Contains((fragment.TrackId, fragment.SegmentId)));
+
+    // The producer's suppression counters and the page provider must use the
+    // same half-open window. PCM may be entirely hot while the preceding cold
+    // fragment still owns releases on the first frame of this page.
     public bool MayDemandSource(int sourceIndex, long startFrame, long endFrame)
     {
         if ((uint)sourceIndex >= (uint)_sourceEnabled.Length
@@ -106,7 +127,8 @@ public sealed class MidiRenderEventDemandSnapshot
         foreach (int owner in owners)
         {
             if (_cacheOwnerBypassed[owner]
-                || OwnerRequiresSynthesis(owner, startFrame, endFrame - 1))
+                || OwnerRequiresSynthesis(owner, startFrame, endFrame - 1)
+                || HasUncachedEnd(owner, startFrame, endFrame - 1))
             {
                 return true;
             }
@@ -125,6 +147,26 @@ public sealed class MidiRenderEventDemandSnapshot
             }
         }
         return count;
+    }
+
+    public bool MayDemandClosingSource(int sourceIndex, long firstFrame, long lastFrame)
+    {
+        if ((uint)sourceIndex >= (uint)_sourceEnabled.Length || !_sourceEnabled[sourceIndex]) return false;
+        var owners = _cacheOwnersBySource[sourceIndex];
+        if (owners.Length == 0) return true;
+        foreach (var owner in owners)
+        {
+            if (_cacheOwnerBypassed[owner] || HasUncachedEnd(owner, firstFrame, lastFrame)) return true;
+        }
+        return false;
+    }
+
+    private bool HasUncachedEnd(int owner, long firstFrame, long lastFrame)
+    {
+        long[] ends = _uncachedEnds[owner];
+        if (ends.Length == 0 || ends[0] > lastFrame || ends[^1] < firstFrame) return false;
+        int index = Array.BinarySearch(ends, firstFrame);
+        return index >= 0 || ends[~index] <= lastFrame;
     }
 
     private bool OwnerRequiresSynthesis(int owner, long firstFrame, long lastFrame)
@@ -174,6 +216,8 @@ internal sealed class MidiRenderEventDemandState
     private readonly bool[] _cacheOwnerBypassed;
     private readonly int[][] _cacheOwnersBySource;
     private readonly MidiRenderSourceCacheInterval[][] _cacheIntervalsByOwner;
+    private readonly HashSet<(long Track, long Segment)> _hits = [];
+    private readonly long[][] _uncachedEnds;
 
     public MidiRenderEventDemandState(MidiRenderPlan plan)
     {
@@ -184,6 +228,22 @@ internal sealed class MidiRenderEventDemandState
         _cacheOwnerBypassed = new bool[sourceCount];
         _cacheOwnersBySource = CreateCacheOwnerMap(plan, sourceCount);
         _cacheIntervalsByOwner = CreateIntervals(plan, sourceCount);
+        foreach (var segment in plan.Segments)
+            if (segment.PcmCacheHit) _hits.Add((segment.TrackId, segment.SegmentId));
+        // Event-only lifetimes need their own point index. Inserting zero-width
+        // entries into a half-open PCM interval table would change hit semantics.
+        var ends = new List<long>?[sourceCount];
+        foreach (var f in plan.UnitFragments)
+        {
+            if (!_hits.Contains((f.TrackId, f.SegmentId)))
+                (ends[f.SourceIndex] ??= []).Add(f.EndFrame);
+        }
+        _uncachedEnds = new long[sourceCount][];
+        for (int i = 0; i < sourceCount; i++)
+        {
+            ends[i]?.Sort();
+            _uncachedEnds[i] = ends[i]?.ToArray() ?? [];
+        }
         foreach (int sourceIndex in plan.InitiallyDisabledSourceIndices)
         {
             _sourceEnabled[sourceIndex] = false;
@@ -202,7 +262,8 @@ internal sealed class MidiRenderEventDemandState
                 (bool[])_sourceEnabled.Clone(),
                 (bool[])_cacheOwnerBypassed.Clone(),
                 _cacheOwnersBySource,
-                _cacheIntervalsByOwner);
+                _cacheIntervalsByOwner,
+                _hits, _uncachedEnds);
         }
     }
 
@@ -248,39 +309,20 @@ internal sealed class MidiRenderEventDemandState
         return changed;
     }
 
-    private static int[][] CreateCacheOwnerMap(MidiRenderPlan plan, int sourceCount)
+    internal static int[][] CreateCacheOwnerMap(MidiRenderPlan plan, int sourceCount)
     {
-        MidiUnitFragmentRenderPlan[] fragments = plan.UnitFragments.ToArray();
-        MidiRenderCacheSourceBinding[] bindings = plan.CacheSourceBindings.ToArray();
-        int[][] result = new int[sourceCount][];
-        for (int sourceIndex = 0; sourceIndex < sourceCount; sourceIndex++)
+        var owners = new HashSet<int>?[sourceCount];
+        foreach (var binding in plan.CacheSourceBindings)
+            (owners[binding.SourceIndex] ??= []).Add(binding.CacheOwnerSourceIndex);
+        foreach (var f in plan.UnitFragments)
         {
-            HashSet<int> owners = [];
-            foreach (MidiRenderCacheSourceBinding binding in bindings)
-            {
-                if (binding.SourceIndex == sourceIndex)
-                {
-                    owners.Add(binding.CacheOwnerSourceIndex);
-                }
-            }
-            foreach (MidiUnitFragmentRenderPlan fragment in fragments)
-            {
-                if (fragment.SourceIndex == sourceIndex)
-                {
-                    owners.Add(sourceIndex);
-                    continue;
-                }
-                foreach (ScheduledMidiMessage scheduled in fragment.Events)
-                {
-                    if (scheduled.SourceIndex == sourceIndex)
-                    {
-                        owners.Add(fragment.SourceIndex);
-                        break;
-                    }
-                }
-            }
-            result[sourceIndex] = owners.Order().ToArray();
+            (owners[f.SourceIndex] ??= []).Add(f.SourceIndex);
+            foreach (var scheduled in f.Events)
+                (owners[scheduled.SourceIndex] ??= []).Add(f.SourceIndex);
         }
+        int[][] result = new int[sourceCount][];
+        for (int i = 0; i < sourceCount; i++)
+            result[i] = owners[i]?.Order().ToArray() ?? [];
         return result;
     }
 
@@ -290,19 +332,12 @@ internal sealed class MidiRenderEventDemandState
     {
         MidiRenderSourceCacheInterval[][] result =
             new MidiRenderSourceCacheInterval[sourceCount][];
-        MidiSegmentRenderPlan[] segments = plan.Segments.ToArray();
-        for (int sourceIndex = 0; sourceIndex < sourceCount; sourceIndex++)
-        {
-            result[sourceIndex] = segments
-                .Where(value => value.SourceIndex == sourceIndex)
-                .OrderBy(value => value.StartFrame)
-                .ThenBy(value => value.SegmentId)
-                .Select(value => new MidiRenderSourceCacheInterval(
-                    value.StartFrame,
-                    value.EndFrame,
-                    value.PcmCacheKey is not null && value.PcmCacheHit))
-                .ToArray();
-        }
+        List<MidiRenderSourceCacheInterval>?[] intervals = new List<MidiRenderSourceCacheInterval>?[sourceCount];
+        // MidiRenderPlan has already checked per-source monotonicity.
+        foreach (var s in plan.Segments)
+            (intervals[s.SourceIndex] ??= []).Add(new(s.StartFrame, s.EndFrame, s.PcmCacheHit));
+        for (int i = 0; i < sourceCount; i++)
+            result[i] = intervals[i]?.ToArray() ?? [];
         return result;
     }
 }

@@ -60,7 +60,7 @@ public sealed partial class DesktopSessionController
         // Validation and accepting the loop are synchronous. Only a running
         // transport may need to drain and restart after the range is accepted.
         Task restart = context.Playback?.SetLoopAsync(loop?.Range) ?? Task.CompletedTask;
-        context.Loop = loop;
+        context.Loop = context.Playback is { LoopRange: null } ? null : loop;
         NotifyLoop();
         if (!restart.IsCompletedSuccessfully) _ = ObserveLoopRestartAsync(context, restart);
     }

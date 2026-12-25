@@ -53,6 +53,7 @@ internal sealed class AudioUnitCacheStaging : IDisposable
         {
             maximumStagingBytes = checked(maximumStagingBytes + fragment.PcmPayloadByteCount);
         }
+        if (maximumStagingBytes == 0) return null;
         AudioCacheSessionStore.AudioRecoverySpool spool =
             cache.CreateTransientAudioSpool(maximumStagingBytes);
 
@@ -64,6 +65,11 @@ internal sealed class AudioUnitCacheStaging : IDisposable
             for (int index = 0; index < fragments.Length; index++)
             {
                 MidiUnitFragmentRenderPlan fragment = plan.UnitFragments[index];
+                if (!fragment.HasPcmFrames)
+                {
+                    fragments[index] = fragment;
+                    continue;
+                }
                 string key = MidiUnitPcmCacheKey.Create(
                     fragment,
                     plan.SampleRate,

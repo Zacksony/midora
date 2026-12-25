@@ -54,6 +54,14 @@ public sealed class MidiRenderPlanFileTests
         }
     }
 
+    // The descriptor, cache binding and preset tables all precede Port 0.
+    private static int FirstPortOffset(MidiRenderPlan plan) =>
+        28 + plan.SourceIds.Length * sizeof(long)
+        + sizeof(int) + plan.InitiallyDisabledSourceIndices.Length * sizeof(int)
+        + sizeof(int) + plan.UnitDescriptors.Length * 4
+        + sizeof(int) + plan.CacheSourceBindings.Length * 8
+        + sizeof(int) + plan.ReferencedPresetKeys.Length * sizeof(int);
+
     [Theory]
     [InlineData(0, 16)]
     [InlineData(1, 1)]
@@ -65,10 +73,8 @@ public sealed class MidiRenderPlanFileTests
             MidiRenderPlan plan = CreatePlan();
             MidiRenderPlanFile.Write(path, plan);
             byte[] bytes = File.ReadAllBytes(path);
-            int firstPortOffset = 28
-                + (plan.SourceIds.Length * sizeof(long))
-                + sizeof(int)
-                + (plan.InitiallyDisabledSourceIndices.Length * sizeof(int));
+            int firstPortOffset = FirstPortOffset(plan);
+            Assert.Equal(4, BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(firstPortOffset + 4)));
             bytes[firstPortOffset + portRecordOffset] = value;
             RewriteChecksum(bytes);
             File.WriteAllBytes(path, bytes);
@@ -103,15 +109,17 @@ public sealed class MidiRenderPlanFileTests
         }
     }
 
-    [Fact]
-    public void RejectsPreviousPortOnlyPlanVersion()
+    [Theory]
+    [InlineData(3)]
+    [InlineData(9)]
+    public void RejectsPreviousPortOnlyOrPreBoundaryPlanVersion(int version)
     {
         string path = Path.Combine(Path.GetTempPath(), $"midora-plan-version-{Guid.NewGuid():N}.mdap");
         try
         {
             MidiRenderPlanFile.Write(path, CreatePlan());
             byte[] bytes = File.ReadAllBytes(path);
-            BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(sizeof(uint), sizeof(int)), 3);
+            BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(sizeof(uint), sizeof(int)), version);
             RewriteChecksum(bytes);
             File.WriteAllBytes(path, bytes);
 
@@ -121,6 +129,34 @@ public sealed class MidiRenderPlanFileTests
         {
             File.Delete(path);
         }
+    }
+
+    [Theory]
+    [InlineData(-1, 1000)] // negative
+    [InlineData(2, 1000)]  // second lifetime does not exist
+    [InlineData(1, 999)]   // lifetime one closes at 1000, not 999
+    [InlineData(1, 1000)]
+    public void ClosingMessageRequiresMatchingOrdinalAndFrame(int ordinal, long frame)
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"midora-plan-suffix-{Guid.NewGuid():N}.mdap");
+        try
+        {
+            var plan = CreatePlan();
+            MidiRenderPlanFile.Write(path, plan);
+            byte[] bytes = File.ReadAllBytes(path);
+            Assert.Equal(10, BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(4)));
+            int noteOff = FirstPortOffset(plan) + 8 + 3 * 24;
+            Assert.Equal(500, BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(noteOff)));
+            BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(noteOff), frame);
+            BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(noteOff + 20), ordinal);
+            RewriteChecksum(bytes);
+            File.WriteAllBytes(path, bytes);
+            if (ordinal == 1 && frame == 1000)
+                Assert.Equal(1, MidiRenderPlanFile.Read(path).Units[0].Events[^1].EndingFragmentOrdinal);
+            else
+                Assert.Throws<InvalidDataException>(() => MidiRenderPlanFile.Read(path));
+        }
+        finally { File.Delete(path); }
     }
 
     private static void RewriteChecksum(Span<byte> bytes)

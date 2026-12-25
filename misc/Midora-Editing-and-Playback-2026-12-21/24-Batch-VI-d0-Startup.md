@@ -2,7 +2,7 @@
 
 2026-12-25 · W8 · EP-31 · [工作台](README.md) · [VI 顺序](17-Batch-VI-Implementation-Plan.md#order) · [已确认结论](#decisions) · [修订 11 原答](#preview-questions) · [修订 10 原答](#follow-up) · [修订 9 原答](#questions) · [为什么不直接常驻设备](#device-answer) · [试听](#audition) · [按键预处理](#preview-preparation) · [证据](#evidence) · [计时](#trace) · [子任务](#tasks) · [验证矩阵](#matrix) · [交付](#gate)
 
-**已确认的范围：** “同意新增 VI-d0，放在 VI-d 之前。” VI-d0 排在 VI-c 之后，分别解决主播放从停止状态起播、各类试听响应慢的问题，再做 VI-d 冷播供给、VI-e 热缓存读取、VI-f 播放中监听。[VI-b1 端点边界](25-Batch-VI-b1.md)已实施，下一步是 VI-b2。不是重开 VI-a3，也不提前实施 W9。
+**已确认的范围：** “同意新增 VI-d0，放在 VI-d 之前。” VI-d0 排在 VI-c 之后，分别解决主播放从停止状态起播、各类试听响应慢的问题，再做 VI-d 冷播供给、VI-e 热缓存读取、VI-f 播放中监听。[VI-b1 端点边界](25-Batch-VI-b1.md)、[VI-b2 采样边界](26-Batch-VI-b2.md)已实施，下一步是 VI-c。不是重开 VI-a3，也不提前实施 W9。
 
 **状态：** VI-d0 只完成决策与计划整理，未实施、未复测。修订 9～11 共 11/11 项已确认，前十一轮合计 87 项。当前没有需继续作答的产品问题。实验范围不等于正式采用，也不是实窗、真实音频或用户样本的使用许可。VI-0、VI-a1、VI-a2 实测仍按原口径保留。
 

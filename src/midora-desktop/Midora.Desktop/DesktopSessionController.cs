@@ -3589,6 +3589,28 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
     {
         ProjectContext? context = _context;
         if (context is null || !ReferenceEquals(sender, context.Playback)) return;
+        if (sender is PlaybackController { State: PlaybackState.Stopped, LastSkippedRange: { } skipped } playback)
+        {
+            void ReportShortRange()
+            {
+                if (!ReferenceEquals(context, _context) || !ReferenceEquals(context.Playback, playback)
+                    || playback.LastSkippedRange != skipped) return;
+                if (skipped == SkippedAudioRange.Loop && playback.LoopRange is null && context.Loop is not null)
+                {
+                    context.Loop = null;
+                    NotifyLoop();
+                }
+                SetStatusMessage(skipped switch
+                {
+                    SkippedAudioRange.Loop => "Loop disabled: the loop is shorter than one frame at the current sample rate. Extend the range.",
+                    SkippedAudioRange.Preview => "The preview is shorter than one frame at the current sample rate. Extend the preview range.",
+                    _ => "The playback range is shorter than one frame at the current sample rate. Extend the range."
+                });
+            }
+            if (_uiDispatcher?.CheckAccess() == false)
+                _uiDispatcher.BeginInvoke(new Action(ReportShortRange));
+            else ReportShortRange();
+        }
         ScheduleModelRefresh(ModelRefreshKind.Playback, sourceContext: context);
     }
 
@@ -3755,7 +3777,8 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
                 {
                     SetStatusMessage($"Playback failed: {failure.Message}", isError: true);
                 }
-                else if (!InTransportTransition && refreshContext.Compilation.AudioCacheWarning is
+                else if (!InTransportTransition && refreshContext.Playback?.LastSkippedRange is null
+                    && refreshContext.Compilation.AudioCacheWarning is
                          { Code: not AudioCacheWarningCode.None } warning)
                 {
                     PublishAudioCacheWarning(warning.Message);

@@ -171,7 +171,7 @@ public static class MidiRenderPlanAdapter
                         value.Message,
                         ResolveMonitoringSourceIndex(value.Source, sourceIndices, sourceIndex))));
             }
-            if (fragment.MidiChannelRootId != default && !compiled.HasPagedEvents)
+            if (fragment.MidiChannelRootId != default && !compiled.HasPagedPureMidiEvents)
             {
                 foreach (CanonicalMidiChannelModeSystemExclusiveEvent value in
                     compiled.ChannelModeSystemExclusiveEvents)
@@ -232,14 +232,15 @@ public static class MidiRenderPlanAdapter
                 midiChannelRootId: fragment.MidiChannelRootId.Value,
                 isPercussion: fragment.ChannelMode == MidiChannelMode.Percussion));
         }
+        // The projection is already ordered by effective Tick. An ID tie-break on
+        // rounded frames would move an event-only lifetime across its neighbours.
         MidiUnitFragmentRenderPlan[] unitFragments = unitFragmentBuilder
             .OrderBy(value => value.CanonicalUnitNumber)
-            .ThenBy(value => value.StartFrame)
-            .ThenBy(value => value.InstanceGroupId)
-            .ThenBy(value => value.SubVoiceId)
             .ToArray();
+        AudioEventBoundaryIndex boundaries = new(unitFragments, allocationByFragment, compiled.StartTick, compiled.EndTick);
         MidiSegmentRenderPlan[] segments = unitFragments
             .GroupBy(value => (value.TrackId, value.SegmentId, value.SourceIndex))
+            .Where(group => group.Any(fragment => fragment.HasPcmFrames))
             .Select(group => CreateSegmentPlan(group.Key, group.ToArray()))
             .OrderBy(value => value.SourceIndex)
             .ThenBy(value => value.StartFrame)
@@ -247,7 +248,7 @@ public static class MidiRenderPlanAdapter
             .ToArray();
         List<CanonicalMidiRenderEvent> orderedRenderEvents = new(events.Length);
         foreach (CanonicalMidiEvent value in events) orderedRenderEvents.Add(ToRenderEvent(value));
-        if (!compiled.HasPagedEvents)
+        if (!compiled.HasPagedPureMidiEvents)
         {
             orderedRenderEvents.AddRange(compiled.ChannelModeSystemExclusiveEvents
                 .ToArray()
@@ -273,13 +274,14 @@ public static class MidiRenderPlanAdapter
                 ??= [];
             long frame = map.TickToSampleFrame(value.Tick, compiled.StartTick, sampleRate);
             int sourceIndex = sourceIndices.GetValueOrDefault(value.MonitoringSourceId, -1);
-            scheduled.Add(value.ChannelModeSystemExclusive is { } systemExclusive
+            ScheduledMidiMessage item = value.ChannelModeSystemExclusive is { } systemExclusive
                 ? ScheduledMidiMessage.CreateChannelModeSystemExclusive(
                     frame,
                     value.Message.ChannelNumber,
                     systemExclusive,
                     sourceIndex)
-                : new(frame, value.Message, sourceIndex));
+                : new(frame, value.Message, sourceIndex);
+            scheduled.Add(item with { EndingFragmentOrdinal = boundaries.GetEndingOrdinal(value, frame, out _) });
         }
         List<MidiPortRenderPlan> ports = [];
         for (byte port = 0; port < eventsByPort.Length; port++)
@@ -295,6 +297,7 @@ public static class MidiRenderPlanAdapter
                 map,
                 sampleRate,
                 sourceIndices,
+                boundaries,
                 preserveFilteredTrackEvents ? null : audibleTrackIds)
             : null;
         MidiRenderUnitDescriptor[] unitDescriptors = allocations
@@ -308,20 +311,23 @@ public static class MidiRenderPlanAdapter
         // content. PureMidiAudioFragments is deliberately paged-content
         // metadata, so deriving monitoring/cache ownership from it omitted small
         // freshly-created MIDI Tracks and left merged Root caches unprotected.
-        MidiRenderCacheSourceBinding[] cacheSourceBindings = compiled.SmfTracks.ToArray()
-            .Where(value => value.Kind == CanonicalSmfTrackKind.PureMidiTrack
-                && value.SourceTrackId != default
-                && value.MidiChannelRootId != default)
-            .Select(value => new
-            {
-                Track = sourceIndices[value.SourceTrackId],
-                Root = sourceIndices[value.MidiChannelRootId]
-            })
-            .Distinct()
-            .OrderBy(value => value.Track)
-            .ThenBy(value => value.Root)
-            .Select(value => new MidiRenderCacheSourceBinding(value.Track, value.Root))
-            .ToArray();
+        HashSet<MidiRenderCacheSourceBinding> bindings = [];
+        foreach (var track in compiled.SmfTracks)
+        {
+            if (track.Kind == CanonicalSmfTrackKind.PureMidiTrack
+                && track.SourceTrackId != default && track.MidiChannelRootId != default)
+                bindings.Add(new(sourceIndices[track.SourceTrackId], sourceIndices[track.MidiChannelRootId]));
+        }
+        // Shared logical groups may have no resident event array to infer this from.
+        foreach (var item in allocations)
+        {
+            if (item.MidiChannelRootId != default || item.TrackId == default) continue;
+            var first = allocationByFragment[(item.InstanceGroupId, item.SubVoiceId)];
+            if (item.TrackId != first.TrackId)
+                bindings.Add(new(sourceIndices[item.TrackId], sourceIndices[first.TrackId]));
+        }
+        var cacheSourceBindings = bindings.OrderBy(value => value.SourceIndex)
+            .ThenBy(value => value.CacheOwnerSourceIndex).ToArray();
         int[] referencedPresetKeys = CollectReferencedPresetKeys(
             events,
             compiled.PureMidiPresetReferences,
@@ -401,7 +407,8 @@ public static class MidiRenderPlanAdapter
     {
         using HashingWriteStream payload = new();
         using BinaryWriter writer = new(payload, Encoding.UTF8, leaveOpen: true);
-        writer.Write("MIDORA_PURE_MIDI_AUDIO_FRAGMENT_V1");
+        writer.Write("MIDORA_PURE_MIDI_AUDIO_FRAGMENT_V2");
+        writer.Write(compiled.TicksPerQuarterNote);
         writer.Write(descriptor.SemanticFingerprint);
         writer.Write(descriptor.StartTick);
         writer.Write(descriptor.EndTick);

@@ -4,6 +4,15 @@ using System.Collections.Concurrent;
 
 namespace Midora.Compiler;
 
+internal interface ICanonicalAudioWindowSource
+{
+    IEnumerable<CanonicalMidiEvent> QueryRootRestores(CancellationToken cancellationToken);
+
+    IEnumerable<CanonicalMidiRenderEventPage> QueryAudioWindow(
+        long startTick, long endTick, bool includeStateAtStart, bool includeTerminal,
+        IReadOnlySet<MidoraId>? demandedSources, CancellationToken cancellationToken);
+}
+
 public sealed partial class CanonicalCompiledResult
 {
     public T GetOrCreateConsumerMetadata<T>(Func<T> create) where T : class, IRetainedStorageSource =>
@@ -16,6 +25,17 @@ public sealed partial class CanonicalCompiledResult
         if (startTick < StartTick || endTick > EndTick || endTick < startTick)
             throw new ArgumentOutOfRangeException(nameof(startTick));
         return _pagedRenderSource?.QueryRenderPages(startTick, endTick, includeStateAtStart, cancellationToken) ?? [];
+    }
+
+    // The cold monitoring path needs just the checkpoint. Requesting even
+    // one Tick of notes may materialize millions of unrelated events.
+    public IEnumerable<CanonicalMidiEvent> EnumerateRangeRestores(CancellationToken cancellationToken = default)
+    {
+        var resident = EnumerateResidentAndLogicalEvents(StartTick, StartTick, true, cancellationToken)
+            .Where(value => value.Role == CanonicalEventRole.RangeRestore);
+        return _pagedRenderSource is ICanonicalAudioWindowSource source
+            ? Merge(resident, source.QueryRootRestores(cancellationToken), Compare)
+            : resident;
     }
 
     public IEnumerable<CanonicalMidiEvent> EnumerateResidentAndLogicalEvents(
@@ -48,17 +68,40 @@ public sealed partial class CanonicalCompiledResult
             _logicalEventSource?.EnumerateUnit(zeroBasedPort, zeroBasedChannel, StartTick, EndTick,
                 includeEnd: true, cancellationToken) ?? [], Compare);
 
+    // Audio alone must distinguish an empty ordinary Tick window from the
+    // explicit, potentially dense, endpoint. Existing MIDI/export queries keep
+    // their inclusive end-of-task convention.
+    public IEnumerable<CanonicalMidiRenderEventPage> QueryAudioEventPages(
+        long startTick, long endTick, bool terminal, IReadOnlySet<MidoraId>? demandedSources,
+        CancellationToken cancellationToken = default)
+    {
+        if (startTick < StartTick || endTick > EndTick || endTick < startTick
+            || (terminal ? endTick != EndTick : startTick == endTick))
+            throw new ArgumentOutOfRangeException(nameof(startTick));
+        // The native Pure MIDI source already produces sorted, bounded pages.
+        // Both ordinary and terminal requests can use the very same page if
+        // there is no second (logical) cursor to merge.
+        if (_logicalEventSource is null && _pagedRenderSource is ICanonicalAudioWindowSource window)
+            return window.QueryAudioWindow(startTick, endTick, !terminal && startTick == StartTick,
+                terminal, demandedSources, cancellationToken);
+        return MergePagedRenderEvents(startTick, endTick, !terminal && startTick == StartTick,
+            demandedSources, cancellationToken, terminal);
+    }
+
     private IEnumerable<CanonicalMidiRenderEventPage> MergePagedRenderEvents(
         long startTick, long endTick, bool includeStateAtStart,
-        IReadOnlySet<MidoraId>? demandedSources, CancellationToken cancellationToken)
+        IReadOnlySet<MidoraId>? demandedSources, CancellationToken cancellationToken, bool? audioTerminal = null)
     {
-        IEnumerable<CanonicalMidiRenderEventPage> pure = demandedSources is not null
-            && _pagedRenderSource is ICanonicalDemandFilteredMidiRenderPageSource filtered
+        bool includeEnd = audioTerminal ?? endTick == EndTick;
+        IEnumerable<CanonicalMidiRenderEventPage> pure = audioTerminal.HasValue && _pagedRenderSource is ICanonicalAudioWindowSource window
+            ? window.QueryAudioWindow(startTick, endTick, includeStateAtStart, includeEnd, demandedSources, cancellationToken)
+            : demandedSources is not null && _pagedRenderSource is ICanonicalDemandFilteredMidiRenderPageSource filtered
                 ? filtered.QueryRenderPages(startTick, endTick, includeStateAtStart, demandedSources, cancellationToken)
                 : _pagedRenderSource?.QueryRenderPages(startTick, endTick, includeStateAtStart, cancellationToken) ?? [];
         IEnumerable<CanonicalMidiRenderEvent> logical =
-            (_logicalEventSource?.Enumerate(startTick, endTick, endTick == EndTick, cancellationToken) ?? [])
-            .Where(value => demandedSources is null || demandedSources.Contains(value.Source.TrackId))
+            (_logicalEventSource?.Enumerate(startTick, endTick, includeEnd, cancellationToken) ?? [])
+            .Where(value => demandedSources is null || audioTerminal.HasValue && value.Source.TrackId == default
+                || demandedSources.Contains(value.Source.TrackId))
             .Select(value => new CanonicalMidiRenderEvent(value.Tick, value.ZeroBasedPort, value.Message,
                 value.Source.TrackId, value.Source.TrackId, value.Role, value.StableOrder,
                 value.SmfTrackOrder, value.SmfEventOrder, value.Source.DirectMidiObjectId));

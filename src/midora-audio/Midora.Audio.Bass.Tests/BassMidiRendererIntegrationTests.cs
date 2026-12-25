@@ -9,7 +9,7 @@ using System.Runtime.Versioning;
 
 namespace Midora.Audio.Bass.Tests;
 
-public sealed class BassMidiRendererIntegrationTests
+public sealed partial class BassMidiRendererIntegrationTests
 {
     private const int SampleRate = 48_000;
     private static readonly string SoundFontSetCacheIdentity = new('a', 64);
@@ -582,6 +582,51 @@ public sealed class BassMidiRendererIntegrationTests
         Assert.Equal(256, renderer.PullFrames(samples, 256).FrameCount);
         Assert.Equal(AudioRenderFaultCode.None, renderer.Fault.Code);
         Assert.Equal(0u, renderer.GetPressedKeyCountForDiagnostics(0, 0));
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    public unsafe void HeldReleaseWithoutContinuationNoteOffReachesItsClosingUnit(bool alreadyReleased, bool limiter)
+    {
+        EnsureEnvironment();
+        MidiRenderPlan causal = new(SampleRate, 16_000,
+            [new MidiPortRenderPlan(0, [new(0, MidiMessage.NoteOn(0, 60, 100), 0)])], [101]);
+        using BassMidiRenderer renderer = new(causal, SoundFontPath,
+            new BassMidiRendererSettings(BassMidiPolyphonyConfiguration.DefaultMaximumSampleVoicesPerUnitStream, 256),
+            new AudioMasterSettings(-0.1f, AudioMasterSettings.LimiterCeilingV2,
+                AudioMasterSettings.LimiterReleaseMillisecondsV2, limiterEnabled: limiter));
+        float* samples = stackalloc float[8_000 * 2];
+        Assert.Equal(7_936, renderer.PullFrames(samples, 7_936).FrameCount);
+        long edge = renderer.RenderPositionFrames;
+        Assert.Equal(1u, renderer.GetPressedKeyCountForDiagnostics(0, 0));
+        MidiUnitFragmentRenderPlan Piece(int id, long start, long end) =>
+            new(0, 0, 101, 102, 103, id, 105, 0, start, end, new string('a', 64), []);
+        ScheduledMidiMessage[] close = alreadyReleased
+            ? [new ScheduledMidiMessage(edge, MidiMessage.NoteOff(0, 60, 0), 0) { EndingFragmentOrdinal = 1 }]
+            : [];
+        // The first lifetime contributed the prefix. The second begins and
+        // ends at the frontier and has no PCM. No next live Unit can help.
+        MidiRenderPlan next = new(SampleRate, edge,
+            [new MidiPortRenderPlan(0, close)], [101],
+            unitFragments: [Piece(104, 0, edge), Piece(106, edge, edge)]);
+        MidiRenderPlan replacement = MidiRenderPlanSplicer.SpliceHeldGateEndAtProducerFrontier(causal, next, edge);
+        renderer.ReplaceFuturePlan(replacement, edge);
+        int pending = checked((int)(edge - renderer.PositionFrames));
+        // With lookahead disabled the last PCM is already delivered: even the
+        // next zero-length pull is optional. Inspect the native stream first.
+        Assert.Equal(limiter, pending > 0);
+        if (!limiter) Assert.Equal(0u, renderer.GetPressedKeyCountForDiagnostics(0, 0));
+        Assert.Equal(pending, renderer.PullFrames(samples, pending).FrameCount);
+        Assert.Equal(edge, renderer.PositionFrames);
+        Assert.Equal(edge, renderer.RenderPositionFrames);
+        Assert.Equal(AudioRenderFaultCode.None, renderer.Fault.Code);
+        Assert.Equal(0u, renderer.GetPressedKeyCountForDiagnostics(0, 0));
+        var off = Assert.Single(replacement.Ports[0].Events.ToArray(), e => e.Message.MessageType == MidiMessageType.NoteOff);
+        Assert.Equal(1, off.EndingFragmentOrdinal);
+        Assert.Equal(edge, off.SampleFrame);
     }
 
     [Fact]

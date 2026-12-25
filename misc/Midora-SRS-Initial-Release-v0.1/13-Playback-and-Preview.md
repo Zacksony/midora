@@ -296,6 +296,8 @@ Project End Marker 只是默认范围依据，不是播放硬限制。
 endTick < startTick
 ```
 属于非法播放范围，禁止播放。
+
+正 Tick 范围须在正式编译与实际采样率确定后按 §4.1.4 投影。若整次帧数为零，显式主播放请求无声完成清理、归还任务锁，按原停止光标策略回到 Stopped，保留时间选区；仅一次非阻塞提示当前采样率下不足一帧、请扩大范围。不启动空流、不转播整曲、不报编译错误。后台预热静默略过，不发布空计划。一帧（含恰好半帧进位）或以上即有效，静音不例外。
 ### 13.6.4 播放光标显示
 播放光标位置以当前播放 tick 为主。
 播放系统不要求完全由音频设备 sample clock 反推播放光标。
@@ -358,6 +360,8 @@ loopEnd > loopStart
 继续播放
 ```
 循环播放时，播放光标到达 loopEnd 后跳回 loopStart，并继续显示循环内当前位置。
+
+先以 loopStart 为原点检查整圈，再以本次起点为原点检查首段。整圈正 Tick 却零帧时依 §13.6.3 处理，同时关闭本次 Loop、解除其来源，即使此前有可播放的前导也不先播放。整圈有效而首段正 Tick 零帧时直接从 loopStart 启动完整圈，不改变原 Stop 锚点。显式跳转到达或越过终点不因此自动回绕。普通 Buffering 恢复不另判新任务。
 ---
 ## 13.8 从中途播放的状态恢复
 ### 13.8.1 不补发范围前 Note On
@@ -1121,6 +1125,8 @@ Preparing、Stop 清理和 Finalizing 可以产生托管分配。与音频后端
 
 ### 13.19.10 Segment/Unit/Root 音频缓存层
 
+局部 [a,b) 对应 [F(a),F(b))，F 以本次任务起点为原点。先按 Tick 合并正式共享状态；投影后无帧的生命周期仍保留身份、事件、模式、顺序和精确清理，但不独立建立 PCM、命中或写盘。Tick 间隙投影为零也不能合并生命周期。共享后效必须进入音频等价性。
+
 初版正式缓存分为：
 ```text
 Project revision / canonical range cache
@@ -1219,6 +1225,8 @@ Render-Ahead 和设备 buffer
 
 ### 13.19.13 滚动事件准备与 IPC 水位
 
+对普通帧窗 [u,v) 使用 [LB(u),LB(v))，LB(x) 为正式范围中第一个 F(t) ≥ x 的 Tick，不存在时为排他终点。显示光标的反算不能代替查询下界。空窗仍推进安全水位，起点恢复不跨页重复。同帧按原 Tick 和同 Tick 正式次序。落在排他末帧的范围内事件与硬边界清理另按序结算，不当作普通滚动记录、不输出额外帧；endTick 的范围外普通事件不进入。
+
 §13.19.1 的“预调度”包括 canonical range cursor、tick→sample 投影和跨进程滚动事件流，不只包括最终 PCM。实时播放不得先建立、hash、写出或让 Worker 读取整个播放范围的 sample-domain event plan 后才开始填充 Render-Ahead PCM。
 
 固定水位为：
@@ -1247,8 +1255,13 @@ Int64 sampleFrame
 UInt32 packed MIDI message
 Int32 monitoring source index
 Byte zero-based Port
-7 reserved zero bytes
+Byte channel-mode SysEx kind (0 for ordinary MIDI)
+Byte device ID (0 for ordinary MIDI)
+Byte mode (0 for ordinary MIDI)
+UInt32 terminal flag (bit 31) and ending-fragment ordinal (low 31 bits; 0 for normal dispatch)
 ```
+
+同一 Unit 片段按正式 Tick 生命周期稳定排列。归属结束帧上某一片段的事件使用该 Unit 内一基序号，包括事件型零帧片段；不以等帧排序重建归属。终结后缀由独立接口提供，只在总帧处出现并设置终结位，不扩展普通窗口、已提交帧数或输出时长。该后缀采用同一有界传输与背压，在完成发布且读尽前不得宣告播放或文件合成完成。
 
 主进程每次只查询250 ms sample窗口，以最多16,384 records的writer batch顺序追加；写完并flush当前窗口后，才通过control block的single-writer seqlock原子发布`committedRecordCount / committedThroughFrame / state`。偶数sequence表示稳定snapshot，奇数表示发布中；Reader只接受前后相同的偶数sequence。Worker不得读取`committedRecordCount`以外的文件后缀，也不得把`committedThroughFrame`与旧record count组合。
 
@@ -1285,6 +1298,8 @@ Track 选择
 ---
 ## 13.21 Event Instrument 预览
 ### 13.21.1 复用编译与播放管线
+
+所有定长试听以最终编译可消费范围判断，不单看 Gate。正 Tick 零帧时无声完成并仅一次非阻塞提示，释放本次试听与编辑锁，不动主光标、时间选区或 Loop 来源。未知 Gate 的按住预览仍按 §13.22.7。
 Event Instrument 预览必须走：
 ```text
 临时 Event Instrument Preview CompileContext

@@ -6,6 +6,8 @@ namespace Midora.Compiler;
 
 internal static class CanonicalMidiOrdering
 {
+    public const long FirstCleanupOrder = long.MaxValue / 2;
+
     public static int DirectEndpointOrder(MidiMessage message) =>
         message.MessageType == MidiMessageType.NoteOff
             || message.MessageType == MidiMessageType.NoteOn && message.Byte2 == 0
@@ -257,7 +259,15 @@ public readonly record struct CanonicalMidiRenderEvent(
     int SmfTrackOrder = int.MaxValue,
     long SmfEventOrder = long.MaxValue,
     MidoraId StableObjectId = default,
-    MidiChannelModeSystemExclusive? ChannelModeSystemExclusive = null);
+    MidiChannelModeSystemExclusive? ChannelModeSystemExclusive = null)
+{
+    // EmitAllocationCleanup reserves the high ordering range for logical hard
+    // resets. When the next activation starts on exactly the same Tick, only
+    // releases and these resets belong to the closing allocation.
+    public bool ClosesAtSharedLogicalBoundary() =>
+        Role == CanonicalEventRole.NoteOff
+        || Role == CanonicalEventRole.Reset && StableOrder >= CanonicalMidiOrdering.FirstCleanupOrder;
+}
 
 public sealed class CanonicalMidiRenderEventPage
 {

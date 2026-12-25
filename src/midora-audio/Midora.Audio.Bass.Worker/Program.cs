@@ -88,7 +88,7 @@ public static class Program
 
             if (string.Equals(args[0], "file-render", StringComparison.Ordinal))
             {
-                if (args.Length != 12)
+                if (args.Length != 13)
                 {
                     throw new ArgumentException("Invalid file-render argument count.");
                 }
@@ -419,7 +419,7 @@ public static class Program
         {
             cacheStagingPath = InitialReleaseAudioWorkerProtocolPolicy.RequireExistingFile(
                 cacheStagingPath,
-                "Unit PCM cache staging");
+                "Segment PCM cache staging");
         }
         string? cacheReadManifestPath = EmptyToNull(args[16]);
         if (cacheReadManifestPath is not null)
@@ -1295,7 +1295,14 @@ public static class Program
         {
             cacheStagingPath = InitialReleaseAudioWorkerProtocolPolicy.RequireExistingFile(
                 cacheStagingPath,
-                "Unit PCM cache staging");
+                "Segment PCM cache staging");
+        }
+        string? cacheReadManifestPath = EmptyToNull(args[12]);
+        if (cacheReadManifestPath is not null)
+        {
+            cacheReadManifestPath = InitialReleaseAudioWorkerProtocolPolicy.RequireExistingFile(
+                cacheReadManifestPath,
+                "Segment PCM read manifest");
         }
         using var cacheReader = ProtectCache(cacheStagingPath);
 
@@ -1310,7 +1317,8 @@ public static class Program
             soundFonts,
             rendererSettings,
             masterSettings,
-            cacheStagingPath);
+            cacheStagingPath,
+            cacheReadManifestPath: cacheReadManifestPath);
         FileRenderMonitor monitor = new(control, plan.TotalFrameCount);
         control.PublishPrepared(plan.SampleRate, 0);
         control.PublishRuntimeStatus(AudioWorkerState.Rendering, 0, 0, 0, 0, 0);

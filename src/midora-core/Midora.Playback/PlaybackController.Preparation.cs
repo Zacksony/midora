@@ -17,7 +17,7 @@ public sealed partial class PlaybackController
     private Preparation? _preparing;
 
     private readonly record struct PreparedRange(CanonicalCompiledResult Result,
-        MidiRenderPlan? Plan, TempoSampleMap? TempoMap);
+        MidiRenderPlan? Plan, TempoSampleMap? TempoMap, SkippedAudioRange? Skipped = null);
 
     private PreparedRange PrepareRange(long cursorTick, long? endTick, CancellationToken token)
     {
@@ -25,15 +25,42 @@ public sealed partial class PlaybackController
         int sampleRate = PrepareBackend(token);
         token.ThrowIfCancellationRequested();
         CanonicalCompiledResult result = _session.CompileForPlayback(cursorTick, endTick, token);
-        if (!result.IsConsumable)
+        if (!result.IsConsumable || result.IsPartial)
             throw new CompilationRejectedException(result.Diagnostics);
         if (result.EndTick < result.StartTick)
             throw new InvalidOperationException("Playback range must not be reversed.");
         if (result.EndTick == result.StartTick) return new(result, null, null);
+        TempoSampleMap map = new(result.TicksPerQuarterNote, result.Tempos);
+        long frames = map.TickToSampleFrame(result.EndTick, result.StartTick, sampleRate);
+        if (_loopRange is { } loop)
+        {
+            if (cursorTick < loop.StartTick)
+            {
+                // Even a valid lead-in must not start if the loop itself has no frame.
+                if (map.TickToSampleFrame(loop.EndTick, loop.StartTick, sampleRate) == 0)
+                    return new(result, null, null, SkippedAudioRange.Loop);
+            }
+            else if (frames == 0)
+            {
+                if (cursorTick == loop.StartTick)
+                    return new(result, null, null, SkippedAudioRange.Loop);
+
+                // A positive suffix already proves a positive cycle. Only the
+                // collapsed suffix needs a new cold start from L, never from P.
+                token.ThrowIfCancellationRequested();
+                result = _session.CompileForPlayback(loop.StartTick, loop.EndTick, token);
+                if (!result.IsConsumable || result.IsPartial)
+                    throw new CompilationRejectedException(result.Diagnostics);
+                map = new(result.TicksPerQuarterNote, result.Tempos);
+                frames = map.TickToSampleFrame(result.EndTick, result.StartTick, sampleRate);
+                if (frames == 0) return new(result, null, null, SkippedAudioRange.Loop);
+            }
+        }
+        if (frames == 0) return new(result, null, null, SkippedAudioRange.Playback);
         token.ThrowIfCancellationRequested();
         MidiRenderPlan plan = _session.GetOrCreateRealtimeRenderPlan(result, sampleRate, _audibleTracks);
         token.ThrowIfCancellationRequested();
-        return new(result, plan, new TempoSampleMap(result.TicksPerQuarterNote, result.Tempos));
+        return new(result, plan, map);
     }
 
     private void StartBackend(CanonicalCompiledResult result, MidiRenderPlan plan, string soundFont,
@@ -61,6 +88,7 @@ public sealed partial class PlaybackController
         _preparing = work;
         Exception? failure = null;
         bool empty = false;
+        SkippedAudioRange? skipped = null;
         bool buffered = false;
         try
         {
@@ -91,6 +119,7 @@ public sealed partial class PlaybackController
             token.ThrowIfCancellationRequested();
 
             empty = range.Plan is null;
+            skipped = range.Skipped;
             if (range.Plan is { } plan)
             {
                 _activeResult = range.Result;
@@ -127,6 +156,10 @@ public sealed partial class PlaybackController
                     LastError = null;
                     if (empty)
                     {
+                        if (skipped is SkippedAudioRange.Loop) _loopRange = null;
+                        if (skipped.HasValue && _stopCursorBehavior == StopCursorBehavior.ReturnToPlaybackStart)
+                            _cursorTick = _taskStartTick;
+                        LastSkippedRange = skipped;
                         ClearHeldPreviewState();
                         ReleaseEditLock();
                         ActiveTaskKind = PlaybackTaskKind.None;

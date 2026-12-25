@@ -6,7 +6,7 @@ namespace Midora.Audio;
 public static class MidiRenderPlanFile
 {
     private const uint Magic = 0x5041444d;
-    private const int Version = 9;
+    private const int Version = 10;
     private const int ChecksumByteCount = 32;
     private const int MaximumFileByteCount = 256 * 1024 * 1024;
     private const int MaximumEventCount = 16 * 1024 * 1024;
@@ -15,7 +15,7 @@ public static class MidiRenderPlanFile
     private const int PortHeaderByteCount = 8;
     private const int UnitFragmentHeaderByteCount = 164;
     private const int SegmentHeaderByteCount = 120;
-    private const int EventByteCount = 20;
+    private const int EventByteCount = 24;
     private const int UnitDescriptorByteCount = 4;
 
     public static void Write(string filePath, MidiRenderPlan plan)
@@ -472,6 +472,7 @@ public static class MidiRenderPlanFile
             writer.Write((byte)0);
         }
         writer.Write((byte)0);
+        writer.Write(value.EndingFragmentOrdinal);
     }
 
     private static ScheduledMidiMessage ReadScheduledEvent(BinaryReader reader)
@@ -484,18 +485,21 @@ public static class MidiRenderPlanFile
         byte modeValue = reader.ReadByte();
         if (reader.ReadByte() != 0)
             throw new InvalidDataException("The IPC MIDI event has a non-zero reserved field.");
+        int ordinal = reader.ReadInt32();
+        if (ordinal < 0)
+            throw new InvalidDataException("The IPC MIDI ending fragment ordinal is invalid.");
         if (kind == 0)
         {
             if (deviceId != 0 || modeValue != 0)
                 throw new InvalidDataException("The IPC MIDI channel event has non-zero SysEx fields.");
-            return new(frame, message, sourceIndex);
+            return new(frame, message, sourceIndex) { EndingFragmentOrdinal = ordinal };
         }
         MidiChannelModeSystemExclusive systemExclusive = new(
             (MidiChannelModeSystemExclusiveKind)kind,
             message.ChannelNumber,
             deviceId,
             modeValue);
-        ScheduledMidiMessage result = new(frame, message, sourceIndex, systemExclusive);
+        ScheduledMidiMessage result = new(frame, message, sourceIndex, systemExclusive) { EndingFragmentOrdinal = ordinal };
         result.ValidatePayload();
         return result;
     }

@@ -28,7 +28,8 @@ public sealed class TempoSampleMap : IRetainedStorageSource
         TicksPerQuarterNote = ticksPerQuarterNote;
         _tempos = tempos.ToArray();
         _secondsAtTempo = new decimal[_tempos.Length];
-        _secondsAtTempo[0] = SegmentSeconds(_tempos[0].Tick, _tempos[0].BeatsPerMinute);
+        // Prefixes are relative to the first effective tempo, not to project zero.
+        // Subtracting two large absolute decimal times loses sub-frame precision.
         for (int i = 0; i < _tempos.Length; i++)
         {
             if (_tempos[i].Tick < 0 || _tempos[i].BeatsPerMinute <= 0
@@ -53,17 +54,65 @@ public sealed class TempoSampleMap : IRetainedStorageSource
             throw new ArgumentOutOfRangeException(nameof(tick));
         }
         int index = FindTempoIndex(tick);
-        return checked(_secondsAtTempo[index] + SegmentSeconds(tick - _tempos[index].Tick, _tempos[index].BeatsPerMinute));
+        if (index == 0) return SegmentSeconds(tick, _tempos[0].BeatsPerMinute);
+        return checked(SegmentSeconds(_tempos[0].Tick, _tempos[0].BeatsPerMinute)
+            + _secondsAtTempo[index] + SegmentSeconds(tick - _tempos[index].Tick, _tempos[index].BeatsPerMinute));
     }
 
     public long TickToSampleFrame(long tick, long originTick, int sampleRate)
     {
+        if (originTick < 0) throw new ArgumentOutOfRangeException(nameof(originTick));
         if (tick < originTick || sampleRate <= 0)
-        {
             throw new ArgumentOutOfRangeException(tick < originTick ? nameof(tick) : nameof(sampleRate));
+
+        int index = FindTempoIndex(tick);
+        decimal seconds;
+        if (originTick == _tempos[0].Tick)
+        {
+            // All canonical event lookups use this indexed path.
+            seconds = checked(_secondsAtTempo[index]
+                + SegmentSeconds(tick - _tempos[index].Tick, _tempos[index].BeatsPerMinute));
         }
-        decimal frames = checked((SecondsAtTick(tick) - SecondsAtTick(originTick)) * sampleRate);
+        else
+        {
+            // A subrange (e.g. loop after a lead-in) has its own origin.
+            int first = FindTempoIndex(originTick);
+            seconds = 0;
+            for (int i = first; i < index; i++)
+            {
+                seconds += SegmentSeconds(_tempos[i + 1].Tick - originTick, _tempos[i].BeatsPerMinute);
+                originTick = _tempos[i + 1].Tick;
+            }
+            seconds += SegmentSeconds(tick - originTick, _tempos[index].BeatsPerMinute);
+        }
+        decimal frames = checked(seconds * sampleRate);
         return checked((long)decimal.Round(frames, 0, MidpointRounding.AwayFromZero));
+    }
+
+    public static long ProjectFrameCount(CanonicalCompiledResult compiled, int sampleRate)
+    {
+        ArgumentNullException.ThrowIfNull(compiled);
+        if (!compiled.IsConsumable || compiled.IsPartial)
+            throw new ArgumentException("Frame count requires a consumable canonical result.", nameof(compiled));
+        return new TempoSampleMap(compiled.TicksPerQuarterNote, compiled.Tempos)
+            .TickToSampleFrame(compiled.EndTick, compiled.StartTick, sampleRate);
+    }
+
+    // Query windows require the *first* tick at a frame. The cursor below
+    // intentionally returns the last tick; neither is the inverse of rounding.
+    internal long LowerBoundTick(long frame, long originTick, int sampleRate, long endTick)
+    {
+        if (frame < 0 || originTick < 0 || sampleRate <= 0 || endTick < originTick)
+            throw new ArgumentOutOfRangeException(nameof(frame));
+        if (frame == 0) return originTick;
+        long low = originTick, high = endTick;
+        while (low < high)
+        {
+            long mid = low + ((high - low) >> 1);
+            if (TickToSampleFrame(mid, originTick, sampleRate) < frame) low = mid + 1;
+            else high = mid;
+        }
+        return low;
     }
 
     public long SampleFrameToTick(long sampleFrame, long originTick, int sampleRate, long maximumTick)

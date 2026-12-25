@@ -15,7 +15,10 @@ static class QueryCost
         var record = sorter.GetNestedType("SortRecord", BindingFlags.NonPublic)!;
         var sortSize = (int)typeof(Unsafe).GetMethod("SizeOf")!.MakeGenericMethod(record).Invoke(null, null)!;
         int pageSize = Unsafe.SizeOf<CanonicalMidiRenderEvent>();
-        Log(new { test = "size", pageSize, sortSize, minPageCount = CanonicalMidiRenderEventPage.MaximumRecordCount, floor = sortSize * 4096 + pageSize * 2 * CanonicalMidiRenderEventPage.MaximumRecordCount });
+        // Report the historical floor as a reference, not as the cost of a
+        // pure-only reader which can now omit the second merge page.
+        Log(new { test = "size", pageSize, sortSize, minPageCount = CanonicalMidiRenderEventPage.MaximumRecordCount,
+            legacyFloor = sortSize * 4096 + pageSize * 2 * CanonicalMidiRenderEventPage.MaximumRecordCount });
         using var proc = Process.GetCurrentProcess();
         foreach (var rate in new[] { 1600, 16000 })
             foreach (var (n, kind) in Matrix.Layouts)
@@ -33,7 +36,10 @@ static class QueryCost
                 int[] steps = round % 2 == 0 ? [512, 2400, 12000] : [12000, 2400, 512];
                 foreach (int step in steps)
                 {
+                    var durations = new double[checked((int)((plan.TotalFrameCount + step - 1) / step))];
                     var one = Snapshot.Of(proc);
+                    var gcStart = GC.GetTotalPauseDuration();
+                    var jitStart = System.Runtime.JitInfo.GetCompilationTime(currentThread: true);
                     long bytes = GC.GetAllocatedBytesForCurrentThread();
                     int c = 0, q = 0;
                     double total = 0, peak = 0;
@@ -49,11 +55,18 @@ static class QueryCost
                         }
                         double dur = Now - x;
                         total += dur; peak = Math.Max(peak, dur);
-                        q++;
+                        durations[q++] = dur;
                     }
                     long alloc = GC.GetAllocatedBytesForCurrentThread() - bytes; var b = Snapshot.Of(proc);
-                    Require(c == reference.Length, "Missing events");
-                    Log(new { test = "query", rate, tracks = n, kind, round, step, c, q, total, peak, alloc, sig.Musical, sig.Exact, io = b.Minus(one) });
+                    // Record costs after the measured queries. These are diagnostics;
+                    // do not subtract runtime work from the release timings.
+                    double gc = (GC.GetTotalPauseDuration() - gcStart).TotalMilliseconds;
+                    double jit = (System.Runtime.JitInfo.GetCompilationTime(currentThread: true) - jitStart).TotalMilliseconds;
+                    Require(c == reference.Length && q == durations.Length, "Missing events or windows");
+                    Array.Sort(durations);
+                    Log(new { test = "query", rate, tracks = n, kind, round, step, c, q, total, peak, alloc, sig.Musical, sig.Exact,
+                        io = b.Minus(one), gc, jit, median = (durations[(q - 1) / 2] + durations[q / 2]) * .5, p95 = durations[(q * 95 - 1) / 100],
+                        overPeriod = durations.Count(ms => ms * 48 > step) });
                 }
             }
     }

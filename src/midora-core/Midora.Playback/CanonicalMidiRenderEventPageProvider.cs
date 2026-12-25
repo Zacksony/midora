@@ -7,11 +7,14 @@ using Midora.Midi;
 namespace Midora.Playback;
 
 internal sealed class CanonicalMidiRenderEventPageProvider :
-    IMidiRenderEventDemandAwarePageProvider, IRetainedStorageSource
+    IMidiRenderEventDemandAwarePageProvider, IMidiRenderTerminalEventProvider, IRetainedStorageSource
 {
     private readonly CanonicalCompiledResult _compiled;
     private readonly TempoSampleMap _map;
+    private readonly AudioEventBoundaryIndex _boundaries;
     private readonly int _sampleRate;
+    private readonly long _totalFrames;
+    private readonly CanonicalMidiRenderEvent[] _modes;
     private readonly IReadOnlyDictionary<MidoraId, int> _sourceIndices;
     private readonly IReadOnlySet<MidoraId>? _audibleTrackIds;
 
@@ -20,6 +23,8 @@ internal sealed class CanonicalMidiRenderEventPageProvider :
         if (!collector.Add(this, 64)) return;
         _compiled.CollectRetainedStorage(collector);
         _map.CollectRetainedStorage(collector);
+        _boundaries.CollectRetainedStorage(collector);
+        collector.Array(_modes);
         collector.Dictionary(_sourceIndices);
         if (_audibleTrackIds is not null)
             collector.Add(_audibleTrackIds, 128L + 64L * _audibleTrackIds.Count);
@@ -30,6 +35,7 @@ internal sealed class CanonicalMidiRenderEventPageProvider :
         TempoSampleMap map,
         int sampleRate,
         IReadOnlyDictionary<MidoraId, int> sourceIndices,
+        AudioEventBoundaryIndex boundaries,
         IReadOnlySet<MidoraId>? audibleTrackIds)
     {
         _compiled = compiled ?? throw new ArgumentNullException(nameof(compiled));
@@ -38,6 +44,12 @@ internal sealed class CanonicalMidiRenderEventPageProvider :
         _sampleRate = sampleRate;
         _sourceIndices = sourceIndices ?? throw new ArgumentNullException(nameof(sourceIndices));
         _audibleTrackIds = audibleTrackIds;
+        _boundaries = boundaries;
+        _totalFrames = map.TickToSampleFrame(compiled.EndTick, compiled.StartTick, sampleRate);
+        _modes = compiled.HasPagedPureMidiEvents
+            ? compiled.ChannelModeSystemExclusiveEvents.ToArray().Select(ToRenderEvent)
+                .OrderBy(value => value, RenderEventComparer.Instance).ToArray()
+            : [];
     }
 
     public IEnumerable<ScheduledPortMidiMessage> Query(
@@ -56,33 +68,26 @@ internal sealed class CanonicalMidiRenderEventPageProvider :
         return QueryCore(startFrame, endFrame, demand, cancellationToken);
     }
 
+    public IEnumerable<ScheduledPortMidiMessage> QueryTerminal(
+        MidiRenderEventDemandSnapshot? demand = null, CancellationToken cancellationToken = default) =>
+        QueryCore(_totalFrames, _totalFrames, demand, cancellationToken, terminal: true);
+
     private IEnumerable<ScheduledPortMidiMessage> QueryCore(
         long startFrame,
         long endFrame,
         MidiRenderEventDemandSnapshot? demand,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool terminal = false)
     {
-        if (startFrame < 0 || endFrame <= startFrame)
+        if (!terminal && (startFrame < 0 || endFrame <= startFrame))
             throw new ArgumentOutOfRangeException(nameof(startFrame));
-        long totalFrames = _map.TickToSampleFrame(
-            _compiled.EndTick,
-            _compiled.StartTick,
-            _sampleRate);
-        if (startFrame >= totalFrames) yield break;
-        endFrame = Math.Min(endFrame, totalFrames);
-        long startTick = _map.SampleFrameToTick(
-            startFrame,
-            _compiled.StartTick,
-            _sampleRate,
-            _compiled.EndTick);
-        long endTick = _map.SampleFrameToTick(
-            endFrame,
-            _compiled.StartTick,
-            _sampleRate,
-            _compiled.EndTick);
-        if (endTick < _compiled.EndTick) endTick++;
-        if (endTick <= startTick) endTick = Math.Min(_compiled.EndTick, startTick + 1);
-        if (endTick <= startTick) yield break;
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_totalFrames == 0 || !terminal && startFrame >= _totalFrames) yield break;
+        endFrame = Math.Min(endFrame, _totalFrames);
+        long startTick = _map.LowerBoundTick(startFrame, _compiled.StartTick, _sampleRate, _compiled.EndTick);
+        long endTick = terminal ? _compiled.EndTick :
+            _map.LowerBoundTick(endFrame, _compiled.StartTick, _sampleRate, _compiled.EndTick);
+        if (!terminal && startTick == endTick) yield break;
 
         IReadOnlySet<MidoraId>? demandedSourceIds = null;
         if (demand is not null)
@@ -90,7 +95,8 @@ internal sealed class CanonicalMidiRenderEventPageProvider :
             HashSet<MidoraId> selected = [];
             foreach ((MidoraId sourceId, int sourceIndex) in _sourceIndices)
             {
-                if (demand.MayDemandSource(sourceIndex, startFrame, endFrame))
+                if (terminal ? demand.MayDemandClosingSource(sourceIndex, startFrame, startFrame)
+                    : demand.MayDemandSource(sourceIndex, startFrame, endFrame))
                 {
                     selected.Add(sourceId);
                 }
@@ -102,30 +108,9 @@ internal sealed class CanonicalMidiRenderEventPageProvider :
             demandedSourceIds = selected;
         }
 
-        IEnumerable<CanonicalMidiRenderEventPage> pages = demandedSourceIds is null
-            ? _compiled.QueryMidiRenderEventPages(
-                startTick,
-                endTick,
-                includeStateAtStart: startFrame == 0,
-                cancellationToken)
-            : _compiled.QueryMidiRenderEventPages(
-                startTick,
-                endTick,
-                includeStateAtStart: startFrame == 0,
-                demandedSourceIds,
-                cancellationToken);
-        CanonicalMidiRenderEvent[] channelModeEvents = _compiled
-            .ChannelModeSystemExclusiveEvents
-            .ToArray()
-            .Where(value => value.Tick >= startTick && value.Tick < endTick)
-            .Select(ToRenderEvent)
-            .Where(value => demandedSourceIds is null
-                || demandedSourceIds.Contains(value.MonitoringSourceId))
-            .OrderBy(value => value, RenderEventComparer.Instance)
-            .ToArray();
-        foreach (CanonicalMidiRenderEvent value in Merge(
-            Enumerate(pages),
-            channelModeEvents))
+        var pages = _compiled.QueryAudioEventPages(startTick, endTick, terminal, demandedSourceIds, cancellationToken);
+        foreach (CanonicalMidiRenderEvent value in Merge(Enumerate(pages), _modes,
+            FirstModeAt(startTick), FirstModeAt(endTick)))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (value.ChannelModeSystemExclusive is null
@@ -141,13 +126,13 @@ internal sealed class CanonicalMidiRenderEventPageProvider :
                 value.Tick,
                 _compiled.StartTick,
                 _sampleRate);
-            if (frame < startFrame || frame >= endFrame) continue;
-            int sourceIndex = _sourceIndices[value.MonitoringSourceId];
-            if (demand is not null
-                && !demand.IsSourceDemanded(sourceIndex, frame))
-            {
+            if (frame < startFrame || (terminal ? frame != endFrame : frame >= endFrame)) continue;
+            int sourceIndex = _sourceIndices.GetValueOrDefault(value.MonitoringSourceId, -1);
+            int ordinal = _boundaries.GetEndingOrdinal(value, frame, out var closing);
+            if (demand is not null && !(closing is not null
+                    ? demand.IsClosingEventDemanded(sourceIndex, closing)
+                    : sourceIndex == -1 || demand.IsSourceDemanded(sourceIndex, frame)))
                 continue;
-            }
             ScheduledMidiMessage scheduled = value.ChannelModeSystemExclusive is { } systemExclusive
                 ? ScheduledMidiMessage.CreateChannelModeSystemExclusive(
                     frame,
@@ -155,7 +140,8 @@ internal sealed class CanonicalMidiRenderEventPageProvider :
                     systemExclusive,
                     sourceIndex)
                 : new(frame, value.Message, sourceIndex);
-            yield return new(value.ZeroBasedPort, scheduled);
+            yield return new(value.ZeroBasedPort, scheduled with { EndingFragmentOrdinal = ordinal })
+                { IsTerminal = terminal };
         }
     }
 
@@ -181,21 +167,32 @@ internal sealed class CanonicalMidiRenderEventPageProvider :
                 yield return value;
     }
 
+    private int FirstModeAt(long tick)
+    {
+        int lo = 0, hi = _modes.Length;
+        while (lo < hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (_modes[mid].Tick < tick) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
+    }
+
     private static IEnumerable<CanonicalMidiRenderEvent> Merge(
         IEnumerable<CanonicalMidiRenderEvent> direct,
-        IReadOnlyList<CanonicalMidiRenderEvent> channelMode)
+        CanonicalMidiRenderEvent[] channelMode, int specialIndex, int specialEnd)
     {
         using IEnumerator<CanonicalMidiRenderEvent> enumerator = direct.GetEnumerator();
         bool hasDirect = enumerator.MoveNext();
-        int specialIndex = 0;
-        while (hasDirect || specialIndex < channelMode.Count)
+        while (hasDirect || specialIndex < specialEnd)
         {
             if (!hasDirect)
             {
                 yield return channelMode[specialIndex++];
                 continue;
             }
-            if (specialIndex >= channelMode.Count
+            if (specialIndex >= specialEnd
                 || RenderEventComparer.Instance.Compare(
                     enumerator.Current,
                     channelMode[specialIndex]) <= 0)

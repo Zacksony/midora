@@ -200,6 +200,60 @@ public sealed class PersistentBassMidiAudioWorkerHostIntegrationTests
     [RealtimeAudioFact]
     [Trait("Category", "Interactive")]
     [Trait("Device", "RealtimeAudio")]
+    public void HeldPreviewCanReleaseAtThePausedFrontierWithAndWithoutLookahead()
+    {
+        InteractiveAudio.Require();
+        string font = NativeAudioIntegrationEnvironment.RequireSoundFontPath();
+        string? configured = Environment.GetEnvironmentVariable("MIDORA_TEST_NATIVE_AOT_REALTIME_WORKER");
+        bool managed = string.IsNullOrWhiteSpace(configured);
+        using var host = new PersistentBassMidiAudioWorkerHost(
+            managed ? NativeAudioIntegrationEnvironment.RequireManagedWorkerPath() : Path.GetFullPath(configured!),
+            NativeAudioIntegrationEnvironment.RequireNativeDirectory(), font,
+            TimeSpan.FromSeconds(30), allowManagedTestWorker: managed);
+        int rate = host.Probe(null, 50).ActualSampleRate;
+        MidiRenderPlan open = new(rate, rate * 8L,
+            [new MidiPortRenderPlan(0, [new(0, MidiMessage.NoteOn(0, 60, 80), 0)])],
+            sourceIds: [101], referencedPresetKeys: [0]);
+        foreach (bool limiter in new[] { false, true })
+        {
+            using var session = new PersistentBassMidiAudioWorkerSession(
+                host, open, NativeAudioIntegrationEnvironment.RequireSoundFontSetCacheIdentity(font),
+                new BassMidiRendererSettings(BassMidiPolyphonyConfiguration.DefaultMaximumSampleVoicesPerUnitStream,
+                    InitialReleaseAudioRuntimePolicy.WorkFrameCount),
+                new AudioMasterSettings(-90f, AudioMasterSettings.LimiterCeilingV2,
+                    AudioMasterSettings.LimiterReleaseMillisecondsV2, limiterEnabled: limiter),
+                renderAheadMilliseconds: 500, deviceBufferRequestMilliseconds: 50, deviceId: null,
+                preparingTimeout: TimeSpan.FromSeconds(30), audioCache: null,
+                bufferingRecoverySpoolPath: null, bufferingRecoveryMemoryFrameCapacity: 0,
+                playbackSpanCacheEnabled: false);
+            TimeSpan timeout = TimeSpan.FromSeconds(5);
+            var initial = WaitForProgress(session, 0, timeout);
+            long edge = session.PauseHeldPreviewAtProducerFrontier(timeout);
+            Assert.InRange(edge, initial.PositionFrame, open.TotalFrameCount - 1);
+            MidiRenderPlan closed = new(rate, edge, [new MidiPortRenderPlan(0, [])],
+                sourceIds: [101], unitFragments: [new(0, 0, 101, 102, 103, 104, 105, 0, 0, edge, new string('f', 64), [])],
+                referencedPresetKeys: [0]);
+            var replacement = MidiRenderPlanSplicer.SpliceHeldGateEndAtProducerFrontier(open, closed, edge);
+            session.ReplaceHeldPreviewFutureAndResume(replacement, edge, timeout);
+            Assert.True(SpinWait.SpinUntil(
+                () => session.Status.State is AudioWorkerState.Completed or AudioWorkerState.Faulted, timeout));
+            var done = session.Status;
+            Assert.Equal(AudioWorkerState.Completed, done.State);
+            Assert.Equal(0, done.FaultCode);
+            Assert.Equal(edge, done.PositionFrame);
+            Assert.Equal(edge, done.RenderPositionFrame);
+            Assert.Equal(0, done.UnderrunCount);
+            Assert.Equal(0, done.CallbackAllocatedBytes);
+            Assert.Equal(0, done.RenderingAllocatedBytes);
+            session.Stop(flush: true, TimeSpan.FromSeconds(30));
+            Assert.Equal(0, session.ExitCode);
+            Assert.False(host.HasExited);
+        }
+    }
+
+    [RealtimeAudioFact]
+    [Trait("Category", "Interactive")]
+    [Trait("Device", "RealtimeAudio")]
     public void OneWorkerProcessCompletesTwoFormalSilentPlaybackTasks()
     {
         InteractiveAudio.Require();

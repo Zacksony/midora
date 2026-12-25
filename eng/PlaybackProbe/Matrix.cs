@@ -35,11 +35,19 @@ internal static class Matrix
                     double t0 = Now;
                     using var project = Source.Midi(seconds, tracks, count, 16, kind);
                     double create = Ms(t0);
+                    var gc0 = GC.GetTotalPauseDuration();
+                    var jit0 = System.Runtime.JitInfo.GetCompilationTime(currentThread: true);
+                    long bytes0 = GC.GetAllocatedBytesForCurrentThread();
                     double t1 = Now;
                     using var session = Session(project, live);
                     double compile = Ms(t1);
+                    long sessionBytes = GC.GetAllocatedBytesForCurrentThread() - bytes0;
+                    double sessionJit = (System.Runtime.JitInfo.GetCompilationTime(currentThread: true) - jit0).TotalMilliseconds;
+                    double sessionGc = (GC.GetTotalPauseDuration() - gc0).TotalMilliseconds;
+                    double t2 = Now;
                     var result = session.CompileForPlayback(0, null);
                     var plan = session.GetOrCreateRealtimeRenderPlan(result, 48000, project.PureMidiTracks.Select(t => t.Id).ToHashSet());
+                    double prepare = Ms(t2);
                     var signature = Source.Check(plan, seconds, rate, tracks, kind);
                     var file = Path.Combine(Root, $"case-{seconds}-{tracks}-16-{count}-{kind}-normal.mid");
                     Log(new
@@ -53,6 +61,10 @@ internal static class Matrix
                         observe,
                         create,
                         compile,
+                        sessionBytes,
+                        sessionJit,
+                        sessionGc,
+                        prepare,
                         signature.Musical,
                         signature.Exact,
                         input = Digest(File.ReadAllBytes(file)),

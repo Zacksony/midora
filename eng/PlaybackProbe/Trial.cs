@@ -33,6 +33,43 @@ static class Trial
 {
     static double? D(double a, double b) => a == 0 || b == 0 ? null : Math.Round(a - b, 3);
 
+    // The regular matrix has 16 active Roots, no pending notes or polluted
+    // controllers at the end. Protocol 5 also sends precisely one terminal
+    // CC120 per Root, outside the half-open output interval. Check this on the
+    // original plan after timing Stop. Do not extend any IPC file's lifetime.
+    // Bind by capability so the very same probe can measure protocol 4.
+    private static (int Protocol, int Channels) CheckSuffix(MidiRenderPlan plan)
+    {
+        var audio = typeof(MidiRenderPlan).Assembly;
+        var control = audio.GetType("Midora.Audio.MidiRenderEventStreamControl", throwOnError: true)!;
+        int protocol = (int)control.GetField("Version", BindingFlags.Static | BindingFlags.NonPublic)!.GetRawConstantValue()!;
+        if (protocol == 4) return (4, 0);
+        Require(protocol == 5, "Unknown event stream version");
+        var api = audio.GetType("Midora.Audio.IMidiRenderTerminalEventProvider", throwOnError: true)!;
+        var suffix = (IEnumerable<ScheduledPortMidiMessage>)api.GetMethod("QueryTerminal")!.Invoke(
+            plan.EventPageProvider, [null, CancellationToken.None])!;
+        int mask = 0;
+        var terminal = typeof(ScheduledPortMidiMessage).GetProperty("IsTerminal")!;
+        var ordinal = typeof(ScheduledMidiMessage).GetProperty("EndingFragmentOrdinal")!;
+        var byUnit = plan.UnitFragments.ToArray().ToDictionary(f => f.CanonicalUnitNumber);
+        foreach (var record in suffix)
+        {
+            var e = record.Scheduled;
+            var m = e.Message;
+            int ch = m.ChannelNumber;
+            Require(record.ZeroBasedPortNumber == 0 && (bool)terminal.GetValue(record)!
+                && e.SampleFrame == plan.TotalFrameCount && (int)ordinal.GetValue(e)! == 1
+                && !e.IsChannelModeSystemExclusive && m.Byte0 == 176 + ch && m.Byte1 == 120 && m.Byte2 == 0
+                && (mask & (1 << ch)) == 0, $"Wrong terminal cleanup on channel {ch}");
+            var fragment = byUnit[ch];
+            Require(fragment.EndFrame == plan.TotalFrameCount && fragment.SourceIndex == e.SourceIndex,
+                $"Wrong terminal source on channel {ch}");
+            mask |= 1 << ch;
+        }
+        Require(mask == 65535, "Incomplete channel cleanup");
+        return (protocol, mask);
+    }
+
     public static void Play(string name, ProjectCompilationSession s, PlaybackController c, Tap tap,
         int seconds, int from, bool hot, int units, int manualMs = 0, bool stay = false, bool observe = true, int? messages = null)
     {
@@ -79,9 +116,13 @@ static class Trial
         watch?.Finish();
         var latest = s.AudioCacheSnapshot;
         var emitted = tap.ProducerAtStop?.EmittedRecordCount;
+        var (eventProtocol, cleanupMask) = messages.HasValue ? CheckSuffix(tap.Plan) : (0, 0);
+        int expectedSuffix = hot || cleanupMask == 0 ? 0 : 16;
         Log(new
         {
             test = "play",
+            eventProtocol,
+            cleanupMask,
             name,
             seconds,
             from,
@@ -155,7 +196,8 @@ static class Trial
         Require(!stay ? c.CurrentTick == from * 2000L : manualMs == 0 ? c.CurrentTick == seconds * 2000L :
                 c.CurrentTick >= from * 2000L && c.CurrentTick < seconds * 2000L, "Wrong stop cursor");
         if (messages.HasValue)
-            Require(hot ? (emitted ?? 0) == 0 : emitted == messages.Value, $"Emitted {emitted} expected {(hot ? 0 : messages)}");
+            Require(emitted == (hot ? 0 : messages.Value + expectedSuffix),
+                $"Emitted {emitted} expected ordinary={(hot ? 0 : messages.Value)} terminal={expectedSuffix}");
         Require(tap.Alloc1 == 0 && tap.Alloc2 == 0, "Unexpected hot-path allocations");
         CheckHealth(tap.Under == 0 && (watch?.Buffers ?? 0) == 0, name, "Unexpected underrun or buffering");
     }

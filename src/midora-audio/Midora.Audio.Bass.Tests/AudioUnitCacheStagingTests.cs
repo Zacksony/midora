@@ -9,8 +9,10 @@ public sealed class AudioUnitCacheStagingTests
 {
     private static readonly string SoundFontSetCacheIdentity = new('a', 64);
 
-    [Fact]
-    public void SegmentStageRejectsPlaybackViewGenerationThatDroppedChannelMode()
+    [Theory]
+    [InlineData(2)] // before Channel Mode
+    [InlineData(4)] // before same-frame window and boundary ownership
+    public void SegmentStageRejectsIncompletePlaybackGenerations(int version)
     {
         using TemporaryDirectory directory = new();
         string cacheRoot = Path.Combine(directory.Path, "cache");
@@ -28,7 +30,7 @@ public sealed class AudioUnitCacheStagingTests
             plan.SampleRate,
             SoundFontSetCacheIdentity,
             AudioUnitCacheStaging.ComputeNativeIdentity(native),
-            500);
+            500, version);
         byte[] legacyPayload = new byte[checked((int)segment.PcmPayloadByteCount)];
         AudioPcmCachePayload.WriteHeader(
             legacyPayload,
@@ -218,6 +220,52 @@ public sealed class AudioUnitCacheStagingTests
         Assert.False(plan.Segments[0].PcmCacheHit);
         Assert.Null(plan.Segments[0].PcmCacheKey);
         Assert.NotEmpty(plan.UnitFragments[0].Events.ToArray());
+    }
+
+    [Theory]
+    [InlineData(true, 0)]
+    [InlineData(false, 0)]
+    [InlineData(true, 2)]
+    [InlineData(false, 2)]
+    public void UnretainedSegmentMissesOccupyNoOffsetsBeforeOrAfterAHit(bool direct, int hit)
+    {
+        using TemporaryDirectory directory = new();
+        string native = Directory.CreateDirectory(Path.Combine(directory.Path, "native")).FullName;
+        _ = WriteFile(native, "bass.dll", [2]);
+        _ = WriteFile(native, "bassmidi.dll", [3]);
+        _ = WriteFile(native, "basswasapi.dll", [4]);
+        var segments = Enumerable.Range(0, 3)
+            .Select(i => new MidiSegmentRenderPlan(101, 102 + i, 0, i * 2, i * 2 + 2, new string("abc"[i], 64)))
+            .ToArray();
+        MidiRenderPlan plan = new(48_000, 6, [], [101], segments: segments);
+        string key = MidiSegmentPcmCacheKey.Create(segments[hit], plan.SampleRate,
+            SoundFontSetCacheIdentity, AudioUnitCacheStaging.ComputeNativeIdentity(native), 500);
+        byte[] payload = new byte[checked((int)segments[hit].PcmPayloadByteCount)];
+        AudioPcmCachePayload.WriteHeader(payload, new AudioFormat(48_000, 2, AudioSampleFormat.Float32), 2);
+        using AudioCacheSessionStore store = new(Path.Combine(directory.Path, "cache"), 4096);
+        Assert.True(store.PublishReusable(key, payload).Published);
+        Assert.False(store.PublishReusable(AudioCacheSessionStore.ComputeKey([76]), Stream.Null, 4096).Published);
+        Assert.Equal(AudioCacheRetentionState.DisabledByQuota, store.GetSnapshot().RetentionState);
+        using (var staging = Assert.IsType<AudioSegmentCacheStaging>(AudioSegmentCacheStaging.Create(
+            plan, new CacheAccess(store, direct), SoundFontSetCacheIdentity, native, 500, directory.Path)))
+        {
+            var bound = staging.Plan.Segments[hit];
+            Assert.True(bound.PcmCacheHit);
+            Assert.Equal(direct, staging.ReadManifestPath is not null);
+            Assert.Equal(direct ? -2L : 0L, bound.PcmCachePayloadOffset);
+            Assert.Equal(2, staging.Plan.Segments.ToArray().Count(s => s.PcmCacheKey is null));
+            Assert.Equal(direct ? 0L : payload.LongLength, new FileInfo(staging.FilePath).Length);
+            Assert.Equal(direct ? 0L : payload.LongLength, store.GetSnapshot().TransientBytes);
+            Assert.Equal(direct ? 0L : payload.LongLength, store.GetSnapshot().PeakTransientBytes);
+            if (!direct)
+            {
+                using FileStream reader = new(staging.FilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                var actual = new byte[payload.Length];
+                reader.ReadExactly(actual);
+                Assert.Equal(payload, actual);
+            }
+        }
+        Assert.Equal(0, store.GetSnapshot().TransientBytes);
     }
 
     [Fact]
@@ -492,13 +540,14 @@ public sealed class AudioUnitCacheStagingTests
         int sampleRate,
         string soundFontSetCacheIdentity,
         string nativeBaselineIdentity,
-        int maximumSampleVoicesPerUnitStream)
+        int maximumSampleVoicesPerUnitStream,
+        int version)
     {
         using MemoryStream payload = new();
         using (BinaryWriter writer = new(payload, Encoding.UTF8, leaveOpen: true))
         {
-            writer.Write("MIDORA_SAMPLE_DOMAIN_SEGMENT_PCM_KEY_V2");
-            writer.Write(2);
+            writer.Write(version == 2 ? "MIDORA_SAMPLE_DOMAIN_SEGMENT_PCM_KEY_V2" : "MIDORA_SAMPLE_DOMAIN_SEGMENT_PCM_KEY_V4");
+            writer.Write(version);
             writer.Write(segment.SemanticFingerprint);
             writer.Write(segment.FrameCount);
             writer.Write(sampleRate);

@@ -177,6 +177,13 @@ function Read-Playback([string] $path) {
     $matrixReview=$r.Contains('MatrixReview')
     $stopCommands=$r.Contains('StopCommands')
     $pagedSeek=$r.Contains('PagedSeek')
+    $frameBoundary=$r.Contains('FrameBoundary')
+    if($frameBoundary){
+        Assert-True ($suite -ceq 'screen' -and $r.FrameBoundary -ceq 'frame-boundary-1' -and
+            !$stopCommands -and !$pagedSeek -and !$r.Contains('WindowTransport') -and
+            !$r.Contains('ProbeReferenceSha256')) 'invalid frame boundary adapter'
+        Check 'FrameBoundary' $r.FrameBoundary
+    }
     if ($pagedSeek) {
         Assert-True ($suite -ceq 'screen' -and $r.PagedSeek -ceq 'paged-ruler-1' -and
             !$stopCommands -and !$r.Contains('WindowTransport')) 'invalid paged seek adapter'
@@ -502,6 +509,9 @@ function Read-Playback([string] $path) {
                 'zero-actual' {
                     if($d.observed -ne 'no exception'){$faultName=$id; $reason="positive tick zero-frame loop: $($d.observed)"}
                 }
+                'frames' {
+                    if ($d.alloc -or $d.under) { $faultName=$d.name; $reason='Allocation or starvation in frame probe' }
+                }
                 'pagedseek' {
                     if ($d.alloc -or $d.faults) { $faultName=$d.name; $reason='Unexpected starvation or audio allocation in paged seek' }
                 }
@@ -536,6 +546,26 @@ function Read-Playback([string] $path) {
                 }
                 'skip-monitor' {$gaps.Add("Missing monitor $($d.n)")}
                 'host' {Check 'WPF' $d}
+                'frames' {
+                    $identity=$d.name
+                    Assert-True ($frameBoundary -and $identity -cin 'zero','zero-loop','preview','one','head','normal','warm' -and
+                        $d.unlocked -and $d.stopped -and $d.selected -and $d.hz -eq 48000 -and
+                        $d.loop -eq ($identity -in 'preview','head') -and $d.under -ge 0 -and $d.alloc -ge 0) "frame entry state $identity"
+                    $target=switch($identity) {'preview'{73} 'zero'{830} 'one'{830} 'head'{830} default{0}}
+                    Assert-True ($d.cursor -eq $target) "wrong frame stop anchor $identity"
+                    if ($identity -in 'zero','zero-loop','preview'){
+                        Assert-True ($d.notices -eq 1 -and $d.generation -eq $d.accepted -and !$d.played -and
+                            $d.actualStart -eq -1 -and !$d.total -and !$d.peak -and !$d.rendered) "zero frames started a stream $identity"
+                    }else{
+                        $origin=switch($identity) {'one'{830} 'head'{800} default{0}}
+                        $duration=switch($identity) {'one'{2} 'head'{31} default{60000}}
+                        $length=[math]::Floor(9600.0*$duration/32767+0.5)
+                        Assert-True (!$d.notices -and $d.generation -gt $d.accepted -and
+                            $d.played -ge $(if($identity -eq 'head'){2}else{1}) -and
+                            $d.actualStart -eq $origin -and $d.total -eq $length -and
+                            $d.peak -eq $length -and $d.rendered -eq $length) "wrong frame delivery $identity"
+                    }
+                }
                 'pagedseek' {
                     $identity=$d.name
                     Assert-True ($pagedSeek -and $d.name -ceq 'ruler' -and $d.first -gt 0 -and
@@ -636,13 +666,27 @@ function Read-Playback([string] $path) {
                     Assert-True ($d.Exact -cmatch '^[A-F0-9]{64}$' -and $d.Musical -cmatch '^[A-F0-9]{64}$' -and
                         $d.input -cmatch '^[A-F0-9]{64}$' -and $d.notes -eq $d.rate*$d.seconds -and $d.frames -eq 48000*$d.seconds -and $d.unit -eq 16 -and $d.segments -eq 16) "source $id"
                     Metric "$base/sessionMs" $d.compile
+                    if ($d.Contains('prepare')) {
+                        Metric "$base/planMs" $d.prepare
+                        Metric "$base/sessionGc" $d.sessionGc
+                        Metric "$base/sessionJit" $d.sessionJit
+                        Metric "$base/sessionMiB" ($d.sessionBytes/1MB)
+                    }
                 }
                 'play' {
                     $identity=$d.name
                     if($suite -ne 'end'){
                         $sample=$inputs[$id]
+                        # Old archives predate the protocol 5 event-only suffix.
+                        $tailCount=0
+                        if ($d.Contains('eventProtocol') -or $d.Contains('cleanupMask')) {
+                            Assert-True ($d.Contains('eventProtocol') -and $d.Contains('cleanupMask') -and
+                                (($d.eventProtocol -eq 4 -and $d.cleanupMask -eq 0) -or
+                                 ($d.eventProtocol -eq 5 -and $d.cleanupMask -eq 65535))) "wrong terminal cleanup $id"
+                            if ($d.eventProtocol -eq 5) { $tailCount=16 }
+                        }
                         Assert-True ($null -ne $sample -and $d.seconds -eq $sample.seconds -and $d.observe -eq $sample.observe -and
-                            $d.ProducerAtStop.EmittedRecordCount -eq $(if($d.hot){0}else{2*$sample.notes+16}) -and !$d.ProducerAtStop.IsFaulted) "wrong producer $id"
+                            $d.ProducerAtStop.EmittedRecordCount -eq $(if($d.hot){0}else{2*$sample.notes+16+$tailCount}) -and !$d.ProducerAtStop.IsFaulted) "wrong producer $id"
                         $atStop=$d.ProducerAtStop
                         Assert-True ($atStop.ProducedThroughFrame -eq $d.total -and $atStop.RequestedThroughFrame -ge $d.total -and
                             $atStop.FullySuppressedWindowCount -le $atStop.QueriedWindowCount -and
@@ -651,6 +695,15 @@ function Read-Playback([string] $path) {
                             Assert-True (!$stage.IsFaulted -and $stage.ProducedThroughFrame -ge 0 -and
                                 $stage.ProducedThroughFrame -le $d.total -and $stage.RequestedThroughFrame -ge 0 -and
                                 $stage.ProducerLagFrames -eq [Math]::Max(0L,[long]$stage.RequestedThroughFrame-$stage.ProducedThroughFrame)) "producer lag $identity"
+                        }
+                        # Only these full-length active fixtures cover every queried
+                        # window cold and suppress all of them on warm playback.
+                        if ($d.Contains('eventProtocol') -and $d.eventProtocol -eq 5 -and
+                            $suite -cin 'buffers','solo' -and !$d.Span -and
+                            $d.name -cmatch '^\d+-(1600|16000)-(16|400)-active-full-[CH]$') {
+                            $expectedSuppressed=if ($d.hot) { $atStop.QueriedWindowCount } else { 0 }
+                            Assert-True ($atStop.QueriedWindowCount -gt 0 -and
+                                $atStop.FullySuppressedWindowCount -eq $expectedSuppressed) "wrong full-window suppression $identity"
                         }
                         $prefix=$id.Substring($id.IndexOf('-')+1)
                         $arm=$identity.Substring($identity.Length-1)
@@ -820,6 +873,11 @@ function Read-Playback([string] $path) {
                     Metric "$pref/totalMs" $d.total
                     Metric "$pref/allocMiB" ($d.alloc/1MB)
                     Metric "$pref/peakMs" $d.peak
+                    if ($d.Contains('median')) {
+                        Assert-True ($d.median -le $d.p95 -and $d.p95 -le $d.peak -and
+                            $d.overPeriod -ge 0 -and $d.overPeriod -le $d.q) "window timing $identity"
+                        foreach ($k in 'median','p95','overPeriod','gc','jit') { Metric "$pref/$k" $d[$k] }
+                    }
                 }
                 'boundary' {
                     $identity="$id/$($d.file)"
@@ -1159,6 +1217,11 @@ function Read-Playback([string] $path) {
                         $parameter=if($identity -eq 'zero'){'startFrame'}else{'bufferingRecoveryMemoryFrameCapacity'}
                         Assert-True ($d.State -eq 5 -and $d.observed -ceq $parameter) "unexpected zero-frame error: $identity"
                         $needsRecovery[$id]=$identity
+                    }elseif ($d.Contains('accepted') -or $d.Contains('generation') -or $d.Contains('Starts') -or
+                        $d.Contains('Stops') -or $d.Contains('loop')){
+                        Assert-True ($d.Contains('accepted') -and $d.Contains('generation') -and $d.Contains('Starts') -and
+                            $d.Contains('Stops') -and $d.loop -is [bool] -and !$d.loop -and $d.State -eq 0 -and
+                            $d.accepted -ge 0 -and $d.generation -eq $d.accepted -and $d.Starts -eq 0 -and $d.Stops -eq 0) "zero loop backend activity $identity"
                     }else{
                         # This old fixture stops a still-running transport. It cannot prove
                         # a zero-frame loop ended normally before opening a device.
@@ -1322,6 +1385,7 @@ function Read-Playback([string] $path) {
                 if($barriers){ @{host=1;auditions=1;command=4;retired=2;barrier=5;untrusted=3;isolation=1} }
                 elseif($stopCommands){ @{host=1;auditions=1;command=4;retired=2} }
                 elseif($pagedSeek){ @{host=1;pagedseek=1} }
+                elseif($frameBoundary){ @{host=1;frames=7} }
                 else { @{host=1;started=4;tip=5;ui=4} }
             }
             'tooltip' {@{host=1;started=1;tip=35;ui=1}}
@@ -1385,7 +1449,7 @@ foreach($key in $now.Metrics.Keys | Sort-Object){
         # independent run and A/A noise. Do not conflate the natural endpoint
         # wait with blocked input. Independent correctness failures always win.
         if($value.N -ge 3 -and $prior.N -ge 3 -and $ratio -gt 1.1 -and $value.Median-$prior.Median -gt 0.1 -and
-            $key -match '/(totalCPU|wallCPU|mainCPU|workerCPU|workerReadMiB|allocMiB|totalAllocMiB|totalWorkerReadMiB|queries|read|sessionMs|startMs|stopMs|postAck|input|ms|open|totalMs|update|shutdown)$'){
+            $key -match '/(totalCPU|wallCPU|mainCPU|workerCPU|workerReadMiB|allocMiB|totalAllocMiB|totalWorkerReadMiB|queries|read|planMs|sessionMs|startMs|stopMs|postAck|input|ms|open|totalMs|update|shutdown)$'){
             $alarms.Add($key)
         }
     }

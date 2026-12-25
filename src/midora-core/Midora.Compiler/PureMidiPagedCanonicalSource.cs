@@ -12,6 +12,7 @@ public sealed partial class MidoraCompiler
         ICanonicalMidiEventPageSource,
         ICanonicalMidiRenderPageSource,
         ICanonicalDemandFilteredMidiRenderPageSource,
+        ICanonicalAudioWindowSource,
         ICanonicalSmfTrackPageSource,
         ICanonicalPureMidiAudioMetadataSource
     {
@@ -360,14 +361,38 @@ public sealed partial class MidoraCompiler
                 cancellationToken);
         }
 
+        public IEnumerable<CanonicalMidiEvent> QueryRootRestores(CancellationToken cancellationToken)
+        {
+            if (_compiledStartTick == 0) yield break;
+            using BoundedCanonicalMidiRenderEventSorter sorter = new();
+            CanonicalMidiRenderSortSink sink = new(sorter);
+            foreach (var root in _plan.Roots)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!_unitByRoot.TryGetValue(root.Root.Id, out int unit)) continue;
+                AppendRootRangeState(root, (byte)(unit >> 4), (byte)(unit & 15),
+                    _compiledStartTick, true, null, sink, cancellationToken);
+            }
+            foreach (var page in sorter.ReadCanonicalPages(cancellationToken))
+                foreach (var value in page.Items) yield return value;
+        }
+
+        public IEnumerable<CanonicalMidiRenderEventPage> QueryAudioWindow(
+            long startTick, long endTick, bool includeStateAtStart, bool includeTerminal,
+            IReadOnlySet<MidoraId>? demandedSources, CancellationToken cancellationToken) =>
+            QueryRenderPagesCore(startTick, endTick, includeStateAtStart, demandedSources,
+                cancellationToken, includeTerminal);
+
         private IEnumerable<CanonicalMidiRenderEventPage> QueryRenderPagesCore(
             long startTick,
             long endTick,
             bool includeStateAtStart,
             IReadOnlySet<MidoraId>? demandedMonitoringSourceIds,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            bool? audioTerminal = null)
         {
-            if (startTick < _compiledStartTick || endTick > _compiledEndTick || endTick <= startTick)
+            if (startTick < _compiledStartTick || endTick > _compiledEndTick || endTick < startTick
+                || endTick == startTick && audioTerminal != true)
                 throw new ArgumentOutOfRangeException(nameof(startTick));
 
             using BoundedCanonicalMidiRenderEventSorter sorter = new();
@@ -406,7 +431,8 @@ public sealed partial class MidoraCompiler
                             endTick,
                             includeStateAtStart,
                             sink,
-                            cancellationToken);
+                            cancellationToken,
+                            includeCompiledEnd: audioTerminal ?? true);
                     }
                 }
                 AppendRootRangeState(
@@ -428,7 +454,8 @@ public sealed partial class MidoraCompiler
                         endTick,
                         includeStateAtStart,
                         sink,
-                        cancellationToken);
+                        cancellationToken,
+                        includeCompiledEnd: audioTerminal ?? true);
                 }
             }
             foreach (CanonicalMidiRenderEventPage page in sorter.ReadPages(cancellationToken))
@@ -522,8 +549,7 @@ public sealed partial class MidoraCompiler
                         contentStart,
                         contentEnd))
                     {
-                        long absoluteTick = checked(
-                            segment.ProjectStartTick + value.Tick - contentStart);
+                        long absoluteTick = ProjectTick(segment, value.Tick);
                         if (absoluteTick < startTick || absoluteTick >= endTick) continue;
                         SourceReference source = DirectSource(
                             rootPlan.Root.Id,
@@ -560,30 +586,29 @@ public sealed partial class MidoraCompiler
             bool includeStateAtStart,
             ICollection<CanonicalMidiEvent> output,
             CancellationToken cancellationToken,
-            bool includePairedNotes = true)
+            bool includePairedNotes = true,
+            bool includeCompiledEnd = true)
         {
+            bool terminal = includeCompiledEnd && endTick == _compiledEndTick;
             long segmentEnd = checked(segment.ProjectStartTick + segment.LengthTicks);
             if (segment.ProjectStartTick >= endTick || segmentEnd < startTick) return;
             long contentStart = segment.ContentOffsetTick;
             long contentEnd = checked(contentStart + segment.LengthTicks);
-            long queryContentStart = Math.Max(
-                contentStart,
-                checked(startTick - segment.ProjectStartTick + contentStart));
-            long queryContentEnd = Math.Min(
-                contentEnd,
-                checked(endTick - segment.ProjectStartTick + contentStart));
+            long queryContentStart = ContentBoundary(segment, startTick);
+            long queryContentEnd = ContentBoundary(segment, endTick);
 
-            long endpointQueryEnd = Math.Max(queryContentEnd, queryContentStart + 1);
+            long endpointQueryEnd = Math.Max(queryContentEnd, SaturatingAdd(queryContentStart, 1));
             if (includePairedNotes)
             {
-                foreach (DirectMidiNoteValue note in segment.Notes.QueryStartValues(
+                foreach (DirectMidiNoteValue note in startTick == endTick
+                    ? Array.Empty<DirectMidiNoteValue>()
+                    : segment.Notes.QueryStartValues(
                     queryContentStart,
                     endpointQueryEnd))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     if (note.StartTick < contentStart || note.StartTick >= contentEnd) continue;
-                    long absoluteStart = checked(
-                        segment.ProjectStartTick + note.StartTick - contentStart);
+                    long absoluteStart = ProjectTick(segment, note.StartTick);
                     if (absoluteStart < startTick || absoluteStart >= endTick) continue;
                     SourceReference source = DirectSource(
                         root.Id,
@@ -609,7 +634,7 @@ public sealed partial class MidoraCompiler
                 }
 
                 long noteEndQueryEnd = endpointQueryEnd;
-                if (endTick == _compiledEndTick && noteEndQueryEnd < long.MaxValue)
+                if (terminal && noteEndQueryEnd < long.MaxValue)
                 {
                     noteEndQueryEnd++;
                 }
@@ -624,12 +649,11 @@ public sealed partial class MidoraCompiler
                     // Gates crossing the content boundary are emitted only by the
                     // clipped-end query below, including a window starting at that end.
                     if (SaturatingAdd(note.StartTick, note.LengthTicks) > contentEnd) continue;
-                    long absoluteStart = checked(
-                        segment.ProjectStartTick + note.StartTick - contentStart);
+                    long absoluteStart = ProjectTick(segment, note.StartTick);
                     long absoluteEnd = Math.Min(segmentEnd, SaturatingAdd(absoluteStart, note.LengthTicks));
                     if (absoluteEnd < startTick
                         || absoluteEnd > endTick
-                        || absoluteEnd == endTick && endTick != _compiledEndTick)
+                        || absoluteEnd == endTick && !terminal)
                     {
                         continue;
                     }
@@ -658,10 +682,15 @@ public sealed partial class MidoraCompiler
 
                 bool includeSegmentEnd = segmentEnd >= startTick
                     && (segmentEnd < endTick
-                        || endTick == _compiledEndTick && segmentEnd == endTick);
+                        || terminal && segmentEnd == endTick);
                 if (includeSegmentEnd)
                 {
-                    foreach (DirectMidiNoteValue note in segment.Notes.QueryActiveValues(contentEnd))
+                    // A half-open endpoint query cannot include Int64.MaxValue.
+                    // At that single boundary recover exact releases as well as
+                    // clipped gates from the last tick, without scanning history.
+                    foreach (DirectMidiNoteValue note in contentEnd == long.MaxValue
+                        ? ActivePairedNotes(segment, segmentEnd, true, cancellationToken)
+                        : segment.Notes.QueryActiveValues(contentEnd))
                     {
                         cancellationToken.ThrowIfCancellationRequested();
                         if (note.StartTick < contentStart || note.StartTick >= contentEnd) continue;
@@ -694,17 +723,17 @@ public sealed partial class MidoraCompiler
 
             foreach (DirectMidiChannelEventValue value in segment.ChannelEvents.QueryOrderedValues(
                 queryContentStart,
-                endTick == _compiledEndTick && queryContentEnd < contentEnd
-                    ? queryContentEnd + 1 : Math.Max(queryContentEnd, queryContentStart + 1)))
+                terminal && queryContentEnd < contentEnd
+                    ? queryContentEnd + 1 : Math.Max(queryContentEnd, SaturatingAdd(queryContentStart, 1))))
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (value.Tick < contentStart || value.Tick >= contentEnd) continue;
-                long absoluteTick = checked(segment.ProjectStartTick + value.Tick - contentStart);
+                long absoluteTick = ProjectTick(segment, value.Tick);
                 MidiMessage message = ToMidiMessage(value, channel);
                 long target = SemanticTargetForMessage(message);
                 if (absoluteTick < startTick) continue;
                 if (absoluteTick >= endTick && !(absoluteTick == endTick
-                    && endTick == _compiledEndTick && IsNoteOff(message))) continue;
+                    && terminal && IsNoteOff(message))) continue;
                 SourceReference source = DirectSource(
                     root.Id,
                     trackPlan.Track.Id,
@@ -728,7 +757,7 @@ public sealed partial class MidoraCompiler
             }
             if ((segmentEnd >= startTick
                     && (segmentEnd < endTick
-                        || endTick == _compiledEndTick && segmentEnd == endTick))
+                        || terminal && segmentEnd == endTick))
                 && FindAnalysis(root.Id, segment.Id) is RootIntervalAnalysis analysis
                 && analysis.RawBoundaryNotes.TryGetValue(segment.Id, out long[]? rawKeys))
             {

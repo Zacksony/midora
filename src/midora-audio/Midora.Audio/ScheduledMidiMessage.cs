@@ -8,6 +8,10 @@ public readonly record struct ScheduledMidiMessage(
     int SourceIndex = -1,
     MidiChannelModeSystemExclusive? ChannelModeSystemExclusive = null)
 {
+    // One-based within the physical Unit, only for events that still belong to
+    // a lifetime on its exclusive end frame. Zero uses normal half-open dispatch.
+    public int EndingFragmentOrdinal { get; init; }
+
     public static ScheduledMidiMessage CreateChannelModeSystemExclusive(
         long sampleFrame,
         byte channel,
@@ -22,6 +26,8 @@ public readonly record struct ScheduledMidiMessage(
 
     internal void ValidatePayload()
     {
+        if (EndingFragmentOrdinal < 0)
+            throw new ArgumentException("A scheduled ending fragment ordinal must be non-negative.");
         if (ChannelModeSystemExclusive is not { } systemExclusive) return;
         if (!Enum.IsDefined(systemExclusive.Kind)
             || systemExclusive.DeviceId is < 0x10 or > 0x1f

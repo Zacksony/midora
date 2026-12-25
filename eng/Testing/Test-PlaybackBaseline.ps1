@@ -21,6 +21,7 @@ param(
     [switch] $TailRebuild,
     [switch] $DrainFaults,
     [switch] $PagedSeek,
+    [switch] $FrameBoundary,
     [switch] $AllowRealtimeAudio,
     [switch] $AllowWindow
 )
@@ -56,6 +57,9 @@ if ($StopCommands -and ($Suite -ne 'screen' -or $WindowTransport -or $ProbeRefer
 }
 if ($PagedSeek -and ($Suite -ne 'screen' -or $StopCommands -or $WindowTransport)) {
     throw 'Paged seek requires the isolated screen suite.'
+}
+if ($FrameBoundary -and ($Suite -ne 'screen' -or $StopCommands -or $WindowTransport -or $PagedSeek -or $ProbeReference)) {
+    throw 'Frame boundary requires the isolated screen suite and its matching reference.'
 }
 $bank=''
 if($SoundFont){
@@ -323,6 +327,8 @@ async Task StopFromWindow()
         }
         if ($StopCommands) {
             Copy-Item -LiteralPath "$PSScriptRoot/PlaybackStopCommands.cs" -Destination "$work/WindowCases.cs"
+        } elseif ($FrameBoundary) {
+            Copy-Item -LiteralPath "$PSScriptRoot/PlaybackFrameBoundary.cs" -Destination "$work/WindowCases.cs"
         } elseif ($PagedSeek) {
             Copy-Item -LiteralPath "$PSScriptRoot/PlaybackPagedSeek.cs" -Destination "$work/WindowCases.cs"
         } else {
@@ -449,6 +455,7 @@ object[] args = type.GetConstructors().Single().GetParameters().Length switch
     if($TailRebuild){ $report.TailRebuild='monitor-tail-2' }
     if($DrainFaults){ $report.DrainFaults='drain-faults-2' }
     if($PagedSeek){ $report.PagedSeek='paged-ruler-1' }
+    if($FrameBoundary){ $report.FrameBoundary='frame-boundary-1' }
     function Save-Report {
         $report | ConvertTo-Json -Depth 22 | Set-Content -LiteralPath "$work/results.new" -Encoding utf8NoBOM
         [IO.File]::Move("$work/results.new","$work/results.json",$true)

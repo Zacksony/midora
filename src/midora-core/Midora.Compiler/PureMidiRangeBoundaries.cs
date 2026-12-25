@@ -37,7 +37,7 @@ public sealed partial class MidoraCompiler
                 foreach ((long target, DirectMidiChannelEventValue value) in
                     _channelAnalysis[segment.Id].GetStateAt(segment.ChannelEvents, contentEnd))
                 {
-                    long tick = segment.ProjectStartTick + value.Tick - segment.ContentOffsetTick;
+                    long tick = ProjectTick(segment, value.Tick);
                     RootStateCandidate candidate = new(track, segment, value, tick);
                     if (tick < interval.StartTick || tick >= startTick) continue;
                     if (!candidates.TryGetValue(target, out RootStateCandidate previous)
@@ -101,7 +101,8 @@ public sealed partial class MidoraCompiler
         private void AppendLifecycleRange(PureMidiRootPlan root, byte port, byte channel,
             long startTick, long endTick, bool includeStateAtStart,
             ICollection<CanonicalMidiEvent> output, CancellationToken cancellationToken,
-            bool emitTerminalNotes = true, MidoraId requiredExportTrackId = default)
+            bool emitTerminalNotes = true, MidoraId requiredExportTrackId = default,
+            bool includeCompiledEnd = true)
         {
             foreach (PureMidiRootInterval interval in root.Intervals)
             {
@@ -109,7 +110,7 @@ public sealed partial class MidoraCompiler
                 if (interval.StartTick >= startTick && interval.StartTick < endTick)
                     AppendNaturalStart(root, interval, port, channel, output);
                 if (interval.EndTick < startTick || interval.StartTick >= endTick) continue;
-                bool terminal = endTick == _compiledEndTick && interval.EndTick >= endTick;
+                bool terminal = includeCompiledEnd && endTick == _compiledEndTick && interval.EndTick >= endTick;
                 if (!terminal && interval.EndTick >= endTick) continue;
                 long tick = terminal ? endTick : interval.EndTick;
                 (PureMidiTrackPlan TrackPlan, MidiSegment Segment) owner = terminal
@@ -174,7 +175,7 @@ public sealed partial class MidoraCompiler
                     ct.ThrowIfCancellationRequested();
                     if (value.Kind != DirectMidiChannelEventKind.ControlChange || value.Data1 != AllSoundOffController) continue;
                     List<CanonicalMidiEvent> one = [];
-                    AddDirect(segment.ProjectStartTick + value.Tick - segment.ContentOffsetTick, value.Order, 1, value.Id,
+                    AddDirect(ProjectTick(segment, value.Tick), value.Order, 1, value.Id,
                         ToMidiMessage(value, 0), DirectSource(root.Root.Id, track.Track.Id, segment.Id, value.Id, value.Tick,
                             SourceOrigin.DirectMidiChannelEvent), track, one, 0, 0);
                     if (lastReset is null || CanonicalComparer.Instance.Compare(one[0], lastReset.Value) > 0) lastReset = one[0];
@@ -191,7 +192,7 @@ public sealed partial class MidoraCompiler
                 if (right <= left) continue;
                 foreach (DirectMidiChannelEventValue value in segment.ChannelEvents.QueryOrderedValues(left, right))
                     if (value.Kind == DirectMidiChannelEventKind.NoteOn && value.Data2 > 0
-                        && segment.ProjectStartTick + value.Tick - segment.ContentOffsetTick > start) return true;
+                        && ProjectTick(segment, value.Tick) > start) return true;
             }
             return false;
         }
@@ -279,7 +280,7 @@ public sealed partial class MidoraCompiler
                 {
                     if (note.Key != raw.Message.Byte1) continue;
                     long noteEnd = Math.Min(segment.ProjectStartTick + segment.LengthTicks,
-                        SaturatingAdd(segment.ProjectStartTick + note.StartTick - segment.ContentOffsetTick, note.LengthTicks));
+                        SaturatingAdd(ProjectTick(segment, note.StartTick), note.LengthTicks));
                     if (noteEnd > raw.Tick || CompareEndpoint(note, track, on: false) > 0) return true;
                 }
                 if (raw.Tick >= consumerEnd || raw.Tick < segment.ProjectStartTick
@@ -394,7 +395,7 @@ public sealed partial class MidoraCompiler
             if (!rawOnly) foreach (DirectMidiNoteValue note in segment.Notes.QueryStartValues(left, right))
             {
                 ct.ThrowIfCancellationRequested();
-                long tick = segment.ProjectStartTick + note.StartTick - segment.ContentOffsetTick;
+                long tick = ProjectTick(segment, note.StartTick);
                 long order = EncodeDirectMidiStableOrder(MidiMessage.NoteOn(0, (byte)note.Key, (byte)note.NoteOnVelocity), note.Id);
                 yield return new(tick, 0, 0, MidiMessage.NoteOn(0, (byte)note.Key, (byte)note.NoteOnVelocity),
                     CanonicalEventRole.DirectMidi, order, long.MinValue, order,
@@ -405,7 +406,7 @@ public sealed partial class MidoraCompiler
             {
                 ct.ThrowIfCancellationRequested();
                 if (value.Kind != DirectMidiChannelEventKind.NoteOn || value.Data2 == 0) continue;
-                long tick = segment.ProjectStartTick + value.Tick - segment.ContentOffsetTick;
+                long tick = ProjectTick(segment, value.Tick);
                 long order = EncodeDirectMidiStableOrder(ToMidiMessage(value, 0), value.Id);
                 yield return new(tick, 0, 0, ToMidiMessage(value, 0), CanonicalEventRole.DirectMidi,
                     order, long.MinValue, order, DirectSource(root.Id, track.Track.Id, segment.Id,
@@ -434,7 +435,7 @@ public sealed partial class MidoraCompiler
                     if (right > left) foreach (DirectMidiChannelEventValue value in segment.ChannelEvents.QueryOrderedValues(left, right))
                     {
                         ct.ThrowIfCancellationRequested();
-                        long tick = segment.ProjectStartTick + value.Tick - segment.ContentOffsetTick;
+                        long tick = ProjectTick(segment, value.Tick);
                         MidiMessage message = ToMidiMessage(value, 0);
                         if (tick >= _compiledEndTick && !IsNoteOff(message)) continue;
                         events++;

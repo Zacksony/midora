@@ -24,6 +24,8 @@ public sealed partial class MemoryStage6ContextCleanupTests
     [InlineData("lost-while-seeking")]
     [InlineData("gate")]
     [InlineData("release")]
+    [InlineData("zero-loop")]
+    [InlineData("zero-preview")]
     public async Task DrainDoesNotBlockInputOrReleaseProjectEarly(string entry)
     {
         // Real WPF synchronization context, no window, input injection or device.
@@ -50,7 +52,10 @@ public sealed partial class MemoryStage6ContextCleanupTests
 
     private static async Task RunStoppingScenario(string entry, Dispatcher dispatcher)
     {
-        using MidoraProject project = new(480);
+        bool zero = entry.StartsWith("zero-", StringComparison.Ordinal);
+        using MidoraProject project = new(zero ? 32_767 : 480);
+        if (zero)
+            project.Conductor.Tempos[0] = project.Conductor.Tempos[0] with { BeatsPerMinute = 300m };
         EventInstrument instrument = new(project) { Name = "Test", TemplateLengthTicks = 480 };
         SubVoice voice = new(project);
         voice.Events.Add(TemplateEvent.Note(project, 0, 480, 60, 100));
@@ -58,8 +63,8 @@ public sealed partial class MemoryStage6ContextCleanupTests
         project.EventInstruments.Add(instrument);
         LogicalTrack track = new(project) { Name = "Track" };
         ProjectGraphConstruction.AddIndependentLogicalTrack(project, track, instrument.Id);
-        Segment segment = new(project) { LengthTicks = 960 };
-        segment.Notes.Add(new LogicalNote(project) { LengthTicks = 480, Note = 60, Velocity = 100 });
+        Segment segment = new(project) { LengthTicks = zero ? 1 : 960 };
+        segment.Notes.Add(new LogicalNote(project) { LengthTicks = zero ? 1 : 480, Note = 60, Velocity = 100 });
         track.Segments.Add(segment);
         string font = Path.Combine(Path.GetTempPath(), $"Midora.Stopping.{Guid.NewGuid():N}.sf2");
         File.WriteAllBytes(font, []);
@@ -68,7 +73,7 @@ public sealed partial class MemoryStage6ContextCleanupTests
             using ProjectCompilationSession compilation = new(project, font);
             using ProjectDocumentSession document = new(compilation);
             ProjectPersistenceCoordinator persistence = new(document, new MidoraProjectPackageV1("1.0.0-dev-test"));
-            using var release = new ManualResetEventSlim();
+            using var release = new ManualResetEventSlim(zero);
             var backend = new BlockingStopBackend(release);
             await using PlaybackController playback = new(compilation, backend);
             await using ApplicationTaskCoordinator tasks = new(compilation, playback);
@@ -84,6 +89,41 @@ public sealed partial class MemoryStage6ContextCleanupTests
                 dispatcher.VerifyAccess();
                 states.Add(playback.State);
             };
+            if (zero)
+            {
+                bool loop = entry == "zero-loop";
+                var arrangement = desktop.OpenArrangement();
+                arrangement.SetTimeRange(830, loop ? 831 : 900);
+                desktop.SetLoopEnabled(true);
+                int notices = 0;
+                desktop.PropertyChanged += (_, e) =>
+                {
+                    if (e.PropertyName == nameof(desktop.StatusMessage) && desktop.HasStatusMessage) notices++;
+                };
+                if (loop) await desktop.StartPlaybackAsync(0);
+                else
+                {
+                    await desktop.SetPlaybackCursorAsync(73);
+                    tasks.StartSegmentPreview(track.Id, segment.Id);
+                }
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                await desktop.UpdatePlaybackAsync();
+                await desktop.UpdatePlaybackAsync();
+                Assert.Equal(1, notices);
+                Assert.Contains("one frame", desktop.StatusMessage);
+                Assert.False(desktop.StatusMessageIsError);
+                Assert.Equal(!loop, desktop.IsLoopEnabled);
+                Assert.Equal(playback.LoopRange, desktop.ProjectLoopRange);
+                Assert.Equal(830, arrangement.TimeRangeStartTick);
+                Assert.Equal(loop ? 831 : 900, arrangement.TimeRangeEndTick);
+                Assert.Equal(loop ? 0 : 73, desktop.CurrentTick);
+                Assert.Equal(ApplicationTaskKind.None, tasks.ActiveTaskKind);
+                Assert.Equal(PlaybackState.Stopped, desktop.PlaybackState);
+                Assert.True(desktop.CanEditProject);
+                Assert.False(compilation.EditsLocked);
+                Assert.Equal(0, backend.StartCount);
+                return;
+            }
             bool keyboard = entry is "gate" or "release";
             if (keyboard)
             {

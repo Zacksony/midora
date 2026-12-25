@@ -57,4 +57,7 @@ Expect-Refusal @{Suite='screen';StopCommands=$true;StopBarriers=$true;AllowRealt
 Expect-Refusal @{Suite='projection';PagedSeek=$true} 'Paged seek'
 Expect-Refusal @{Suite='screen';PagedSeek=$true} 'Missing -AllowRealtimeAudio'
 Expect-Refusal @{Suite='screen';PagedSeek=$true;AllowRealtimeAudio=$true} 'Missing -AllowWindow'
+Expect-Refusal @{Suite='projection';FrameBoundary=$true} 'Frame boundary'
+Expect-Refusal @{Suite='screen';FrameBoundary=$true} 'Missing -AllowRealtimeAudio'
+Expect-Refusal @{Suite='screen';FrameBoundary=$true;AllowRealtimeAudio=$true} 'Missing -AllowWindow'
 Write-Host "Rejected $($devices.Count+$windows.Count) live groups without permissions, and $($denials.Count-$devices.Count-$windows.Count) invalid requests; no executable invoked."

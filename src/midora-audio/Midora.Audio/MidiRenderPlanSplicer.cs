@@ -13,6 +13,20 @@ public static class MidiRenderPlanSplicer
             causalPrefix,
             continuation,
             producerFrontierFrame);
+        // A synthetic release belongs to the lifetime that contributed the
+        // causal prefix, not an event-only successor at the same sample frame.
+        Span<int> nextOrdinals = stackalloc int[256];
+        Span<int> closingOrdinals = stackalloc int[256];
+        nextOrdinals.Clear();
+        closingOrdinals.Clear();
+        foreach (var fragment in spliced.UnitFragments)
+        {
+            int slot = fragment.CanonicalUnitNumber;
+            int ordinal = ++nextOrdinals[slot];
+            if (fragment.StartFrame < producerFrontierFrame && fragment.EndFrame == producerFrontierFrame)
+                closingOrdinals[slot] = ordinal;
+        }
+
         MidiPortRenderPlan[] ports = new MidiPortRenderPlan[spliced.Ports.Length];
         for (int portIndex = 0; portIndex < ports.Length; portIndex++)
         {
@@ -74,7 +88,10 @@ public static class MidiRenderPlanSplicer
                     {
                         withCleanup[destinationIndex++] = new(
                             producerFrontierFrame,
-                            MidiMessage.NoteOff(channel, pitch, 0));
+                            MidiMessage.NoteOff(channel, pitch, 0))
+                        {
+                            EndingFragmentOrdinal = closingOrdinals[spliced.Ports[portIndex].ZeroBasedPortNumber * 16 + channel]
+                        };
                     }
                 }
             }

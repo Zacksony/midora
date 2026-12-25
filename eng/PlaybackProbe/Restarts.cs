@@ -14,14 +14,25 @@ static class Restarts
         var hz = ctrl.WarmUpAudioBackend();
         Require(hz == 48000, "Device rate changed");
         ctrl.SetLoop(new(x.Start, x.End));
+        // An already prepared host can answer a probe without accepting playback.
+        // Observe the same host across Start. Do not stop a live task to make
+        // the terminal-state assertion true; disposal still handles failures.
+        using var idle = x.IsZero ? SharedAudioWorkerControl.Open(
+            Field<SharedAudioWorkerControl>(Field<object>(tap.Device, "_host"), "_control").Name) : null;
+        long accepted = idle?.ReadStatus().PersistentPlaybackAcceptedGeneration ?? 0;
         try
         {
             ctrl.Start(x.Start);
             if (x.IsZero)
             {
-                if (ctrl.State != PlaybackState.Stopped) ctrl.Stop();
-                Log(new { test = "zero-actual", x.Tag, hz, ctrl.State, locked = s.EditsLocked, observed = "no exception" });
-                Require(!s.EditsLocked, "Edit lock"); return;
+                long generation = idle!.ReadStatus().PersistentPlaybackAcceptedGeneration;
+                bool loop = ctrl.LoopRange.HasValue;
+                Log(new { test = "zero-actual", x.Tag, hz, ctrl.State, locked = s.EditsLocked, observed = "no exception",
+                    accepted, generation, tap.Starts, tap.Stops, loop });
+                Require(ctrl.State == PlaybackState.Stopped && !s.EditsLocked && !loop
+                    && tap.Starts == 0 && tap.Stops == 0 && generation == accepted,
+                    "A zero-frame loop retained ownership or started playback.");
+                return;
             }
         }
         catch (ArgumentOutOfRangeException ex) when (x.IsZero && ex.ParamName == (x.Tag == "zero" ? "startFrame" : "bufferingRecoveryMemoryFrameCapacity"))

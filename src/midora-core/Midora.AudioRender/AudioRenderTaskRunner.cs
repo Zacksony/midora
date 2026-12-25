@@ -485,6 +485,38 @@ public sealed class AudioRenderTaskRunner
             request.Compilation.Items.ToDictionary(value => value.SourceKey, StringComparer.Ordinal);
         List<PreparedOutput> outputs = [];
         long? frameCount = null;
+        // All selected files use one frozen conductor and one range. Decide
+        // the task before constructing even the first track's PCM fragments.
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!diagnostics.Any(d => d.Severity == AudioRenderDiagnosticSeverity.Error)
+            && request.Compilation.Items.FirstOrDefault(item => item.Succeeded) is { } first)
+        {
+            CanonicalCompiledResult result = first.CompiledResult;
+            try
+            {
+                frameCount = TempoSampleMap.ProjectFrameCount(result, request.SampleRate);
+            }
+            catch (Exception ex) when (ex is ArgumentException or OverflowException)
+            {
+                diagnostics.Add(new("MIDORA-AUDIO-RENDER-PROJECTION",
+                    AudioRenderDiagnosticSeverity.Error, "Cannot project the audio range: " + ex.Message));
+            }
+            if (frameCount == 0 && result.EndTick > result.StartTick)
+                diagnostics.Add(new("MIDORA-AUDIO-RENDER-NO-FRAMES",
+                    AudioRenderDiagnosticSeverity.Error,
+                    "The range is shorter than one frame. Extend the range or increase the file sample rate."));
+            if (frameCount is > 0)
+            {
+                try { _ = WaveFileSize.Calculate(frameCount.Value); }
+                catch (Exception ex) when (ex is ArgumentOutOfRangeException or OverflowException)
+                {
+                    diagnostics.Add(new("MIDORA-AUDIO-RENDER-RIFF-LIMIT",
+                        AudioRenderDiagnosticSeverity.Error,
+                        "The planned WAV cannot be represented by the initial-release RIFF format: " + ex.Message));
+                }
+            }
+        }
+        bool blocked = diagnostics.Any(d => d.Severity == AudioRenderDiagnosticSeverity.Error);
         foreach (AudioRenderPlannedTarget target in request.OutputPlan.Targets)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -500,13 +532,12 @@ public sealed class AudioRenderTaskRunner
                 continue;
             }
             MidiRenderPlan? plan = null;
-            if (compilation.Succeeded)
+            if (!blocked && compilation.Succeeded)
             {
                 try
                 {
                     plan = MidiRenderPlanAdapter.Create(compilation.CompiledResult, request.SampleRate,
                         cancellationToken: cancellationToken);
-                    _ = WaveFileSize.Calculate(plan.TotalFrameCount);
                     if (frameCount.HasValue && frameCount.Value != plan.TotalFrameCount)
                     {
                         diagnostics.Add(new(
@@ -517,17 +548,13 @@ public sealed class AudioRenderTaskRunner
                             target.TrackId,
                             target.FullPath));
                     }
-                    frameCount ??= plan.TotalFrameCount;
                 }
-                catch (Exception exception) when (exception is ArgumentException
-                    or ArgumentOutOfRangeException
-                    or OverflowException)
+                catch (Exception exception) when (exception is ArgumentException or OverflowException or InvalidOperationException)
                 {
                     diagnostics.Add(new(
-                        "MIDORA-AUDIO-RENDER-RIFF-LIMIT",
+                        "MIDORA-AUDIO-RENDER-PROJECTION",
                         AudioRenderDiagnosticSeverity.Error,
-                        "The planned WAV cannot be represented by the initial-release RIFF format: "
-                            + exception.Message,
+                        "Cannot build the audio render plan: " + exception.Message,
                         target.SourceKey,
                         target.TrackId,
                         target.FullPath));

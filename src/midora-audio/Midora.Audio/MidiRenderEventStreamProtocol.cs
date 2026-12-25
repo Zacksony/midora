@@ -151,55 +151,35 @@ public sealed class MidiRenderEventStreamProducer : IDisposable
                     completionPublished = false;
                     continue;
                 }
-                if (producedThrough >= _totalFrameCount)
-                {
-                    if (!completionPublished)
-                    {
-                        _control.Publish(
-                            recordCount,
-                            _totalFrameCount,
-                            completed: true,
-                            generation,
-                            baseRecordOffset);
-                        completionPublished = true;
-                    }
-                    Thread.Sleep(1);
-                    continue;
-                }
+                bool terminal = producedThrough == _totalFrameCount;
                 long requested = Math.Min(_totalFrameCount, _control.RequestedThroughFrame);
-                if (requested <= producedThrough)
+                if (terminal ? completionPublished : requested <= producedThrough)
                 {
                     Thread.Sleep(1);
                     continue;
                 }
-                long sliceFrames = Math.Min(
-                    _querySliceFrames,
-                    Math.Max(1, requested - producedThrough));
-                long sliceEnd = Math.Min(requested, producedThrough + sliceFrames);
+                long sliceEnd = terminal ? _totalFrameCount :
+                    producedThrough + Math.Min(_querySliceFrames, requested - producedThrough);
                 int bufferedRecords = 0;
                 long emittedThisSlice = 0;
                 bool interruptedForRewind = false;
                 MidiRenderEventDemandSnapshot demand = _demand.Capture();
-                int demandedSources = demand.CountDemandedSources(producedThrough, sliceEnd);
-                Interlocked.Add(
-                    ref _suppressedSourceWindowCount,
-                    demand.SourceCount - demandedSources);
-                if (demandedSources == 0)
+                IEnumerable<ScheduledPortMidiMessage> values;
+                if (terminal)
                 {
-                    Interlocked.Increment(ref _fullySuppressedWindowCount);
+                    values = _provider is IMidiRenderTerminalEventProvider endings
+                        ? endings.QueryTerminal(demand, _cancellation.Token) : [];
                 }
-                IEnumerable<ScheduledPortMidiMessage> values =
-                    _provider is IMidiRenderEventDemandAwarePageProvider demandAware
-                        ? demandAware.Query(
-                            producedThrough,
-                            sliceEnd,
-                            demand,
-                            _cancellation.Token)
-                        : _provider.Query(
-                            producedThrough,
-                            sliceEnd,
-                            _cancellation.Token);
-                Interlocked.Increment(ref _queriedWindowCount);
+                else
+                {
+                    int demandedSources = demand.CountDemandedSources(producedThrough, sliceEnd);
+                    Interlocked.Add(ref _suppressedSourceWindowCount, demand.SourceCount - demandedSources);
+                    if (demandedSources == 0) Interlocked.Increment(ref _fullySuppressedWindowCount);
+                    values = _provider is IMidiRenderEventDemandAwarePageProvider demandAware
+                        ? demandAware.Query(producedThrough, sliceEnd, demand, _cancellation.Token)
+                        : _provider.Query(producedThrough, sliceEnd, _cancellation.Token);
+                    Interlocked.Increment(ref _queriedWindowCount);
+                }
                 foreach (ScheduledPortMidiMessage value in values)
                 {
                     // Monitoring demand can change while a dense page is being
@@ -212,7 +192,8 @@ public sealed class MidiRenderEventStreamProducer : IDisposable
                         break;
                     }
                     long frame = value.Scheduled.SampleFrame;
-                    if (frame < producedThrough || frame >= sliceEnd || frame < previousFrame)
+                    if (value.IsTerminal != terminal || frame < previousFrame || frame < producedThrough
+                        || (terminal ? frame != _totalFrameCount : frame >= sliceEnd))
                     {
                         throw new InvalidDataException(
                             "The rolling MIDI event provider returned an out-of-window or unordered event.");
@@ -246,12 +227,8 @@ public sealed class MidiRenderEventStreamProducer : IDisposable
                 Interlocked.Add(ref _emittedRecordCount, emittedThisSlice);
                 producedThrough = sliceEnd;
                 Interlocked.Exchange(ref _producedThroughFrame, producedThrough);
-                _control.Publish(
-                    recordCount,
-                    producedThrough,
-                    completed: false,
-                    generation,
-                    baseRecordOffset);
+                _control.Publish(recordCount, producedThrough, terminal, generation, baseRecordOffset);
+                completionPublished = terminal;
             }
         }
         catch (OperationCanceledException) when (_cancellation.IsCancellationRequested)
@@ -294,7 +271,7 @@ public sealed class MidiRenderEventStreamProducer : IDisposable
             _control.Publish(
                 recordCount,
                 producedThrough,
-                completed: producedThrough >= _totalFrameCount,
+                completed: false,
                 generation,
                 baseRecordOffset);
             _rewindApplied.Set();
@@ -309,7 +286,10 @@ public sealed class MidiRenderEventStreamProducer : IDisposable
         BinaryPrimitives.WriteUInt32LittleEndian(destination[8..], value.Scheduled.Message.PackedValue);
         BinaryPrimitives.WriteInt32LittleEndian(destination[12..], value.Scheduled.SourceIndex);
         destination[16] = value.ZeroBasedPortNumber;
-        destination[17..].Clear();
+        if (value.Scheduled.EndingFragmentOrdinal < 0)
+            throw new InvalidDataException("The rolling MIDI ending fragment ordinal is invalid.");
+        BinaryPrimitives.WriteUInt32LittleEndian(destination[20..],
+            (uint)value.Scheduled.EndingFragmentOrdinal | (value.IsTerminal ? 0x80000000u : 0));
         if (value.Scheduled.ChannelModeSystemExclusive is { } systemExclusive)
         {
             destination[17] = (byte)systemExclusive.Kind;
@@ -366,6 +346,7 @@ public sealed class MidiRenderEventStreamReader : IDisposable
     private long _activeGeneration;
     private long _generationBaseRecordOffset;
     private long _minimumSampleFrame;
+    private long _lastLoadedFrame = -1;
     private bool _disposed;
 
     public MidiRenderEventStreamReader(MidiRenderEventStreamDescriptor descriptor)
@@ -470,6 +451,7 @@ public sealed class MidiRenderEventStreamReader : IDisposable
                 _activeGeneration = published.Generation;
                 _generationBaseRecordOffset = published.BaseRecordOffset;
                 _minimumSampleFrame = sampleFrame;
+                _lastLoadedFrame = -1;
                 _fileOffset = checked(
                     (_generationBaseRecordOffset + low)
                     * MidiRenderEventStreamControl.RecordByteCount);
@@ -538,6 +520,13 @@ public sealed class MidiRenderEventStreamReader : IDisposable
                             ScheduledPortMidiMessage record = ReadRecord(buffer.AsSpan(
                                 index * MidiRenderEventStreamControl.RecordByteCount,
                                 MidiRenderEventStreamControl.RecordByteCount));
+                            long frame = record.Scheduled.SampleFrame;
+                            if (frame < 0 || frame < _lastLoadedFrame
+                                || (record.IsTerminal
+                                    ? !published.IsCompleted || frame != published.ThroughFrame
+                                    : frame >= published.ThroughFrame))
+                                throw new InvalidDataException("The event record lies outside the committed prefix.");
+                            _lastLoadedFrame = frame;
                             // A monitoring generation is published at its rewind
                             // frame before the producer has necessarily caught up
                             // to the Worker's later audible frontier. Seek can only
@@ -611,8 +600,7 @@ public sealed class MidiRenderEventStreamReader : IDisposable
         byte kind = source[17];
         byte deviceId = source[18];
         byte modeValue = source[19];
-        if (source[20..].IndexOfAnyExcept((byte)0) >= 0)
-            throw new InvalidDataException("The rolling MIDI event record has non-zero reserved fields.");
+        uint flags = BinaryPrimitives.ReadUInt32LittleEndian(source[20..]);
         if (kind == 0 && (deviceId != 0 || modeValue != 0))
             throw new InvalidDataException("The rolling MIDI channel event has non-zero SysEx fields.");
         ScheduledMidiMessage scheduled = kind == 0
@@ -626,8 +614,9 @@ public sealed class MidiRenderEventStreamReader : IDisposable
                     message.ChannelNumber,
                     deviceId,
                     modeValue));
+        scheduled = scheduled with { EndingFragmentOrdinal = (int)(flags & int.MaxValue) };
         scheduled.ValidatePayload();
-        return new(port, scheduled);
+        return new(port, scheduled) { IsTerminal = (flags & 0x80000000u) != 0 };
     }
 
     public void Dispose()
@@ -646,7 +635,7 @@ internal sealed class MidiRenderEventStreamControl : IDisposable
 {
     private const int Capacity = 4096;
     private const long Magic = 0x314d52545345524d;
-    private const int Version = 4;
+    private const int Version = 5;
     private const long MagicOffset = 0;
     private const long VersionOffset = 8;
     private const long RequestedOffset = 16;

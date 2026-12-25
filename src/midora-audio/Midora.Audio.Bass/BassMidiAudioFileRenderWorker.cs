@@ -113,18 +113,19 @@ public sealed class BassMidiAudioFileRenderWorker : IAudioFileRenderWorker
         string ownedDirectory = ownedDirectoryLease.DirectoryPath;
         string planPath = Path.Combine(ownedDirectory, "compiled-audio-plan.mdap");
         string soundFontSetPath = Path.Combine(ownedDirectory, "soundfonts.masf");
-        AudioUnitCacheStaging? cacheStaging = null;
+        AudioSegmentCacheStaging? cacheStaging = null;
         MidiRenderEventStreamProducer? eventStreamProducer = null;
         try
         {
             try
             {
-                cacheStaging = AudioUnitCacheStaging.Create(
+                cacheStaging = AudioSegmentCacheStaging.Create(
                     request.Plan,
                     request.AudioCache,
                     request.SoundFontSetCacheIdentity,
                     _bassNativeDirectory,
-                    request.MaximumSampleVoicesPerUnitStream);
+                    request.MaximumSampleVoicesPerUnitStream,
+                    ownedDirectory);
             }
             catch (Exception exception) when (exception is IOException
                 or UnauthorizedAccessException
@@ -152,7 +153,8 @@ public sealed class BassMidiAudioFileRenderWorker : IAudioFileRenderWorker
                     planPath,
                     soundFontSetPath,
                     temporaryOutputPath,
-                    cacheStaging?.FilePath));
+                    cacheStaging?.FilePath,
+                    cacheStaging?.ReadManifestPath));
             AudioWorkerStatus status = await ObserveProcessAsync(
                 process,
                 control,
@@ -319,7 +321,8 @@ public sealed class BassMidiAudioFileRenderWorker : IAudioFileRenderWorker
         string planPath,
         string soundFontSetPath,
         string temporaryOutputPath,
-        string? cacheStagingPath)
+        string? cacheStagingPath,
+        string? cacheReadManifestPath)
     {
         ProcessStartInfo result = CreateStartInfo();
         result.ArgumentList.Add("file-render");
@@ -331,6 +334,7 @@ public sealed class BassMidiAudioFileRenderWorker : IAudioFileRenderWorker
         result.ArgumentList.Add(request.MaximumSampleVoicesPerUnitStream.ToString(CultureInfo.InvariantCulture));
         AddMasterSettings(result, request.MasterVolumeDecibels);
         result.ArgumentList.Add(cacheStagingPath ?? string.Empty);
+        result.ArgumentList.Add(cacheReadManifestPath ?? string.Empty);
         return result;
     }
 

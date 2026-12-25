@@ -173,8 +173,7 @@ public sealed partial class MidoraCompiler
                         .ThenBy(value => value.Order)
                         .ThenBy(value => value.Id))
                     {
-                        long absoluteTick = checked(
-                            segment.ProjectStartTick + value.Tick - segment.ContentOffsetTick);
+                        long absoluteTick = ProjectTick(segment, value.Tick);
                         if (absoluteTick < startTick || absoluteTick >= endTick)
                         {
                             continue;
@@ -256,8 +255,7 @@ public sealed partial class MidoraCompiler
                         {
                             continue;
                         }
-                        long tick = checked(
-                            segment.ProjectStartTick + opaque.Tick - contentStart);
+                        long tick = ProjectTick(segment, opaque.Tick);
                         all.Add(new(
                             rootPlan.Root.Id,
                             trackPlan.Track.Id,
@@ -326,6 +324,11 @@ public sealed partial class MidoraCompiler
         if (value != 0) return value;
         return left.ObjectId.CompareTo(right.ObjectId);
     }
+
+    // Both individual axes are validated, not their sum. Translate the
+    // bounded offset before adding the origin, including near Int64.MaxValue.
+    private static long ProjectTick(MidiSegment segment, long contentTick) =>
+        checked(segment.ProjectStartTick + (contentTick - segment.ContentOffsetTick));
 
     private static bool IsRepresentableMidiSegment(MidiSegment segment) =>
         segment.ProjectStartTick >= 0
@@ -412,11 +415,8 @@ public sealed partial class MidoraCompiler
                         {
                             continue;
                         }
-                        long absoluteStart = checked(
-                            segment.ProjectStartTick + note.StartTick - segment.ContentOffsetTick);
-                        long absoluteEnd = Math.Min(
-                            segmentEnd,
-                            checked(absoluteStart + note.LengthTicks));
+                        long absoluteStart = ProjectTick(segment, note.StartTick);
+                        long absoluteEnd = absoluteStart + Math.Min(segmentEnd - absoluteStart, note.LengthTicks);
                         Add(
                             absoluteStart,
                             MidiMessage.NoteOn(
@@ -440,8 +440,7 @@ public sealed partial class MidoraCompiler
                         {
                             continue;
                         }
-                        long absoluteTick = checked(
-                            segment.ProjectStartTick + value.Tick - segment.ContentOffsetTick);
+                        long absoluteTick = ProjectTick(segment, value.Tick);
                         Add(absoluteTick, ToMidiMessage(value, channel: 0), value.Id);
                     }
 

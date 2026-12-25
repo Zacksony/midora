@@ -43,6 +43,88 @@ public sealed class AudioRenderTaskRunnerTests
         Assert.Equal(-0.1f, worker.LastPreparation.MasterVolumeDecibels);
     }
 
+    [Theory]
+    [InlineData(AudioRenderMode.WholeMix, true)]
+    [InlineData(AudioRenderMode.WholeMix, false)]
+    [InlineData(AudioRenderMode.PerLogicalTrack, true)]
+    [InlineData(AudioRenderMode.PerLogicalTrack, false)]
+    public async Task ZeroFramesRefuseTheWholeTaskBeforeOutputAndPreserveAuthorizedTargets(AudioRenderMode mode, bool manual)
+    {
+        using var project = AudioRenderTestProject.CreateAt(32767, ("Left", 1, 60), ("Right", 1, 62));
+        project.Conductor.Tempos[0] = project.Conductor.Tempos[0] with { BeatsPerMinute = 300 };
+        await using TestContext context = await TestContext.CreateAsync(project, mode, 48000, manual ? 1 : null);
+        string existing = context.OutputPlan.Targets[0].FullPath;
+        byte[] original = [1, 4, 7, 8];
+        await File.WriteAllBytesAsync(existing, original);
+        context.Replan();
+        FakeAudioFileRenderWorker worker = new();
+        AudioRenderTaskRunner runner = new(worker);
+        var result = await runner.ExecuteAsync(context.CreateRequest(overwriteAuthorized: true));
+        Assert.Equal(AudioRenderTaskStatus.Failed, result.Status);
+        Assert.All(result.Outputs, x => Assert.Equal(AudioRenderOutputStatus.NotStarted, x.Status));
+        Assert.Equal("MIDORA-AUDIO-RENDER-NO-FRAMES", Assert.Single(result.Diagnostics,
+            d => d.Severity == AudioRenderDiagnosticSeverity.Error).Code);
+        Assert.Equal(0, worker.PrepareCount);
+        Assert.Equal(0, worker.RenderCount);
+        Assert.Equal(existing, Assert.Single(Directory.GetFiles(context.OutputDirectory)));
+        Assert.Equal(original, await File.ReadAllBytesAsync(existing));
+        context.SampleRate = 96000;
+        result = await runner.ExecuteAsync(context.CreateRequest(overwriteAuthorized: true));
+        Assert.Equal(AudioRenderTaskStatus.Completed, result.Status);
+        Assert.All(result.Outputs, x => Assert.Equal(WaveFileSize.Calculate(1).FileByteCount, new FileInfo(x.Target.FullPath).Length));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FirstBadTrackIsNotTheClockAndCannotHideARealCompileError(bool allBad)
+    {
+        using var p = AudioRenderTestProject.CreateAt(32767, ("Bad", 1, 60), ("Next", 1, 62));
+        p.Conductor.Tempos[0] = p.Conductor.Tempos[0] with { BeatsPerMinute = 300 };
+        p.Tracks[0].Segments[0].Notes[0].Velocity = 200;
+        if (allBad) p.Tracks[1].Segments[0].Notes[0].Velocity = 200;
+        await using TestContext context = await TestContext.CreateAsync(p, AudioRenderMode.PerLogicalTrack, 48000, 1);
+        Assert.False(context.Compilation.Items[0].Succeeded);
+        Assert.Equal(!allBad, context.Compilation.Items[1].Succeeded);
+        FakeAudioFileRenderWorker worker = new();
+        AudioRenderTaskRunner runner = new(worker);
+        var result = await runner.ExecuteAsync(context.CreateRequest());
+        Assert.Equal(AudioRenderTaskStatus.Failed, result.Status);
+        Assert.Contains(result.Outputs[0].CompilerDiagnostics, d => d.Severity == DiagnosticSeverity.Error);
+        Assert.All(result.Outputs, x => Assert.Equal(AudioRenderOutputStatus.NotStarted, x.Status));
+        Assert.Equal(allBad, result.Diagnostics.Any(d => d.Code == "MIDORA-AUDIO-RENDER-NO-COMPILABLE-OUTPUT"));
+        Assert.Equal(allBad ? 0 : 1, result.Diagnostics.Count(d => d.Code == "MIDORA-AUDIO-RENDER-NO-FRAMES"));
+        Assert.DoesNotContain(result.Diagnostics, d => d.Code == "MIDORA-AUDIO-RENDER-RIFF-LIMIT");
+        Assert.Empty(Directory.GetFileSystemEntries(context.OutputDirectory));
+        Assert.Equal(0, worker.PrepareCount);
+        Assert.Equal(0, worker.RenderCount);
+    }
+
+    [Fact]
+    public async Task CancellationAndMissingAuthorizationTakePrecedenceOverSubFrameDuration()
+    {
+        using var p = AudioRenderTestProject.CreateAt(32767, ("Silent", 1, 60));
+        p.Conductor.Tempos[0] = p.Conductor.Tempos[0] with { BeatsPerMinute = 300 };
+        await using TestContext context = await TestContext.CreateAsync(p, AudioRenderMode.WholeMix, 48000, 1);
+        string target = Assert.Single(context.OutputPlan.Targets).FullPath;
+        byte[] original = [3, 1, 4, 1, 5];
+        await File.WriteAllBytesAsync(target, original);
+        context.Replan();
+        FakeAudioFileRenderWorker worker = new();
+        AudioRenderTaskRunner runner = new(worker);
+        var rejected = await runner.ExecuteAsync(context.CreateRequest());
+        Assert.Equal(AudioRenderTaskStatus.Failed, rejected.Status);
+        Assert.Contains(rejected.Diagnostics, d => d.Code == "MIDORA-AUDIO-RENDER-OVERWRITE-REQUIRED");
+        Assert.DoesNotContain(rejected.Diagnostics, d => d.Code == "MIDORA-AUDIO-RENDER-NO-FRAMES");
+        var cancelled = await runner.ExecuteAsync(context.CreateRequest(overwriteAuthorized: true),
+            cancellationToken: new CancellationToken(canceled: true));
+        Assert.Equal(AudioRenderTaskStatus.Cancelled, cancelled.Status);
+        Assert.DoesNotContain(cancelled.Diagnostics, d => d.Code == "MIDORA-AUDIO-RENDER-NO-FRAMES");
+        Assert.Equal(0, worker.PrepareCount);
+        Assert.Equal(0, worker.RenderCount);
+        Assert.Equal(original, await File.ReadAllBytesAsync(target));
+    }
+
     [Fact]
     public async Task FormalRunnerForwardsProjectSessionUnitCacheToOfflineWorker()
     {
@@ -433,7 +515,7 @@ public sealed class AudioRenderTaskRunnerTests
         public string RootDirectory { get; }
         public string OutputDirectory => Path.Combine(RootDirectory, "output");
         public MidoraProject Project { get; }
-        public int SampleRate { get; }
+        public int SampleRate { get; set; }
         public AudioRenderCompilationResult Compilation { get; }
         public AudioRenderFrozenOutputPlan OutputPlan { get; private set; }
         public AudioRenderSoundFontSnapshot SoundFont { get; }
@@ -452,7 +534,7 @@ public sealed class AudioRenderTaskRunnerTests
             MidoraProject project,
             AudioRenderMode mode,
             int sampleRate,
-            long endTick)
+            long? endTick)
         {
             string root = AudioRenderTestProject.CreateOwnedDirectory();
             string projectPath = Path.Combine(root, "Project.midora");

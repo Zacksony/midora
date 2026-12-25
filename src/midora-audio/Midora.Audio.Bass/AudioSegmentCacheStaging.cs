@@ -73,26 +73,12 @@ internal sealed class AudioSegmentCacheStaging : IDisposable
                 key);
         }
         cache.RegisterReusableAudioGenerations(generations);
-        ReusableAudioReadLease? readLease = cache.AcquireReusableAudioReadLease(keys);
-        long stagingByteLength = 0;
-        for (int index = 0; index < plan.Segments.Length; index++)
-        {
-            MidiSegmentRenderPlan segment = plan.Segments[index];
-            if (!usePackJournal
-                && (readLease?.Entries.TryGetValue(
-                    keys[index],
-                    out ReusableAudioReadEntry? directEntry) != true
-                    || directEntry!.PayloadLength != segment.PcmPayloadByteCount))
-            {
-                stagingByteLength = checked(
-                    stagingByteLength + segment.PcmPayloadByteCount);
-            }
-        }
         List<ReusableAudioReadEntry> directEntries = [];
-        AudioCacheSessionStore.AudioRecoverySpool spool =
-            CreateSpool(cache, readLease, stagingByteLength);
         List<Entry> entries = [];
         MidiSegmentRenderPlan[] segments = new MidiSegmentRenderPlan[plan.Segments.Length];
+        ReusableAudioReadLease? readLease = cache.AcquireReusableAudioReadLease(keys);
+        AudioCacheSessionStore.AudioRecoverySpool spool =
+            CreateSpool(cache, readLease, plan, keys, retentionEnabled && !usePackJournal);
         try
         {
             FileStream staging = (FileStream)spool.Stream;
@@ -128,12 +114,7 @@ internal sealed class AudioSegmentCacheStaging : IDisposable
                 if (directHit)
                 {
                     directEntries.Add(directEntry!);
-                }
-                if (directHit)
-                {
-                    // Direct Pack hits have no payload in the transient spool.
-                    // The unique negative binding is used only as Segment
-                    // identity by the read-ahead schedule.
+                    // A Pack lease uses the manifest, never the spool address space.
                     long directBinding = -2;
                     segments[index] = Clone(segment, key, directBinding, true);
                     entries.Add(new(
@@ -145,15 +126,16 @@ internal sealed class AudioSegmentCacheStaging : IDisposable
                         PublishEligible: false));
                     continue;
                 }
-                nextPayloadOffset = checked(nextPayloadOffset + expectedLength);
-                staging.Position = payloadOffset;
                 if (!hit && !retentionEnabled)
                 {
+                    // A failed copy may have written a partial prefix. Roll it
+                    // back without leaving a hole before the next eligible hit.
                     staging.Position = payloadOffset;
                     staging.SetLength(payloadOffset);
                     segments[index] = Clone(segment, null, -1, false);
                     continue;
                 }
+                nextPayloadOffset = checked(payloadOffset + expectedLength);
                 if (!hit && !usePackJournal)
                 {
                     staging.Position = payloadOffset;
@@ -164,7 +146,7 @@ internal sealed class AudioSegmentCacheStaging : IDisposable
                     staging.Write(header);
                     staging.SetLength(checked(payloadOffset + expectedLength));
                 }
-                staging.Position = checked(payloadOffset + expectedLength);
+                staging.Position = nextPayloadOffset;
                 segments[index] = Clone(segment, key, payloadOffset, hit);
                 entries.Add(new(
                     key,
@@ -176,6 +158,7 @@ internal sealed class AudioSegmentCacheStaging : IDisposable
                         segment.SourceIndex)));
             }
             staging.Flush(flushToDisk: true);
+            if (!retentionEnabled && nextPayloadOffset != 0) spool.AccountCopiedPayloads();
             if (entries.Count == 0)
             {
                 spool.Dispose();
@@ -226,9 +209,24 @@ internal sealed class AudioSegmentCacheStaging : IDisposable
     }
 
     private static AudioCacheSessionStore.AudioRecoverySpool CreateSpool(
-        IAudioPcmCacheSessionAccess cache, ReusableAudioReadLease? readLease, long length)
+        IAudioPcmCacheSessionAccess cache, ReusableAudioReadLease? readLease,
+        MidiRenderPlan plan, string[] keys, bool reserveMisses)
     {
-        try { return cache.CreateSparseTransientAudioSpool(length); }
+        try
+        {
+            long length = 0;
+            if (reserveMisses)
+            {
+                for (int i = 0; i < plan.Segments.Length; i++)
+                {
+                    long bytes = plan.Segments[i].PcmPayloadByteCount;
+                    if (readLease is null || !readLease.Entries.TryGetValue(keys[i], out var hit)
+                        || hit.PayloadLength != bytes)
+                        length = checked(length + bytes);
+                }
+            }
+            return cache.CreateSparseTransientAudioSpool(length);
+        }
         catch
         {
             readLease?.Dispose();

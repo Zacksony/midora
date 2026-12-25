@@ -232,16 +232,17 @@ public sealed class LogicalPagedConsumerTests
             .ThenBy(e => e.Scheduled.Message.ChannelNumber).ThenBy(e => e.Scheduled.SampleFrame).ToArray();
     }
 
-    private static CanonicalCompiledResult PageLogical(CanonicalCompiledResult source, Action? beforeRead = null)
+    internal static CanonicalCompiledResult PageLogical(CanonicalCompiledResult source, Action? beforeRead = null)
     {
-        Assert.False(source.HasPagedEvents);
+        Assert.False(source.HasPagedLogicalEvents);
         CanonicalMidiEvent[] logical = source.Events.ToArray().Where(e => e.Source.MidiChannelRootId == default).ToArray();
         CanonicalMidiEvent[] pure = source.Events.ToArray().Where(e => e.Source.MidiChannelRootId != default).ToArray();
         ConstructorInfo constructor = Assert.Single(typeof(CanonicalCompiledResult).GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic));
         return (CanonicalCompiledResult)constructor.Invoke([
             source.TicksPerQuarterNote, source.Context, pure, source.Conductor, source.Allocations.ToArray(),
             source.Diagnostics, source.IsPartial, source.IsConsumable, source.FailureStage, source.Fingerprint,
-            source.Statistics, source.SmfTracks.ToArray(), source.OpaqueMidiEvents.ToArray(), null,
+            source.Statistics, source.SmfTracks.ToArray(), source.OpaqueMidiEvents.ToArray(),
+            typeof(CanonicalCompiledResult).GetField("_pagedEventSource", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(source),
             source.ChannelModeSystemExclusiveEvents.ToArray(), new TestLogicalSource(logical, beforeRead), null
         ]);
     }

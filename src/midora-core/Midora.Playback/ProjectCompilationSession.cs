@@ -1042,6 +1042,8 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
             throw new ArgumentOutOfRangeException(nameof(sampleRate));
         }
         CanonicalCompiledResult result = CompileForPlayback(0, null);
+        if (!result.IsConsumable || result.IsPartial || result.EndTick == result.StartTick
+            || TempoSampleMap.ProjectFrameCount(result, sampleRate) == 0) return;
         _ = GetOrCreateRealtimeBasePlan(result, sampleRate);
     }
 

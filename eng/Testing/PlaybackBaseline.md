@@ -1,4 +1,4 @@
-# 播放与音频验证包 · VI-0 / VI-a1 / VI-a2 / VI-b1
+# 播放与音频验证包 · VI-0 / VI-a1 / VI-a2 / VI-b1 / VI-b2
 
 [测试总入口](README.md) · [基线实测和已知失败](../../misc/Midora-Editing-and-Playback-2026-12-21/21-Batch-VI-Baseline.md) · [复测协议](../../misc/Midora-Editing-and-Playback-2026-12-21/19-Batch-VI-Verification.md)
 
@@ -11,6 +11,7 @@
 | 目的 | 归档名（不含 .json.gz） | 授权 | 本机约 min | 先看什么 |
 |---|---|---|---:|---|
 | 投影基线 | `projection` `boundary` | S | 1.5 | 同一布局有序来源、跨布局消息、同帧及零帧反例 |
+| 主播放／整圈／试听无帧 | `screen -FrameBoundary` | W+A | 另计 | [§9](#frames) 真实任务通知、进程握手、位置、解锁及正常冷热对照 |
 | 停止·目录 | `index` `journal` | S | 3.3 | 独立索引与真实 PCM 扫描 |
 | 停止·主窗 | `windowend` `windowcontrol` | W+A | 14.5 | 主窗、末次回执至可响应、主动停与安静尾 |
 | 停止·时长 | `end` | A | 86.5 | 固定密度/固定音符数、完整与尾段播放 |
@@ -628,4 +629,39 @@ $alerts=foreach ($key in $b1.Measures.Keys) {
 }
 [pscustomobject]@{ VersusA2=$diff.Count; HistoricalPixels=@($prev | Where-Object { $_.EndsWith('.pixels') }).Count
     OtherChanges=@($prev | Where-Object { !$_.EndsWith('.pixels') }).Count; RelativeSignals=$alerts -join ',' }
+```
+
+<a id="frames"></a>
+
+## 9. VI-b2：零帧任务、同帧生命周期和分窗
+
+[实施和复测](../../misc/Midora-Editing-and-Playback-2026-12-21/26-Batch-VI-b2.md) · [Z1～Z6](../../misc/Midora-Editing-and-Playback-2026-12-21/19-Batch-VI-Verification.md#zero-cases)
+
+- S：以同一探针引用对照新旧 `boundary`、`projection`、`query`。前者使用有理数帧数及 canonical 事件参考，不能把旧版漏事件当金值；后两者的普通整帧输入应逐项一致。保留原失败清单及反向顺序的耗时。另跑 `simulated`、`loops`、`cache`，分别验证真实 ring 上的模拟回调、离线单圈和缓存读取，不代表设备播放。
+- S：[播放入口](../../src/midora-core/Midora.Playback.Tests/FrameBoundaryTests.cs)、[逻辑 / MIDI 分窗](../../src/midora-core/Midora.Playback.Tests/SampleLifecycleTests.Windows.cs)、[流协议](../../src/midora-audio/Midora.Audio.Bass.Tests/MidiRenderEventStreamProtocolTests.cs)、[分组 PCM 和真实文件](../../src/midora-audio/Midora.Audio.Bass.Tests/BassMidiRendererIntegrationTests.Boundaries.cs)、[导出事务](../../src/midora-core/Midora.AudioRender.Tests/AudioRenderTaskRunnerTests.cs)。普通测试设置 `-e MIDORA_INTERACTIVE_TESTS=0 -e MIDORA_REALTIME_AUDIO_TESTS=0`。文件用例给 `MIDORA_TEST_NATIVE_AOT_FILE_WORKER` 才是配套 Native AOT；没给只跑托管测试 Worker。不要用过期 Worker 解读新 MDAP 和尾部记录。
+- W+A：必须本轮同时获准实窗和真实音频，且实际设备为 48 kHz。[隔离实窗](PlaybackFrameBoundary.cs)共七项：普通零帧、含可播前导的零帧整圈、定长零帧预览、1 帧、首段零帧而整圈 9 帧、17,579 帧冷/热。核对正式播放代次、首次范围、实交/渲染帧、光标、选区、Loop 来源、提示次数与锁。不向设备录音；帧计数和 PCM 逐字节比较是不同证据。旧 `restart` 的 “no exception” 不能代替这个用例。
+
+```powershell
+# $before 和 $after 均为按 §1 冻结的普通产品。每条串行运行，保留 results.json。
+$run = './eng/Testing/Test-PlaybackBaseline.ps1'
+foreach ($case in 'boundary','projection','query') {
+    & $run -Subject $after -ProbeReference $before -Suite $case -Repeat 3
+}
+# 下面一条需要当次 W+A；仅新候选，不能和 -ProbeReference 或其他 screen 变体混跑。
+& $run -Subject $after -Suite screen -FrameBoundary -AllowWindow -AllowRealtimeAudio -Repeat 3
+```
+
+**协议变化与重放。** [本步报告](../../misc/Midora-Editing-and-Playback-2026-12-21/26-Batch-VI-b2.md)和[归档](Baselines/Playback-VIb2/index.json)。首次做前后对比须分别重建产品，用**同一份新探针**签名复跑两端，而不是拼接不同时期的摘要。普通矩阵场景共 16 个发声 Root；协议 4 冷播为 `2 × notes + 16` 条，协议 5 再加 16 条清理。探针在停止计时后复核清理的 Port、通道、生成源、分组序号、标志和 CC120 内容；任一通道缺少或重复不能通过。热播 16 组命中时两版均须发出 0 条。其他输入不能照搬这个固定计数。追加的 `QueryCost` 分窗时长只统计查询调用，不当作实际回调耗时。
+
+**回放门。** 按前缀挑选报告，口径见[构建表](../../misc/Midora-Editing-and-Playback-2026-12-21/26-Batch-VI-b2.md#versions)。`Compare-PlaybackBaseline.ps1` 直接读归档的 `.json.gz`。在 `buffers` 和 `solo` 的整段、活动轨、未用 span 的固定样本中，v5 冷播应逐窗查询，所有段命中的热播应逐窗跳过，不能只校对事件总数；[反向变造](Test-PlaybackBaselineComparison.ps1)分别改冷 / 热各一个窗口，比较器应拒绝。其他布局、部分命中或一般工程不套用此假设。测试口径中的 `Missing` 不能当作零用量。
+
+**按住试听专项。** S：`HeldReleaseWithoutContinuationNoteOffReachesItsClosingUnit` 在真实解码流上检查按键数，覆盖有无现成关音、有无前瞻。A：取得本轮设备许可后，用 `MIDORA_TEST_NATIVE_AOT_REALTIME_WORKER` 指向同批重建的 Worker，运行 `Device=RealtimeAudio&FullyQualifiedName~HeldPreviewCanReleaseAtThePausedFrontierWithAndWithoutLookahead`，配置、设备标志和测试音色同本包其他设备测试。后者核对暂停、换代、实交终点及复用，不代替前者的原生按键断言。
+
+**零帧循环的重播证据。** `restart` 的 `zero` 与 `zeroEmpty` 单独核对命令前后 Worker 代次、启动计数、停止计数、Loop 状态和编辑锁。须自行回到 Stopped；不能由测试调用 Stop 后再当作零帧成功。老探针未报错但缺这些计数时计入 `Missing`，不可用于证明从未启动；`release-restart` 是补测。运行 `Test-PlaybackBaselineComparison.ps1` 时，`-Restart` 传新报告可覆盖这五个反例。
+
+```powershell
+# 以下只读归档，不开窗口、不用声音；失败和缺测也属于证据。
+$root = 'eng/Testing/Baselines/Playback-VIb2'
+./eng/Testing/Export-PlaybackBaseline.ps1 -Check $root
+./eng/Testing/Compare-PlaybackBaseline.ps1 -Baseline "$root/before-solo.json.gz" -Candidate "$root/candidate-solo.json.gz" -SummaryOnly
 ```
