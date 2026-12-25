@@ -2,7 +2,7 @@
 
 2026-12-25 · W8 · EP-31 · [工作台](README.md) · [VI 顺序](17-Batch-VI-Implementation-Plan.md#order) · [已确认结论](#decisions) · [修订 11 原答](#preview-questions) · [修订 10 原答](#follow-up) · [修订 9 原答](#questions) · [为什么不直接常驻设备](#device-answer) · [试听](#audition) · [按键预处理](#preview-preparation) · [证据](#evidence) · [计时](#trace) · [子任务](#tasks) · [验证矩阵](#matrix) · [交付](#gate)
 
-**已确认的范围：** “同意新增 VI-d0，放在 VI-d 之前。” VI-d0 排在 VI-c 之后，分别解决主播放从停止状态起播、各类试听响应慢的问题，再做 VI-d 冷播供给、VI-e 热缓存读取、VI-f 播放中监听。下一步仍是 VI-b1。不是重开 VI-a3，也不提前实施 W9。
+**已确认的范围：** “同意新增 VI-d0，放在 VI-d 之前。” VI-d0 排在 VI-c 之后，分别解决主播放从停止状态起播、各类试听响应慢的问题，再做 VI-d 冷播供给、VI-e 热缓存读取、VI-f 播放中监听。[VI-b1 端点边界](25-Batch-VI-b1.md)已实施，下一步是 VI-b2。不是重开 VI-a3，也不提前实施 W9。
 
 **状态：** VI-d0 只完成决策与计划整理，未实施、未复测。修订 9～11 共 11/11 项已确认，前十一轮合计 87 项。当前没有需继续作答的产品问题。实验范围不等于正式采用，也不是实窗、真实音频或用户样本的使用许可。VI-0、VI-a1、VI-a2 实测仍按原口径保留。
 
@@ -196,7 +196,7 @@
 
 **具体问题：** 按住 50 ms，120 BPM、每拍 480 Tick，实际按住相当于 48 Tick。若松键时还没消费任何音频，按[现有消费进度算法](../../src/midora-core/Midora.Playback/PlaybackController.cs#L613)在消费帧为零时只会得到 1 Tick（若松键被延后处理，读到的又可能是别的值）。即使已经输出，起播等待或中途 Buffering 也可能让两种计时不同。新保留的短按应按实际手势计，不把后台继续准备的等待加进去。普通按键是否也在 VI-d0 内统一？
 
-**推荐 A：** 统一。事件乐器及指定 SubVoice 的底部键盘都按实际按下至松开的时间，结合本次冻结的预览速度换算。符合[规格的实际按住时长](../Midora-SRS-Initial-Release-v0.1/13-Playback-and-Preview.md#L1370)，不在刚好开始输出的瞬间跳变。代价是依赖 `gateLength` 的松键后映射，在原先等待较久的情况下也可能听起来不同。
+**推荐 A：** 统一。事件乐器及指定 SubVoice 的底部键盘都按实际按下至松开的时间，结合本次冻结的预览速度换算。符合[规格的实际按住时长](../Midora-SRS-Initial-Release-v0.1/13-Playback-and-Preview.md#13223-previewgatelength-的作用)，不在刚好开始输出的瞬间跳变。代价是依赖 `gateLength` 的松键后映射，在原先等待较久的情况下也可能听起来不同。
 
 **备选 B：** 本轮只为启动前已松开的按键补足实际时长；已经开始输出的沿用消费进度，把既有偏差另列兼容性问题。影响面小，但相同手势可能因是否刚好开始输出而得到不同值，不能宣称普通按键已对齐规格。
 
@@ -243,6 +243,8 @@
 **首轮差异值得优先复现。** 上表 400 轨组每个进程分别按最小/完整采集交替执行，两次冷播之间有一次热播。按每轮首个和第二个 `-C` 比较：Start 返回后的 `initialProducer.ProducedThroughFrame`，前者 8/8 都是 12,000 帧（48 kHz 下仅 250 ms），后者是 204,000～240,000 帧（4.25～5 s）。两者均为零命中。这个值是[生产侧在发布前写入的进度](../../src/midora-audio/Midora.Audio/MidiRenderEventStreamProtocol.cs#L248)，不是设备有效帧、已读事件或现场 PCM。它提示首轮可能没有等到规定的 2 s 提交覆盖；不能仅凭事后采样断言少等是欠载的唯一原因。
 
 **必须继承的反例：** [VI-0 中断轮](21-Batch-VI-Baseline.md#blocks)有一次 16 轨高密热播在读块实验尚未启用时等 30 s 未进入运行状态，随后取消也超时。复跑正常不等于修好。保留原超时与中断样本；把预填、读槽、打开设备、启动及取消观察点提前到 d0 建立，VI-e 再原样复跑。[A/A](21-Batch-VI-Baseline.md#aa) 与小缓冲的非预期欠载也要分组跟踪。
+
+**VI-b1 新证据：** [小缓冲首批欠载](25-Batch-VI-b1.md#first-block)需按实际首个请求、启动预填、供给与恢复顺序处理，不能把端点等待算成起播开销，也不能因最终帧数正确就忽略起始欠载。保留原默认配置作对照。
 
 **试听可能改变下一次主播放的准备成本。** [按住预览](../../src/midora-core/Midora.Playback/PlaybackController.cs#L560)和[定长预览](../../src/midora-core/Midora.Playback/PlaybackController.cs#L1068)都会在成功探测后调用 [InvalidateSampleDomainCaches](../../src/midora-core/Midora.Playback/ProjectCompilationSession.cs#L1090)。这个方法清空两类内存计划并更新代号，不是删除磁盘 PCM。[主播放](../../src/midora-core/Midora.Playback/PlaybackController.Preparation.cs#L34)和[默认预热](../../src/midora-core/Midora.Playback/ProjectCompilationSession.cs#L1038)用到同一实时基础计划表。实际多等多久、后台能否及时补齐尚不清楚；即使旧 PCM 仍命中，也要单看计划是否重建。
 
@@ -319,7 +321,7 @@ d0.1 先建基线；d0.2 先处理必需的供给与取消正确性。d0.3 设�
 - **起点：** 不取消新建/打开工程、导入、设置或 Reset 时已规定的 Worker 预热与必要探测。单纯探测、预热、落点预备、打开事件乐器、推测按键都不能建立跨任务的设备保留；未使用时不为命中而延长既有保留。
 - 候选顺序：Preparing 取得本次实际格式与未启动设备 → 用实际格式建/取计划 → 绑定本代已就绪的供帧入口 → 复核设备和配置 → 启动。任一步失败、取消、计划拒绝、零帧或主端消失，应答和所有权都恰好收尾一次；未启动也可释放，已启动沿用正式停止回执。不允许悬空回调、过早提交、隐式切换设备或失败后带着旧速率继续。
 - **跨次隔离：** 自然结束先完成 b1 端点判定；显式停止按原有清空语义。确认已停流、旧回调不再访问任务、旧数据清空后，解绑并归还旧计划、环、预取、提交记录、任务锁和租约；不继承旧音符、混音或 Limiter 状态。仅保留一份由本 Worker 管理的已初始化设备及必要回调上下文，不靠回调持续输出静音。停止接收与 UI 解锁仍按 a1/a2，不等空闲超时。过期回收、旧 Stop 与新启动竞争时不能关闭新代。
-- **重验与撤回：** 在绑定新任务前确认端点、默认策略、声道、实际采样率和缓冲配置，尚未冻结本次格式时，不能证明可复用就释放旧设备，回到正常探测。若实际采样率与已采用的本次计划不符，[本次 Preparing 失败并清理](../Midora-SRS-Initial-Release-v0.1/13-Playback-and-Preview.md#L830)，下次重新枚举和建计划，不在本次偷偷重试；设备与采样域按 [§13.14.4～5](../Midora-SRS-Initial-Release-v0.1/13-Playback-and-Preview.md#L745) 失效。主动换设备且完整格式相同时，仅允许保留规格明确允许的已完成、与连接无关的 Unit raw PCM；运行中端点改变或实际采样率变化则停止、清理并提示，不热切换。未覆盖的试听、工程切换/关闭、Reset、设备失效、音频配置替换、Worker 故障/退出都要安全释放；不得用重试掩盖真正失败。以两个独立实例、长空闲、反复交替、取消与失效注入复测，旧回调或原生清理失败即不可复用。
+- **重验与撤回：** 在绑定新任务前确认端点、默认策略、声道、实际采样率和缓冲配置，尚未冻结本次格式时，不能证明可复用就释放旧设备，回到正常探测。若实际采样率与已采用的本次计划不符，[本次 Preparing 失败并清理](../Midora-SRS-Initial-Release-v0.1/13-Playback-and-Preview.md#13147-wasapi-初版输出策略)，下次重新枚举和建计划，不在本次偷偷重试；设备与采样域按 [§13.14.4～5](../Midora-SRS-Initial-Release-v0.1/13-Playback-and-Preview.md#13144-设备不可用) 失效。主动换设备且完整格式相同时，仅允许保留规格明确允许的已完成、与连接无关的 Unit raw PCM；运行中端点改变或实际采样率变化则停止、清理并提示，不热切换。未覆盖的试听、工程切换/关闭、Reset、设备失效、音频配置替换、Worker 故障/退出都要安全释放；不得用重试掩盖真正失败。以两个独立实例、长空闲、反复交替、取消与失效注入复测，旧回调或原生清理失败即不可复用。
 - **提交用户审阅的节点：** 分别交付 D1−D0、D2−D1、D3−D2、DX2−D2、DX3−D3、DX3−DX2 的同场景配对差值，用时差为负表示缩短；列首用、短/长间隔、最坏值、空闲代价和未覆盖情景。任何跨次候选在看过结果并另行批准前不得进入正式路径；其余工作用不跨次的已通过版本继续。
 
 <a id="preparation"></a>
@@ -387,7 +389,7 @@ P2 Gate 打开时映射仍读 `Int64.MaxValue`，即使启动前已收到松键�
 
 - 当前[按住入口](../../src/midora-core/Midora.Playback/PlaybackController.cs#L549)在本次任务内确定首窗、编译、探测格式、建计划并关闭实时 PCM 复用；[首窗约 8 s](../../src/midora-core/Midora.Playback/PlaybackController.cs#L137)是可续接的时间范围，不代表每键必须生成 8 s 音频。[Gate Open 与 End](../../src/midora-core/Midora.Compiler/PreviewCompiler.cs#L84)的输入不同。能预备的是前者的安全部分，不是预测松键或预先分配正式 Unit。
 - [临时上下文](../../src/midora-core/Midora.Compiler/PreviewCompiler.cs#L542)使用源 TPQN、下个稳定 ID、全局初始/重置状态；创建乐器外壳后，SubVoice、参数、Envelope 和映射等仍由源集合加入。不能将现有调用直接丢给后台并假设整个对象图不可变。须先证明数据冻结、引用有效期、临时 ID 与输出来源一致；不能占用正式稳定 ID、长期锁住编辑或拷贝整个大工程。
-- [独立试听](../Midora-SRS-Initial-Release-v0.1/13-Playback-and-Preview.md#L1274)使用固定的本次预览 Tempo，默认取光标处有效值；不套时间线范围、拍号、End Marker 或 Pre-Roll。区分完整乐器及其[实际监听集合](../../src/midora-core/Midora.Compiler/PreviewCompiler.cs#L431)和单独指定 SubVoice（仍在所属乐器中编译），不能把某一轨的监听或别的试听模式套进来。
+- [独立试听](../Midora-SRS-Initial-Release-v0.1/13-Playback-and-Preview.md#13213-previewtempo)使用固定的本次预览 Tempo，默认取光标处有效值；不套时间线范围、拍号、End Marker 或 Pre-Roll。区分完整乐器及其[实际监听集合](../../src/midora-core/Midora.Compiler/PreviewCompiler.cs#L431)和单独指定 SubVoice（仍在所属乐器中编译），不能把某一轨的监听或别的试听模式套进来。
 - [播放控制器](../../src/midora-core/Midora.Playback/PlaybackController.cs#L1168)按光标过滤、排序查 Tempo，[预览编译器](../../src/midora-core/Midora.Compiler/PreviewCompiler.cs#L619)则使用查询快照。先对比同一光标和同一修订下的查找成本及结果，覆盖变速点前/当 Tick/后、密集 Tempo 和显式速度。只有证明等价才共享一次解析；不能据代码形态认定这是卡顿主因。
 - 可输入音高 0～127，不以屏幕是否可见、Root Note 或初次是否能听见推断键失效。音高、实际力度、映射和播放条件可能共同改变输出。按合法力度 1～127，仅一套模式和速度已有 16,256 种组合。所有键先共享可证明相同的部分，**不要求穷举常驻**；无法证明等价的键/力度必须精确匹配或走正式路径。以[界面实际发出的力度](../../src/midora-desktop/Midora.Desktop.Presentation/Controls/PianoKeyboardSurface.cs#L189)为准，§13.22.6 的固定力度选项与现有控件差异另记，不借优化改力度手感。
 
@@ -457,7 +459,7 @@ P2 Gate 打开时映射仍读 `Int64.MaxValue`，即使启动前已收到松键�
 
 ## 6. 如何判定结果
 
-- **时间目标是候选值。** 普通场景、编译就绪、持久 Worker 已预热、实际格式一致的主窗 T0→Tsubmit：S1 确认全热中位力争 ≤150 ms，进一步争取 100 ms；S0 首次 PCM 冷播中位以约 200 ms 为努力方向。S2、S3 重点对比同条件前后差值和长尾。基线后、候选前冻结，不事后改线。这不是 [SRS §13.19.12](../Midora-SRS-Initial-Release-v0.1/13-Playback-and-Preview.md#L1186) 的同一计时区间，不新增超时、设置或播放失败条件。 试听按各自基线、按下/换音/松开和尾音分开冻结目标，不套用主播放数值。
+- **时间目标是候选值。** 普通场景、编译就绪、持久 Worker 已预热、实际格式一致的主窗 T0→Tsubmit：S1 确认全热中位力争 ≤150 ms，进一步争取 100 ms；S0 首次 PCM 冷播中位以约 200 ms 为努力方向。S2、S3 重点对比同条件前后差值和长尾。基线后、候选前冻结，不事后改线。这不是 [SRS §13.19.12](../Midora-SRS-Initial-Release-v0.1/13-Playback-and-Preview.md#131912-约-200-ms-性能基准) 的同一计时区间，不新增超时、设置或播放失败条件。 试听按各自基线、按下/换音/松开和尾音分开冻结目标，不套用主播放数值。
 - **不能转移等待。** 同报打开/保存设置、每次编辑、首次输入、主窗最长排队、Stop/重播、前 6 s 及整程欠载和 Buffering、两进程 CPU/分配、峰值私有内存、I/O、空闲占用和回收。非目标指标依 [19 的重复退化判定](19-Batch-VI-Verification.md#evidence)。无可复证收益或明显退化无解释，撤该单项；落点预备按 [23](#q-aud23) 验证净收益，设备保留与[试听预处理](#preview-preparation)仅交付实验结论，未经确认不实装，未达理想时间按 [24](#q-aud24) 处理。
 - **硬门不变。** 对正确参考逐条核对事件和来源、首末有效帧及总帧数，确定性路径逐帧核 PCM。异常欠载、首段等待转成播放中卡顿、取消不安全、错误复用、资源泄漏或活动热路径非零分配均不得计通过。保留强制故障和未复现记录；大型组渐增，接近 9 GB 或余量不足安全停测。
 - **交付物：** 可重复调用的播放验证包增量、逐次原始数据和配对读数、S0～S5 主播放与 P1～P4 试听分表、短按去向与松键延迟、设备复用收益表、主播放落点与 PW 各层的命中/浪费及交互对照、PW3 安全准入及增量资源账目、未证实的假设和未测项、各候选保留/撤回理由及 VI-d/e 复测清单。只在[人工批②](19-Batch-VI-Verification.md#uat)合并体验检查，不另增一轮。

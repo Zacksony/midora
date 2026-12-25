@@ -8,11 +8,15 @@ param(
     [switch] $StopExperiment,
     [switch] $ReleaseTimings,
     [switch] $StopBarriers,
+    [switch] $DrainExperiment,
     [switch] $AllowProductChanges
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
+if ($DrainExperiment -and ($StopExperiment -or $StopBarriers -or $ReleaseTimings -or $BlockExperiment -or $RangeExperiment)) {
+    throw 'Drain instrumentation requires an isolated Worker.'
+}
 if ($ReleaseTimings -and !$StopExperiment) { throw 'Release timings extend the isolated Stop experiment.' }
 if ($StopBarriers -and ($StopExperiment -or $ReleaseTimings -or $BlockExperiment -or $RangeExperiment)) {
     throw 'Stop barrier builds must be isolated from timing experiments.'
@@ -47,6 +51,10 @@ function Build-Subject($project, $destination, [switch] $Worker) {
     $options = @('--artifacts-path', "$work/build", '-p:NuGetAudit=false','-m:1','-nr:false','-v:q')
     if ($Worker) {
         $options += @('-r','win-x64')
+        if ($DrainExperiment) {
+            & "$PSScriptRoot/New-PlaybackDrainExperiment.ps1" -Destination $work
+            $options += "-p:CustomAfterMicrosoftCommonTargets=$work/drain/Drain.targets"
+        }
         if($BlockExperiment){
             & "$PSScriptRoot/New-PlaybackBlockExperiment.ps1" -Destination $work
             $options += "-p:CustomAfterMicrosoftCommonTargets=$work/block/Block.targets"
@@ -90,6 +98,11 @@ try {
     $manifest = [ordered]@{
         Schema=1; Source=$source; Sdk=(dotnet --version); BuiltUtc=[DateTime]::UtcNow.ToString('O')
         Worker='NativeAOT/win-x64'; Configuration='Release'; Files=$files
+    }
+    if($DrainExperiment){
+        $manifest.Experiment='endpoint-drain-1'
+        $manifest.ExperimentScript=(Get-FileHash "$PSScriptRoot/New-PlaybackDrainExperiment.ps1").Hash
+        $manifest.DrainSource=(Get-FileHash "$PSScriptRoot/PlaybackDrainTrace.cs").Hash
     }
     if($BlockExperiment){
         $manifest.Experiment='readblocks-1'

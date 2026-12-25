@@ -8,7 +8,7 @@ namespace Midora.AudioDevice.BassWasapi.Internals;
 
 public sealed unsafe class BassWasapiOutputDevice : IAudioOutputDevice
 {
-    private const int SubmissionHistoryCapacity = 4_096;
+    private readonly OutputSubmissionTimeline _timeline = new();
     private AudioOutputDeviceInfo _info;
     private readonly IAudioRenderSource _audioRenderSource;
     private GCHandle _sourceHandle;
@@ -19,12 +19,6 @@ public sealed unsafe class BassWasapiOutputDevice : IAudioOutputDevice
     private int _callbackFaulted;
     private long _callbackCount;
     private long _callbackAllocatedBytes;
-    private long _consumedFrameCount;
-    private readonly SubmissionRecord[] _submissionHistory =
-        new SubmissionRecord[SubmissionHistoryCapacity];
-    private long _submissionSequence;
-    private long _submittedDeviceFrameCount;
-    private long _contentOriginFrame;
     private uint _actualBufferFrameCount;
     private int _cleanupErrorCode;
     private bool _cleanupFaulted;
@@ -59,7 +53,7 @@ public sealed unsafe class BassWasapiOutputDevice : IAudioOutputDevice
 
     public long CallbackAllocatedBytes => Volatile.Read(ref _callbackAllocatedBytes);
 
-    public long ConsumedFrameCount => Volatile.Read(ref _consumedFrameCount);
+    public long ConsumedFrameCount => _timeline.Consumed;
 
     public uint ActualBufferFrameCount => _actualBufferFrameCount;
 
@@ -87,8 +81,10 @@ public sealed unsafe class BassWasapiOutputDevice : IAudioOutputDevice
         }
 
         SetCurrentDeviceOrThrow();
+        _timeline.Enable();
         if (0 == BASSWASAPI.Start())
         {
+            _timeline.Disable();
             ThrowBassWasapiError("BASS_WASAPI_Start");
         }
 
@@ -104,6 +100,7 @@ public sealed unsafe class BassWasapiOutputDevice : IAudioOutputDevice
         }
 
         SetCurrentDeviceOrThrow();
+        _timeline.Disable();
         if (0 == BASSWASAPI.Stop(flush ? 1 : 0))
         {
             ThrowBassWasapiError("BASS_WASAPI_Stop");
@@ -126,6 +123,16 @@ public sealed unsafe class BassWasapiOutputDevice : IAudioOutputDevice
             return ConsumedFrameCount;
         }
 
+        return ObserveOutput(reset: true).Content;
+    }
+
+    internal OutputProgress ReadProgress() => ObserveOutput(reset: false);
+
+    private OutputProgress ObserveOutput(bool reset)
+    {
+        ThrowIfDisposed();
+        if (!_isStarted)
+            throw new InvalidOperationException("Cannot read a stopped output's queue.");
         SetCurrentDeviceOrThrow();
         if (0 == BASSWASAPI.Lock(1))
         {
@@ -133,29 +140,29 @@ public sealed unsafe class BassWasapiOutputDevice : IAudioOutputDevice
         }
 
         Exception? failure = null;
-        long audibleFrameCount = ConsumedFrameCount;
+        OutputProgress progress = default;
         try
         {
-            // The callback cannot advance _consumedFrameCount between these
-            // observations while the device lock is held.
+            // Never hold this lock between observations. It excludes the
+            // in-flight callback, including the interval after the ring read.
+            if (BASSWASAPI.IsStarted() == 0)
+                throw new MidoraAudioDeviceException("The WASAPI endpoint stopped before the output queue could be observed.");
             uint bufferedByteCount = BASSWASAPI.GetData(null, NativeBass.BASS_DATA_AVAILABLE);
             if (bufferedByteCount == uint.MaxValue)
             {
                 ThrowBassWasapiError("BASS_WASAPI_GetData(BASS_DATA_AVAILABLE)");
             }
-            long submittedDeviceFrameCount = _submittedDeviceFrameCount;
-            if (0 == BASSWASAPI.Stop(1))
+            progress = _timeline.Snapshot(bufferedByteCount);
+            if (reset)
             {
-                ThrowBassWasapiError("BASS_WASAPI_Stop(reset)");
+                _timeline.Disable();
+                if (0 == BASSWASAPI.Stop(1))
+                    ThrowBassWasapiError("BASS_WASAPI_Stop(reset)");
+                _isStarted = false;
+                long origin = _timeline.ResolveContent(progress.Presented);
+                _timeline.Reset(origin);
+                progress = _timeline.Snapshot(0);
             }
-
-            _isStarted = false;
-            long audibleDeviceFrameCount = CalculateAudibleFrameCount(
-                submittedDeviceFrameCount,
-                bufferedByteCount);
-            audibleFrameCount = ResolveContentFrameAtDeviceFrontier(
-                audibleDeviceFrameCount);
-            ResetSubmissionHistory(audibleFrameCount);
         }
         catch (Exception exception)
         {
@@ -177,7 +184,7 @@ public sealed unsafe class BassWasapiOutputDevice : IAudioOutputDevice
         {
             throw failure;
         }
-        return audibleFrameCount;
+        return progress;
     }
 
     public void Dispose()
@@ -187,6 +194,7 @@ public sealed unsafe class BassWasapiOutputDevice : IAudioOutputDevice
             return;
         }
 
+        _timeline.Disable();
         bool deviceSelected = true;
         if (_isStarted || _notifyInstalled || _isInitialized)
         {
@@ -413,27 +421,8 @@ public sealed unsafe class BassWasapiOutputDevice : IAudioOutputDevice
 
             int requestedFrames = checked((int)(length / BassWasapiInitializationPolicy.BytesPerFrame));
             Volatile.Write(ref device._lastCallbackFrameCount, requestedFrames);
-            AudioPullResult result = source.PullFrames((float*)buffer, requestedFrames);
-            if (!IsValidCallbackPullResult(result, requestedFrames))
-            {
+            if (!device._timeline.Fill(source, (float*)buffer, requestedFrames))
                 Interlocked.Exchange(ref device._callbackFaulted, 1);
-                NativeMemory.Clear(buffer, length);
-                return length;
-            }
-
-            if (result.Status == AudioPullStatus.Fault)
-            {
-                Interlocked.Exchange(ref device._callbackFaulted, 1);
-            }
-
-            device.RecordSubmission(requestedFrames, result.FrameCount);
-
-            if (result.FrameCount < requestedFrames)
-            {
-                uint writtenBytes = (uint)result.FrameCount * BassWasapiInitializationPolicy.BytesPerFrame;
-                NativeMemory.Clear((byte*)buffer + writtenBytes, length - writtenBytes);
-            }
-
             return length;
         }
         catch
@@ -460,85 +449,6 @@ public sealed unsafe class BassWasapiOutputDevice : IAudioOutputDevice
 
     internal static bool IsValidCallbackPullResult(AudioPullResult result, int requestedFrames) =>
         result.IsValidForRequest(requestedFrames);
-
-    internal static long CalculateAudibleFrameCount(
-        long submittedFrameCount,
-        uint bufferedByteCount)
-    {
-        if (submittedFrameCount < 0
-            || bufferedByteCount % BassWasapiInitializationPolicy.BytesPerFrame != 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(bufferedByteCount));
-        }
-
-        long bufferedFrameCount = bufferedByteCount
-            / BassWasapiInitializationPolicy.BytesPerFrame;
-        return Math.Max(0, submittedFrameCount - bufferedFrameCount);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void RecordSubmission(int requestedFrameCount, int contentFrameCount)
-    {
-        long sequence = _submissionSequence;
-        int index = (int)(sequence % SubmissionHistoryCapacity);
-        _submissionHistory[index] = new SubmissionRecord(
-            sequence,
-            _submittedDeviceFrameCount,
-            _consumedFrameCount,
-            requestedFrameCount,
-            contentFrameCount);
-        _submittedDeviceFrameCount += requestedFrameCount;
-        _consumedFrameCount += contentFrameCount;
-        _submissionSequence = sequence + 1;
-    }
-
-    private long ResolveContentFrameAtDeviceFrontier(long deviceFrame)
-    {
-        if (deviceFrame <= 0)
-        {
-            return _contentOriginFrame;
-        }
-        if (deviceFrame >= _submittedDeviceFrameCount)
-        {
-            return _consumedFrameCount;
-        }
-
-        long firstSequence = Math.Max(0, _submissionSequence - SubmissionHistoryCapacity);
-        for (long sequence = _submissionSequence - 1; sequence >= firstSequence; sequence--)
-        {
-            SubmissionRecord record =
-                _submissionHistory[(int)(sequence % SubmissionHistoryCapacity)];
-            if (record.Sequence != sequence || deviceFrame < record.DeviceStartFrame)
-            {
-                continue;
-            }
-            long relativeDeviceFrame = deviceFrame - record.DeviceStartFrame;
-            return record.ContentStartFrame + Math.Min(
-                relativeDeviceFrame,
-                record.ContentFrameCount);
-        }
-
-        // This would require more than 4096 callbacks of endpoint latency. A
-        // conservative rewind is safer than replaying content that may not yet
-        // have reached the endpoint.
-        return _contentOriginFrame;
-    }
-
-    private void ResetSubmissionHistory(long contentOriginFrame)
-    {
-        Array.Clear(_submissionHistory);
-        _submissionSequence = 0;
-        _submittedDeviceFrameCount = 0;
-        _contentOriginFrame = contentOriginFrame;
-        Volatile.Write(ref _consumedFrameCount, contentOriginFrame);
-    }
-
-    private readonly record struct SubmissionRecord(
-        long Sequence,
-        long DeviceStartFrame,
-        long ContentStartFrame,
-        int RequestedFrameCount,
-        int ContentFrameCount);
 
     [UnmanagedCallersOnly]
     private static void BassWasapiNotify(uint notify, uint deviceIndex, void* user)

@@ -161,7 +161,12 @@ public sealed unsafe class AudioRenderAheadWorker : IDisposable
     /// for a later source generation. Returns false when the paused producer had
     /// not reached EOS.
     /// </summary>
-    public bool RestartCompletedProducerAtPausedFrontier()
+    public bool RestartCompletedProducerAtPausedFrontier() =>
+        ReopenCompletedProducerAtPausedFrontier(_destination.ReadPositionFrame);
+
+    // Held Preview may extend the plan after the last block has been produced,
+    // while the callback is still taking the old prefix. Do not reset the ring.
+    internal bool ReopenCompletedProducerAtPausedFrontier(long spliceFrame)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!_allowRestartAfterEndOfStream)
@@ -179,7 +184,7 @@ public sealed unsafe class AudioRenderAheadWorker : IDisposable
             return false;
         }
 
-        _destination.ReopenCompletedProducerAtEmptyFrontier();
+        _destination.ReopenCompletedProducer(spliceFrame);
         Volatile.Write(ref _waitingForProducerRestart, 0);
         return true;
     }

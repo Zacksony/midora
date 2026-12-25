@@ -15,4 +15,9 @@
     <IsAotCompatible>True</IsAotCompatible>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Midora.Audio.Bass.Worker" />
+    <InternalsVisibleTo Include="Midora.Audio.Bass.Tests" />
+  </ItemGroup>
+
 </Project>

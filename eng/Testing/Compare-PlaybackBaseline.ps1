@@ -200,12 +200,28 @@ function Read-Playback([string] $path) {
         Assert-True ($suite -ceq 'interrupt' -and $r.InterruptTimings -cin 'shutdown-1','restart-2') 'interruption timing version'
         Check 'InterruptTimings' $r.InterruptTimings
     }
+    $drain=$r.Contains('Drain')
+    $inject=$r.Contains('DrainFaults')
+    if($inject){
+        Assert-True ($drain -and $r.DrainFaults -ceq 'drain-faults-2' -and !$r.Contains('TailRebuild') -and
+            $r.Request -eq 50 -and $r.Ahead -eq 100 -and $r.Subject.Experiment -ceq 'endpoint-drain-1') 'invalid fault injection'
+        Check 'DrainFaults' $r.DrainFaults
+    }
+    $tailRebuild=$r.Contains('TailRebuild')
+    if($tailRebuild){
+        Assert-True ($drain -and $r.TailRebuild -ceq 'monitor-tail-2' -and $r.Request -eq 50 -and $r.Ahead -eq 100) 'invalid tail monitor'
+        Check 'TailRebuild' $r.TailRebuild
+    }
+    if($drain){
+        Assert-True ($suite -ceq 'endpoint' -and $r.Drain -ceq 'worker-endpoint-1') 'invalid endpoint adapter'
+        Check 'Drain' $r.Drain
+    }
     $silent=$suite -cin 'projection','range','slices','query','simulated','boundary','journal','cache','loops','index'
     $window=$suite -cin 'screen','window','tooltip','windowend','windowcontrol','windowloop','monitor','restore'
     Assert-True ($r.Audio -is [bool] -and $r.Window -is [bool] -and $r.Audio -eq !$silent -and
         $r.Window -eq $window -and $r.First -ge 0 -and $r.First -le 99 -and $r.Repeat -le 100 -and
         $r.Ahead -ge 20 -and $r.Ahead -le 2000 -and $r.Request -ge 5 -and $r.Request -le 200 -and
-        ($suite -eq 'buffers' -or ($r.Ahead -eq 100 -and $r.Request -eq 50)) -and
+        ($suite -eq 'buffers' -or $drain -or ($r.Ahead -eq 100 -and $r.Request -eq 50)) -and
         ($suite -ne 'end' -or $r.First+$r.Repeat -le 6) -and
         ($suite -ne 'journal' -or $r.First+$r.Repeat -le 3)) 'test group or configuration'
     Check 'SDK' $r.Subject.Sdk
@@ -224,7 +240,13 @@ function Read-Playback([string] $path) {
             $r.Subject.ExperimentScript -cmatch '^[0-9A-F]{64}$') 'invalid barrier suite'
         Check 'StopBarriers' @($r.StopBarriers,$r.Subject.ExperimentScript)
     }
-    Assert-True ($r.Subject.Contains('Experiment') -eq ($suite -eq 'block' -or $traced -or $stopTrace -or $barriers)) 'experiment/production mix'
+    $drainTrace=$r.Subject.Contains('Experiment') -and $r.Subject.Experiment -ceq 'endpoint-drain-1'
+    if($drainTrace) {
+        Assert-True (($drain -or $suite -ceq 'monitor') -and $r.Subject.ExperimentScript -cmatch '^[0-9A-F]{64}$' -and
+            $r.Subject.DrainSource -cmatch '^[0-9A-F]{64}$') 'invalid endpoint trace'
+        Check 'DrainTrace' @($r.Subject.Experiment,$r.Subject.ExperimentScript,$r.Subject.DrainSource)
+    }
+    Assert-True ($r.Subject.Contains('Experiment') -eq ($suite -eq 'block' -or $traced -or $stopTrace -or $barriers -or $drainTrace)) 'experiment/production mix'
     if($stopTrace){
         $interruptTrace=$suite -ceq 'interrupt' -and $shutdownTimes -and $r.InterruptTimings -ceq 'restart-2'
         if($releaseTrace){
@@ -417,6 +439,7 @@ function Read-Playback([string] $path) {
         $frequency=$first.frequency
         $inputs=@{}
         $seen=@{}
+        $previousPlayback=@{}
         # The request order matters (fresh process vs warmed process). Match
         # musical cases as scheduled. Exclude outcome-dependent diagnostics
         # and recovery calls: a fix can legitimately make those disappear.
@@ -464,6 +487,9 @@ function Read-Playback([string] $path) {
             $faultName=$null
             $reason=$null
             switch -CaseSensitive ($test) {
+                'tail' {
+                    if($d.UnderrunCount){$faultName=$id; $reason='Unexpected underrun while checking the endpoint'}
+                }
                 'play' {
                     if($d.Under -gt 0 -or $d.buffers -gt 0){$faultName=$d.name; $reason='Unexpected underrun or buffering'}
                 }
@@ -1075,6 +1101,48 @@ function Read-Playback([string] $path) {
                         (!$d.induced -or ($d.Silent -gt 0 -and $d.rec -eq 1 -and $d.at -eq $d.resume -and $d.UnderrunCount -eq 1))) $identity
                     Metric "$identity/ms" $d.wall
                 }
+                'drain-fault' {
+                    $identity=$d.fault
+                    $code=@{unaligned=2;stalled=3;lost=0;cancel=0;cancelLost=0}[$identity]
+                    $expectedState=if($code){'Faulted'}elseif($identity -cin 'lost','cancelLost'){'OutputDeviceUnavailable'}else{'Stopped'}
+                    Assert-True ($inject -and $null -ne $code -and $d.FaultCode -eq $code -and $d.result -ceq $expectedState -and
+                        $d.total -eq 7925 -and $d.restartFrames -eq $d.total -and $d.Allocation -eq 0 -and $d.Underruns -eq 0 -and
+                        $d.elapsed -gt 0 -and $d.elapsed -lt 5000 -and $d.wait -ge 0 -and
+                        ($identity -cne 'stalled' -or $d.elapsed -ge 1000) -and
+                        $d.PersistentPlaybackAcceptedGeneration -gt 0 -and
+                        $d.PersistentResponseGeneration -eq $d.PersistentPlaybackAcceptedGeneration+[int]($code -ne 0)) "bad fault case $identity"
+                    Metric "$identity/outcome" $d.elapsed
+                    Metric "$identity/stop" $d.wait
+                }
+                'tail' {
+                    $identity="$($d.Tag)/$($d.i)"
+                    $prior=$previousPlayback[$d.Tag]
+                    Assert-True ($(if ($null -eq $prior){$d.i -eq 0}else{
+                        $d.i -eq $prior.i+1 -and $d.generation -gt $prior.generation
+                    })) "non-increasing tail generation $identity"
+                    $previousPlayback[$d.Tag]=$d
+                    $interrupt=$d.i -eq 2 -and $d.Tag -cin 'odd','silent'
+                    if ($d.i -in 4,5) {
+                        Assert-True ($tailRebuild -and $d.Tag -cin 'odd','silent' -and
+                            $d.monitorAt -ge $d.total-2400 -and ($d.monitorAt -eq $d.total) -eq ($d.i -eq 5) -and
+                            $d.monitorQpc -gt $run.Rows[0].timestamp -and $d.monitorQpc -lt $d.handoff) 'missed monitor window'
+                    }
+                    Assert-True ($drain -and $d.Tag -cin 'one','tiny','silent','odd' -and $d.i -in 0,1,2,3,4,5 -and
+                        $id -ceq "endpoint-$($d.Tag)-$($d.i)" -and $d.total -eq $inputs[$d.Tag].frames -and
+                        $d.interrupt -eq $interrupt -and $d.first -ceq $(if($interrupt){'Playing'}else{'Completed'}) -and
+                        $d.final -ceq $(if($interrupt){'Stopped'}else{'Completed'}) -and $d.released -and
+                        $d.generation -gt 0 -and $d.PersistentResponseGeneration -eq $d.generation -and
+                        $d.submission -ge $run.Rows[0].timestamp -and $d.handoff -ge $d.submission -and
+                        $d.returned -ge $d.handoff -and $d.returned -le $row.timestamp -and
+                        $d.FaultCode -eq 0 -and $d.ActualDeviceBufferFrameCount -gt 0 -and
+                        $d.CallbackAllocatedBytes -eq 0 -and $d.RenderingAllocatedBytes -eq 0 -and $d.UnderrunCount -ge 0) $identity
+                    foreach($k in 'PositionFrame','RenderPositionFrame','LastFrame','Rendered','finalPos','finalRender'){
+                        Assert-True ($d[$k] -eq $d.total) "$identity/$k"
+                    }
+                    Check $identity @($d.total,$d.ActualDeviceBufferFrameCount)
+                    Metric "$identity/handoff" (($d.handoff-$d.submission)*1000.0/$first.frequency)
+                    Metric "$identity/return" (($d.returned-$d.handoff)*1000.0/$first.frequency)
+                }
                 'frontier' {
                     $identity="$($d.Tag)/$($d.i)"
                     Check $identity @($d.delay,$d.period,$d.ActualBufferFrameCount)
@@ -1221,6 +1289,8 @@ function Read-Playback([string] $path) {
                 if($test -cne 'recover'){$schedule.Add("$id/$u")}
             }
         }
+        Assert-True ($run.Contains('DrainTrace') -eq ($drainTrace -and !$inject)) 'missing or unexpected endpoint trace'
+        if($drainTrace -and !$inject){& "$PSScriptRoot/Test-PlaybackDrainTrace.ps1" -Run $run -Monitor:(!$drain)}
         Check "schedule/$num" $schedule
         $expected=switch($suite){
             'projection' {@{input=16}}
@@ -1245,7 +1315,7 @@ function Read-Playback([string] $path) {
             'journal' {if($num -eq 0){@{generate=4;read=60;real=4}}else{@{generate=2;read=8;real=2}}}
             'loops' {@{plan=8;offline=14;ref=8;epoch=1}}
             'restart' {@{restart=42;'zero-actual'=2}}
-            'endpoint' {@{frontier=24;plan=4}}
+            'endpoint' {if($inject){@{'drain-fault'=5;plan=4}}elseif($tailRebuild){@{tail=20;plan=4}}elseif($drain){@{tail=16;plan=4}}else{@{frontier=24;plan=4}}}
             'prototype' {@{continuous=12;plan=8}}
             'interrupt' {@{interrupt=2}}
             'screen' {

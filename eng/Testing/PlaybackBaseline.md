@@ -1,4 +1,4 @@
-# 播放与音频验证包 · VI-0 / VI-a1
+# 播放与音频验证包 · VI-0 / VI-a1 / VI-a2 / VI-b1
 
 [测试总入口](README.md) · [基线实测和已知失败](../../misc/Midora-Editing-and-Playback-2026-12-21/21-Batch-VI-Baseline.md) · [复测协议](../../misc/Midora-Editing-and-Playback-2026-12-21/19-Batch-VI-Verification.md)
 
@@ -511,4 +511,121 @@ $alerts=foreach ($key in $ref.Measures.Keys) {
     RelativeSignals=@($alerts).Count
     Signals=($alerts -join ',')
 }
+```
+
+<a id="endpoint-drain"></a>
+
+## 8. VI-b1：最后有效帧、监听换代与主动打断
+
+[结果与限制](../../misc/Midora-Editing-and-Playback-2026-12-21/25-Batch-VI-b1.md) · [设备侧单元测试](../../src/midora-audio-device/Midora.AudioDevice.BassWasapi.Tests/OutputDrainTests.cs) · [逐代检查器](Test-PlaybackDrainTrace.ps1)。沿用 §1 的冻结方式；不要在同一输出设备上并发运行。只收计数和时间，不录音。
+
+### 8.1 重跑时的权限与配对
+
+```powershell
+# 静默。产品源有未提交修改时先核对，再给下面两次冻结分别加 -AllowProductChanges。
+$plain = & ./eng/Testing/New-PlaybackBaseline.ps1
+$trace = & ./eng/Testing/New-PlaybackBaseline.ps1 -DrainExperiment
+$m = './eng/Testing/Test-PlaybackBaseline.ps1'
+& $m -Subject $plain -Suite simulated -Repeat 3
+& $m -Subject $plain -Suite loops -Repeat 3
+
+# 以下均需当次授权 A。用相同正式探针引用对比时，正式组另加 -ProbeReference $original。
+& $m -Subject $plain -Suite endpoint -Repeat 3 -AllowRealtimeAudio
+& $m -Subject $plain -Suite endpoint -Drain -TailRebuild -Repeat 3 -AllowRealtimeAudio
+& $m -Subject $trace -Suite endpoint -Drain -DrainExperiment -TailRebuild -Repeat 3 -AllowRealtimeAudio
+& $m -Subject $trace -Suite endpoint -Drain -DrainExperiment -DrainFaults -Repeat 3 -AllowRealtimeAudio
+# 设备请求下限、缓冲上限、双下限（末组须保留真实失败，不能重写为通过）
+foreach ($v in @(@(100,5),@(2000,200),@(20,5))) {
+    & $m -Subject $trace -Suite endpoint -Drain -DrainExperiment -Ahead $v[0] -Request $v[1] -Repeat 3 -AllowRealtimeAudio
+}
+
+# 以下还需当次实窗许可 W。正式版与诊断版读数分组。
+& $m -Subject $plain -Suite monitor -First 9 -Repeat 3 -AllowWindow -AllowRealtimeAudio
+& $m -Subject $trace -Suite monitor -First 9 -Repeat 3 -DrainExperiment -AllowWindow -AllowRealtimeAudio
+& $m -Subject $plain -Suite windowend -WindowTransport -AllowWindow -AllowRealtimeAudio
+```
+
+- 原 `endpoint` 保持 VI-0 的立即中断 / 等 80 ms 实验，不能推断自然停止结果。`-Drain` 才切到[短尾控制器入口](PlaybackDrainCases.cs)，每轮 4 种长度各 4 次，核首个终态与末次回执；1/24 帧可能在 Start 返回时已过端点，选择在 Completed 后 Stop。7,925/21,432 帧另试填零期间主动打断。实际设备不是 48 kHz 或没碰到规定窗口则不能算通过。
+- `-TailRebuild` 只用于默认缓冲，在 2 种较长输入上增加末次提交前静音、末次提交后静音再解除，每轮合计 20 次。校验回退前沿、代次、换代首块和终点。不要拿缩短后未命中时窗的结果代替。
+- `-DrainExperiment` 只配对隔离 Native AOT 实验副本，要求[注入脚本](New-PlaybackDrainExperiment.ps1)及[记录器](PlaybackDrainTrace.cs)摘要匹配。仅在此副本中可注入 `-DrainFaults`，限默认缓冲、不与换代叠加。坏字节对齐、进度冻结、移除通知、冻结时 Stop、Stop 调用中失去设备 逐个隔离并重播；不拔设备，不用这些耗时代表正式版。短测控制/回调记录预分配上限分别为 4,096 / 8,192 条，超限整次无效，诊断构建不能拿来记 10 分钟全曲。
+
+- 同步 Seek 另按 §7 的 `-StopExperiment -InterruptTimings` 做分段诊断，不能与 `-DrainExperiment` 合并。自 b1 起，只有这个独立计时副本在等改范围后的终点时对新欠载调用控制器更新，驱动恢复；意外欠载仍判失败，10 s 超时不变。失败时保留当时的播放、进度和恢复状态；此前仅有 [ring not drained 异常](Baselines/Playback-VIb1-InterruptedControl.json)，不补猜原因。
+
+### 8.2 已有证据复核（S，纯读，不需设备）
+
+```powershell
+$root = 'eng/Testing/Baselines/Playback-VIb1'
+& ./eng/Testing/Export-PlaybackBaseline.ps1 -Check $root
+& ./eng/Testing/Export-PlaybackBaseline.ps1 -Check "$root-Stems"
+. ./eng/Testing/PlaybackReport.ps1
+$r = Read-PlaybackReport "$root/drain-trace.json.gz"
+$r.Runs | ForEach-Object {
+    & ./eng/Testing/Test-PlaybackDrainTrace.ps1 -Run $_ -Summary
+} | Format-Table name, frames, stop, generations, firstRequest, waits, pending, drainMs, stopMs
+(Read-PlaybackReport "$root/monitor-trace.json.gz").Runs | ForEach-Object {
+    & ./eng/Testing/Test-PlaybackDrainTrace.ps1 -Run $_ -Monitor -Rewinds
+} | Format-Table name, epoch, buffer, queued, valid, origin, commands, lagMs, upper, margin
+& ./eng/Testing/Test-PlaybackBaselineComparison.ps1 -Projection eng/Testing/Baselines/Playback-VI0/projection.json.gz -Boundary eng/Testing/Baselines/Playback-VI0/boundary.json.gz -TailTrace "$root/drain-trace.json.gz" -DrainFaults "$root/drain-faults.json.gz"
+```
+
+每行依次为请求代、QPC、设备代、阶段、5 个计数。阶段 0 为回调，1 为起动，2～4 为切换前、撤回后、生产重置，5 为锁内只读快照，6 为首次完成发布前，7～9 为 Stop 前、Stop 后、释放后。两路各自追加，按同进程 QPC 合并；按有效前缀独立复算，不能直接相信记录内的布尔值。监听报告另传 `-Monitor`。上表 pending 是最终代首次读数中未过端点的帧数（-1 表示此次被打断前没有该观测），drainMs 是该代最后有效提交到首次可证排尽，不是请求耗时；stopMs 只量原生 Stop 区间。没有证明的打断行不填排尽耗时，不能补成零。
+
+`-Monitor -Rewinds` 每次设备重建输出一行。queued 为设备队列，valid 为交付位置，origin 为逐回调复算且与实际重建核对后的绝对内容位置。400 轨另以相邻重置之间写完的 batch 日志分组，列出操作序号和最后一条日志到本次队列读数的间隔。在上层记录时间之前已交付的最大内容位置上，再纳入其后第一块回调（位置先发布、再写实验时间戳），记作 upper。margin = origin − max(0, upper − buffer)；负数表示本组证据不足以排除流起点过晚，需再查发布日志，并非已证实漏事件。它不是精确的命令消费/合并记录；没有对应 batch 日志时不填推测值。
+
+### 8.3 只复核两次独立诊断，不纳入通过数
+
+第一份缺少尾部状态，保留原超时与前三次 Stop 记录。第二份在正式 Worker 外延迟第一次控制器更新，便于观察 Buffering 保持多久；不能把它当作第一份的现场。下列命令只读这两份记录，不运行音频或重放暂停。看“暂停前后位置都是 0、交还控制器后能到末尾”和“8 次欠载仍判为失败”两件事。
+
+```powershell
+$root = 'eng/Testing/Baselines/Playback-VIb1'
+$failed = Get-Content -Raw -LiteralPath "$root-InterruptedControl.json" | ConvertFrom-Json -AsHashtable
+if ($failed.completed -ne $false -or $failed.'guard-result.json'.exitCode -ne 1 -or
+    $failed.'child.stderr.log'[0] -notmatch 'ring not drained' -or
+    ($failed.'worker-stop.csv').Count -ne 3 -or ($failed.'main-stop.csv').Count -ne 3) {
+    throw 'Wrong or incomplete interruption evidence'
+}
+$held = Get-Content -Raw -LiteralPath "$root-HeldRecovery.json" | ConvertFrom-Json -AsHashtable
+$d = $held.rows.data
+$hz = $d[0].frequency
+$tails = @($d | Where-Object test -eq tail)
+$recoveries = @($tails | Where-Object UnderrunCount -eq 1)
+if (!$held.diagnosticOnly -or $hz -le 0 -or $tails.Count -ne 16 -or $recoveries.Count -ne 8 -or
+    $d[-1].failures -ne 8 -or @($d | Where-Object test -eq violation).Count -ne 8) {
+    throw 'Missing failed cases'
+}
+foreach ($v in $recoveries) {
+    $ms = 1000.0 * ($v.resume - $v.wait) / $hz
+    if ($ms -lt $v.target -or $v.before -ne 0 -or $v.after -ne 0 -or !$v.released -or
+        $v.finalPos -ne $v.total -or $v.finalRender -ne $v.total -or $v.FaultCode -ne 0) {
+        throw 'Held recovery counters changed'
+    }
+    if ($v.target -gt 0) {
+        [pscustomobject]@{ Name=$v.Tag; Index=$v.i; Samples=$v.samples; HoldMs=[math]::Round($ms,3); Frames=$v.total }
+    }
+}
+```
+
+### 8.4 只读复核编辑结果相对变化
+
+[9KX2 新候选摘要](Baselines/Playback-VIb1-PostEdit.json)为本次完整 27 个进程的无路径记录，三轮中位由原比较器的 `-AsBaseline` 选项导出。不是 R1～R5 的新参考。与 §7.5 第二列（a2 产品）及更早历史指纹分开核对。原探针执行、完整数据门与绝对目标仍按 [PostEdit](PostEditPerformance.md)，以下仅从摘要复算输出差异和相对提示。
+
+```powershell
+$a2 = Get-Content -Raw eng/Testing/Baselines/Playback-VIa2-PostEdit.json | ConvertFrom-Json -AsHashtable
+$b1 = Get-Content -Raw eng/Testing/Baselines/Playback-VIb1-PostEdit.json | ConvertFrom-Json -AsHashtable
+$old = Get-Content -Raw eng/Testing/Baselines/PostEdit-R1-R5.json | ConvertFrom-Json -AsHashtable
+if ($a2.Suite -cne 'PostEdit-VIa2-Pair' -or $b1.Suite -cne 'PostEdit-Median' -or
+    $a2.Order[1] -cne 'Candidate' -or $b1.Repeats -ne 3 -or $a2.RepeatsPerArm -ne 3 -or
+    $b1.Fixture -cne $old.Fixture -or $a2.Fixture -cne $old.Fixture -or
+    $b1.Checks.Count -ne 89 -or $b1.Measures.Count -ne 236) { throw 'Incompatible PostEdit runs' }
+$diff=@($b1.Checks.Keys | Where-Object { $b1.Checks[$_] -cne $a2.SharedChecks[$_] })
+$prev=@($b1.Checks.Keys | Where-Object { $b1.Checks[$_] -cne $old.Checks[$_] })
+$alerts=foreach ($key in $b1.Measures.Keys) {
+    $a=$a2.Measures[$key][1]
+    $b=$b1.Measures[$key]
+    if ($null -eq $a -or $null -eq $b -or $a -lt 0 -or $b -lt 0) { throw $key }
+    $floor=if ($key.EndsWith('.MiB')) {96} else {100}
+    if ($b -gt ($a * 1.3) -and $b -gt ($a + $floor)) { $key }
+}
+[pscustomobject]@{ VersusA2=$diff.Count; HistoricalPixels=@($prev | Where-Object { $_.EndsWith('.pixels') }).Count
+    OtherChanges=@($prev | Where-Object { !$_.EndsWith('.pixels') }).Count; RelativeSignals=$alerts -join ',' }
 ```

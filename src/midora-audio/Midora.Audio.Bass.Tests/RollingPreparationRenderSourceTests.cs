@@ -148,6 +148,31 @@ public sealed class RollingPreparationRenderSourceTests
     }
 
     [Fact]
+    public unsafe void CompletedPreparationRewindsBehindSpeculativeReadsAndDeliversExactlyTheRemainingSuffix()
+    {
+        const int total = 1_457;
+        using ResettableSource underlying = new(1_000, total);
+        using RollingPreparationRenderSource source = new(underlying, total, TimeSpan.FromSeconds(5));
+        float* buffer = stackalloc float[960 * 2];
+        Assert.True(SpinWait.SpinUntil(() => source.PreparedFrameCount == total, TimeSpan.FromSeconds(5)));
+        Assert.Equal(960, source.PullFrames(buffer, 960).FrameCount);
+        Assert.True(source.TryResetForMonitoringColdStart(480, TimeSpan.FromSeconds(5), [], static () => false));
+        Assert.Equal(480, source.PositionFrames);
+        Assert.True(SpinWait.SpinUntil(() => source.PreparedFrameCount == total - 480, TimeSpan.FromSeconds(5)));
+        for (int frame = 480; frame < total; frame += 257)
+        {
+            AudioPullResult result = source.PullFrames(buffer, 257);
+            int count = Math.Min(257, total - frame);
+            Assert.Equal(count, result.FrameCount);
+            Assert.Equal(frame + count, source.PositionFrames);
+            Assert.Equal(frame + count == total ? AudioPullStatus.EndOfStream : AudioPullStatus.Continue, result.Status);
+            Assert.Equal(2f, buffer[count * 2 - 1]); // Only the replacement generation after the fade.
+        }
+        Assert.Equal(0, source.PullFrames(buffer, 257).FrameCount);
+        Assert.Equal(total, source.PositionFrames);
+    }
+
+    [Fact]
     public unsafe void MonitoringResetRestartsProducerThatAlreadyPreparedTheWholeRange()
     {
         const int sampleRate = 1_000;

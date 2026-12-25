@@ -292,11 +292,22 @@ public sealed class SharedAudioWorkerControlTests
         using SharedAudioWorkerControl producer = SharedAudioWorkerControl.Create(name);
         using SharedAudioWorkerControl consumer = SharedAudioWorkerControl.Open(name);
 
+        producer.PublishPersistentResponse(36);
+        producer.PublishFault(3);
+        Assert.Equal(3, consumer.ReadStatus().FaultCode);
         producer.PublishPersistentPlaybackAcceptance(37);
 
         AudioWorkerStatus status = consumer.ReadStatus();
         Assert.Equal(AudioWorkerState.Preparing, status.State);
         Assert.Equal(37, status.PersistentPlaybackAcceptedGeneration);
+        Assert.Equal(36, status.PersistentResponseGeneration);
+        Assert.Equal(0, status.FaultCode);
+        Assert.False(consumer.HasQueuedCommands());
+        Assert.True(producer.TryEnqueueHeldPreviewPause());
+        Assert.True(consumer.HasQueuedCommands());
+        Assert.True(consumer.TryDequeue(out var pause));
+        Assert.Equal(AudioWorkerControlCommandKind.HeldPreviewPause, pause.Kind);
+        Assert.False(consumer.HasQueuedCommands());
     }
 
     [Fact]

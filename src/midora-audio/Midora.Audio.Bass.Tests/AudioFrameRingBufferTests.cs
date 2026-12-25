@@ -443,6 +443,39 @@ public sealed class AudioFrameRingBufferTests
         Assert.Equal(2f, frames[1]);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(19)]
+    [InlineData(32)]
+    public unsafe void LatePreviewExtensionPreservesExactlyTheUnplayedPrefix(int alreadyRead)
+    {
+        var source = new RestartableCountingSource(32);
+        using var ring = new AudioFrameRingBuffer(source.Format, 64);
+        using var worker = new AudioRenderAheadWorker(source, ring, 32, allowRestartAfterEndOfStream: true);
+        worker.Start();
+        Assert.True(SpinWait.SpinUntil(() => ring.ProducerCompleted, TimeSpan.FromSeconds(5)));
+        worker.PauseAtProducerFrontier(TimeSpan.FromSeconds(5));
+        float* data = stackalloc float[128];
+        if (alreadyRead > 0) Assert.Equal(alreadyRead, ring.PullFrames(data, alreadyRead).FrameCount);
+        if (alreadyRead < 32)
+            Assert.Throws<InvalidOperationException>(() => worker.RestartCompletedProducerAtPausedFrontier());
+        Assert.Throws<InvalidOperationException>(() => worker.ReopenCompletedProducerAtPausedFrontier(33));
+        Assert.True(ring.ProducerCompleted);
+        source.BeginNextGeneration();
+        Assert.True(worker.ReopenCompletedProducerAtPausedFrontier(32));
+        Assert.False(worker.ReopenCompletedProducerAtPausedFrontier(32));
+        Assert.False(ring.ProducerCompleted);
+        worker.ResumeFromProducerFrontier();
+        Assert.True(SpinWait.SpinUntil(() => ring.ProducerCompleted, TimeSpan.FromSeconds(5)));
+        Assert.Equal(64, ring.WritePositionFrame);
+        Assert.Equal(alreadyRead, ring.ReadPositionFrame);
+        var result = ring.PullFrames(data, 64);
+        Assert.Equal(AudioPullStatus.EndOfStream, result.Status);
+        Assert.Equal(64 - alreadyRead, result.FrameCount);
+        for (int i = 0; i < 128; i++)
+            Assert.Equal((i / 2 + alreadyRead) switch { < 32 => 1f, < 64 => 2f, _ => 0f }, data[i]);
+    }
+
     [Fact]
     public unsafe void RestartableProducerCanReplaceBufferedCompletedFutureAtConsumerFrontier()
     {

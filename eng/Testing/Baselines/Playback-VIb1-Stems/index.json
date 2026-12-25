@@ -1,0 +1,31 @@
+{
+  "Schema": 1,
+  "Reports": {
+    "stem-long": {
+      "Suite": "stem-journal",
+      "First": 0,
+      "Repeat": 1,
+      "Revision": "889e23c78b9f887a62126b526bc4d5ad9acba24f",
+      "Audio": "8151831A21339A0CCE60453493A1F6195087DDA003C409E4B73CAF20D093A078",
+      "Probe": "6E081E37F2250CCD4779619E1A1B5022E8EBADA720E1E6B6997912A57E575D1A",
+      "Violations": 0,
+      "Missing": 0,
+      "Rows": 5,
+      "Bytes": 687,
+      "Sha256": "A23865E01A84FFD11D91B62E8B34A333D4343BAC395204BA2C595DDCA9520B23"
+    },
+    "stem-sf2": {
+      "Suite": "stem-journal",
+      "First": 0,
+      "Repeat": 1,
+      "Revision": "889e23c78b9f887a62126b526bc4d5ad9acba24f",
+      "Audio": "8151831A21339A0CCE60453493A1F6195087DDA003C409E4B73CAF20D093A078",
+      "Probe": "6E081E37F2250CCD4779619E1A1B5022E8EBADA720E1E6B6997912A57E575D1A",
+      "Violations": 0,
+      "Missing": 0,
+      "Rows": 5,
+      "Bytes": 663,
+      "Sha256": "28CBF5CDE68A34DDA7E2F67BD88FF7E2DEC7E62BB0CF3D18EBD5F1E6B0F51314"
+    }
+  }
+}

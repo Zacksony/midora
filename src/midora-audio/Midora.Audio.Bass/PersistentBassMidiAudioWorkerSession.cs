@@ -187,9 +187,18 @@ internal sealed class PersistentBassMidiAudioWorkerSession : IBassMidiAudioWorke
     public int? ExitCode => _exitCode ?? (_host.HasExited ? 1 : null);
     public string? StandardError => _standardError ?? _host.StandardError;
 
-    public void EnqueueMonitoringCommands(ReadOnlySpan<MidiMonitoringCommand> commands)
+    private void RequireActiveSession()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        // Commands don't carry a playback generation. Once Stop hands the
+        // host back, no late operation may target its next playback.
+        if (_stopAttempted || _completed)
+            throw new InvalidOperationException("The playback session is no longer active.");
+    }
+
+    public void EnqueueMonitoringCommands(ReadOnlySpan<MidiMonitoringCommand> commands)
+    {
+        RequireActiveSession();
         AudioWorkerStatus status = Status;
         // Status.PositionFrame is callback-consumed rather than guaranteed audible.
         // Rewind by the complete device buffer so the newly published event
@@ -209,7 +218,7 @@ internal sealed class PersistentBassMidiAudioWorkerSession : IBassMidiAudioWorke
 
     public long PauseHeldPreviewAtProducerFrontier(TimeSpan timeout)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        RequireActiveSession();
         if (!_host.Control.TryEnqueueHeldPreviewPause())
         {
             throw new InvalidOperationException("The bounded audio worker command ring is full.");
@@ -225,7 +234,7 @@ internal sealed class PersistentBassMidiAudioWorkerSession : IBassMidiAudioWorke
         long producerFrontierFrame,
         TimeSpan timeout)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        RequireActiveSession();
         ArgumentNullException.ThrowIfNull(plan);
         AudioWorkerStatus paused = Status;
         if (paused.State != AudioWorkerState.HeldPreviewPaused
@@ -256,7 +265,7 @@ internal sealed class PersistentBassMidiAudioWorkerSession : IBassMidiAudioWorke
 
     public void ResumeHeldPreviewFromProducerFrontier(TimeSpan timeout)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        RequireActiveSession();
         if (!_host.Control.TryEnqueueHeldPreviewResume())
         {
             throw new InvalidOperationException("The bounded audio worker command ring is full.");
@@ -271,7 +280,7 @@ internal sealed class PersistentBassMidiAudioWorkerSession : IBassMidiAudioWorke
 
     public void BeginBufferingRecovery(long recoveryEndFrame, long underrunCount)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        RequireActiveSession();
         if (!_host.Control.TryEnqueueBufferingRecovery(recoveryEndFrame, underrunCount))
         {
             throw new InvalidOperationException("The bounded audio worker command ring is full.");
@@ -394,31 +403,8 @@ internal sealed class PersistentBassMidiAudioWorkerSession : IBassMidiAudioWorke
     private AudioWorkerStatus WaitForHeldPreviewStatus(
         Func<AudioWorkerStatus, bool> predicate,
         TimeSpan timeout,
-        string operation)
-    {
-        long deadline = Environment.TickCount64 + checked((long)Math.Ceiling(timeout.TotalMilliseconds));
-        while (true)
-        {
-            AudioWorkerStatus status = Status;
-            if (predicate(status))
-            {
-                return status;
-            }
-            if (status.State is AudioWorkerState.Faulted or AudioWorkerState.OutputDeviceUnavailable
-                || _host.HasExited)
-            {
-                throw new MidoraAudioException(
-                    $"The audio worker could not {operation} held Preview; state={status.State}; "
-                    + $"fault={status.FaultCode}; stderr={StandardError}");
-            }
-            if (Environment.TickCount64 >= deadline)
-            {
-                throw new TimeoutException(
-                    $"The audio worker did not {operation} held Preview within the requested timeout.");
-            }
-            Thread.Sleep(1);
-        }
-    }
+        string operation) =>
+        HeldPreviewWorker.WaitForAcknowledgement(this, predicate, timeout, operation, _generation);
 
     private static string[] BuildPlaybackArguments(
         string controlName,

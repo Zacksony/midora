@@ -2,7 +2,7 @@
 
 2026-12-23 · [工作台](README.md) · [分步实施](17-Batch-VI-Implementation-Plan.md#order) · [已确认取舍](18-Batch-VI-Decisions.md) · [补充决定](20-Batch-VI-Follow-up.md#questions) · [Q-AUD20 已确认 A](20-Batch-VI-Follow-up.md#q-aud20) · [VI-d0 已确认取舍](24-Batch-VI-d0-Startup.md#questions) · [修订 10 原答](24-Batch-VI-d0-Startup.md#follow-up) · [修订 11 原答](24-Batch-VI-d0-Startup.md#preview-questions) · [研究报告](15-Batch-VI-Investigation.md#results) · [历史读数](16-Batch-VI-Observations.md)
 
-**VI-0 实测另见[基线报告](21-Batch-VI-Baseline.md)。** 本文是复测协议，[VI-a1 停止接收](22-Batch-VI-a1.md)、[VI-a2 异步停止](23-Batch-VI-a2.md)的实测另列，未执行的后续步骤仍为计划，下面的数字是历史基线、确定性预期或明确标注的候选目标。原 [UAT-EP-09/10 研究要求](04-Playback-and-Defaults.md#w8) 保留；[产品人工验收](#uat) 另列子号，届时只验已开通路径。
+**VI-0 实测另见[基线报告](21-Batch-VI-Baseline.md)。** 本文是复测协议，[VI-a1 停止接收](22-Batch-VI-a1.md)、[VI-a2 异步停止](23-Batch-VI-a2.md)、[VI-b1 端点排尽](25-Batch-VI-b1.md)的实测另列，未执行的后续步骤仍为计划，下面的数字是历史基线、确定性预期或明确标注的候选目标。原 [UAT-EP-09/10 研究要求](04-Playback-and-Defaults.md#w8) 保留；[产品人工验收](#uat) 另列子号，届时只验已开通路径。
 
 <a id="base"></a>
 

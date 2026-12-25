@@ -325,7 +325,11 @@ Stop Cursor Behavior:
 进入 Stop 清理流程。
 完成清理后，播放光标位置仍受 Stop Cursor Behavior 控制。
 ```
+
+有限实时播放和预览的自然完成按 §13.14.8 判断。播放光标提前显示到达终点，不等于最后的内容已经通过设备；界面在此期间仍按活动任务处理，可按原规则主动停止或定位。
+
 ---
+
 ## 13.7 播放跳转与循环
 ### 13.7.1 播放中跳转
 播放中用户跳转到新 tick 时，视为：
@@ -830,7 +834,15 @@ sampleFormat = float32
 实际采样率、实际 buffer frame 数、观察到的 callback frame 数 / period 是 Derived / Runtime Data，只读报告，不写入 Project。实际采样率与 Preparing 使用的 sample-domain 计划不一致时，本次 Preparing 失败并清理；下一次播放必须重新枚举设备、按新采样率重建计划，不得重采样旧计划。
 
 初版不得静默回退到 Exclusive Mode、轮询 / push 模式、整数 sample format、mono / 多声道或另一采样率。设备不支持正式策略时，显示初始化失败并允许用户选择其他输出设备；不得影响 Project 打开、编辑、编译、保存、MIDI 导出或音频文件渲染。
+
+### 13.14.8 有限实时输出的自然完成
+
+生产者完成、最后一帧离开 Render-Ahead、设备回调交付完毕、端点可观察位置经过最后有效帧是四个不同条件。对已有内容的有限任务，须同时满足本代生产完成、内容已完整提交且端点排队估计表明最后有效帧已通过，才可报告自然完成并清空输出。当前计划的排他终点以实际内容帧计，含曲内静音；欠载填零与末块补零不推进内容位置，不再追加 Limiter 前瞻或尾音。不得依赖信号振幅、预设等待时长或缓冲区字节归零。
+
+排尽期间仍遵守 §13.3～7 的锁和主动打断规则。停止、定位、监听重建和设备异常不等待旧任务自然播完。回退或重启不能复用旧位置证据、重复提交旧未来或越过当前计划终点。不能取得可信进度、长时间停止推进或内容计数不一致必须有界失败并清理，设备丢失按既有规则处理。该保证只到软件能观察的输出端点，不等价于物理回录；同一连续输出内部的换圈不是任务结束。
+
 ---
+
 ## 13.15 实时播放输出链
 ### 13.15.1 输出格式
 初版实时播放只定义 stereo 输出。
@@ -1605,9 +1617,9 @@ IPC 延迟和吞吐量计入 §13.19.12 的约 200 ms 性能基准。
 
 “接收冻结的 canonical compiled result”允许通过 §13.19.13 的 committed append-only event stream按窗口传输。MDAP整计划文件只允许用于有界预览、测试或兼容的小计划；实时整项目播放不得把一个固定整文件byte/event limit当作Project容量上限，也不得在每次播放前重复序列化并读取全部远处事件。持久Worker只消费当前session已提交prefix；主进程从当前光标窗口按需继续查询canonical range source。
 
-共享控制 ABI v2 引入、当前 ABI v4 保持的 Worker 状态快照采用单 Writer seqlock。固定 header offset 68 的对齐 `Int32 statusSequence` 是状态发布代号：稳定状态必须为偶数；Writer 在发布 State、Fault、Position、Render Position、Underrun、callback/render-thread allocation、设备变化标志及 held preview plan generation 的完整集合前，以原子 compare-exchange 把当前偶数改为奇数，全部字段写完后再以 release 语义发布下一偶数。并发 Writer 或前一次发布中断形成的奇数序列属于协议故障，不能继续覆盖。
+共享控制 ABI 当前为 v9，主进程与 Worker 只接受相同版本。沿用 v8 的单写者、固定槽原子发布：写者只使用已退出且所有读者已释放的槽，完成写入后一次切换已发布槽；读者在同一次原子操作中选取并登记已发布槽，读完释放该槽。发布中被抢占不使既有完整快照失效。并发写者、非法值、槽耗尽、已退出的写者留下未完成发布均为显式故障；不得回退到旧版状态快照的固定次数重试。§13.19.13 的 MIDI 事件文件协议独立。
 
-Reader 只能在第一次读到偶数序列时复制完整字段，并在第二次读到相同偶数序列后接受快照；否则无分配重试，最多 1024 次，耗尽后作为 IPC 一致性错误使当前任务失败。序列按 32-bit two's-complement 位模式自然 wrap，相等与奇偶判断不得改成有符号大小比较。ABI v3 在 offset 88 保存 held preview plan generation，并新增 producer pause、应用 generation 计划及 resume 命令；暂停期间 WASAPI 仍可消费既有 Render-Ahead PCM，Worker 只能在 producer 尚未渲染的 frontier 替换后缀计划。ABI v4 保持 header 与 16-byte command record 布局，并新增携带正 sample-domain `endFrame` 的 `BufferingRecoveryPrepare` 命令；Worker 不得从 tick/拍号自行推导恢复终点。Create 与 Open 只生成/接受当前 ABI v4，主进程和 Worker 不提供 v1～v3 混合版本回退。
+控制区保留 1,024 条命令、每条 24 字节。BufferingRecoveryPrepare 携带正 sample-domain 排他终点和正缺帧序号，Worker 不从 Tick 或拍号推导终点，只处理匹配的锁存。Held Preview 可在 producer 暂停处替换尚未渲染的未来，暂停期间允许继续消费已准备的内容。完整快照区分接纳的播放代次与已回执代次，Completed 不代替同代清理回执。见 ADR-AUDIO-021、022、024、025。
 
 初版音频子进程必须以 `win-x64` 独立 Native AOT、自包含发布，不允许在正式运行时依赖 JIT 编译，也不得生成或接受 `win-x86`、`win-arm64` 或 AnyCPU Worker 作为正式产物。Native AOT 不替代零分配、callback deadline、underrun、故障恢复和确定性验收。
 

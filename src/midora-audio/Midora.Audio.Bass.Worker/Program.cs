@@ -107,7 +107,7 @@ public static class Program
         }
         catch (Exception exception)
         {
-            control?.PublishFault(1);
+            control?.PublishFault(GetFaultCode(exception));
             global::System.Console.Error.WriteLine(exception);
             return 1;
         }
@@ -116,6 +116,9 @@ public static class Program
             control?.Dispose();
         }
     }
+
+    private static int GetFaultCode(Exception failure) =>
+        failure is OutputDrainException drain ? drain.FaultCode : 1;
 
     private static int RunProbe(
         string[] args,
@@ -189,10 +192,14 @@ public static class Program
             }
 
             if (command.Kind is AudioWorkerControlCommandKind.Stop
-                or AudioWorkerControlCommandKind.BufferingRecoveryPrepare)
+                or AudioWorkerControlCommandKind.BufferingRecoveryPrepare
+                or AudioWorkerControlCommandKind.Monitoring
+                or AudioWorkerControlCommandKind.HeldPreviewPause
+                or AudioWorkerControlCommandKind.HeldPreviewApplyPlan
+                or AudioWorkerControlCommandKind.HeldPreviewResume)
             {
-                // A late Stop or underrun response can race natural completion.
-                // Neither is an exchange-file request for the next generation.
+                // Playback-only commands can race the terminal publication.
+                // They are not idle host requests (payload can even be zero).
                 continue;
             }
 
@@ -345,7 +352,7 @@ public static class Program
             {
                 if (command.Kind == AudioWorkerControlCommandKind.PersistentStartPlayback)
                 {
-                    control.PublishFault(1);
+                    control.PublishFault(GetFaultCode(exception));
                 }
                 global::System.Console.Error.WriteLine(exception);
                 PublishPersistentResponse(
@@ -621,6 +628,7 @@ public static class Program
         bool stopRequested = false;
         bool flushOnStop = true;
         bool completed = false;
+        OutputDrain drain = default;
         bool heldPreviewPaused = false;
         long heldPreviewPlanGeneration = 0;
         while (!stopRequested && !completed)
@@ -646,6 +654,9 @@ public static class Program
                         throw new InvalidDataException("The held-preview producer is already paused.");
                     }
                     renderWorker.PauseAtProducerFrontier(TimeSpan.FromSeconds(5));
+                    // Holding a producer frontier is not an endpoint stall.
+                    // Resume can keep the current plan or replace its suffix.
+                    drain = default;
                     heldPreviewPaused = true;
                     control.PublishHeldPreviewStatus(
                         AudioWorkerState.HeldPreviewPaused,
@@ -668,7 +679,11 @@ public static class Program
                         planDirectory,
                         HeldPreviewPlanExchange.GetFileName(command.Payload));
                     MidiRenderPlan replacement = MidiRenderPlanFile.Read(replacementPath);
-                    renderer.ReplaceFuturePlan(replacement, renderer.RenderPositionFrames);
+                    long frontier = renderer.RenderPositionFrames;
+                    renderer.ReplaceFuturePlan(replacement, frontier);
+                    if (replacement.TotalFrameCount > frontier)
+                        renderWorker.ReopenCompletedProducerAtPausedFrontier(frontier);
+                    drain = default;
                     heldPreviewPlanGeneration = command.Payload;
                     renderWorker.ResumeFromProducerFrontier();
                     heldPreviewPaused = false;
@@ -730,6 +745,7 @@ public static class Program
                     // frontier, then restart output only after the new generation is
                     // prepared.
                     long consumerFrontierFrame = output.StopAndResetBufferedOutput();
+                    drain = default;
                     bool outerProducerPaused = false;
                     try
                     {
@@ -982,12 +998,28 @@ public static class Program
                 continue;
             }
 
-            completed = ring.ProducerCompleted && ring.AvailableFrameCount == 0;
-            AudioWorkerState state = completed
-                ? AudioWorkerState.Completed
-                : ring.IsBuffering
-                    ? AudioWorkerState.Buffering
-                    : AudioWorkerState.Playing;
+            try
+            {
+                completed = drain.Poll(output, ring, renderer.TotalFrameCount);
+            }
+            catch (OutputDrainException) when (output.DeviceLost || control.HasPendingStopCommand())
+            {
+                // The stop/loss path above owns cleanup if it interrupted observation.
+                continue;
+            }
+            if (completed)
+            {
+                if (control.TryDequeuePendingStop(out flushOnStop))
+                    stopRequested = true;
+                else if (output.DeviceLost || output.CallbackFaulted
+                    || requestedDeviceId is null && output.DefaultDeviceChanged
+                    || control.HasQueuedCommands())
+                    completed = false;
+                continue;
+            }
+            AudioWorkerState state = ring.IsBuffering && ring.ReadPositionFrame < renderer.TotalFrameCount
+                ? AudioWorkerState.Buffering
+                : AudioWorkerState.Playing;
             control.PublishRuntimeStatus(
                 state,
                 state == AudioWorkerState.Buffering ? ring.ReadPositionFrame : output.ConsumedFrameCount,
@@ -995,14 +1027,39 @@ public static class Program
                 ring.UnderrunCount,
                 output.CallbackAllocatedBytes,
                 GetRenderingAllocatedBytes(renderWorker, rollingSource, renderer));
-            if (!stopRequested && !completed)
-            {
-                Thread.Sleep(1);
-            }
+            Thread.Sleep(1);
         }
 
-        control.PublishState(stopRequested ? AudioWorkerState.Stopping : AudioWorkerState.Completed);
-        output.Stop(flushOnStop);
+        if (stopRequested)
+        {
+            control.PublishState(AudioWorkerState.Stopping);
+        }
+        else
+        {
+            // Publish both positions in the FIRST terminal snapshot, not just
+            // in the receipt after device release and cache finalization.
+            long submitted = output.ConsumedFrameCount;
+            long rendered = GetRenderPosition(renderer, playbackSpanSource);
+            if (submitted != renderer.TotalFrameCount || rendered != renderer.TotalFrameCount)
+                throw new OutputDrainException(
+                    $"Invalid playback end (submitted={submitted}, rendered={rendered}, total={renderer.TotalFrameCount}).");
+            control.PublishRuntimeStatus(AudioWorkerState.Completed, submitted, rendered, ring.UnderrunCount,
+                output.CallbackAllocatedBytes, GetRenderingAllocatedBytes(renderWorker, rollingSource, renderer));
+        }
+        try
+        {
+            if (!output.DeviceLost)
+            {
+                output.Stop(flushOnStop);
+            }
+        }
+        catch (MidoraAudioDeviceException) when (output.DeviceLost)
+        {
+            // Loss can race the last Stop/SetDevice call. Detach below and
+            // report the loss even when the caller requested Stop first.
+        }
+        if (output.DeviceLost)
+            output.Dispose();
         renderWorker.Stop();
         rollingSource?.StopPreparation();
         FinalizeAndMarkCacheCaptures(
@@ -1010,8 +1067,17 @@ public static class Program
             playbackSpanCacheStagingPath,
             renderer,
             playbackSpanSource);
+        output.Dispose();
+        if (!output.DeviceLost && (output.CallbackFaulted || output.CleanupFaulted
+            || requestedDeviceId is null && output.DefaultDeviceChanged))
+            throw new MidoraAudioDeviceException(
+                $"WASAPI output failed at stop (callback={output.CallbackFaulted}, defaultChanged={output.DefaultDeviceChanged}, cleanup={output.CleanupErrorCode}).");
+        AudioWorkerState terminal = output.DeviceLost ? AudioWorkerState.OutputDeviceUnavailable
+            : stopRequested ? AudioWorkerState.Stopped : AudioWorkerState.Completed;
+        if (terminal == AudioWorkerState.Completed && output.ConsumedFrameCount != renderer.TotalFrameCount)
+            throw new OutputDrainException("The final content position changed after the playback endpoint.");
         control.PublishRuntimeStatus(
-            stopRequested ? AudioWorkerState.Stopped : AudioWorkerState.Completed,
+            terminal,
             output.ConsumedFrameCount,
             GetRenderPosition(renderer, playbackSpanSource),
             ring.UnderrunCount,

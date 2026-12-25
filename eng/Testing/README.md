@@ -52,6 +52,8 @@ dotnet test src/midora-desktop/midora-desktop.slnx -c Release -e MIDORA_INTERACT
 
 [VI-a2 停止验证](PlaybackBaseline.md#stop-async)：[完整冷播配对](Read-PlaybackStopPairs.ps1)和[追加诊断](Read-PlaybackStopDiagnostics.ps1)均可离线复算。真实窗口、音频、故障注入和正式计时单列，默认不重跑。
 
+[VI-b1 端点验证](PlaybackBaseline.md#endpoint-drain)：短尾、监听重建、主动打断与故障注入。可离线重建每代设备提交量 / 有效内容量及首次完成顺序，实窗和实际设备另需授权。
+
 ## 仅在用户明确同意后运行
 
 先说明要验证的范围及影响。每次只开所需项目与开关，有更小范围时按测试名继续筛选。实窗测试可能抢焦点、弹菜单和捕获鼠标；实时音频测试会访问真实输出设备，可能发声。它们不互相授权，不授权 computer-use、本地发布、提交或推送。

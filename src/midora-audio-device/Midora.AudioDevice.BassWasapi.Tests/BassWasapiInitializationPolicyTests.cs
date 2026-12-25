@@ -169,11 +169,9 @@ public sealed class BassWasapiInitializationPolicyTests
         uint bufferedBytes,
         long expectedAudibleFrames)
     {
-        Assert.Equal(
-            expectedAudibleFrames,
-            BassWasapiOutputDevice.CalculateAudibleFrameCount(
-                submittedFrames,
-                bufferedBytes));
+        var timeline = new OutputSubmissionTimeline();
+        timeline.Append((int)submittedFrames, (int)submittedFrames);
+        Assert.Equal(expectedAudibleFrames, timeline.ResolveContent(timeline.Snapshot(bufferedBytes).Presented));
     }
 
     [Fact]

@@ -12,7 +12,6 @@ internal sealed unsafe class RollingPreparationRenderSource : IAudioRenderSource
     private readonly int _lowWatermarkFrames;
     private readonly int _resumeWatermarkFrames;
     private readonly int _transitionFrameCount;
-    private long _positionFrames;
     private int _watermarkBuffering;
     private int _transitionRemainingFrames;
     private bool _disposed;
@@ -80,7 +79,9 @@ internal sealed unsafe class RollingPreparationRenderSource : IAudioRenderSource
 
     public AudioFormat Format => _underlying.Format;
 
-    public long PositionFrames => Volatile.Read(ref _positionFrames);
+    // The prepared ring owns the absolute frontier. Keeping an independent
+    // sum here can conceal an old read cursor after a monitoring rewind.
+    public long PositionFrames => _prepared.ReadPositionFrame;
 
     public int PreparedFrameCount => _prepared.AvailableFrameCount;
 
@@ -125,7 +126,6 @@ internal sealed unsafe class RollingPreparationRenderSource : IAudioRenderSource
         if (result.FrameCount != 0)
         {
             ApplyMonitoringTransition(destination, result.FrameCount);
-            _positionFrames += result.FrameCount;
         }
         return result;
     }
@@ -193,11 +193,13 @@ internal sealed unsafe class RollingPreparationRenderSource : IAudioRenderSource
                 return false;
             }
             long frontier = explicitConsumerFrontier ?? PositionFrames;
-            _prepared.DiscardBufferedFramesAtReadPosition();
+            // The endpoint may rewind behind the frames that the outer
+            // producer already consumed. Reset both cursors to that same
+            // absolute frame; discarding the suffix alone retains an old epoch.
+            _prepared.ResetAtFramePosition(frontier);
             resettable.ResetForMonitoringColdStart(frontier, commands);
-            Volatile.Write(ref _positionFrames, frontier);
             _transitionRemainingFrames = _transitionFrameCount;
-            _ = _worker.RestartCompletedProducerAtPausedFrontier();
+            _worker.RestartGenerationAtPausedFrontier();
             Volatile.Write(ref _watermarkBuffering, 0);
             return true;
         }

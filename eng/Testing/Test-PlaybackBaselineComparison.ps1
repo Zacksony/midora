@@ -6,7 +6,7 @@ param([Parameter(Mandatory)][string]$Projection,[Parameter(Mandatory)][string]$B
     [string]$Interrupt,[string]$IndexReport,[string]$RestoreTrace,[string]$Simulated,[string]$Offline,
     [string]$StopTrace, [string]$SeekTrace, [string]$ReleaseTrace, [string]$MatrixReview,
       [string]$StopCommands, [string]$StopBarriers, [string]$DispatchTrace, [string]$PagedSeek,
-      [string]$StopPairDirectory)
+      [string]$StopPairDirectory, [string]$TailTrace, [string]$DrainFaults)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $compare=Join-Path $PSScriptRoot 'Compare-PlaybackBaseline.ps1'
@@ -544,6 +544,57 @@ if($RestoreTrace){
         $last=$part.Compiles[-1]
         $last.Start=$last.End=$part.Rows[-1].timestamp
     } 'unassigned compile' -Report $RestoreTrace
+}
+if($TailTrace){
+    $test=& $compare -Candidate $TailTrace -SummaryOnly | ConvertFrom-Json
+    if(!$test.Passed -or $test.Experiment -cne 'endpoint-drain-1'){throw 'Need a passing -DrainExperiment -TailRebuild trace.'}
+    Reject 'late receipt masks early completion' {
+        param($r)
+        ($r.Runs[0].Rows | Where-Object { $_.data.test -ceq 'tail' } | Select-Object -First 1).data.PositionFrame=0
+    } 'tiny/0|odd/0|silent/0|one/0' -Report $TailTrace
+    Reject 'recycled endpoint receipt' {
+        param($r)
+        $plays=@($r.Runs[0].Rows | Where-Object { $_.data.test -ceq 'tail' -and $_.data.Tag -ceq 'odd' })
+        $plays[1].data.generation=$plays[1].data.PersistentResponseGeneration=$plays[0].data.generation
+    } 'non-increasing tail generation' -Report $TailTrace
+    foreach($bad in @(
+        @(0,7,960,'content or ring divergence'),
+        @(1,5,1,'bad first frontier'),
+        @(2,4,1,'incoherent queue snapshot'),
+        @(3,4,1,'bad rewind'),
+        @(4,6,960,'producer was not reset'),
+        @(5,8,1,'incoherent queue snapshot'),
+        @(6,5,-480,'Completed before proof'),
+        @(7,4,1,'wrong Stop disposition'),
+        @(8,4,1,'stop order'),
+        @(9,6,-1,'device not quiescent')
+    )){
+        Reject "corrupt drain tag $($bad[0])" {
+            param($r)
+            $index=0
+            while($index -lt $r.Runs[0].DrainTrace.Count -and $r.Runs[0].DrainTrace[$index][3] -ne $bad[0]){++$index}
+            if($index -eq $r.Runs[0].DrainTrace.Count){throw "No trace step $($bad[0]) to mutate"}
+            $r.Runs[0].DrainTrace[$index][$bad[1]]+=$bad[2]
+        } $bad[3] -Report $TailTrace
+    }
+}
+if($DrainFaults){
+    Reject 'stalled device reported success' {
+        param($r)
+        ($r.Runs[0].Rows | Where-Object { $_.data.test -ceq 'drain-fault' -and $_.data.fault -ceq 'stalled' }).data.result='Completed'
+    } 'bad fault case' -Report $DrainFaults
+    Reject 'stop swallowed a simultaneous device loss' {
+        param($r)
+        ($r.Runs[0].Rows | Where-Object { $_.data.test -ceq 'drain-fault' -and $_.data.fault -ceq 'cancelLost' }).data.result='Stopped'
+    } 'bad fault case cancelLost' -Report $DrainFaults
+    Reject 'duplicate loss hides untested cancel during loss' {
+        param($r)
+        ($r.Runs[0].Rows | Where-Object { $_.data.test -ceq 'drain-fault' -and $_.data.fault -ceq 'cancelLost' }).data.fault='lost'
+    } 'duplicate drain-fault/lost' -Report $DrainFaults
+    Reject 'restart after a broken endpoint lost the last frame' {
+        param($r)
+        ($r.Runs[0].Rows | Where-Object { $_.data.test -ceq 'drain-fault' -and $_.data.fault -ceq 'unaligned' }).data.restartFrames--
+    } 'bad fault case unaligned' -Report $DrainFaults
 }
 # Do not accept a large time regression just because the events are unchanged.
 if($valid.Passed -and ($source | ConvertFrom-Json -Depth 32).Repeat -ge 3){

@@ -77,7 +77,10 @@ foreach($entry in @(
             # wait in the callback or in the active playback control loop.
             $source=Replace-Once $source 'Func<bool> stopCommandPending = control.HasPendingStopCommand;' 'bool simulateLoss = PlaybackBarrier.Inject("before-start-poll");
         Func<bool> stopCommandPending = control.HasPendingStopCommand;'
-            $source=Replace-Once $source 'if (output.DeviceLost)' 'if (simulateLoss || output.DeviceLost)'
+            # Simulate loss in the playback loop only, not in late Stop cleanup.
+            $source=Replace-Once $source 'if (output.DeviceLost)
+            {' 'if (simulateLoss || output.DeviceLost)
+            {'
             $source=Replace-Once $source 'control.PublishPersistentPlaybackAcceptance(generation);' 'control.PublishPersistentPlaybackAcceptance(generation); PlaybackBarrier.Hold("accepted");'
             $source=Replace-Once $source 'librariesLoaded: true);
                         PublishPersistentResponse(' 'librariesLoaded: true);

@@ -41,6 +41,10 @@ public sealed class PersistentBassMidiAudioWorkerHostIntegrationTests
                 // Delayed replies for a finished task must not be read as
                 // exchange-file generations or poison the next playback.
                 Assert.True(host.Control.TryEnqueueBufferingRecovery(91_000 + i, i));
+                Assert.True(host.Control.TryEnqueueHeldPreviewPause());
+                Assert.True(host.Control.TryEnqueueHeldPreviewApplyPlan(i));
+                Assert.True(host.Control.TryEnqueueHeldPreviewResume());
+                Assert.True(host.Control.TryEnqueueMonitoringCommands([MidiMonitoringCommand.EnableSource(i)]));
                 long generation = host.StartPlayback(request);
                 Assert.Equal(i, generation);
                 AudioWorkerStatus accepted = observer.ReadStatus();
@@ -249,9 +253,23 @@ public sealed class PersistentBassMidiAudioWorkerHostIntegrationTests
                 bufferingRecoverySpoolPath: null,
                 bufferingRecoveryMemoryFrameCapacity: 0,
                 playbackSpanCacheEnabled: false);
+            if (iteration == 0)
+            {
+                Assert.True(SpinWait.SpinUntil(() => session.Status.State == AudioWorkerState.Completed,
+                    TimeSpan.FromSeconds(5)));
+                var failure = Assert.Throws<MidoraAudioException>(() =>
+                    session.PauseHeldPreviewAtProducerFrontier(TimeSpan.FromSeconds(1)));
+                Assert.Contains("Completed", failure.Message, StringComparison.Ordinal);
+                Assert.Equal(AudioWorkerState.Completed, session.Status.State);
+            }
             session.Stop(flush: true, TimeSpan.FromSeconds(30));
 
             Assert.Equal(processId, host.ProcessId);
+            Assert.Throws<InvalidOperationException>(() => session.BeginBufferingRecovery(1024, 1));
+            Assert.Throws<InvalidOperationException>(() =>
+                session.EnqueueMonitoringCommands([MidiMonitoringCommand.EnableSource(0)]));
+            Assert.Throws<InvalidOperationException>(() =>
+                session.PauseHeldPreviewAtProducerFrontier(TimeSpan.FromSeconds(1)));
             Assert.False(host.HasExited);
             Assert.Equal(0, session.ExitCode);
         }

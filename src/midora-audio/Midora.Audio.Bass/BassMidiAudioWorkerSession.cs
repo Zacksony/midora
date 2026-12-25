@@ -632,37 +632,8 @@ public sealed class BassMidiAudioWorkerSession : IDisposable, IBassMidiAudioWork
     private AudioWorkerStatus WaitForHeldPreviewStatus(
         Func<AudioWorkerStatus, bool> predicate,
         TimeSpan timeout,
-        string operation)
-    {
-        ArgumentNullException.ThrowIfNull(predicate);
-        if (timeout <= TimeSpan.Zero)
-        {
-            throw new ArgumentOutOfRangeException(nameof(timeout));
-        }
-        long deadline = Environment.TickCount64 + checked((long)Math.Ceiling(timeout.TotalMilliseconds));
-        while (true)
-        {
-            AudioWorkerStatus status = Status;
-            if (predicate(status))
-            {
-                return status;
-            }
-            if (status.State is AudioWorkerState.Faulted
-                or AudioWorkerState.OutputDeviceUnavailable
-                || ExitCode is not null)
-            {
-                throw new MidoraAudioException(
-                    $"The audio worker could not {operation} held Preview; state={status.State}; "
-                    + $"fault={status.FaultCode}; exitCode={ExitCode}; stderr={StandardError}");
-            }
-            if (Environment.TickCount64 >= deadline)
-            {
-                throw new TimeoutException(
-                    $"The audio worker did not {operation} held Preview within the requested timeout.");
-            }
-            Thread.Sleep(1);
-        }
-    }
+        string operation) =>
+        HeldPreviewWorker.WaitForAcknowledgement(this, predicate, timeout, operation);
 
     private void MonitorProcess(
         Task<string> standardError,

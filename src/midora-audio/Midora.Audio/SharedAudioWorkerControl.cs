@@ -337,6 +337,7 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
         publication.Commit(publication.Current with
         {
             PersistentPlaybackAcceptedGeneration = generation,
+            FaultCode = 0,
             State = AudioWorkerState.Preparing
         });
     }
@@ -574,6 +575,15 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
 
         flush = true;
         return false;
+    }
+
+    internal bool HasQueuedCommands()
+    {
+        using ViewLease lease = new(this);
+        long read = Int64At(CommandReadPositionOffset);
+        long write = Volatile.Read(ref Int64At(CommandWritePositionOffset));
+        ValidateCommandRingPositions(read, write);
+        return read != write;
     }
 
     public bool HasPendingStopCommand()

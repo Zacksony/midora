@@ -14,6 +14,57 @@ namespace Midora.Audio.Bass.Tests;
 [SupportedOSPlatform("windows")]
 public sealed class BassMidiAudioWorkerSessionPolicyTests
 {
+    [Theory]
+    [InlineData(AudioWorkerState.Completed)]
+    [InlineData(AudioWorkerState.Stopping)]
+    [InlineData(AudioWorkerState.Stopped)]
+    [InlineData(AudioWorkerState.Faulted)]
+    [InlineData(AudioWorkerState.OutputDeviceUnavailable)]
+    public void LateHeldPauseCannotWaitForAnotherRequest(AudioWorkerState state)
+    {
+        var session = new SingleObservation(state);
+        Assert.Throws<MidoraAudioException>(() => HeldPreviewWorker.WaitForAcknowledgement(
+            session, s => s.State == AudioWorkerState.HeldPreviewPaused, TimeSpan.FromSeconds(5), "pause", 9));
+    }
+
+    [Fact]
+    public void CompletedReplacementAcknowledgesOnlyItsOwnPlaybackAndPlan()
+    {
+        static AudioWorkerStatus Wait(long generation, long plan) => HeldPreviewWorker.WaitForAcknowledgement(
+            new SingleObservation(AudioWorkerState.Completed),
+            s => s.State == AudioWorkerState.Completed && s.HeldPreviewPlanGeneration == plan,
+            TimeSpan.FromSeconds(5), "replace", generation);
+
+        Assert.Equal(24, Wait(9, 2).PositionFrame);
+        Assert.Throws<MidoraAudioException>(() => Wait(9, 3));
+        Assert.Throws<MidoraAudioException>(() => Wait(8, 2));
+    }
+
+    private sealed class SingleObservation(AudioWorkerState state) : IBassMidiAudioWorkerSession
+    {
+        private bool _read;
+        public AudioWorkerStatus Status
+        {
+            get
+            {
+                Assert.False(_read);
+                _read = true;
+                return new(state, 48000, 2400, 24, 24, 0, 0, 0, 0, 2, 9, 8);
+            }
+        }
+
+        public int? ExitCode => null;
+        public string? StandardError => null;
+        public void Dispose() { }
+        public void EnqueueMonitoringCommands(ReadOnlySpan<MidiMonitoringCommand> commands) => throw new NotSupportedException();
+        public long PauseHeldPreviewAtProducerFrontier(TimeSpan timeout) => throw new NotSupportedException();
+        public void ReplaceHeldPreviewFutureAndResume(MidiRenderPlan plan, long producerFrontierFrame,
+            TimeSpan timeout) => throw new NotSupportedException();
+        public void ResumeHeldPreviewFromProducerFrontier(TimeSpan timeout) => throw new NotSupportedException();
+        public void BeginBufferingRecovery(long recoveryEndFrame, long underrunCount) => throw new NotSupportedException();
+        public void Stop(bool flush, TimeSpan timeout) => throw new NotSupportedException();
+    }
+
     [RealtimeAudioFact]
     [Trait("Category", "Interactive")]
     [Trait("Device", "RealtimeAudio")]
@@ -611,6 +662,49 @@ public sealed class BassMidiAudioWorkerSessionPolicyTests
                 Directory.Delete(cacheRoot, recursive: true);
             }
         }
+    }
+
+    [RealtimeAudioFact]
+    [Trait("Category", "Interactive")]
+    [Trait("Device", "RealtimeAudio")]
+    public void NativeAotHeldPreviewCanExtendAfterFinalProductionButBeforeFinalPresentation()
+    {
+        InteractiveAudio.Require();
+        string? workerPath = Environment.GetEnvironmentVariable("MIDORA_TEST_NATIVE_AOT_REALTIME_WORKER");
+        if (string.IsNullOrWhiteSpace(workerPath) || !File.Exists(workerPath))
+            throw SkipException.ForSkip("Native AOT held preview requires MIDORA_TEST_NATIVE_AOT_REALTIME_WORKER.");
+        // Intentionally shorter than the prefill threshold: the producer is
+        // parked at EOS before the first callback takes any of this prefix.
+        using BassMidiAudioWorkerSession session = new(
+            new MidiRenderPlan(48_000, 48_000, []),
+            NativeAudioIntegrationEnvironment.RequireSoundFontPath(),
+            new BassMidiRendererSettings(750, 256),
+            AudioMasterSettings.LimiterV2,
+            renderAheadMilliseconds: 2000,
+            deviceBufferRequestMilliseconds: 50,
+            deviceId: null,
+            Path.GetFullPath(workerPath),
+            NativeAudioIntegrationEnvironment.RequireNativeDirectory(),
+            preparingTimeout: TimeSpan.FromSeconds(30),
+            allowManagedTestWorker: false);
+        var timeout = TimeSpan.FromSeconds(5);
+        long frontier = session.PauseHeldPreviewAtProducerFrontier(timeout);
+        Assert.Equal(48_000, frontier);
+        Assert.True(session.Status.PositionFrame < frontier);
+        session.ReplaceHeldPreviewFutureAndResume(new(48_000, 60_024, []), frontier, timeout);
+        Assert.True(SpinWait.SpinUntil(() => session.Status.State is AudioWorkerState.Completed
+            or AudioWorkerState.Faulted, timeout));
+        AudioWorkerStatus end = session.Status;
+        Assert.Equal(AudioWorkerState.Completed, end.State);
+        Assert.Equal(60_024, end.PositionFrame);
+        Assert.Equal(60_024, end.RenderPositionFrame);
+        Assert.Equal(1, end.HeldPreviewPlanGeneration);
+        Assert.Equal(0, end.FaultCode);
+        Assert.Throws<MidoraAudioException>(() => session.PauseHeldPreviewAtProducerFrontier(timeout));
+        Assert.Equal(0, end.UnderrunCount);
+        Assert.Equal(0, end.CallbackAllocatedBytes);
+        Assert.Equal(0, end.RenderingAllocatedBytes);
+        session.Stop(flush: true, timeout);
     }
 
     private static void VerifyHeldPreviewWorkerRoundTrip(

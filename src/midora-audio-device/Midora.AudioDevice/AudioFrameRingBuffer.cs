@@ -157,18 +157,18 @@ public sealed unsafe class AudioFrameRingBuffer : IAudioRenderSource, IDisposabl
     }
 
     /// <summary>
-    /// Opens a new producer generation at an empty, completed frontier. The
-    /// caller must own a stable producer frontier and keep the producer paused.
+    /// Appends to the completed prefix without changing the callback-owned
+    /// read frontier. The caller must own a paused, stable write frontier.
     /// </summary>
-    internal void ReopenCompletedProducerAtEmptyFrontier()
+    internal void ReopenCompletedProducer(long expectedWriteFrame)
     {
         if (_disposed
             || ProducerFaulted
             || !ProducerCompleted
-            || AvailableFrameCount != 0)
+            || WritePositionFrame != expectedWriteFrame)
         {
             throw new InvalidOperationException(
-                "A producer can only restart at an empty, completed, non-faulted frontier.");
+                "A producer can only restart at the expected completed, non-faulted frontier.");
         }
         Volatile.Write(ref _producerCompleted, 0);
     }

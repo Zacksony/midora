@@ -2,7 +2,7 @@
 
 2026-12-23 · [工作台](README.md) · [修订 6 · 11/11](18-Batch-VI-Decisions.md) · [修订 7 · 7/7](20-Batch-VI-Follow-up.md#questions) · [修订 8 · 1/1](20-Batch-VI-Follow-up.md#q-aud20) · [工程复测与人工清单](19-Batch-VI-Verification.md) · [调查](15-Batch-VI-Investigation.md#results) / [原始读数](16-Batch-VI-Observations.md)
 
-**状态：[VI-0 工程基线](21-Batch-VI-Baseline.md)已建立，[VI-a1 停止接收](22-Batch-VI-a1.md)、[VI-a2 异步停止](23-Batch-VI-a2.md)已实施，a3 未触发。下一步 [VI-b1](#end)。** W8 调查与 W9 实验已交付。修订 6～11 的 30 项决定均已确认，连同前五轮共 87/87。06、07 的原始占位和最终答复分别保留，两处正确性缺陷并入 [b2](#zero)。本表是计划，不登记 UAT-EP-09/10 通过。
+**状态：[VI-0 工程基线](21-Batch-VI-Baseline.md)已建立，[VI-a1 停止接收](22-Batch-VI-a1.md)、[VI-a2 异步停止](23-Batch-VI-a2.md)已实施，a3 未触发。[VI-b1 端点排尽](25-Batch-VI-b1.md)已实施，下一步 [VI-b2](#zero)。** W8 调查与 W9 实验已交付。修订 6～11 的 30 项决定均已确认，连同前五轮共 87/87。06、07 的原始占位和最终答复分别保留，两处正确性缺陷并入 [b2](#zero)。本表是计划，不登记 UAT-EP-09/10 通过。
 
 **2026-12-25 追加 EP-31：** 已确认 VI-c → [VI-d0 起播与试听](24-Batch-VI-d0-Startup.md) → VI-d → VI-e → VI-f。[修订 9 已确认 4/4](24-Batch-VI-d0-Startup.md#questions)，[修订 10 已确认 4/4](24-Batch-VI-d0-Startup.md#follow-up)，[修订 11 已确认 3/3](24-Batch-VI-d0-Startup.md#preview-questions)。[11 项结论及采用条件](24-Batch-VI-d0-Startup.md#decisions)已整理，未实施，人工验收并入②。
 
@@ -66,7 +66,7 @@
 
 ### a3 · 02 A 已许可，只有 a1+a2 后仍有接收长尾才实施
 
-**本轮结论：未触发，保留条件，不实施。** [a2 正式冷播](23-Batch-VI-a2.md#cold-stop) 3 轮回执到可编辑输入最坏 216.35 ms、输入排队最坏 49.48 ms，另一次反向顺序复核 196.79 / 48.54 ms。不需要用后台延迟接收换取解锁，仍等待本代清理完成。下一步 [b1](#end) 还需覆盖 [Completed 先于完整消费计数的对照反例](23-Batch-VI-a2.md#early-completion)与 [400 轨热播消费位置越界](23-Batch-VI-a2.md#monitor-overrun)；监听重建交错也纳入 M3。
+**本轮结论：未触发，保留条件，不实施。** [a2 正式冷播](23-Batch-VI-a2.md#cold-stop) 3 轮回执到可编辑输入最坏 216.35 ms、输入排队最坏 49.48 ms，另一次反向顺序复核 196.79 / 48.54 ms。不需要用后台延迟接收换取解锁，仍等待本代清理完成。后续 [b1 专项](25-Batch-VI-b1.md) 已分别覆盖 [Completed 先于完整消费计数的对照反例](23-Batch-VI-a2.md#early-completion)与 [400 轨热播消费位置越界](23-Batch-VI-a2.md#monitor-overrun)；监听重建交错也纳入 M3。
 
 - 回执前仍有 `Flush(true)` 或设备 `Free` 的耗时，不是延后接收能消除的。只在[复测](19-Batch-VI-Verification.md#stop) 证明回执后主因仍是独立接收时才做。若慢在别处，保留 a1+a2，先重新归因。
 - 候选：每会话串行接收，最多一份在执行、一份等待，受独立元数据预算和同 ProgramRoot 可用字节预留共同限制。只移交独立文件租约、只读目录和有效性凭据；不带可变工程、Worker 工作区、活动连接或旧 Window。Segment journal、普通 spool、playback span、compact 各自证明能否分离，不能整包无条件丢到线程池。
@@ -78,9 +78,11 @@
 
 ### b1 · 自然到尾与主动打断走不同路径
 
+**[实施与端点对照](25-Batch-VI-b1.md)。** 以下保留修复前的问题和判据。
+
 [边界实验](15-Batch-VI-Investigation.md#loop) 在 ring 刚空后观察到部分尾部仍排队，不能断言用户已经听到截尾。先通过正式路径加最后有效帧标记和反例；若现有实现已安全，交付判据和测试，不凭排队读数硬加等待。
 
-- [Worker](../../src/midora-audio/Midora.Audio.Bass.Worker/Program.cs) 区分“最后一段生产完”“ring 已交付”“最后有效帧通过端点可观察边界”“可以释放设备”。当前 Worker 在生产完成且 ring 为空时就可发布 Completed，随后默认调用输出 Stop 并清队列。控制器也会据此收尾或重启，但[持久会话](../../src/midora-audio/Midora.Audio.Bass/PersistentBassMidiAudioWorkerSession.cs)读到 Completed 后不再入队 Stop。所以必须改对完成判据，不能只让主端晚点轮询。
+- [Worker](../../src/midora-audio/Midora.Audio.Bass.Worker/Program.cs) 区分“最后一段生产完”“ring 已交付”“最后有效帧通过端点可观察边界”“可以释放设备”。修复前 Worker 在生产完成且 ring 为空时就可发布 Completed，随后默认调用输出 Stop 并清队列。控制器也会据此收尾或重启，但[持久会话](../../src/midora-audio/Midora.Audio.Bass/PersistentBassMidiAudioWorkerSession.cs)读到 Completed 后不再入队 Stop。所以必须改对完成判据，不能只让主端晚点轮询。
 - [输出设备](../../src/midora-audio-device/Midora.AudioDevice.BassWasapi/Internals/BassWasapiOutputDevice.cs) 现有 StopAndResetBufferedOutput 会停输出，不作为轮询接口。另取一致的只读提交进度与排队估计；冻结最后一个有效音乐帧所处的设备提交区间排他终点，计入先前插入的等待静音，排除后续填零。不要等“队列字节为零”（回调会补零），也不能以波形值判断有效性。含 Limiter 的有效尾部只能交付一次；不追加 release、额外 5 ms 或虚构音乐帧。
 - 自然结束由 Worker 非回调侧判定推进，保持可中断；主动 Stop、Seek、切换、设备异常优先作废旧未来。明确推进停滞的上限、错误码与清理策略，按实际设备周期与可观测进度校准；驱动失联或没有可靠读数不能永等或冒报自然成功。80 ms 仅为历史对照，不能用作定时停止。连续循环换圈不执行曲尾排空。
 
@@ -285,6 +287,6 @@
 | d～f | §13.10、13.19、[§24.9](../Midora-SRS-Initial-Release-v0.1/24-Arrangement-Hierarchy-and-Preview.md)、INV-011/060/065/067/068/070/071/132 | 工作区与读取预算、监听真实切换位置、原子拒绝和安全退路；不改 canonical 合同。改变设备重置/发布先更新相关 ADR |
 | g～i | [§4.1.4](../Midora-SRS-Initial-Release-v0.1/04-Time-Conductor-and-Global-Musical-Events.md)、§13.3～10、13.15～19、13.30、§17 状态栏与 §19.10、INV-018/021/043/067/068/070 | 首段与圈坐标、手动交接与待播跳转顺序、非循环终点、连续能力拒绝及来源保留、恢复边界、播放内存与配额、临时事件流复用、命令和状态版本。涉及正式合同才同步改正文、[定位表与不变量](../Midora-SRS-Initial-Release-v0.1/22-Requirement-Locator-and-Cross-System-Invariants.md) |
 
-**已发现的历史差异：** §13.30 仍写控制 ABI v4、单副本 seqlock 和最多 1,024 次重试。[实际控制实现](../../src/midora-audio/Midora.Audio/SharedAudioWorkerControl.cs) 与 [ADR-AUDIO-021/022](../Midora-Audio-Backend-Architecture-Decisions.md) 已到 v9：读者持有已发布快照槽，恢复命令带缺帧序号。后续按当前可工作行为保留，不能按旧描述回退。§13.19.13 事件文件的独立 seqlock 仍然有效。控制环的 **1,024 条命令容量** 和旧状态读取重试数也不是一回事。
+**已发现的历史差异：** §13.30 原写控制 ABI v4、单副本 seqlock 和最多 1,024 次重试。[实际控制实现](../../src/midora-audio/Midora.Audio/SharedAudioWorkerControl.cs) 与 [ADR-AUDIO-021/022](../Midora-Audio-Backend-Architecture-Decisions.md) 已到 v9：读者持有已发布快照槽，恢复命令带缺帧序号。VI-b1 已按 12 A 同步 §13.30 和 INV-134，未变更 ABI。后续按当前可工作行为保留，不能按旧描述回退。§13.19.13 事件文件的独立 seqlock 仍然有效。控制环的 **1,024 条命令容量** 和旧状态读取重试数也不是一回事。
 
 **回退单位：** a1 的读写成对撤回、a3 单独撤回，c 回到现有提示；d0 各项独立撤回且保留起播测量与正确性断言；d 的三个步骤与 e 可分别撤回；f2 可退回已验证的 Worker 重置流程；g～i 任何一项不通过，对应路径不启用，主端与 Worker 必须一同回退到同版本。这里指开发版本成对撤回，不是允许运行时在连续循环不可用时偷偷切换到旧实现。b2 的正确性断言不能随性能优化撤回。均不得靠放宽阈值、取消既有验证、增大默认缓冲或引入新的项目持久化字段通过验收。

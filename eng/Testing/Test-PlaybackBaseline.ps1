@@ -16,6 +16,10 @@ param(
     [switch] $WindowTransport,
     [switch] $StopCommands,
     [switch] $StopBarriers,
+    [switch] $Drain,
+    [switch] $DrainExperiment,
+    [switch] $TailRebuild,
+    [switch] $DrainFaults,
     [switch] $PagedSeek,
     [switch] $AllowRealtimeAudio,
     [switch] $AllowWindow
@@ -33,7 +37,11 @@ if ($audio -and !$AllowRealtimeAudio) { throw 'Missing -AllowRealtimeAudio. Curr
 if ($window -and !$AllowWindow) { throw 'Missing -AllowWindow. Current user permission is required.' }
 if ($Suite -eq 'end' -and $First+$Repeat -gt 6) { throw 'end: indices 0..5' }
 if ($Suite -eq 'journal' -and $First+$Repeat -gt 3) { throw 'journal: indices 0..2' }
-if ($Suite -ne 'buffers' -and ($Ahead -ne 100 -or $Request -ne 50)) { throw 'Only buffers accepts other settings.' }
+if ($Drain -and $Suite -ne 'endpoint') { throw 'Drain cases require the endpoint suite.' }
+if ($TailRebuild -and (!$Drain -or $Request -ne 50 -or $Ahead -ne 100)) { throw 'Tail rebuild requires -Drain and default buffers.' }
+if ($DrainFaults -and (!$Drain -or !$DrainExperiment -or $TailRebuild -or $Request -ne 50 -or $Ahead -ne 100)) { throw 'Drain fault tests require -Drain -DrainExperiment, default buffers and no -TailRebuild.' }
+if ($DrainExperiment -and !($Drain -or $Suite -eq 'monitor')) { throw 'Trace only the dedicated drain or monitoring cases.' }
+if ($Suite -ne 'buffers' -and !$Drain -and ($Ahead -ne 100 -or $Request -ne 50)) { throw 'Only buffers and drain accept other settings.' }
 
 if ($RangeExperiment -and $Suite -notin 'restore','range'){throw 'Range instrumentation requires range or restore.'}
 if ($StopExperiment -and $Suite -notin 'windowend','windowcontrol' -and !($Suite -eq 'interrupt' -and $InterruptTimings)){
@@ -63,7 +71,10 @@ function Assert-Subject([string]$pair) {
     if ($stamp.Schema -ne 1 -or $stamp.Worker -cne 'NativeAOT/win-x64' -or $stamp.Configuration -cne 'Release') {
         throw 'Unrecognized subject manifest.'
     }
-    if($stamp.Contains('Experiment') -ne ($Suite -eq 'block' -or $RangeExperiment -or $StopExperiment -or $StopBarriers) -or
+    if($stamp.Contains('Experiment') -ne ($Suite -eq 'block' -or $RangeExperiment -or $StopExperiment -or $StopBarriers -or $DrainExperiment) -or
+        ($DrainExperiment -and ($stamp.Experiment -cne 'endpoint-drain-1' -or
+        $stamp.DrainSource -cne (Get-FileHash "$PSScriptRoot/PlaybackDrainTrace.cs").Hash -or
+        $stamp.ExperimentScript -cne (Get-FileHash "$PSScriptRoot/New-PlaybackDrainExperiment.ps1").Hash)) -or
         ($StopBarriers -and ($stamp.Experiment -cne 'stop-barriers-1' -or
         $stamp.ExperimentScript -cne (Get-FileHash "$PSScriptRoot/New-PlaybackBarrierExperiment.ps1").Hash)) -or
         ($StopExperiment -and ($stamp.Experiment -cnotin 'journal-timing-1','journal-release-1' -or
@@ -94,6 +105,10 @@ function Invoke-Guard($directory,$index) {
     $psi.Environment['MIDORA_VI_RANGE_TRACE']=[string][int]$RangeExperiment.IsPresent
     $psi.Environment['MIDORA_VI_STOP_TRACE']=[string][int]$StopExperiment.IsPresent
     $psi.Environment['MIDORA_VI_BARRIERS']=[string][int]$StopBarriers.IsPresent
+    $psi.Environment['MIDORA_VI_DRAIN']=[string][int]$DrainExperiment.IsPresent
+    $psi.Environment['MIDORA_VI_TAIL_REBUILD']=[string][int]$TailRebuild.IsPresent
+    $psi.Environment['MIDORA_VI_DRAIN_FAULTS']=[string][int]$DrainFaults.IsPresent
+    $null=$psi.Environment.Remove('MIDORA_VI_DRAIN_INJECT')
     $psi.Environment['MIDORA_VI_PEER']='0'
     $psi.UseShellExecute=$false
     $psi.CreateNoWindow=$true
@@ -129,6 +144,21 @@ try {
     Write-Host "Run: $work"
     $bin="$work/probe"
     $probeOptions=@()
+    if ($Drain) {
+        Copy-Item -LiteralPath "$PSScriptRoot/PlaybackDrainCases.cs" -Destination "$work/PlaybackDrainCases.cs"
+        @'
+<Project>
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'PlaybackProbe'">
+    <PathMap>$(MSBuildThisFileDirectory)=/_/probe-drain/,$(PathMap)</PathMap>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'PlaybackProbe'">
+    <Compile Remove="Endpoint.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)PlaybackDrainCases.cs" />
+  </ItemGroup>
+</Project>
+'@ | Set-Content -LiteralPath "$work/Drain.targets" -Encoding utf8NoBOM
+        $probeOptions+="-p:CustomAfterMicrosoftCommonTargets=$work/Drain.targets"
+    }
     if ($MatrixReview) {
         # Repeat the five configurations queried by the VI-a1 investigation.
         # Preserve fixture generation, exact duration, cold/hot pairs and sampling.
@@ -196,6 +226,27 @@ long seekGeneration = Field<long>(Field<object>(backend.Device, "_session"), "_g
         double seekStop = backend.EnterStop;
 '@
             $patch['backend.Allocation,']="seekStop, seekGeneration, backend.Allocation,"
+            # This isolated diagnostic must not strand a latched underrun by
+            # withholding the only controller that can supply its recovery.
+            # Keep the wrap itself outside this wait, and still fail health
+            # on any starvation. Do not change the original A/B executable.
+            $patch['double limit = Now + 10000;']=@'
+double limit = Now + 10000;
+        long recoveryRequested = -1;
+'@
+            $patch['Check(!backend.Device.IsFaulted && Now < limit, "ring not drained");']=@'
+if (backend.Device.IsFaulted || backend.OutputDeviceSelectionRequired || Now >= limit)
+                throw new InvalidOperationException($"Wait for completion: position={backend.PositionFrames}/{backend.Plan.TotalFrameCount}, rendered={backend.RenderPositionFrames}, recovery={backend.CurrentRecovery}, underruns={backend.Device.UnderrunCount}, lost={backend.OutputDeviceSelectionRequired}, fault={backend.FaultDescription}.");
+            if (backend.CurrentRecovery is { } latch && latch.UnderrunCount != recoveryRequested)
+            {
+                Console.Error.WriteLine($"Unexpected interruption recovery: {latch}");
+                recoveryRequested = latch.UnderrunCount;
+                buffering++;
+                c.Update();
+                if (c.State is PlaybackState.Error or PlaybackState.Stopped)
+                    throw new InvalidOperationException("Failed interruption recovery", c.LastError);
+            }
+'@
         }
         foreach ($item in $patch.GetEnumerator()) {
             $at=$source.IndexOf($item.Key, [StringComparison]::Ordinal)
@@ -394,6 +445,9 @@ object[] args = type.GetConstructors().Single().GetParameters().Length switch
     if($window -and $instrumentDispatch){ $report.StopDispatch='stopping-ui-2' }
     if($StopCommands){ $report.StopCommands='stop-commands-1' }
     if($StopBarriers){ $report.StopBarriers='stop-barriers-2' }
+    if($Drain){ $report.Drain='worker-endpoint-1' }
+    if($TailRebuild){ $report.TailRebuild='monitor-tail-2' }
+    if($DrainFaults){ $report.DrainFaults='drain-faults-2' }
     if($PagedSeek){ $report.PagedSeek='paged-ruler-1' }
     function Save-Report {
         $report | ConvertTo-Json -Depth 22 | Set-Content -LiteralPath "$work/results.new" -Encoding utf8NoBOM
@@ -426,6 +480,13 @@ object[] args = type.GetConstructors().Single().GetParameters().Length switch
         $left=0L
         foreach($f in $remaining){ $left+=$f.Length }
         $part=[ordered]@{Index=$index; Guard=$guard; Rows=$rows; ResidualFiles=$remaining.Count; ResidualBytes=$left}
+        if ($DrainExperiment -and !$DrainFaults) {
+            $part.DrainTrace=@(Get-Content -LiteralPath "$programDir/audio-worker/drain.csv" | ForEach-Object {
+                $numbers=[long[]]$_.Split(',')
+                if($numbers.Count -ne 9){throw 'Malformed output trace.'}
+                ,$numbers
+            })
+        }
         if($RangeExperiment){
             $samples=@(Get-Content -Encoding utf8 -LiteralPath "$programDir/compile.csv" | ForEach-Object {
                 $numbers=$_.Split(',')
