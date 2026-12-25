@@ -9,8 +9,8 @@ public sealed partial class DesktopSessionController
     private sealed record TimelineLoop(TimelineWorkspaceViewModel Owner, TickRange Anchor, TickRange Range);
 
     public bool IsLoopEnabled => _context?.Loop is not null;
-    public bool CanToggleLoop => IsLoopEnabled || ActiveWorkspace is TimelineWorkspaceViewModel owner
-        && SelectionLoop(owner) is not null;
+    public bool CanToggleLoop => !IsForegroundTaskRunning && !InTransportTransition && (IsLoopEnabled
+        || ActiveWorkspace is TimelineWorkspaceViewModel owner && SelectionLoop(owner) is not null);
     public string LoopToolTip => _context?.Loop is { } loop
         ? $"Loop: {loop.Owner.Header} · Project ticks [{loop.Range.StartTick}, {loop.Range.EndTick})"
         : "Loop Time Range";
@@ -26,6 +26,7 @@ public sealed partial class DesktopSessionController
 
     internal void SetLoopEnabled(bool enabled)
     {
+        if (IsForegroundTaskRunning || InTransportTransition) return;
         if (!enabled) { ApplyLoop(null); return; }
         if (ActiveWorkspace is not TimelineWorkspaceViewModel owner || SelectionLoop(owner) is not { } loop)
             throw new InvalidOperationException("Select a non-empty range inside the active timeline first.");
@@ -34,7 +35,7 @@ public sealed partial class DesktopSessionController
 
     private void OnTimeRangeCommitted(TimelineWorkspaceViewModel owner)
     {
-        if (owner.IsDisposed || !Workspaces.Contains(owner)) return;
+        if (IsForegroundTaskRunning || InTransportTransition || owner.IsDisposed || !Workspaces.Contains(owner)) return;
         if (_context?.Loop is { } loop)
         {
             if (ReferenceEquals(ActiveWorkspace, owner) && SelectionLoop(owner) is { } next)
@@ -55,12 +56,24 @@ public sealed partial class DesktopSessionController
 
     private void ApplyLoop(TimelineLoop? loop)
     {
-        if (_context is not { } context) return;
+        if (_context is not { } context || InTransportTransition) return;
+        // Validation and accepting the loop are synchronous. Only a running
+        // transport may need to drain and restart after the range is accepted.
+        Task restart = context.Playback?.SetLoopAsync(loop?.Range) ?? Task.CompletedTask;
         context.Loop = loop;
-        // SetLoop accepts the range before a possible cold restart. Even if the
-        // backend then fails, the button must still reflect the accepted range.
-        try { context.Playback?.SetLoop(loop?.Range); }
-        finally { NotifyLoop(); }
+        NotifyLoop();
+        if (!restart.IsCompletedSuccessfully) _ = ObserveLoopRestartAsync(context, restart);
+    }
+
+    private async Task ObserveLoopRestartAsync(ProjectContext context, Task restart)
+    {
+        try { await restart; }
+        catch (OperationCanceledException) { } // Stopped during re-preparation.
+        catch (Exception ex)
+        {
+            if (ReferenceEquals(context, _context))
+                SetStatusMessage($"Restart loop: {ex.Message}", isError: true);
+        }
     }
 
     private void NotifyLoop()

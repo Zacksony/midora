@@ -50,6 +50,7 @@ public partial class MainWindow
 
         try
         {
+            if (!await PrepareForModalSurfaceAsync() || !CanReceiveWindowRequest()) return FileOpenOutcome.Busy;
             return await _fileOpen.RunAsync(select, CheckFileAsync, ConfirmSwitchAsync, OpenCheckedFileAsync);
         }
         catch (Exception exception)
@@ -62,7 +63,7 @@ public partial class MainWindow
 
     private async Task<bool> ConfirmSwitchAsync(string title)
     {
-        if (_session.PlaybackState == PlaybackState.Stopping || !StopPlaybackForProjectCommand(title))
+        if (!await StopPlaybackForProjectCommandAsync(title))
             return false;
         _session.StopPitchAuditionForFileSwitch();
         return await ConfirmCloseCurrentProjectAsync();

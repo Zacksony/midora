@@ -24,6 +24,11 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
 {
     private readonly object _sync = new();
     private readonly object _projectGate = new();
+    // A worker may be validating a journal or waiting on storage at stop. This
+    // must never serialize the dispatcher reading revision/lock/clock state.
+    // Never enter this gate while holding _sync; only the short configuration
+    // swap below needs both, in cache -> session order, without storage calls.
+    private readonly object _audioCacheGate = new();
     private readonly MidoraCompiler _compiler = new();
     private readonly ProjectEditingTimeSession _editingTime;
     private readonly ProjectCompilationExecutionMode _executionMode;
@@ -59,7 +64,8 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
     private bool _forceImmediateCompilation;
     private bool _compilerMirrorRecoveryRequired;
     private int _editLockCount;
-    private bool _disposed;
+    private int _playbackReadLocks;
+    private volatile bool _disposed;
 
     internal Action<CancellationToken>? CompilationSnapshotSynchronizationStartingForTests
     {
@@ -246,7 +252,7 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
     {
         get
         {
-            lock (_sync)
+            lock (_audioCacheGate)
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
                 return _audioCacheStore?.Warning ?? _audioCacheWarning;
@@ -257,7 +263,7 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
     {
         get
         {
-            lock (_sync)
+            lock (_audioCacheGate)
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
                 return _audioCacheStore?.GetSnapshot();
@@ -624,7 +630,7 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
                     {
                         return;
                     }
-                    if (_editLockCount != 0)
+                    if (_editLockCount != _playbackReadLocks)
                     {
                         SetCompilationStateLocked(ProjectCompilationState.Outdated);
                         continue;
@@ -891,7 +897,10 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
         return result;
     }
 
-    public CanonicalCompiledResult CompileForPlayback(long startTick, long? endTick)
+    public CanonicalCompiledResult CompileForPlayback(long startTick, long? endTick) =>
+        CompileForPlayback(startTick, endTick, CancellationToken.None);
+
+    internal CanonicalCompiledResult CompileForPlayback(long startTick, long? endTick, CancellationToken cancellationToken)
     {
         lock (_projectGate)
         {
@@ -934,7 +943,7 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
                     Purpose = CompilationPurpose.Playback,
                     StartTick = startTick,
                     EndTick = endTick
-                });
+                }, cancellationToken: cancellationToken);
             lock (_sync)
             {
                 _playbackRangeCompilationCount++;
@@ -1096,10 +1105,10 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
 
     public AudioCacheWarning ResetAudioCacheGenerations()
     {
-        lock (_sync)
+        InvalidateSampleDomainCaches();
+        lock (_audioCacheGate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            ClearSampleDomainCachesCore();
             AudioCacheSessionSnapshot? snapshot = _audioCacheStore?.GetSnapshot();
             if (snapshot is null)
             {
@@ -1127,7 +1136,7 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
             normalizedRootPath = rootPath;
         }
 
-        lock (_sync)
+        lock (_audioCacheGate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             AudioCacheSessionSnapshot? current = _audioCacheStore?.GetSnapshot();
@@ -1164,6 +1173,7 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
         AudioCacheSessionStore? previous;
         try
         {
+            lock (_audioCacheGate)
             lock (_sync)
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
@@ -1184,7 +1194,7 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
 
     public bool TryReadReusableAudio(string key, out byte[] payload)
     {
-        lock (_sync)
+        lock (_audioCacheGate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_audioCacheStore is not null
@@ -1200,7 +1210,7 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
 
     public AudioCachePublishResult PublishReusableAudio(string key, ReadOnlySpan<byte> payload)
     {
-        lock (_sync)
+        lock (_audioCacheGate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_audioCacheStore is null)
@@ -1222,7 +1232,7 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
         Stream destination,
         out long payloadLength)
     {
-        lock (_sync)
+        lock (_audioCacheGate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_audioCacheStore is not null
@@ -1241,7 +1251,7 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
         Stream source,
         long payloadLength)
     {
-        lock (_sync)
+        lock (_audioCacheGate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_audioCacheStore is null)
@@ -1264,7 +1274,7 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
     public ReusableAudioReadLease? AcquireReusableAudioReadLease(
         IReadOnlyList<string> keys)
     {
-        lock (_sync)
+        lock (_audioCacheGate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             return _audioCacheStore?.AcquireReusableReadLease(keys);
@@ -1275,7 +1285,7 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
     {
         get
         {
-            lock (_sync)
+            lock (_audioCacheGate)
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
                 return _audioCacheStore?.SupportsReusableAudioPackJournals == true;
@@ -1295,15 +1305,15 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
             Path.GetFullPath(journalDirectory), StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("Invalid journal directory.", nameof(journalDirectory));
         AudioCacheSessionStore? owner;
-        lock (_sync) { owner = _disposed ? null : _audioCacheStore; }
+        lock (_audioCacheGate) { owner = _disposed ? null : _audioCacheStore; }
         if (owner is null || !spool.BelongsTo(owner))
         {
             spool.Dispose();
             return;
         }
         owner.AdoptOwnedJournal(spool, AudioCachePackJournal.GetDirectoryPath(spool.Path),
-            completedKeys, _sync, () => !_disposed && ReferenceEquals(_audioCacheStore, owner));
-        lock (_sync)
+            completedKeys, _audioCacheGate, () => !_disposed && ReferenceEquals(_audioCacheStore, owner));
+        lock (_audioCacheGate)
         {
             if (!_disposed && ReferenceEquals(_audioCacheStore, owner))
                 _audioCacheWarning = owner.GetSnapshot().Warning;
@@ -1316,7 +1326,7 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
     {
         ArgumentNullException.ThrowIfNull(spool);
         ArgumentNullException.ThrowIfNull(slices);
-        lock (_sync)
+        lock (_audioCacheGate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_audioCacheStore is null)
@@ -1331,7 +1341,7 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
 
     public void InvalidateReusableAudio(string key)
     {
-        lock (_sync)
+        lock (_audioCacheGate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             _audioCacheStore?.InvalidateReusable(key);
@@ -1346,7 +1356,7 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(owner);
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
-        lock (_sync)
+        lock (_audioCacheGate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             _audioCacheStore?.RegisterReusableGeneration(owner, key);
@@ -1360,7 +1370,7 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
     public void RegisterReusableAudioGenerations(
         IReadOnlyList<AudioCacheGenerationBinding> bindings)
     {
-        lock (_sync)
+        lock (_audioCacheGate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             _audioCacheStore?.RegisterReusableGenerations(bindings);
@@ -1369,7 +1379,7 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
 
     public bool TryCompactReusableAudio(bool isStopped, TimeSpan idleDuration)
     {
-        lock (_sync)
+        lock (_audioCacheGate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             return _audioCacheStore?.TryCompactReusable(isStopped, idleDuration) == true;
@@ -1378,7 +1388,7 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
 
     public int ClearInactiveAudioCacheSessions()
     {
-        lock (_sync)
+        lock (_audioCacheGate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             return _audioCacheStore?.ClearInactiveSessions() ?? 0;
@@ -1388,7 +1398,7 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
     public AudioCacheSessionStore.AudioRecoverySpool CreateBufferingRecoverySpool(
         long lengthBytes)
     {
-        lock (_sync)
+        lock (_audioCacheGate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_audioCacheStore is null)
@@ -1407,7 +1417,7 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
     public AudioCacheSessionStore.AudioRecoverySpool CreateSparseTransientAudioSpool(
         long lengthBytes)
     {
-        lock (_sync)
+        lock (_audioCacheGate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_audioCacheStore is null)
@@ -1423,7 +1433,7 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
     public void DisableReusableAudioRetention(string reason)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(reason);
-        lock (_sync)
+        lock (_audioCacheGate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_audioCacheStore is null)
@@ -1538,6 +1548,28 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
         }
     }
 
+    // Freeze source mutations immediately, but let the outstanding revision
+    // finish compiling. The usual edit lock cancels/suspends that compiler.
+    // No source is read until any edit already past its admission has left
+    // the project gate and the current compilation is available.
+    internal IDisposable AcquirePlaybackReadLock()
+    {
+        lock (_sync)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            _editLockCount = checked(_editLockCount + 1);
+            _playbackReadLocks++;
+            return new ProjectEditLockLease(this, playbackRead: true);
+        }
+    }
+
+    internal void WaitForSourcePublication(CancellationToken cancellationToken)
+    {
+        while (!Monitor.TryEnter(_projectGate, 25))
+            cancellationToken.ThrowIfCancellationRequested();
+        Monitor.Exit(_projectGate);
+    }
+
     public IDisposable AcquireProjectEditLock()
     {
         lock (_sync)
@@ -1597,6 +1629,14 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
             }
         }
 
+        AudioCacheSessionStore? audioCacheStore;
+        lock (_audioCacheGate)
+        {
+            audioCacheStore = _audioCacheStore;
+            _audioCacheStore = null;
+        }
+        Cleanup(() => audioCacheStore?.Dispose());
+
         lock (_sync)
         {
             Cleanup(ClearSampleDomainCachesCore);
@@ -1620,9 +1660,6 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
             _pendingChanges = new();
             CompilationChanged = null;
             EffectiveSoundFontChanged = null;
-            AudioCacheSessionStore? audioCacheStore = _audioCacheStore;
-            _audioCacheStore = null;
-            Cleanup(() => audioCacheStore?.Dispose());
             Cleanup(_editingTime.Dispose);
             Cleanup(_compiler.Dispose);
             _editLockCount = 0;
@@ -1638,7 +1675,7 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
             throw new AggregateException("Project compilation session cleanup failed.", failures);
     }
 
-    private void ReleaseProjectEditLock()
+    private void ReleaseProjectEditLock(bool playbackRead)
     {
         lock (_sync)
         {
@@ -1650,18 +1687,19 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
             {
                 throw new InvalidOperationException("The Project edit lock lease has already been released.");
             }
+            if (playbackRead) _playbackReadLocks--;
             _editLockCount--;
-            if (_editLockCount == 0 && !IsCompilationAttemptCurrentCore())
+            if (_editLockCount == _playbackReadLocks && !IsCompilationAttemptCurrentCore())
             {
                 ScheduleCompilationLocked(immediate: true);
             }
         }
     }
 
-    private sealed class ProjectEditLockLease(ProjectCompilationSession owner) : IDisposable
+    private sealed class ProjectEditLockLease(ProjectCompilationSession owner, bool playbackRead = false) : IDisposable
     {
         private ProjectCompilationSession? _owner = owner;
 
-        public void Dispose() => Interlocked.Exchange(ref _owner, null)?.ReleaseProjectEditLock();
+        public void Dispose() => Interlocked.Exchange(ref _owner, null)?.ReleaseProjectEditLock(playbackRead);
     }
 }

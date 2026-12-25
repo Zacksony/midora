@@ -191,6 +191,7 @@ public partial class MainWindow : Window
     private bool CanReceiveWindowRequest() => !_fileOpen.InProgress && WindowAvailableForFileOpen();
 
     private bool WindowAvailableForFileOpen() =>
+        _session.PlaybackState != Midora.Playback.PlaybackState.Stopping && !_pendingProjectStop &&
         !Dispatcher.HasShutdownStarted && !_closeApproved && !_closeRequestInProgress &&
         !_operationInProgress && _session.ActiveForegroundTask is null &&
         IsVisible && IsEnabled && !ComponentDispatcher.IsThreadModal &&
@@ -271,7 +272,7 @@ public partial class MainWindow : Window
 
     private async void OnNewProjectClick(object sender, RoutedEventArgs e)
     {
-        if (!StopPlaybackForProjectCommand("New Project") || !await ConfirmCloseCurrentProjectAsync()) return;
+        if (!await StopPlaybackForProjectCommandAsync("New Project") || !await ConfirmCloseCurrentProjectAsync()) return;
         NewProjectDialog dialog = new()
         {
             Owner = this
@@ -315,7 +316,7 @@ public partial class MainWindow : Window
             ShowError("Save Project", "Saving is disabled while damaged Arrangement object placeholders remain. Delete every damaged placeholder first, or discard this Project session.");
             return false;
         }
-        if (!StopPlaybackForProjectCommand("Save Project")) return false;
+        if (!await StopPlaybackForProjectCommandAsync("Save Project", saving: true)) return false;
         string? firstPath = null;
         ProjectPersistenceCoordinator? persistence = _session.Persistence;
         if (persistence?.RequiresFormatUpgrade == true)
@@ -450,7 +451,7 @@ public partial class MainWindow : Window
             ShowError("Save Project Copy", "Save Copy is disabled while damaged Arrangement object placeholders remain.");
             return;
         }
-        if (!StopPlaybackForProjectCommand("Save Project Copy")) return;
+        if (!await StopPlaybackForProjectCommandAsync("Save Project Copy", saving: true)) return;
         FilePicker dialog = CreateProjectSaveDialog("Save Project Copy", FilePickerPurpose.SaveCopy);
         if (!dialog.Pick(this)) return;
         if (await ConfirmSaveDestinationAsync(dialog.FileName, _session.Persistence) is not { } target) return;
@@ -475,7 +476,7 @@ public partial class MainWindow : Window
 
     private async Task OpenApplicationPreferencesAsync(ApplicationPreferencesPage initialPage)
     {
-        if (!PrepareForModalSurface()) return;
+        if (!await PrepareForModalSurfaceAsync()) return;
         if (!_session.CanReceiveSharedSettings)
         {
             ShowError("Application Preferences",
@@ -567,9 +568,9 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnInstrumentCatalogsClick(object sender, RoutedEventArgs e)
+    private async void OnInstrumentCatalogsClick(object sender, RoutedEventArgs e)
     {
-        if (!PrepareForModalSurface())
+        if (!await PrepareForModalSurfaceAsync())
         {
             return;
         }
@@ -639,33 +640,48 @@ public partial class MainWindow : Window
     {
         try
         {
-            if (StopPlaybackForProjectCommand("Close Project") && await ConfirmCloseCurrentProjectAsync())
+            if (await StopPlaybackForProjectCommandAsync("Close Project") && await ConfirmCloseCurrentProjectAsync())
                 await _session.CloseProjectAsync();
         }
         catch (Exception ex) { ShowError("Close Project", ex.Message); }
     }
 
-    private bool StopPlaybackForProjectCommand(string command)
+    private bool _pendingProjectStop;
+
+    private async Task<bool> StopPlaybackForProjectCommandAsync(string command, bool saving = false)
     {
-        if (!PrepareForModalSurface()) return false;
-        if (_operationInProgress)
+        if (_operationInProgress || _pendingProjectStop || !_session.CanStartProjectCommand)
         {
             _session.SetStatusMessage(
-                $"{command} cannot start while another foreground task is running. Midora does not queue tasks.",
+                $"{command} cannot start while another task is running or stopping. Midora does not queue tasks.",
                 isError: true);
             return false;
         }
         if (!_session.IsPlaybackActive) return true;
+        var document = _session.Document;
+        _transportRequest++;
+        _spaceStartedPlayback = false;
+        _pendingProjectStop = true;
         try
         {
-            _session.StopPlayback();
-            return !_session.IsPlaybackActive;
+            try { await _session.StopPlaybackAsync(); }
+            catch (Exception exception)
+            {
+                if (!StillOwner()) return false;
+                string reason = $"Playback cleanup did not complete: {exception.Message}";
+                _session.SetStatusMessage(reason, isError: true);
+                if (saving) ShowError(command, reason + "\n\nSaving can continue.");
+                else if (MessageDialog.Show(this,
+                    reason + "\n\nThe audio engine may require a reset. Continue with this operation?",
+                    command, MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                    return false;
+            }
+            return StillOwner();
         }
-        catch (Exception exception)
-        {
-            ShowError(command, $"Playback cleanup did not complete: {exception.Message}");
-            return false;
-        }
+        finally { _pendingProjectStop = false; }
+
+        bool StillOwner() => !_closeApproved && !Dispatcher.HasShutdownStarted && !_operationInProgress
+            && !_session.IsPlaybackActive && ReferenceEquals(document, _session.Document);
     }
 
     private async Task<bool> ConfirmCloseCurrentProjectAsync()
@@ -718,12 +734,19 @@ public partial class MainWindow : Window
         }, canCancel: true);
         if (workspace is not null) RestoreModalCommandFocus(workspace, source);
     }
-    private void OnNavigateBackClick(object sender, RoutedEventArgs e) => _session.NavigateBack();
-    private void OnNavigateForwardClick(object sender, RoutedEventArgs e) => _session.NavigateForward();
-
-    private void OnWorkspaceTabListClick(object sender, RoutedEventArgs e)
+    private async void OnNavigateBackClick(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button button) return;
+        if (await PrepareForNavigationAsync()) _session.NavigateBack();
+    }
+
+    private async void OnNavigateForwardClick(object sender, RoutedEventArgs e)
+    {
+        if (await PrepareForNavigationAsync()) _session.NavigateForward();
+    }
+
+    private async void OnWorkspaceTabListClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button button || !await PrepareForNavigationAsync()) return;
         ContextMenu menu = new() { PlacementTarget = button, Placement = PlacementMode.Bottom };
         foreach (WorkspaceViewModel workspace in _session.Workspaces)
         {
@@ -770,30 +793,42 @@ public partial class MainWindow : Window
         if (_session.ActiveWorkspace is { } workspace) InvokeRegionSelectionCommand(workspace, Key.D);
     }
 
+    private long _transportRequest;
+
     private async void OnPlayClick(object sender, RoutedEventArgs e)
     {
+        if (!_session.CanPlayback || _pendingProjectStop || _operationInProgress) return;
+        long request = ++_transportRequest;
+        var document = _session.Document;
         try
         {
-            if (!await RefreshSharedSettingsAsync()) return;
-            await _session.StartPlaybackAsync();
+            if (!await RefreshSharedSettingsAsync() || request != _transportRequest
+                || !ReferenceEquals(document, _session.Document) || !_session.CanPlayback) return;
             _spaceStartedPlayback = true;
+            await _session.StartPlaybackAsync();
+            if (request != _transportRequest) return;
         }
         catch (OperationCanceledException)
         {
+            if (request != _transportRequest) return;
             _spaceStartedPlayback = false;
         }
         catch (Exception exception)
         {
+            if (request != _transportRequest || !ReferenceEquals(document, _session.Document)) return;
             _spaceStartedPlayback = false;
             ShowError("Play", exception.Message);
         }
         _ = Dispatcher.BeginInvoke(DispatcherPriority.Input, RestorePlaybackShortcutFocus);
     }
 
-    private void OnStopClick(object sender, RoutedEventArgs e)
+    private async void OnStopClick(object sender, RoutedEventArgs e)
     {
+        if (!_session.CanStopPlayback || _pendingProjectStop) return;
+        _transportRequest++;
         _spaceStartedPlayback = false;
-        RunSynchronous("Stop", _session.StopPlayback);
+        try { await _session.StopPlaybackAsync(); }
+        catch (Exception ex) { ShowError("Stop", ex.Message); }
     }
 
     private void OnPrimaryTransportClick(object sender, RoutedEventArgs e)
@@ -818,24 +853,30 @@ public partial class MainWindow : Window
 
     private async void OnResetPlaybackClick(object sender, RoutedEventArgs e)
     {
+        if (!_session.CanAutoStopProject || _pendingProjectStop || _operationInProgress) return;
+        ++_transportRequest;
+        _spaceStartedPlayback = false;
         Exception? audioInitializationFailure = null;
         bool completed = await RunOperationAsync(
             "Reset Playback Engine",
             async cancellationToken =>
             {
-                _session.ResetPlaybackEngine();
+                // Reserve this command before stopping and keep it reserved
+                // across the gap between the old worker and the new one.
+                await _session.ResetPlaybackEngineAsync();
                 audioInitializationFailure =
                     await InitializeAudioWorkerForActiveProjectAsync(cancellationToken);
             },
             canCancel: false,
-            lockLevel: DesktopTaskLockLevel.FullApplication);
+            lockLevel: DesktopTaskLockLevel.ProjectEdit);
         if (completed)
         {
             ReportAudioWorkerInitializationFailure(audioInitializationFailure);
         }
     }
 
-    private void OnPlaybackTimerTick(object? sender, EventArgs e)
+    private bool _pollingPlayback;
+    private async void OnPlaybackTimerTick(object? sender, EventArgs e)
     {
         _session.RefreshCompilationProgress();
         long now = Environment.TickCount64;
@@ -844,10 +885,13 @@ public partial class MainWindow : Window
             _nextProjectRuntimeInformationRefresh = now + 1_000;
             _session.RefreshProjectRuntimeInformation();
         }
-        if (_reportingPlaybackFailure || !_session.IsPlaybackActive) return;
+        if (_pollingPlayback || _reportingPlaybackFailure || !_session.IsPlaybackActive || _session.InTransportTransition) return;
+        _pollingPlayback = true;
+        var document = _session.Document;
         try
         {
-            _session.UpdatePlayback();
+            await _session.UpdatePlaybackAsync();
+            if (!ReferenceEquals(document, _session.Document) || _closeApproved) return;
             // A backend fault can be reported as a state transition without
             // throwing. The next timer tick exits before UpdatePlayback.
             if (_session.PlaybackFailure is { } failure)
@@ -857,10 +901,12 @@ public partial class MainWindow : Window
             }
             FollowActivePlayback(force: false);
         }
+        catch (OperationCanceledException) { } // Stop won during internal restart.
         catch (Exception exception)
         {
-            ReportPlaybackFailure(exception);
+            if (ReferenceEquals(document, _session.Document) && !_closeApproved) ReportPlaybackFailure(exception);
         }
+        finally { _pollingPlayback = false; }
     }
 
     private void ReportPlaybackFailure(Exception failure)
@@ -1029,10 +1075,10 @@ public partial class MainWindow : Window
         });
     }
 
-    private void RunAfterMenuClosed(object sender, Action action)
+    private async void RunAfterMenuClosed(object sender, Action action)
     {
         ArgumentNullException.ThrowIfNull(action);
-        if (!PrepareForModalSurface()) return;
+        if (!await PrepareForModalSurfaceAsync()) return;
 
         // A Popup owns a separate HWND. Close it and let the current routed input
         // event unwind before an edit rebuilds ItemsSource-backed WPF collections.
@@ -1922,7 +1968,7 @@ public partial class MainWindow : Window
     private async Task OpenWorkspacePropertiesCoreAsync(WorkspaceViewModel workspace)
     {
         using IDisposable? objectListFocus = PreserveObjectListCommandFocus();
-        if (!PrepareForModalSurface()) return;
+        if (!await PrepareForModalSurfaceAsync()) return;
         ObjectPropertiesViewModel? properties = null;
         if (workspace is TimelineWorkspaceViewModel { IsConductor: true }
             && workspace.Selection.Ids.Count == 1 && workspace.Selection.Primary is MidoraId conductorId
@@ -2607,15 +2653,17 @@ public partial class MainWindow : Window
         return true;
     }
 
-    private void OnAddSubVoiceClick(object sender, RoutedEventArgs e)
+    private async void OnAddSubVoiceClick(object sender, RoutedEventArgs e)
     {
+        if (!await PrepareForModalSurfaceAsync()) return;
         if (sender is not FrameworkElement { DataContext: InstrumentWorkspaceViewModel { ObjectId: MidoraId instrumentId } workspace }) return;
         RunSynchronous("Create SubVoice", () => ExecuteAndSelectCreated(
             ProjectDomainEditCommands.CreateSubVoice(instrumentId), workspace));
     }
 
-    private void OnDuplicateSubVoiceClick(object sender, RoutedEventArgs e)
+    private async void OnDuplicateSubVoiceClick(object sender, RoutedEventArgs e)
     {
+        if (!await PrepareForModalSurfaceAsync()) return;
         if (_session.ActiveWorkspace is not InstrumentWorkspaceViewModel
             {
                 ObjectId: MidoraId instrumentId,
@@ -2637,8 +2685,9 @@ public partial class MainWindow : Window
     private void OnInstrumentStructureDeleteClick(object sender, RoutedEventArgs e) =>
         DeleteWorkspaceSelection();
 
-    private void OnMoveSubVoiceClick(object sender, RoutedEventArgs e)
+    private async void OnMoveSubVoiceClick(object sender, RoutedEventArgs e)
     {
+        if (!await PrepareForModalSurfaceAsync()) return;
         if (sender is not FrameworkElement { Tag: string directionText }
             || !int.TryParse(directionText, out int direction)
             || _session.ActiveWorkspace is not InstrumentWorkspaceViewModel
@@ -2734,8 +2783,9 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnSelectInstrumentColorClick(object sender, RoutedEventArgs e)
+    private async void OnSelectInstrumentColorClick(object sender, RoutedEventArgs e)
     {
+        if (!await PrepareForModalSurfaceAsync()) return;
         if (!_session.CanEditProject
             || _session.ActiveWorkspace is not InstrumentWorkspaceViewModel { ObjectId: MidoraId instrumentId }
             || _session.Project?.EventInstruments.FirstOrDefault(value => value.Id == instrumentId)
@@ -3284,8 +3334,9 @@ public partial class MainWindow : Window
             : throw new FormatException($"{label} must be blank or a base-10 integer.");
     }
 
-    private void OnAddInstrumentStateClick(object sender, RoutedEventArgs e)
+    private async void OnAddInstrumentStateClick(object sender, RoutedEventArgs e)
     {
+        if (!await PrepareForModalSurfaceAsync()) return;
         if (sender is not FrameworkElement
             {
                 DataContext: InstrumentWorkspaceViewModel
@@ -3321,7 +3372,7 @@ public partial class MainWindow : Window
         });
     }
 
-    private void OnPreviewNotePressed(object? sender, PianoKeyEventArgs e)
+    private async void OnPreviewNotePressed(object? sender, PianoKeyEventArgs e)
     {
         if (sender is not FrameworkElement
             {
@@ -3350,21 +3401,32 @@ public partial class MainWindow : Window
             ShowError("Start Held Preview", "Create or select a SubVoice before using Selected SubVoice Preview.");
             return;
         }
-        BeginAudition("Start Held Preview", () => _session.StartHeldEventInstrumentPreview(
-            new EventInstrumentPreviewRequest(
-                instrumentId,
-                subVoiceId,
-                e.Note,
-                e.Velocity,
-                GateLengthTicks: null,
-                CursorTick: _session.CurrentTick)));
+        long request = ++_auditionRequest;
+        if (CanReceiveSettings && !await TryRefreshSettingsAsync(background: false)) return;
+        if (_session.IsInstrumentKeyboardPreview && !_session.InTransportTransition
+            && !await _session.StopEventInstrumentKeyboardPreviewForEditingAsync()) return;
+        if (_settingsClosed || request != _auditionRequest || _operationInProgress
+            || !ReferenceEquals(workspace, _session.ActiveWorkspace) || _session.InTransportTransition) return;
+        try
+        {
+            await _session.StartKeyboardPreviewAsync(new EventInstrumentPreviewRequest(
+                instrumentId, subVoiceId, e.Note, e.Velocity, GateLengthTicks: null, CursorTick: _session.CurrentTick),
+                () => !_settingsClosed && request == _auditionRequest
+                    && ReferenceEquals(workspace, _session.ActiveWorkspace));
+        }
+        catch (Exception ex) { ShowError("Start Held Preview", ex.Message); }
     }
 
-    private void OnPreviewNoteReleased(object? sender, PianoKeyEventArgs e) =>
-        EndAudition("End Held Preview", _session.EndHeldPreviewGate);
-
-    private void OnAddLogicalParameterClick(object sender, RoutedEventArgs e)
+    private async void OnPreviewNoteReleased(object? sender, PianoKeyEventArgs e)
     {
+        _auditionRequest++;
+        try { await _session.EndKeyboardPreviewAsync(); }
+        catch (Exception ex) { ShowError("End Held Preview", ex.Message); }
+    }
+
+    private async void OnAddLogicalParameterClick(object sender, RoutedEventArgs e)
+    {
+        if (!await PrepareForModalSurfaceAsync()) return;
         if (sender is not FrameworkElement
             {
                 DataContext: InstrumentWorkspaceViewModel
@@ -3392,8 +3454,9 @@ public partial class MainWindow : Window
             workspace));
     }
 
-    private void OnAddLogicalParameterEventBindingClick(object sender, RoutedEventArgs e)
+    private async void OnAddLogicalParameterEventBindingClick(object sender, RoutedEventArgs e)
     {
+        if (!await PrepareForModalSurfaceAsync()) return;
         if (sender is not FrameworkElement
             {
                 DataContext: InstrumentWorkspaceViewModel
@@ -3421,8 +3484,9 @@ public partial class MainWindow : Window
         _ = ShowModalDialog(dialog);
     }
 
-    private void OnAddEnumItemClick(object sender, RoutedEventArgs e)
+    private async void OnAddEnumItemClick(object sender, RoutedEventArgs e)
     {
+        if (!await PrepareForModalSurfaceAsync()) return;
         if (_session.ActiveWorkspace is not InstrumentWorkspaceViewModel
             {
                 ObjectId: MidoraId instrumentId,
@@ -3466,6 +3530,7 @@ public partial class MainWindow : Window
 
     private async void OnEditLogicalParameterDefinitionClick(object sender, RoutedEventArgs e)
     {
+        if (!await PrepareForModalSurfaceAsync()) return;
         if (_session.ActiveWorkspace is not InstrumentWorkspaceViewModel
             {
                 ObjectId: MidoraId instrumentId,
@@ -3521,8 +3586,9 @@ public partial class MainWindow : Window
                 dialog.ParameterName));
     }
 
-    private void OnAddMappingFunctionClick(object sender, RoutedEventArgs e)
+    private async void OnAddMappingFunctionClick(object sender, RoutedEventArgs e)
     {
+        if (!await PrepareForModalSurfaceAsync()) return;
         if (sender is not FrameworkElement { DataContext: InstrumentWorkspaceViewModel { ObjectId: MidoraId instrumentId } }
             || _session.Project is null) return;
         EventInstrument instrument = _session.Project.EventInstruments.Single(item => item.Id == instrumentId);
@@ -3562,12 +3628,13 @@ public partial class MainWindow : Window
         e.Handled = true;
     }
 
-    private void ShowMappingFunctionDialog(
+    private async void ShowMappingFunctionDialog(
         MidoraId instrumentId,
         MidoraId? functionId,
         string? initialName = null,
         string? initialExpression = null)
     {
+        if (!await PrepareForModalSurfaceAsync()) return;
         if (_session.Project?.EventInstruments.FirstOrDefault(value => value.Id == instrumentId)
             is not EventInstrument instrument)
         {
@@ -3765,9 +3832,9 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnOpenArrangementClick(object sender, RoutedEventArgs e)
+    private async void OnOpenArrangementClick(object sender, RoutedEventArgs e)
     {
-        if (_session.HasProject) _session.OpenArrangement();
+        if (_session.HasProject && await PrepareForNavigationAsync()) _session.OpenArrangement();
     }
 
     private void OnOpenDiagnosticsClick(object sender, RoutedEventArgs e) => OpenTreeWorkspace(ProjectTreeNodeKind.Diagnostics);
@@ -3893,24 +3960,27 @@ public partial class MainWindow : Window
         OnResetEditorPreferencesClick(sender, e);
     }
 
-    private void OpenTreeWorkspace(ProjectTreeNodeKind kind)
+    private async void OpenTreeWorkspace(ProjectTreeNodeKind kind)
     {
+        if (!await PrepareForModalSurfaceAsync()) return;
         ProjectTreeNode? node = _session.ProjectTree.FirstOrDefault(item => item.Kind == kind);
         if (node is not null) _session.OpenWorkspace(node);
     }
 
-    private void OnCloseWorkspaceClick(object sender, RoutedEventArgs e)
+    private async void OnCloseWorkspaceClick(object sender, RoutedEventArgs e)
     {
         if (sender is FrameworkElement { DataContext: WorkspaceViewModel workspace })
         {
-            RunSynchronous("Close Tab", () => _session.CloseWorkspace(workspace));
             e.Handled = true;
+            if (await PrepareForModalSurfaceAsync() && _session.Workspaces.Contains(workspace))
+                RunSynchronous("Close Tab", () => _session.CloseWorkspace(workspace));
         }
     }
 
-    private void OnCloseOtherWorkspacesClick(object sender, RoutedEventArgs e)
+    private async void OnCloseOtherWorkspacesClick(object sender, RoutedEventArgs e)
     {
-        if (sender is not FrameworkElement { DataContext: WorkspaceViewModel keep }) return;
+        if (sender is not FrameworkElement { DataContext: WorkspaceViewModel keep }
+            || !await PrepareForModalSurfaceAsync() || !_session.Workspaces.Contains(keep)) return;
         foreach (WorkspaceViewModel workspace in _session.Workspaces.Where(item => !ReferenceEquals(item, keep)).ToArray())
         {
             if (!RunSynchronous("Close Tab", () => _session.CloseWorkspace(workspace))) return;
@@ -5564,13 +5634,20 @@ public partial class MainWindow : Window
             (sender as TimelineSurface)?.Focus();
             return;
         }
-        RunSynchronous("Set Playback Cursor", () => _session.SetPlaybackCursor(
-            timeline?.ToProjectTick(project, e.Tick) ?? e.Tick));
+        SetPlaybackCursor(timeline?.ToProjectTick(project, e.Tick) ?? e.Tick);
+    }
+
+    private async void SetPlaybackCursor(long tick)
+    {
+        if (_session.InTransportTransition || _session.IsForegroundTaskRunning) return;
+        try { await _session.SetPlaybackCursorAsync(tick); }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { ShowError("Set Playback Cursor", ex.Message); }
     }
 
     private void OnTimelineTimeRangeSelected(object? sender, TimelineTimeRangeEventArgs e)
     {
-        if (sender is not TimelineSurface { DataContext: TimelineWorkspaceViewModel workspace }
+        if (_session.InTransportTransition || sender is not TimelineSurface { DataContext: TimelineWorkspaceViewModel workspace }
             || !ReferenceEquals(workspace, _session.ActiveWorkspace)) return;
         RunSynchronous("Set Time Range", () => workspace.SetTimeRange(e.StartTick, e.EndTick));
     }
@@ -6636,6 +6713,7 @@ public partial class MainWindow : Window
 
     private void OnSetTimeRangeFromObjectsClick(object sender, RoutedEventArgs e)
     {
+        if (_session.InTransportTransition) return;
         if (_session.ActiveWorkspace is not TimelineWorkspaceViewModel workspace)
         {
             ShowUnavailable("Set Time Range", "Select at least one timeline object first.");
@@ -6665,6 +6743,7 @@ public partial class MainWindow : Window
 
     private void OnClearTimeRangeClick(object sender, RoutedEventArgs e)
     {
+        if (_session.InTransportTransition) return;
         if (_session.ActiveWorkspace is TimelineWorkspaceViewModel workspace)
         {
             RunSynchronous("Clear Time Range", workspace.ClearTimeRange);
@@ -7619,8 +7698,9 @@ public partial class MainWindow : Window
         }
     });
 
-    private void OnAddParameterLaneClick(object sender, RoutedEventArgs e)
+    private async void OnAddParameterLaneClick(object sender, RoutedEventArgs e)
     {
+        if (!await PrepareForModalSurfaceAsync()) return;
         if (_session.ActiveWorkspace is not TimelineWorkspaceViewModel
             {
                 Mode: TimelineWorkspaceMode.Segment,
@@ -7999,8 +8079,9 @@ public partial class MainWindow : Window
             () => workspace.Selection.Clear());
     }
 
-    private void OnAddParameterMappingClick(object sender, RoutedEventArgs e)
+    private async void OnAddParameterMappingClick(object sender, RoutedEventArgs e)
     {
+        if (!await PrepareForModalSurfaceAsync()) return;
         if (_session.ActiveWorkspace is not InstrumentWorkspaceViewModel workspace
             || workspace.ObjectId is not MidoraId instrumentId
             || _session.Project is null) return;
@@ -8025,8 +8106,9 @@ public partial class MainWindow : Window
             workspace));
     }
 
-    private void OnEditParameterMappingClick(object sender, RoutedEventArgs e)
+    private async void OnEditParameterMappingClick(object sender, RoutedEventArgs e)
     {
+        if (!await PrepareForModalSurfaceAsync()) return;
         if (_session.ActiveWorkspace is not InstrumentWorkspaceViewModel
             {
                 ObjectId: MidoraId instrumentId,
@@ -8063,8 +8145,9 @@ public partial class MainWindow : Window
                     ])));
     }
 
-    private void OnMoveParameterMappingClick(object sender, RoutedEventArgs e)
+    private async void OnMoveParameterMappingClick(object sender, RoutedEventArgs e)
     {
+        if (!await PrepareForModalSurfaceAsync()) return;
         if (sender is not FrameworkElement
             {
                 Tag: string directionText,
@@ -8094,8 +8177,9 @@ public partial class MainWindow : Window
                     target)));
     }
 
-    private void OnAddMappingStepClick(object sender, RoutedEventArgs e)
+    private async void OnAddMappingStepClick(object sender, RoutedEventArgs e)
     {
+        if (!await PrepareForModalSurfaceAsync()) return;
         if (sender is not FrameworkElement
             {
                 DataContext: InstrumentWorkspaceViewModel
@@ -8138,8 +8222,9 @@ public partial class MainWindow : Window
         _ = ShowModalDialog(dialog);
     }
 
-    private void OnMoveMappingStepClick(object sender, RoutedEventArgs e)
+    private async void OnMoveMappingStepClick(object sender, RoutedEventArgs e)
     {
+        if (!await PrepareForModalSurfaceAsync()) return;
         if (sender is not FrameworkElement
             {
                 Tag: string directionText,
@@ -8164,8 +8249,9 @@ public partial class MainWindow : Window
                 target)));
     }
 
-    private void OnAddEnvelopeClick(object sender, RoutedEventArgs e)
+    private async void OnAddEnvelopeClick(object sender, RoutedEventArgs e)
     {
+        if (!await PrepareForModalSurfaceAsync()) return;
         if (_session.ActiveWorkspace is not InstrumentWorkspaceViewModel
             {
                 ObjectId: MidoraId instrumentId
@@ -8439,7 +8525,7 @@ public partial class MainWindow : Window
     private async void OnMidiExportClick(object sender, RoutedEventArgs e)
     {
         if (_session.Project is not MidoraProject project) return;
-        if (!StopPlaybackForProjectCommand("MIDI Export")) return;
+        if (!await StopPlaybackForProjectCommandAsync("MIDI Export")) return;
         string? initialDirectory = new FilePickerDirectories().Begin(FilePickerPurpose.MidiExport).Directory
             ?? (_session.Persistence?.CurrentProjectPath is string currentPath
             ? Path.GetDirectoryName(currentPath)
@@ -8532,7 +8618,7 @@ public partial class MainWindow : Window
     private async void OnAudioRenderClick(object sender, RoutedEventArgs e)
     {
         if (_session.Project is null) return;
-        if (!StopPlaybackForProjectCommand("Render Audio")) return;
+        if (!await StopPlaybackForProjectCommandAsync("Render Audio")) return;
         if (!await RefreshSharedSettingsAsync()) return;
         if (_preferences.GetEnabledSoundFontPaths().Length == 0)
         {
@@ -8676,8 +8762,9 @@ public partial class MainWindow : Window
 
     private void OnAboutClick(object sender, RoutedEventArgs e) => OpenAboutDialog();
 
-    private void OpenAboutDialog()
+    private async void OpenAboutDialog()
     {
+        if (!await PrepareForModalSurfaceAsync()) return;
         AboutDialog dialog = new();
         _ = ShowModalDialog(dialog);
     }
@@ -8759,7 +8846,8 @@ public partial class MainWindow : Window
         TaskPresentation presentation = TaskPresentation.Immediate,
         bool background = false)
     {
-        if (_operationInProgress || _session.IsForegroundTaskRunning)
+        if (_pendingProjectStop || _session.PlaybackState == Midora.Playback.PlaybackState.Stopping
+            || _operationInProgress || _session.IsForegroundTaskRunning)
         {
             _session.SetStatusMessage("Another foreground task is already running. Midora does not queue foreground tasks.", isError: true);
             return false;
@@ -8846,8 +8934,29 @@ public partial class MainWindow : Window
 
     internal bool PrepareForModalSurface()
     {
-        if (_session.ActiveWorkspace is not InstrumentWorkspaceViewModel) return true;
-        return _session.StopEventInstrumentKeyboardPreviewForEditing();
+        // Synchronous consumers may validate readiness, never wait on the
+        // dispatcher. Stop is requested at the command's async entry point.
+        if (_session.IsInstrumentKeyboardPreview)
+        {
+            _ = PrepareForModalSurfaceAsync();
+            return false;
+        }
+        return _session.PlaybackState != Midora.Playback.PlaybackState.Stopping;
+    }
+
+    // Reading another workspace is allowed even during a main playback
+    // drain. Only a keyboard audition belongs to the tab being left.
+    private Task<bool> PrepareForNavigationAsync() =>
+        _session.IsInstrumentKeyboardPreview ? PrepareForModalSurfaceAsync() : Task.FromResult(true);
+
+    private async Task<bool> PrepareForModalSurfaceAsync()
+    {
+        if (_session.PlaybackState == Midora.Playback.PlaybackState.Stopping) return false;
+        if (!_session.IsInstrumentKeyboardPreview) return true;
+        var source = _session.ActiveWorkspace;
+        _auditionRequest++;
+        return await _session.StopEventInstrumentKeyboardPreviewForEditingAsync()
+            && ReferenceEquals(source, _session.ActiveWorkspace) && !_closeApproved;
     }
 
     private bool? ShowModalDialog(Window dialog)
@@ -8899,20 +9008,30 @@ public partial class MainWindow : Window
             }));
     }
 
-    private void OnEditingSurfaceContextMenuOpening(object sender, ContextMenuEventArgs e)
+    private async void OnEditingSurfaceContextMenuOpening(object sender, ContextMenuEventArgs e)
     {
-        if (_session.ActiveWorkspace is InstrumentWorkspaceViewModel)
+        if (!_session.IsInstrumentKeyboardPreview) return;
+        e.Handled = true;
+        DependencyObject? source = e.OriginalSource as DependencyObject;
+        FrameworkElement? target = FindVisualAncestor<FrameworkElement>(source);
+        while (target is not null && target.ContextMenu is null)
+            target = FindVisualAncestor<FrameworkElement>(GetUiParent(target));
+        if (target?.ContextMenu is { } menu && await PrepareForModalSurfaceAsync()
+            && target.IsLoaded && ReferenceEquals(menu, target.ContextMenu))
         {
-            _ = PrepareForModalSurface();
+            menu.PlacementTarget = target;
+            menu.Placement = PlacementMode.MousePoint;
+            menu.IsOpen = true;
         }
     }
 
-    private void OnMainMenuSubmenuOpened(object sender, RoutedEventArgs e)
+    private async void OnMainMenuSubmenuOpened(object sender, RoutedEventArgs e)
     {
-        if (_session.ActiveWorkspace is InstrumentWorkspaceViewModel)
-        {
-            _ = PrepareForModalSurface();
-        }
+        if (!_session.IsInstrumentKeyboardPreview || e.OriginalSource is not MenuItem item) return;
+        // Keyboard navigation can open the menu without pointer preflight.
+        item.IsSubmenuOpen = false;
+        if (await PrepareForModalSurfaceAsync() && item.IsLoaded && item.IsEnabled)
+            item.IsSubmenuOpen = true;
     }
 
     private void OnAnyTabSelectionChangedForPreviewPriority(object sender, SelectionChangedEventArgs e)
@@ -8920,7 +9039,7 @@ public partial class MainWindow : Window
         if (e.OriginalSource is TabControl
             && _session.ActiveWorkspace is InstrumentWorkspaceViewModel)
         {
-            _ = PrepareForModalSurface();
+            _ = PrepareForModalSurfaceAsync();
         }
     }
 
@@ -9065,12 +9184,13 @@ public partial class MainWindow : Window
         InvalidateFileDrop();
         if (_closeApproved) return;
         e.Cancel = true;
-        if (_closeRequestInProgress || _operationInProgress || _fileOpen.InProgress) return;
+        if (_closeRequestInProgress || _operationInProgress || _fileOpen.InProgress || _pendingProjectStop
+            || _session.PlaybackState == Midora.Playback.PlaybackState.Stopping) return;
 
         _closeRequestInProgress = true;
         try
         {
-            if (!StopPlaybackForProjectCommand("Exit Midora")) return;
+            if (!await StopPlaybackForProjectCommandAsync("Exit Midora")) return;
             if (!await ConfirmCloseCurrentProjectAsync()) return;
 
             _closeApproved = true;
@@ -9135,6 +9255,12 @@ public partial class MainWindow : Window
         return key == Key.F4 && (Keyboard.Modifiers & ModifierKeys.Alt) != 0;
     }
 
+    private async void SelectWorkspaceAfterPreview(WorkspaceViewModel target)
+    {
+        if (await PrepareForNavigationAsync() && _session.Workspaces.Contains(target))
+            _session.ActiveWorkspace = target;
+    }
+
     private void OnPreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (IsAltF4(e))
@@ -9192,7 +9318,7 @@ public partial class MainWindow : Window
                     : _session.Workspaces.IndexOf(_session.ActiveWorkspace);
                 int direction = (Keyboard.Modifiers & ModifierKeys.Shift) != 0 ? -1 : 1;
                 int target = (current + direction + count) % count;
-                _session.ActiveWorkspace = _session.Workspaces[target];
+                SelectWorkspaceAfterPreview(_session.Workspaces[target]);
             }
             e.Handled = true;
             return;
@@ -9200,6 +9326,13 @@ public partial class MainWindow : Window
         if (IsTransientInputSurfaceOpen() && !(EditMenu.IsSubmenuOpen
             && Keyboard.Modifiers == ModifierKeys.Control && e.Key is Key.X or Key.C or Key.V)) return;
         if (IsTextEditingFocus() && !EditMenu.IsSubmenuOpen) return;
+        if (_session.PlaybackState == Midora.Playback.PlaybackState.Stopping
+            && (e.Key is Key.Space or Key.Delete || Keyboard.Modifiers.HasFlag(ModifierKeys.Control)
+                && e.Key is Key.P or Key.S or Key.O or Key.N or Key.Z or Key.Y or Key.V or Key.X or Key.C))
+        {
+            e.Handled = true;
+            return;
+        }
         if (TryDeselectAllShortcut(e.Key, Keyboard.Modifiers, e.IsRepeat, Keyboard.FocusedElement as DependencyObject))
         {
             e.Handled = true;
@@ -10173,13 +10306,9 @@ public partial class MainWindow : Window
             _chromeInput = null;
             TrackCommandInput(source, e);
         }
-        if (_session.ActiveWorkspace is InstrumentWorkspaceViewModel
-            && (e.ChangedButton == MouseButton.Right
-                || e.ClickCount > 1
-                || IsPreviewPriorityPointerTarget(source, PrimaryTransportButton)))
-        {
-            _ = PrepareForModalSurface();
-        }
+        if (_session.IsInstrumentKeyboardPreview && e.ChangedButton == MouseButton.Left
+            && IsPreviewPriorityPointerTarget(source, PrimaryTransportButton))
+            HandlePreviewNavigation(source, e);
         TimelineSurface? surface = FindVisualAncestor<TimelineSurface>(source);
         if (surface is { SurfaceMode: TimelineSurfaceMode.Arrangement }
             && _session.ActiveWorkspace is TimelineWorkspaceViewModel
@@ -10198,6 +10327,30 @@ public partial class MainWindow : Window
                 || FindVisualAncestor<MappingFunctionCodeEditor>(source) is not null))
         {
             _spaceStartedPlayback = false;
+        }
+    }
+
+    private async void HandlePreviewNavigation(DependencyObject? source, MouseButtonEventArgs e)
+    {
+        // Ordinary push buttons are admitted by their Click commands, not by
+        // MouseDown. Never turn a click on Stop into a second transport action.
+        var menu = FindVisualAncestor<MenuItem>(source);
+        var combo = FindVisualAncestor<ComboBox>(source);
+        var tab = FindVisualAncestor<TabItem>(source);
+        if (menu is { HasItems: true } && ItemsControl.ItemsControlFromItemContainer(menu) == MainMenu)
+        {
+            e.Handled = true;
+            if (await PrepareForModalSurfaceAsync() && menu.IsLoaded && menu.IsEnabled) menu.IsSubmenuOpen = true;
+        }
+        else if (combo is not null && !combo.IsDropDownOpen)
+        {
+            e.Handled = true;
+            if (await PrepareForModalSurfaceAsync() && combo.IsLoaded && combo.IsEnabled) combo.IsDropDownOpen = true;
+        }
+        else if (tab is { IsSelected: false } && FindVisualAncestor<ButtonBase>(source) is null)
+        {
+            e.Handled = true;
+            if (await PrepareForModalSurfaceAsync() && tab.IsLoaded && tab.IsEnabled) tab.IsSelected = true;
         }
     }
 

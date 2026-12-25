@@ -20,6 +20,7 @@ internal sealed class PersistentBassMidiAudioWorkerSession : IBassMidiAudioWorke
     private int? _exitCode;
     private int _cachePublished;
     private long _nextHeldPreviewPlanGeneration;
+    private bool _stopAttempted;
     private bool _completed;
     private bool _disposed;
 
@@ -36,7 +37,9 @@ internal sealed class PersistentBassMidiAudioWorkerSession : IBassMidiAudioWorke
         IAudioPcmCacheSessionAccess? audioCache,
         string? bufferingRecoverySpoolPath,
         long bufferingRecoveryMemoryFrameCapacity,
-        bool playbackSpanCacheEnabled)
+        bool playbackSpanCacheEnabled,
+        CancellationToken cancellationToken = default,
+        Action<AudioWorkerStatus>? cancelledStart = null)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
         ArgumentNullException.ThrowIfNull(plan);
@@ -66,6 +69,7 @@ internal sealed class PersistentBassMidiAudioWorkerSession : IBassMidiAudioWorke
         _ownedTemporaryDirectory = _ownedTemporaryDirectoryLease.DirectoryPath;
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (plan.EventPageProvider is not null) playbackSpanCacheEnabled = false;
             if (playbackSpanCacheEnabled)
             {
@@ -107,6 +111,7 @@ internal sealed class PersistentBassMidiAudioWorkerSession : IBassMidiAudioWorke
                         + exception.Message);
             }
             plan = _cacheStaging?.Plan ?? plan;
+            cancellationToken.ThrowIfCancellationRequested();
             _eventStreamProducer = MidiRenderEventStreamProducer.Create(
                 plan,
                 _ownedTemporaryDirectory);
@@ -133,15 +138,24 @@ internal sealed class PersistentBassMidiAudioWorkerSession : IBassMidiAudioWorke
                 _playbackSpanCacheStaging?.Hit == true,
                 playbackSpanCacheEnabled,
                 audioCache?.AudioCacheSnapshot?.SequentialWriteBytesPerSecond ?? 0);
+            cancellationToken.ThrowIfCancellationRequested();
             _generation = host.StartPlayback(arguments);
-            WaitUntilPlaybackStarted(preparingTimeout);
+            WaitUntilPlaybackStarted(preparingTimeout, cancellationToken);
         }
         catch (Exception startFailure)
         {
             Exception? cleanupFailure = null;
             try
             {
-                _host.CancelActivePlayback(preparingTimeout);
+                if (_generation > 0 && !_completed)
+                {
+                    AudioWorkerStatus terminal = CompleteWorker(flush: true, preparingTimeout);
+                    // No session will be assigned to the backend. Hand off
+                    // only the terminal snapshot validated against this
+                    // accepted generation, never the host's next status.
+                    if (startFailure is OperationCanceledException && cancellationToken.IsCancellationRequested)
+                        cancelledStart?.Invoke(terminal);
+                }
             }
             catch (Exception exception)
             {
@@ -157,10 +171,7 @@ internal sealed class PersistentBassMidiAudioWorkerSession : IBassMidiAudioWorke
                         disposalException);
                 }
             }
-            _cacheStaging?.Dispose();
-            _playbackSpanCacheStaging?.Dispose();
-            _eventStreamProducer?.Dispose();
-            CleanupOwnedTemporaryDirectory();
+            cleanupFailure = ReleaseResources(cleanupFailure);
             if (cleanupFailure is not null)
             {
                 throw new AggregateException(
@@ -273,16 +284,14 @@ internal sealed class PersistentBassMidiAudioWorkerSession : IBassMidiAudioWorke
         {
             return;
         }
-        AudioWorkerState state = Status.State;
-        if (state is not AudioWorkerState.Completed
-            and not AudioWorkerState.Stopped
-            and not AudioWorkerState.OutputDeviceUnavailable
-            and not AudioWorkerState.Faulted
-            && !_host.Control.TryEnqueueStop(flush))
-        {
-            throw new InvalidOperationException("The bounded audio worker command ring is full.");
-        }
-        PersistentAudioWorkerResponse response = _host.CompletePlayback(_generation, timeout);
+        AudioWorkerStatus terminal = CompleteWorker(flush, timeout);
+        PublishCompletedCache(terminal.RenderPositionFrame);
+    }
+
+    private AudioWorkerStatus CompleteWorker(bool flush, TimeSpan timeout)
+    {
+        _stopAttempted = true;
+        PersistentAudioWorkerResponse response = _host.StopPlayback(_generation, flush, timeout);
         _completed = true;
         _exitCode = response.Succeeded ? 0 : 1;
         _standardError = response.Error;
@@ -296,7 +305,7 @@ internal sealed class PersistentBassMidiAudioWorkerSession : IBassMidiAudioWorke
                 $"The audio worker did not stop cleanly; state={terminal.State}; "
                 + $"fault={terminal.FaultCode}; error={response.Error}");
         }
-        PublishCompletedCache(terminal.RenderPositionFrame);
+        return terminal;
     }
 
     public void Dispose()
@@ -305,21 +314,34 @@ internal sealed class PersistentBassMidiAudioWorkerSession : IBassMidiAudioWorke
         {
             return;
         }
-        try
+        Exception? failure = null;
+        if (!_completed && !_stopAttempted)
         {
-            if (!_completed)
-            {
-                Stop(flush: true, TimeSpan.FromSeconds(5));
-            }
+            try { Stop(flush: true, TimeSpan.FromSeconds(5)); }
+            catch (Exception ex) { failure = ex; }
         }
-        finally
-        {
-            _disposed = true;
-            _cacheStaging?.Dispose();
-            _playbackSpanCacheStaging?.Dispose();
-            _eventStreamProducer?.Dispose();
-            CleanupOwnedTemporaryDirectory();
-        }
+        _disposed = true;
+        // A failed exchange has no trustworthy hand-off. Revoke the
+        // process before releasing the files it could still be reading.
+        if (!_completed) failure = Release(_host, failure);
+        failure = ReleaseResources(failure);
+        if (failure is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+    }
+
+    private Exception? ReleaseResources(Exception? failure)
+    {
+        failure = Release(_cacheStaging, failure);
+        failure = Release(_playbackSpanCacheStaging, failure);
+        failure = Release(_eventStreamProducer, failure);
+        return Release(_ownedTemporaryDirectoryLease, failure);
+    }
+
+    internal static Exception? Release(IDisposable? owner, Exception? failure)
+    {
+        try { owner?.Dispose(); }
+        catch (Exception ex) { return failure is null ? ex : new AggregateException(failure, ex); }
+        return failure;
     }
 
     private void PublishCompletedCache(long completedRenderFrame)
@@ -336,11 +358,12 @@ internal sealed class PersistentBassMidiAudioWorkerSession : IBassMidiAudioWorke
         _ = _audioCache.TryCompactReusableAudio(isStopped: true, idleDuration: TimeSpan.Zero);
     }
 
-    private void WaitUntilPlaybackStarted(TimeSpan timeout)
+    private void WaitUntilPlaybackStarted(TimeSpan timeout, CancellationToken cancellationToken)
     {
         long deadline = Environment.TickCount64 + checked((long)Math.Ceiling(timeout.TotalMilliseconds));
         while (true)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             AudioWorkerStatus status = Status;
             if (status.State is AudioWorkerState.Playing
                 or AudioWorkerState.Buffering
@@ -442,8 +465,4 @@ internal sealed class PersistentBassMidiAudioWorkerSession : IBassMidiAudioWorke
             measuredCacheWriteBytesPerSecond.ToString(CultureInfo.InvariantCulture)
         ];
 
-    private void CleanupOwnedTemporaryDirectory()
-    {
-        _ownedTemporaryDirectoryLease.Dispose();
-    }
 }

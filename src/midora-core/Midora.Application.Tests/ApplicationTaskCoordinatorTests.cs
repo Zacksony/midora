@@ -6,7 +6,7 @@ using Midora.Playback;
 
 namespace Midora.Application.Tests;
 
-public sealed class ApplicationTaskCoordinatorTests
+public sealed partial class ApplicationTaskCoordinatorTests
 {
     [Fact]
     public async Task PlaybackOwnsSingleTaskAndExplicitCompileDoesNotAutoPreemptIt()
@@ -826,6 +826,9 @@ public sealed class ApplicationTaskCoordinatorTests
         public string? OutputDeviceSelectionReason => null;
         public int StopCount { get; private set; }
         public bool ThrowOnStop { get; set; }
+        public Action? DuringStop { get; set; }
+        public Action? DuringStart { get; set; }
+        public Action? DuringReset { get; set; }
         public bool ThrowOnHeldReplacement { get; set; }
         public bool HeldProducerPaused { get; private set; }
 
@@ -833,6 +836,7 @@ public sealed class ApplicationTaskCoordinatorTests
 
         public void Start(MidiRenderPlan plan, string soundFontPath, PlaybackMasterConfiguration master)
         {
+            DuringStart?.Invoke();
             PositionFrames = 0;
         }
 
@@ -866,6 +870,7 @@ public sealed class ApplicationTaskCoordinatorTests
         public void Stop(bool flush)
         {
             StopCount++;
+            DuringStop?.Invoke();
             if (ThrowOnStop)
             {
                 throw new InvalidOperationException("Injected playback cleanup failure.");
@@ -874,6 +879,7 @@ public sealed class ApplicationTaskCoordinatorTests
 
         public void Reset()
         {
+            DuringReset?.Invoke();
         }
 
         public void SelectOutputDevice(string? deviceId)

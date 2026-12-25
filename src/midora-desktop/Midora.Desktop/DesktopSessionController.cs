@@ -141,12 +141,11 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
     private string? _statusMessageDetailsTitle;
     private string? _workspaceRecoveryDetails;
     private bool _statusMessageIsError;
-    private bool _isPlaybackStartPending;
     private bool _pitchAuditionActive;
 
-    internal bool CanReceiveSharedSettings => CanStartForegroundTask && !_isPlaybackStartPending
+    internal bool CanReceiveSharedSettings => CanStartForegroundTask
         && !_pitchAuditionActive && _context?.Tasks?.IsBusy != true;
-    internal bool CanReceiveFileDrop => !IsForegroundTaskRunning && !_isPlaybackStartPending
+    internal bool CanReceiveFileDrop => !IsForegroundTaskRunning
         && PlaybackState != PlaybackState.Stopping && Persistence?.IsOperationActive != true
         && (IsPlaybackActive || _context?.Tasks?.IsBusy != true);
     private long _displayCurrentTick;
@@ -199,6 +198,10 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
     public bool IsMainWindowTaskLocked => ActiveForegroundTask?.LockLevel >= DesktopTaskLockLevel.MainWindow;
     public bool IsFullApplicationTaskLocked => ActiveForegroundTask?.LockLevel >= DesktopTaskLockLevel.FullApplication;
     public bool CanEditProject => HasProject && !IsForegroundTaskRunning && !IsPlaybackActive;
+    // Permission to request an ordered keyboard Stop is not an edit grant.
+    // Only buttons whose handlers await that precondition use this binding.
+    public bool CanRequestInstrumentEdit => CanEditProject ||
+        (HasProject && !IsForegroundTaskRunning && !InTransportTransition && IsInstrumentKeyboardPreview);
     public bool CanStartForegroundTask => !IsForegroundTaskRunning && !IsPlaybackActive;
     public bool CanRunProjectTask => HasProject && CanStartForegroundTask;
     public bool HasDamagedProjectObjects => Project is not null
@@ -206,8 +209,10 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
             || Project.DamagedLogicalTracks.Count != 0
             || Project.DamagedMidiChannelRoots.Count != 0
             || Project.DamagedPureMidiTracks.Count != 0);
-    public bool CanSaveProject => HasProject && !IsForegroundTaskRunning && !HasDamagedProjectObjects;
-    public bool CanUseContextMenus => !IsMainWindowTaskLocked;
+    public bool CanStartProjectCommand => !IsForegroundTaskRunning && PlaybackState != PlaybackState.Stopping;
+    public bool CanAutoStopProject => HasProject && CanStartProjectCommand;
+    public bool CanSaveProject => CanAutoStopProject && !HasDamagedProjectObjects;
+    public bool CanUseContextMenus => !IsMainWindowTaskLocked && PlaybackState != PlaybackState.Stopping;
     public bool CanNavigateBack => _backNavigation.Any(key => Workspaces.Any(item => item.Key == key));
     public bool CanNavigateForward => _forwardNavigation.Any(key => Workspaces.Any(item => item.Key == key));
     public ProjectDocumentSession? Document => _context?.Document;
@@ -334,8 +339,10 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         }
     }
     public PlaybackState PlaybackState => _context?.Playback?.State ?? PlaybackState.Stopped;
-    internal Exception? PlaybackFailure => _context?.Playback is { State: PlaybackState.Error } playback
+    internal Exception? PlaybackFailure => _context?.Playback is { } playback
+        && (playback.State == PlaybackState.Error || playback.OutputDeviceSelectionRequired)
         ? playback.LastError : null;
+    internal bool InTransportTransition => PlaybackState is PlaybackState.Stopping or PlaybackState.Preparing;
     public bool IsBuffering => PlaybackState == PlaybackState.Buffering;
     public string PlaybackStatusText
     {
@@ -358,9 +365,10 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
     public bool CanPlayback => _context?.Playback is not null
         && _context.Compilation.EffectiveSoundFontPaths.Count != 0
         && _context.Compilation.CompilationState is not ProjectCompilationState.Failed
-        && !_isPlaybackStartPending
+        && !IsForegroundTaskRunning
         && !IsPlaybackActive;
-    public bool CanTogglePlayback => IsPlaybackActive || CanPlayback;
+    public bool CanStopPlayback => IsPlaybackActive && PlaybackState != PlaybackState.Stopping && !IsForegroundTaskRunning;
+    public bool CanTogglePlayback => CanStopPlayback || CanPlayback;
     public string PrimaryTransportAction => IsPlaybackActive ? "Stop" : "Play";
     public string PrimaryTransportToolTip => IsPlaybackActive
         ? "Stop"
@@ -545,19 +553,21 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
             return;
         }
 
-        _ = StopEventInstrumentKeyboardPreviewForEditing();
+        _ = StopEventInstrumentKeyboardPreviewForEditingAsync();
     }
 
-    public bool StopEventInstrumentKeyboardPreviewForEditing()
-    {
-        if (_context?.Tasks is not ApplicationTaskCoordinator tasks) return true;
+    internal bool IsInstrumentKeyboardPreview => _context?.Tasks?.IsEventInstrumentKeyboardPreview == true;
 
+    public async Task<bool> StopEventInstrumentKeyboardPreviewForEditingAsync()
+    {
+        var context = _context;
+        if (context?.Tasks is not { } tasks || !tasks.IsEventInstrumentKeyboardPreview) return true;
+        if (PlaybackState == PlaybackState.Stopping) return false;
         try
         {
-            if (tasks.StopHeldEventInstrumentKeyboardPreview())
-            {
-                RefreshProperties();
-            }
+            await tasks.StopHeldEventInstrumentKeyboardPreviewAsync();
+            if (!ReferenceEquals(_context, context)) return false;
+            RefreshTransportProperties();
             return true;
         }
         catch (Exception exception)
@@ -914,7 +924,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         }
         ReprojectLoop();
         _context.Tasks.StartMainPlayback(cursorTick);
-        RefreshProperties();
+        RefreshTransportProperties();
     }
 
     public async Task StartPlaybackAsync(
@@ -928,39 +938,34 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
             throw new InvalidOperationException(
                 PlaybackUnavailableReason ?? "The formal realtime playback backend is unavailable.");
         }
-        if (_isPlaybackStartPending)
-        {
-            throw new InvalidOperationException("Playback preparation is already waiting for compilation.");
-        }
-        _isPlaybackStartPending = true;
-        RefreshProperties();
-        try
-        {
-            CanonicalCompiledResult result = await context.Compilation
-                .EnsureCurrentCompilationAsync(cancellationToken);
-            if (!ReferenceEquals(_context, context))
-            {
-                throw new OperationCanceledException("The Project changed while playback was preparing.");
-            }
-            if (!result.IsConsumable)
-            {
-                throw new InvalidOperationException(
-                    "The current canonical compilation is not consumable.");
-            }
-            ReprojectLoop();
-            context.Tasks.StartMainPlayback(cursorTick);
-        }
-        finally
-        {
-            _isPlaybackStartPending = false;
-            RefreshProperties();
-        }
+        if (!CanPlayback)
+            throw new InvalidOperationException(PlaybackUnavailableReason ?? "Playback is currently locked.");
+        ReprojectLoop();
+        try { await context.Tasks.StartMainPlaybackAsync(cursorTick, cancellationToken: cancellationToken); }
+        finally { if (ReferenceEquals(_context, context)) RefreshTransportProperties(); }
+    }
+
+    public async Task StopPlaybackAsync()
+    {
+        var context = _context;
+        if (context?.Tasks is null) return;
+        try { await context.Tasks.StopPlaybackAsync(); }
+        finally { if (ReferenceEquals(_context, context)) RefreshTransportProperties(); }
     }
 
     public void StopPlayback()
     {
         _context?.Tasks?.StopPlayback();
-        RefreshProperties();
+        RefreshTransportProperties();
+    }
+
+    public async Task SetPlaybackCursorAsync(long tick)
+    {
+        var context = _context;
+        if (context?.Playback is null)
+            throw new InvalidOperationException("No Project playback session is open.");
+        try { await context.Playback.SeekAsync(tick); }
+        finally { if (ReferenceEquals(_context, context)) RefreshTransportProperties(); }
     }
 
     public void SetPlaybackCursor(long tick)
@@ -971,7 +976,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
             throw new InvalidOperationException("No Project playback session is open.");
         }
         _context.Playback.Seek(tick);
-        RefreshProperties();
+        RefreshTransportProperties();
     }
 
     public void SetTrackMuted(MidoraId trackId, bool muted)
@@ -996,6 +1001,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
 
     public void ResetAllTrackMonitoringStates()
     {
+        if (InTransportTransition || IsForegroundTaskRunning) return;
         _context?.Playback?.ResetMonitoringStates();
         _mutedTrackIds.Clear();
         _soloTrackIds.Clear();
@@ -1009,6 +1015,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
 
     internal void SetTracksMonitoringState(IReadOnlyCollection<MidoraId> ids, bool enabled, bool isSolo)
     {
+        if (InTransportTransition || IsForegroundTaskRunning) return;
         if (Project is not { } project || ids.Count == 0
             || !project.Tracks.Select(t => t.Id).Concat(project.PureMidiTracks.Select(t => t.Id))
                 .ToHashSet().IsSupersetOf(ids))
@@ -1031,6 +1038,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         bool enabled,
         bool isSolo)
     {
+        if (InTransportTransition || IsForegroundTaskRunning) return;
         if (Project is not MidoraProject project
             || project.Tracks.Count(value => value.EventInstrumentUsageId == sharedGroupId)
                 + project.PureMidiTracks.Count(value => value.MidiChannelRootId == sharedGroupId) < 2)
@@ -1058,6 +1066,32 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         // Group flags are read by the group commands. They never overwrite member switches.
     }
 
+    internal async Task StartKeyboardPreviewAsync(EventInstrumentPreviewRequest request, Func<bool>? stillHeld = null)
+    {
+        var context = _context;
+        if (context?.Tasks is not { } tasks || !CanPreview)
+            throw new InvalidOperationException(PlaybackUnavailableReason ?? "Realtime Preview is currently locked.");
+        try
+        {
+            if (context.Playback?.State == PlaybackState.Error)
+            {
+                await tasks.ResetPlaybackEngineAsync();
+                if (!ReferenceEquals(context, _context) || stillHeld?.Invoke() == false || !CanPreview) return;
+            }
+            await tasks.StartHeldEventInstrumentPreviewAsync(request);
+        }
+        finally { if (ReferenceEquals(context, _context)) RefreshTransportProperties(); }
+    }
+
+    internal async Task EndKeyboardPreviewAsync()
+    {
+        var context = _context;
+        if (context?.Playback?.IsHeldPreviewGateOpen != true || !IsInstrumentKeyboardPreview || InTransportTransition)
+            return;
+        try { await context.Tasks!.EndHeldPreviewGateAsync(); }
+        finally { if (ReferenceEquals(context, _context)) RefreshTransportProperties(); }
+    }
+
     public void StartHeldEventInstrumentPreview(EventInstrumentPreviewRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -1073,7 +1107,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
                 PlaybackUnavailableReason ?? "Realtime Preview is currently locked.");
         }
         _context.Tasks.StartHeldEventInstrumentPreview(request);
-        RefreshProperties();
+        RefreshTransportProperties();
     }
 
     public void BeginPitchAudition(int pitch, int velocity)
@@ -1114,7 +1148,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         }
         (_context?.Tasks ?? throw new InvalidOperationException("Realtime Preview is unavailable."))
             .StartHeldSegmentPitchRulerPreview(trackId, segmentId, pitch, velocity, tempo);
-        RefreshProperties();
+        RefreshTransportProperties();
     }
 
     public Exception? TryStartHeldSegmentNotePreview(SegmentNotePreviewRequest request)
@@ -1126,7 +1160,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
                 _context?.PlaybackUnavailableReason ?? "Realtime Preview is unavailable.");
         }
         Exception? failure = _context.Tasks.TryStartHeldSegmentNotePreview(request);
-        RefreshProperties();
+        RefreshTransportProperties();
         return failure;
     }
 
@@ -1159,34 +1193,54 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         if (_context?.Playback?.IsHeldPreviewGateOpen == true)
         {
             _context.Tasks!.EndHeldPreviewGate();
-            RefreshProperties();
+            RefreshTransportProperties();
         }
     }
 
     public void CancelHeldPreview()
     {
         _context?.Tasks?.CancelHeldPreview();
-        RefreshProperties();
+        RefreshTransportProperties();
+    }
+
+    public async Task ResetPlaybackEngineAsync()
+    {
+        var context = _context;
+        if (context?.Tasks is null) return;
+        try { await context.Tasks.ResetPlaybackEngineAsync(); }
+        finally { if (ReferenceEquals(_context, context)) RefreshTransportProperties(); }
     }
 
     public void ResetPlaybackEngine()
     {
         if (_context?.Tasks is null) return;
         _context.Tasks.ResetPlaybackEngine();
-        RefreshProperties();
+        RefreshTransportProperties();
     }
 
     public void UpdatePlayback()
     {
-        if (!Monitor.TryEnter(_presetPreviewTransitions)) return;
-        try { UpdatePlaybackCore(); }
-        finally { Monitor.Exit(_presetPreviewTransitions); }
+        if (_context?.Playback is not { } playback || !_presetPreviewTransitions.Wait(0)) return;
+        try { playback.Update(); RefreshPlaybackClock(); }
+        finally { _presetPreviewTransitions.Release(); }
     }
 
-    private void UpdatePlaybackCore()
+    public async Task UpdatePlaybackAsync()
     {
-        if (_context?.Playback is null) return;
-        _context.Playback.Update();
+        var context = _context;
+        if (context?.Playback is not { } playback || InTransportTransition
+            || !_presetPreviewTransitions.Wait(0)) return;
+        try
+        {
+            await playback.UpdateAsync();
+            if (ReferenceEquals(_context, context) && ReferenceEquals(playback, context.Playback))
+                RefreshPlaybackClock();
+        }
+        finally { _presetPreviewTransitions.Release(); }
+    }
+
+    private void RefreshPlaybackClock()
+    {
         bool tickChanged = CapturePlaybackTick();
         bool tempoChanged = UpdateTempoForTick(_displayCurrentTick);
         RefreshTimelinePlaybackCursors(_displayCurrentTick);
@@ -1199,15 +1253,9 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         {
             Raise(nameof(TempoText));
         }
-        Raise(nameof(PlaybackState));
-        Raise(nameof(IsBuffering));
-        Raise(nameof(PlaybackStatusText));
-        Raise(nameof(IsPlaybackActive));
-        Raise(nameof(CanPlayback));
-        Raise(nameof(CanTogglePlayback));
-        Raise(nameof(PrimaryTransportAction));
-        Raise(nameof(PrimaryTransportToolTip));
-        Raise(nameof(CanPreview));
+        // Static command availability is published on state changes, not at
+        // every 33 ms cursor sample. Only recovery progress changes in place.
+        if (IsBuffering) Raise(nameof(PlaybackStatusText));
     }
 
     public async Task<PreparedDesktopAudioRender> PrepareAudioRenderAsync(
@@ -1345,9 +1393,11 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
     internal void StopInstrumentPresetPreview(Guid owner) => _context?.Tasks?.StopInstrumentPresetPreview(owner);
     internal void ReleaseInstrumentPresetPreviewKey(Guid owner) => _context?.Tasks?.ReleaseInstrumentPresetPreviewKey(owner);
 
-    private readonly object _presetPreviewTransitions = new();
-    internal void BeginPresetPreviewTransition() => Monitor.Enter(_presetPreviewTransitions);
-    internal void EndPresetPreviewTransition() => Monitor.Exit(_presetPreviewTransitions);
+    // Timer never waits for the modal preset audition worker. A timer-initiated
+    // stop, however, retains exclusive use until its backend really has exited.
+    private readonly SemaphoreSlim _presetPreviewTransitions = new(1, 1);
+    internal void BeginPresetPreviewTransition() => _presetPreviewTransitions.Wait();
+    internal void EndPresetPreviewTransition() => _presetPreviewTransitions.Release();
 
     public StagedProjectEdit PrepareProjectEdit(
         IProjectEditCommand command,
@@ -1740,19 +1790,32 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         DesktopTaskViewModel task = new(name, canCancel, lockLevel, presentation, TimeProvider.System);
         _foregroundTask = task;
         if (_uiDispatcher is not null) task.ScheduleProgress(_uiDispatcher);
+        NotifyTaskAvailability();
+        return task;
+    }
+
+    private void NotifyTaskAvailability()
+    {
         Raise(nameof(ActivityText));
         Raise(nameof(ActiveForegroundTask));
         Raise(nameof(IsMainWindowTaskLocked));
         Raise(nameof(IsFullApplicationTaskLocked));
         Raise(nameof(IsForegroundTaskRunning));
         Raise(nameof(CanEditProject));
+        Raise(nameof(CanRequestInstrumentEdit));
         Raise(nameof(CanStartForegroundTask));
         Raise(nameof(CanRunProjectTask));
+        Raise(nameof(CanStartProjectCommand));
+        Raise(nameof(CanAutoStopProject));
+        Raise(nameof(CanStopPlayback));
         Raise(nameof(CanSaveProject));
         Raise(nameof(CanUseContextMenus));
         Raise(nameof(CanNavigateBack));
         Raise(nameof(CanNavigateForward));
-        return task;
+        Raise(nameof(CanPlayback));
+        Raise(nameof(CanTogglePlayback));
+        Raise(nameof(CanToggleLoop));
+        Raise(nameof(CanPreview));
     }
 
     public void ReportTask(DesktopTaskViewModel task, string detail, double? progress = null)
@@ -1774,16 +1837,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         {
             SetStatusMessage(detail, status == "Failed");
         }
-        Raise(nameof(ActivityText));
-        Raise(nameof(ActiveForegroundTask));
-        Raise(nameof(IsMainWindowTaskLocked));
-        Raise(nameof(IsFullApplicationTaskLocked));
-        Raise(nameof(IsForegroundTaskRunning));
-        Raise(nameof(CanEditProject));
-        Raise(nameof(CanStartForegroundTask));
-        Raise(nameof(CanRunProjectTask));
-        Raise(nameof(CanSaveProject));
-        Raise(nameof(CanUseContextMenus));
+        NotifyTaskAvailability();
     }
 
     public bool ShowEventLaneLines => _applicationPreferences.Appearance.ShowEventLaneLines;
@@ -1832,7 +1886,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
 
         BassWasapiChildPlaybackBackend? stalePreparedBackend = _preparedPlaybackBackend;
         _preparedPlaybackBackend = null;
-        stalePreparedBackend?.Dispose();
+        if (stalePreparedBackend is not null) await Task.Run(stalePreparedBackend.Dispose);
 
         if (_context is null)
         {
@@ -1857,7 +1911,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
                 }
                 finally
                 {
-                    preparedBackend?.Dispose();
+                    if (preparedBackend is not null) await Task.Run(preparedBackend.Dispose);
                 }
             }
             Raise(nameof(SoundFontState));
@@ -1870,7 +1924,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         {
             previousPlayback.StateChanged -= OnPlaybackStateChanged;
         }
-        _context.ReconfigurePlaybackServices(preferences);
+        await _context.ReconfigurePlaybackServicesAsync(preferences);
         if (_context.Playback is not null)
         {
             _context.Playback.SetLoop(_context.Loop?.Range);
@@ -2448,7 +2502,11 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         if (!workspace.CanClose) return;
         int index = Workspaces.IndexOf(workspace);
         if (index < 0) return;
-        if (ReferenceEquals(_context?.Loop?.Owner, workspace)) ApplyLoop(null);
+        if (ReferenceEquals(_context?.Loop?.Owner, workspace))
+        {
+            if (InTransportTransition) return;
+            ApplyLoop(null);
+        }
         Workspaces.RemoveAt(index);
         _workspaceSelectionBookmarkCache.Remove(workspace.Key);
         if (ReferenceEquals(ActiveWorkspace, workspace))
@@ -2590,16 +2648,38 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         workspace.ActiveSectionIndex = 1;
     }
 
-    public async Task CloseProjectAsync()
+    public Task CloseProjectAsync() => CloseProjectCoreAsync(shuttingDown: false);
+
+    private async Task StopBeforeProjectChangeAsync(ProjectContext previous)
+    {
+        if (previous.Playback?.State == PlaybackState.Stopping)
+            throw new InvalidOperationException("Playback is already stopping. Midora does not queue tasks.");
+        if (!IsPlaybackActive) return;
+        await StopPlaybackAsync();
+        if (!ReferenceEquals(previous, _context) || IsPlaybackActive)
+            throw new InvalidOperationException("The active Project or playback task changed.");
+    }
+
+    private async Task CloseProjectCoreAsync(bool shuttingDown)
     {
         ProjectContext? previous = _context;
         if (previous is null || _modelRefreshIdleCompletion is not null) return;
         if (previous.Persistence.IsOperationActive)
             throw new InvalidOperationException("Wait for the current project save to finish.");
+        // Window-initiated commands have already resolved the stop (including
+        // any cleanup confirmation). Other callers must not detach first.
+        List<Exception>? failures = null;
+        if (!shuttingDown) await StopBeforeProjectChangeAsync(previous);
+        else if (IsPlaybackActive && previous.Playback is { } playback)
+        {
+            // Shutdown is terminal: join an existing drain and suppress any
+            // pending restart before detaching the workspaces and Project.
+            try { await playback.DisposeAsync(); }
+            catch (Exception exception) { (failures ??= []).Add(exception); }
+        }
         Task refreshesIdle = DetachProjectContextFromRefreshes(previous);
         Unsubscribe(previous);
         await refreshesIdle;
-        List<Exception>? failures = null;
         void Cleanup(Action action)
         {
             try { action(); }
@@ -2655,11 +2735,11 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
     public async ValueTask DisposeAsync()
     {
         List<Exception>? failures = null;
-        try { await CloseProjectAsync(); }
+        try { await CloseProjectCoreAsync(shuttingDown: true); }
         catch (Exception exception) { (failures ??= []).Add(exception); }
         BassWasapiChildPlaybackBackend? preparedBackend = _preparedPlaybackBackend;
         _preparedPlaybackBackend = null;
-        try { preparedBackend?.Dispose(); }
+        try { if (preparedBackend is not null) await Task.Run(preparedBackend.Dispose); }
         catch (Exception exception) { (failures ??= []).Add(exception); }
         if (failures is { Count: 1 })
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failures[0]).Throw();
@@ -2675,6 +2755,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
             throw new InvalidOperationException("Wait for the current project save to finish.");
         if (previous is not null)
         {
+            await StopBeforeProjectChangeAsync(previous);
             Task refreshesIdle = DetachProjectContextFromRefreshes(previous);
             Unsubscribe(previous);
             await refreshesIdle;
@@ -3265,10 +3346,6 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
 
     private void RefreshProperties()
     {
-        CapturePlaybackTick();
-        NotifyLoop();
-        UpdateTempoForTick(_displayCurrentTick);
-        RefreshTimelinePlaybackCursors(_displayCurrentTick);
         Raise(nameof(HasProject));
         Raise(nameof(Document));
         Raise(nameof(Project));
@@ -3280,6 +3357,27 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         Raise(nameof(CompileState));
         Raise(nameof(SoundFontState));
         Raise(nameof(HasEnabledSoundFonts));
+        Raise(nameof(ErrorCount));
+        Raise(nameof(WarningCount));
+        Raise(nameof(HasErrors));
+        Raise(nameof(HasWarnings));
+        Raise(nameof(IssueSummary));
+        Raise(nameof(ActiveForegroundTask));
+        Raise(nameof(IsMainWindowTaskLocked));
+        Raise(nameof(IsFullApplicationTaskLocked));
+        Raise(nameof(IsForegroundTaskRunning));
+        Raise(nameof(HasDamagedProjectObjects));
+        RefreshTransportProperties();
+    }
+
+    // Entering and leaving Stopping must never invalidate the document,
+    // rebuild selection targets or refresh unrelated project bindings.
+    private void RefreshTransportProperties()
+    {
+        CapturePlaybackTick();
+        NotifyLoop();
+        UpdateTempoForTick(_displayCurrentTick);
+        RefreshTimelinePlaybackCursors(_displayCurrentTick);
         Raise(nameof(PositionText));
         Raise(nameof(CurrentTick));
         Raise(nameof(TempoText));
@@ -3293,20 +3391,14 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         Raise(nameof(PrimaryTransportToolTip));
         Raise(nameof(CanPreview));
         Raise(nameof(PlaybackUnavailableReason));
-        Raise(nameof(ErrorCount));
-        Raise(nameof(WarningCount));
-        Raise(nameof(HasErrors));
-        Raise(nameof(HasWarnings));
-        Raise(nameof(IssueSummary));
         Raise(nameof(ActivityText));
-        Raise(nameof(ActiveForegroundTask));
-        Raise(nameof(IsMainWindowTaskLocked));
-        Raise(nameof(IsFullApplicationTaskLocked));
-        Raise(nameof(IsForegroundTaskRunning));
         Raise(nameof(CanEditProject));
+        Raise(nameof(CanRequestInstrumentEdit));
         Raise(nameof(CanStartForegroundTask));
         Raise(nameof(CanRunProjectTask));
-        Raise(nameof(HasDamagedProjectObjects));
+        Raise(nameof(CanStartProjectCommand));
+        Raise(nameof(CanAutoStopProject));
+        Raise(nameof(CanStopPlayback));
         Raise(nameof(CanSaveProject));
         Raise(nameof(CanUseContextMenus));
     }
@@ -3320,6 +3412,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         Raise(nameof(TitleBarProjectDisplayName));
         Raise(nameof(ProjectState));
         Raise(nameof(CanEditProject));
+        Raise(nameof(CanRequestInstrumentEdit));
         Raise(nameof(HasDamagedProjectObjects));
         Raise(nameof(CanSaveProject));
         Raise(nameof(CanUseContextMenus));
@@ -3657,20 +3750,17 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
 
             if ((kinds & ModelRefreshKind.Playback) != 0)
             {
-                if (refreshContext.Playback is PlaybackController
-                    {
-                        State: PlaybackState.Error,
-                        LastError: Exception failure
-                    })
+                if (refreshContext.Playback is { LastError: Exception failure } playback
+                    && (playback.State == PlaybackState.Error || playback.OutputDeviceSelectionRequired))
                 {
                     SetStatusMessage($"Playback failed: {failure.Message}", isError: true);
                 }
-                else if (refreshContext.Compilation.AudioCacheWarning is
+                else if (!InTransportTransition && refreshContext.Compilation.AudioCacheWarning is
                          { Code: not AudioCacheWarningCode.None } warning)
                 {
                     PublishAudioCacheWarning(warning.Message);
                 }
-                RefreshProperties();
+                RefreshTransportProperties();
             }
         }
         finally
@@ -3939,10 +4029,13 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
             // A backend/history failure must not strand the compiler worker or
             // the Project's owned session files. Preserve release order and
             // report every failure after all independent owners were attempted.
-            Cleanup(() => Tasks?.Dispose());
-            Cleanup(() => Playback?.Dispose());
+            try { if (Tasks is not null) await Tasks.DisposeAsync(); }
+            catch (Exception exception) { (failures ??= []).Add(exception); }
+            try { if (Playback is not null) await Playback.DisposeAsync(); }
+            catch (Exception exception) { (failures ??= []).Add(exception); }
             Cleanup(Document.Dispose);
-            Cleanup(Compilation.Dispose);
+            try { await Task.Run(Compilation.Dispose); }
+            catch (Exception exception) { (failures ??= []).Add(exception); }
             try { await _owner.DisposeAsync(); }
             catch (Exception exception) { (failures ??= []).Add(exception); }
 
@@ -3952,11 +4045,11 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
                 throw new AggregateException("Project context cleanup failed.", failures);
         }
 
-        public void ReconfigurePlaybackServices(ApplicationPreferences preferences)
+        public async Task ReconfigurePlaybackServicesAsync(ApplicationPreferences preferences)
         {
             ArgumentNullException.ThrowIfNull(preferences);
-            Tasks?.Dispose();
-            Playback?.Dispose();
+            if (Tasks is not null) await Tasks.DisposeAsync();
+            if (Playback is not null) await Playback.DisposeAsync();
             Tasks = null;
             Playback = null;
             Compilation.SetEffectiveSoundFontConfigurations(

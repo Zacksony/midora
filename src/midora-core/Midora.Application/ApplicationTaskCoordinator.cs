@@ -87,21 +87,25 @@ public readonly record struct SegmentNotePlacementPreviewCompletion(
 public sealed class PlaybackCleanupContinuation
 {
     private readonly ApplicationTaskCoordinator _owner;
+    private readonly long _generation;
     private int _consumed;
 
     internal PlaybackCleanupContinuation(
         ApplicationTaskCoordinator owner,
+        long generation,
         ApplicationTaskKind taskKind,
         Exception cleanupError)
     {
         _owner = owner;
+        _generation = generation;
         TaskKind = taskKind;
         CleanupError = cleanupError;
     }
 
     public ApplicationTaskKind TaskKind { get; }
     public Exception CleanupError { get; }
-    internal bool BelongsTo(ApplicationTaskCoordinator owner) => ReferenceEquals(_owner, owner);
+    internal bool BelongsTo(ApplicationTaskCoordinator owner, long generation) =>
+        ReferenceEquals(_owner, owner) && _generation == generation;
     internal bool TryConsume() => Interlocked.Exchange(ref _consumed, 1) == 0;
 }
 
@@ -120,7 +124,7 @@ public sealed class ApplicationTaskContext
         _owner.ReportTaskPhase(_generation, phase);
 }
 
-public sealed class ApplicationTaskCoordinator : IDisposable
+public sealed class ApplicationTaskCoordinator : IDisposable, IAsyncDisposable
 {
     private readonly object _sync = new();
     private readonly ProjectCompilationSession _session;
@@ -162,7 +166,7 @@ public sealed class ApplicationTaskCoordinator : IDisposable
         {
             lock (_sync)
             {
-                return _phase;
+                return _playback.State == PlaybackState.Stopping ? ApplicationTaskPhase.Stopping : _phase;
             }
         }
     }
@@ -173,7 +177,7 @@ public sealed class ApplicationTaskCoordinator : IDisposable
         {
             lock (_sync)
             {
-                return _lockLevel;
+                return _playback.State == PlaybackState.Stopping ? ApplicationLockLevel.ProjectEdit : _lockLevel;
             }
         }
     }
@@ -186,6 +190,7 @@ public sealed class ApplicationTaskCoordinator : IDisposable
             {
                 return _activeTaskKind != ApplicationTaskKind.None
                     || _pendingTaskKind != ApplicationTaskKind.None
+                    || _playback.State == PlaybackState.Stopping
                     || _preferenceUpdateActive;
             }
         }
@@ -198,6 +203,7 @@ public sealed class ApplicationTaskCoordinator : IDisposable
             lock (_sync)
             {
                 return !_disposed
+                    && _playback.State is PlaybackState.Playing or PlaybackState.Buffering
                     && _activeHeldEventInstrumentKeyboardPreview
                     && _releasedHeldEventInstrumentKeyboardPreview
                     && _activeTaskKind is ApplicationTaskKind.EventInstrumentPreview
@@ -211,6 +217,11 @@ public sealed class ApplicationTaskCoordinator : IDisposable
             ApplicationTaskKind.MainPlayback,
             () => _playback.Start(cursorTick, endTick));
 
+    public Task StartMainPlaybackAsync(long? cursorTick = null, long? endTick = null,
+        CancellationToken cancellationToken = default) =>
+        StartPlaybackTaskCore(ApplicationTaskKind.MainPlayback,
+            () => _playback.StartAsync(cursorTick, endTick, cancellationToken), asynchronous: true);
+
     public void StartSegmentPreview(MidoraId trackId, MidoraId segmentId) =>
         StartPlaybackTask(
             ApplicationTaskKind.SegmentPreview,
@@ -223,16 +234,26 @@ public sealed class ApplicationTaskCoordinator : IDisposable
                 : ApplicationTaskKind.EventInstrumentPreview,
             () => _playback.StartEventInstrumentPreview(request));
 
-    public void StartHeldEventInstrumentPreview(EventInstrumentPreviewRequest request)
+    public void StartHeldEventInstrumentPreview(EventInstrumentPreviewRequest request) =>
+        StartKeyboardPreviewCore(request, asynchronous: false).GetAwaiter().GetResult();
+
+    public Task StartHeldEventInstrumentPreviewAsync(EventInstrumentPreviewRequest request) =>
+        StartKeyboardPreviewCore(request, asynchronous: true);
+
+    private async Task StartKeyboardPreviewCore(EventInstrumentPreviewRequest request, bool asynchronous)
     {
         ArgumentNullException.ThrowIfNull(request);
-        StopReleasedHeldEventInstrumentKeyboardPreview();
+        // The UI admits a replacement only after it has rechecked the key
+        // and workspace following the previous keyboard tail's asynchronous stop.
+        if (!asynchronous) StopReleasedHeldEventInstrumentKeyboardPreview();
         ApplicationTaskKind taskKind = request.SubVoiceId.HasValue
             ? ApplicationTaskKind.SubVoicePreview
             : ApplicationTaskKind.EventInstrumentPreview;
-        StartPlaybackTask(
-            taskKind,
-            () => _playback.StartHeldEventInstrumentPreview(request));
+        if (asynchronous)
+            await StartPlaybackTaskCore(taskKind,
+                () => _playback.StartHeldEventInstrumentPreviewAsync(request), asynchronous: true);
+        else
+            StartPlaybackTask(taskKind, () => _playback.StartHeldEventInstrumentPreview(request));
         lock (_sync)
         {
             if (_activeTaskKind == taskKind)
@@ -346,7 +367,13 @@ public sealed class ApplicationTaskCoordinator : IDisposable
         return new(report, previewError);
     }
 
-    public HeldPreviewGateEndReport EndHeldPreviewGate(long? finalGateLengthTicks = null)
+    public HeldPreviewGateEndReport EndHeldPreviewGate(long? finalGateLengthTicks = null) =>
+        EndHeldPreviewCore(finalGateLengthTicks, asynchronous: false).GetAwaiter().GetResult();
+
+    public Task<HeldPreviewGateEndReport> EndHeldPreviewGateAsync(long? finalGateLengthTicks = null) =>
+        EndHeldPreviewCore(finalGateLengthTicks, asynchronous: true);
+
+    private async Task<HeldPreviewGateEndReport> EndHeldPreviewCore(long? finalGateLengthTicks, bool asynchronous)
     {
         bool eventInstrumentKeyboardPreview;
         lock (_sync)
@@ -359,7 +386,9 @@ public sealed class ApplicationTaskCoordinator : IDisposable
             }
             eventInstrumentKeyboardPreview = _activeHeldEventInstrumentKeyboardPreview;
         }
-        HeldPreviewGateEndReport report = _playback.EndHeldPreviewGate(finalGateLengthTicks);
+        HeldPreviewGateEndReport report = asynchronous
+            ? await _playback.EndHeldPreviewGateAsync(finalGateLengthTicks)
+            : _playback.EndHeldPreviewGate(finalGateLengthTicks);
         if (eventInstrumentKeyboardPreview)
         {
             lock (_sync)
@@ -385,60 +414,75 @@ public sealed class ApplicationTaskCoordinator : IDisposable
             {
                 return;
             }
-            _phase = ApplicationTaskPhase.Stopping;
+            if (!_playback.IsHeldPreviewGateOpen || _playback.State == PlaybackState.Stopping) return;
         }
         _playback.CancelHeldPreview();
     }
 
+    public bool IsEventInstrumentKeyboardPreview
+    {
+        get
+        {
+            lock (_sync)
+                return _activeHeldEventInstrumentKeyboardPreview
+                    && _activeTaskKind is ApplicationTaskKind.EventInstrumentPreview or ApplicationTaskKind.SubVoicePreview;
+        }
+    }
+
     public bool StopHeldEventInstrumentKeyboardPreview()
     {
-        bool shouldStop;
-        lock (_sync)
-        {
-            ThrowIfDisposed();
-            shouldStop = _activeHeldEventInstrumentKeyboardPreview
-                && _activeTaskKind is ApplicationTaskKind.EventInstrumentPreview
-                    or ApplicationTaskKind.SubVoicePreview;
-            if (shouldStop)
-            {
-                _phase = ApplicationTaskPhase.Stopping;
-            }
-        }
-        if (!shouldStop)
-        {
-            return false;
-        }
-
-        // Stop, rather than only cancelling an open Gate, because the keyboard
-        // preview may still be rendering its release after the pointer was released.
+        if (!AdmitStop(keyboardOnly: true, synchronous: true)) return false;
         _playback.Stop();
+        return true;
+    }
+
+    public async Task<bool> StopHeldEventInstrumentKeyboardPreviewAsync()
+    {
+        if (!AdmitStop(keyboardOnly: true)) return false;
+        // The released tail still belongs to this keyboard, not the main transport.
+        await _playback.StopAsync();
         return true;
     }
 
     public void StopPlayback()
     {
-        bool shouldStop;
-        lock (_sync)
-        {
-            ThrowIfDisposed();
-            shouldStop = IsPlaybackTask(_activeTaskKind)
-                || _playback.State is not PlaybackState.Stopped;
-            if (shouldStop && IsPlaybackTask(_activeTaskKind))
-                _phase = ApplicationTaskPhase.Stopping;
-        }
-        if (!shouldStop) return;
-        _playback.Stop();
+        if (AdmitStop(synchronous: true)) _playback.Stop();
     }
 
+    public Task StopPlaybackAsync() => AdmitStop() ? _playback.StopAsync() : Task.CompletedTask;
+
     public void ResetPlaybackEngine()
+    {
+        AdmitStop(reset: true, synchronous: true);
+        _playback.ResetPlaybackEngine();
+    }
+
+    public Task ResetPlaybackEngineAsync()
+    {
+        AdmitStop(reset: true);
+        return _playback.ResetPlaybackEngineAsync();
+    }
+
+    private bool AdmitStop(bool keyboardOnly = false, bool reset = false, bool synchronous = false)
     {
         lock (_sync)
         {
             ThrowIfDisposed();
-            if (IsPlaybackTask(_activeTaskKind))
-                _phase = ApplicationTaskPhase.Stopping;
+            if (keyboardOnly && !IsEventInstrumentKeyboardPreview) return false;
+            if (_pendingTaskKind != ApplicationTaskKind.None || _phase == ApplicationTaskPhase.Stopping
+                || _playback.State == PlaybackState.Stopping || _preferenceUpdateActive
+                || (_activeTaskKind != ApplicationTaskKind.None && !IsPlaybackTask(_activeTaskKind)))
+                throw new InvalidOperationException("Another global application task is already active.");
+            // A synchronous caller cannot wait for a preparation continuation
+            // on its own dispatcher. Reject before changing phase or generation.
+            if (synchronous && _playback.State == PlaybackState.Preparing)
+                throw new InvalidOperationException("Use the asynchronous stop or reset during preparation.");
+            if (!reset && _activeTaskKind == ApplicationTaskKind.None
+                && _playback.State is PlaybackState.Stopped or PlaybackState.Error) return false;
+            if (reset) _generation++;
+            if (IsPlaybackTask(_activeTaskKind)) _phase = ApplicationTaskPhase.Stopping;
+            return true;
         }
-        _playback.ResetPlaybackEngine();
     }
 
     public Task<ApplicationTaskExecution<MidiExportTaskResult>> ExecuteMidiExportAsync(
@@ -576,7 +620,7 @@ public sealed class ApplicationTaskCoordinator : IDisposable
         {
             try
             {
-                _playback.Stop();
+                await _playback.StopAsync();
             }
             catch (Exception exception)
             {
@@ -586,8 +630,8 @@ public sealed class ApplicationTaskCoordinator : IDisposable
             if (cleanupError is not null
                 && RequiresCleanupConfirmation(taskKind))
             {
+                PlaybackCleanupContinuation continuation = new(this, _generation, taskKind, cleanupError);
                 CancelPendingAdmission(taskKind);
-                PlaybackCleanupContinuation continuation = new(this, taskKind, cleanupError);
                 return Result<T>(
                     taskKind,
                     ApplicationTaskOutcome.RequiresPlaybackCleanupConfirmation,
@@ -683,11 +727,12 @@ public sealed class ApplicationTaskCoordinator : IDisposable
             }
             if (_activeTaskKind != ApplicationTaskKind.None
                 || _pendingTaskKind != ApplicationTaskKind.None
-                || _preferenceUpdateActive)
+                || _preferenceUpdateActive || _playback.State == PlaybackState.Stopping)
             {
                 failure = ApplicationPreferenceAdmissionFailure.ApplicationBusy;
                 return null;
             }
+            _generation++;
             _preferenceUpdateActive = true;
         }
 
@@ -705,7 +750,11 @@ public sealed class ApplicationTaskCoordinator : IDisposable
         }
     }
 
-    public void Dispose()
+    public void Dispose() => DisposeCore(false).GetAwaiter().GetResult();
+
+    public ValueTask DisposeAsync() => new(DisposeCore(true));
+
+    private async Task DisposeCore(bool asynchronous)
     {
         CancellationTokenSource? cancellation;
         bool stopPlayback;
@@ -715,17 +764,20 @@ public sealed class ApplicationTaskCoordinator : IDisposable
             {
                 return;
             }
+            if (!asynchronous && _playback.State is PlaybackState.Preparing or PlaybackState.Stopping)
+                throw new InvalidOperationException("Use DisposeAsync to retire a pending playback transition.");
             _disposed = true;
             _playback.StateChanged -= PlaybackStateChanged;
             cancellation = _activeCancellation;
-            stopPlayback = IsPlaybackTask(_activeTaskKind);
+            stopPlayback = IsPlaybackTask(_activeTaskKind) || _playback.State == PlaybackState.Stopping;
         }
         cancellation?.Cancel();
         if (stopPlayback)
         {
             try
             {
-                _playback.Stop();
+                if (asynchronous) await _playback.RetirePlaybackOwnerAsync();
+                else _playback.Stop();
             }
             catch
             {
@@ -757,49 +809,49 @@ public sealed class ApplicationTaskCoordinator : IDisposable
         }
     }
 
-    private void StartPlaybackTask(ApplicationTaskKind taskKind, Action start)
+    private void StartPlaybackTask(ApplicationTaskKind taskKind, Action start) =>
+        StartPlaybackTaskCore(taskKind, () => { start(); return Task.CompletedTask; }, asynchronous: false)
+            .GetAwaiter().GetResult();
+
+    private async Task StartPlaybackTaskCore(ApplicationTaskKind taskKind, Func<Task> start, bool asynchronous)
     {
+        long generation;
         lock (_sync)
         {
             ThrowIfDisposed();
-            if (_activeTaskKind != ApplicationTaskKind.None
-                || _pendingTaskKind != ApplicationTaskKind.None
-                || _preferenceUpdateActive)
-            {
+            if (_activeTaskKind != ApplicationTaskKind.None || _pendingTaskKind != ApplicationTaskKind.None
+                || _preferenceUpdateActive || _playback.State == PlaybackState.Stopping)
                 throw new InvalidOperationException("Another global application task is already active.");
-            }
-        }
-        // PlaybackController recovers Error by emitting a transient Stopped state.
-        // Recover before registering the new application task so that transition cannot
-        // clear the task which is about to start.
-        if (_playback.State == PlaybackState.Error)
-        {
-            _playback.RecoverFromError();
-        }
-        lock (_sync)
-        {
-            ThrowIfDisposed();
-            if (_activeTaskKind != ApplicationTaskKind.None
-                || _pendingTaskKind != ApplicationTaskKind.None
-                || _preferenceUpdateActive)
-            {
-                throw new InvalidOperationException("Another global application task is already active.");
-            }
-            _activeTaskKind = taskKind;
-            _phase = ApplicationTaskPhase.Preparing;
-            _lockLevel = ApplicationLockLevel.ProjectEdit;
+            generation = checked(++_generation);
+            _pendingTaskKind = taskKind;
         }
         try
         {
-            start();
+            // Recovery emits Stopped. Reserve admission, but do not yet expose
+            // this new task to that terminal notification from the old one.
+            if (_playback.State == PlaybackState.Error)
+            {
+                if (asynchronous) await _playback.ResetPlaybackEngineAsync();
+                else _playback.RecoverFromError();
+            }
+            lock (_sync)
+            {
+                ThrowIfDisposed();
+                _pendingTaskKind = ApplicationTaskKind.None;
+                _activeTaskKind = taskKind;
+                _phase = ApplicationTaskPhase.Preparing;
+                _lockLevel = ApplicationLockLevel.ProjectEdit;
+            }
+            await start();
         }
         catch
         {
             lock (_sync)
             {
-                if (_activeTaskKind == taskKind)
+                if (_generation == generation)
                 {
-                    ClearActiveTask();
+                    if (_pendingTaskKind == taskKind) _pendingTaskKind = ApplicationTaskKind.None;
+                    if (_activeTaskKind == taskKind) ClearActiveTask();
                 }
             }
             throw;
@@ -812,7 +864,8 @@ public sealed class ApplicationTaskCoordinator : IDisposable
         lock (_sync)
         {
             ThrowIfDisposed();
-            stopReleasedPreview = _activeHeldEventInstrumentKeyboardPreview
+            stopReleasedPreview = _playback.State is PlaybackState.Playing or PlaybackState.Buffering
+                && _activeHeldEventInstrumentKeyboardPreview
                 && _releasedHeldEventInstrumentKeyboardPreview
                 && _activeTaskKind is ApplicationTaskKind.EventInstrumentPreview
                     or ApplicationTaskKind.SubVoicePreview;
@@ -834,7 +887,8 @@ public sealed class ApplicationTaskCoordinator : IDisposable
         lock (_sync)
         {
             ThrowIfDisposed();
-            if (_pendingTaskKind != ApplicationTaskKind.None || _preferenceUpdateActive)
+            if (_pendingTaskKind != ApplicationTaskKind.None || _preferenceUpdateActive
+                || _phase == ApplicationTaskPhase.Stopping || _playback.State == PlaybackState.Stopping)
             {
                 return default;
             }
@@ -844,7 +898,7 @@ public sealed class ApplicationTaskCoordinator : IDisposable
                 {
                     return default;
                 }
-                if (!continuation.BelongsTo(this)
+                if (!continuation.BelongsTo(this, _generation)
                     || continuation.TaskKind != taskKind
                     || !continuation.TryConsume())
                 {
@@ -949,7 +1003,7 @@ public sealed class ApplicationTaskCoordinator : IDisposable
     {
         lock (_sync)
         {
-            if (!IsPlaybackTask(_activeTaskKind))
+            if (_activeTaskKind != ApplicationTaskKind.None && !IsPlaybackTask(_activeTaskKind))
             {
                 return;
             }

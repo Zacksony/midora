@@ -8,11 +8,11 @@ namespace Midora.Desktop;
 
 public partial class MainWindow
 {
-    private void OnOnionMenuClick(object sender, RoutedEventArgs e)
+    private async void OnOnionMenuClick(object sender, RoutedEventArgs e)
     {
         if (sender is not Button button || _session.ActiveWorkspace is not { } workspace
             || _session.GetOnionControls(workspace) is not { } state
-            || !_session.StopEventInstrumentKeyboardPreviewForEditing()) return;
+            || !await PrepareForModalSurfaceAsync()) return;
         ContextMenu menu = new() { PlacementTarget = button, Placement = PlacementMode.Bottom };
         menu.SetResourceReference(StyleProperty, typeof(ContextMenu));
         bool StillTargetsSameObject() => ReferenceEquals(_session.ActiveWorkspace, workspace)
@@ -60,9 +60,9 @@ public partial class MainWindow
         }
     }
 
-    private void OnOpenAllTracksClick(object sender, RoutedEventArgs e)
+    private async void OnOpenAllTracksClick(object sender, RoutedEventArgs e)
     {
-        if (_session.Project is null || !_session.StopEventInstrumentKeyboardPreviewForEditing()) return;
+        if (_session.Project is null || !await PrepareForModalSurfaceAsync()) return;
         _session.OpenAllTracks();
     }
     private void OpenOnionSettings()

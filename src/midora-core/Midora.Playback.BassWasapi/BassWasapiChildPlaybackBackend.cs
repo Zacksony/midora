@@ -28,7 +28,8 @@ public sealed class BassWasapiChildPlaybackBackend
       IRealtimePlaybackSoundFontBackend,
       ISimplePitchAuditionRealtimePlaybackBackend,
       IBufferingRecoveryRealtimePlaybackBackend,
-      ICancellableRealtimePlaybackPreparationBackend
+      ICancellableRealtimePlaybackPreparationBackend,
+      ICancellableRealtimePlaybackStartBackend
 {
     private readonly BassWasapiChildPlaybackOptions _options;
     private string? _selectedDeviceId;
@@ -197,7 +198,11 @@ public sealed class BassWasapiChildPlaybackBackend
         return _actualSampleRate;
     }
 
-    public void Start(MidiRenderPlan plan, string soundFontPath, PlaybackMasterConfiguration master)
+    public void Start(MidiRenderPlan plan, string soundFontPath, PlaybackMasterConfiguration master) =>
+        Start(plan, soundFontPath, master, CancellationToken.None);
+
+    public void Start(MidiRenderPlan plan, string soundFontPath, PlaybackMasterConfiguration master,
+        CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(plan);
@@ -254,20 +259,26 @@ public sealed class BassWasapiChildPlaybackBackend
                 cache,
                 _activeRecoverySpool?.Path,
                 _activeRecoveryMemoryFrameCapacity,
-                cacheMode == RealtimePlaybackCacheMode.UnitPcmAndPlaybackSpan);
+                cacheMode == RealtimePlaybackCacheMode.UnitPcmAndPlaybackSpan,
+                cancellationToken,
+                CaptureCancelledStart);
         }
         catch (Exception startFailure)
         {
             Exception? cleanupFailure = null;
             try
             {
-                _host?.Dispose();
+                if (startFailure is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                {
+                    _host?.Dispose();
+                }
             }
             catch (Exception exception)
             {
                 cleanupFailure = exception;
             }
-            _host = null;
+            if (startFailure is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                _host = null;
             try
             {
                 _activeRecoverySpool?.Dispose();
@@ -287,6 +298,13 @@ public sealed class BassWasapiChildPlaybackBackend
             }
             throw;
         }
+    }
+
+    private void CaptureCancelledStart(AudioWorkerStatus terminal)
+    {
+        _lastStatus = terminal;
+        _lastExitCode = 0;
+        _lastStandardError = null;
     }
 
     public void SetAudioCacheStore(IRealtimePlaybackCacheStore cacheStore)
@@ -489,6 +507,11 @@ public sealed class BassWasapiChildPlaybackBackend
         IBassMidiAudioWorkerSession? session = _session;
         if (session is null)
         {
+            // Cancellation can land between reserving a recovery spool and
+            // handing the prepared plan to the host.
+            _nextPlaybackCacheMode = RealtimePlaybackCacheMode.Disabled;
+            _nextRecoveryMemoryFrameCapacity = 0;
+            Interlocked.Exchange(ref _nextRecoverySpool, null)?.Dispose();
             return;
         }
 
@@ -526,15 +549,16 @@ public sealed class BassWasapiChildPlaybackBackend
     public void Reset()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        try
-        {
-            Stop(flush: true);
-        }
-        finally
-        {
-            _actualSampleRate = 0;
-            _actualDeviceBufferFrameCount = 0;
-        }
+        Exception? failure = null;
+        try { Stop(flush: true); }
+        catch (Exception ex) { failure = ex; }
+        failure = CombineFailures(failure, DiscardPersistentHost());
+        _actualSampleRate = 0;
+        _actualDeviceBufferFrameCount = 0;
+        _lastStatus = default;
+        _lastStandardError = null;
+        _lastExitCode = null;
+        if (failure is not null) throw failure;
     }
 
     public void SelectOutputDevice(string? deviceId)
@@ -566,19 +590,8 @@ public sealed class BassWasapiChildPlaybackBackend
         {
             return;
         }
-        try
-        {
-            Stop(flush: true);
-        }
-        finally
-        {
-            _nextRecoverySpool?.Dispose();
-            _nextRecoverySpool = null;
-            _nextRecoveryMemoryFrameCapacity = 0;
-            _host?.Dispose();
-            _host = null;
-            _disposed = true;
-        }
+        try { Reset(); }
+        finally { _disposed = true; }
     }
 
     private Exception? CaptureAndRelease(IBassMidiAudioWorkerSession session) =>

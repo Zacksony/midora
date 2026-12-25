@@ -50,6 +50,11 @@ public interface ICancellableRealtimePlaybackPreparationBackend
     int Prepare(CancellationToken cancellationToken);
 }
 
+public interface ICancellableRealtimePlaybackStartBackend
+{
+    void Start(MidiRenderPlan plan, string soundFontPath, PlaybackMasterConfiguration master, CancellationToken cancellationToken);
+}
+
 public interface IHeldPreviewRealtimePlaybackBackend
 {
     long PauseHeldPreviewAtProducerFrontier(TimeSpan timeout);
@@ -127,7 +132,7 @@ public readonly record struct HeldPreviewGateEndReport(
     long QueuedLatencyFrameCount,
     double QueuedLatencyMilliseconds);
 
-public sealed class PlaybackController : IDisposable
+public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
 {
     private const int HeldPreviewWindowSeconds = 8;
     private const int HeldPreviewRenewalThresholdSeconds = 4;
@@ -237,7 +242,8 @@ public sealed class PlaybackController : IDisposable
         _stopCursorBehavior = stopCursorBehavior;
     }
 
-    public PlaybackState State { get; private set; } = PlaybackState.Stopped;
+    private volatile PlaybackState _state;
+    public PlaybackState State { get => _state; private set => _state = value; }
     public PlaybackTaskKind ActiveTaskKind { get; private set; }
     public Exception? LastError { get; private set; }
     public bool OutputDeviceSelectionRequired { get; private set; }
@@ -274,6 +280,9 @@ public sealed class PlaybackController : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         lock (_prewarmSync)
         {
+            // An in-flight compilation callback may outlive unsubscription.
+            // Do not publish a warm-up after Dispose has captured the last one.
+            if (_closing) return;
             _prewarmRequestGeneration = checked(_prewarmRequestGeneration + 1);
             if (_prewarmTask.IsCompleted)
             {
@@ -300,18 +309,31 @@ public sealed class PlaybackController : IDisposable
     {
         get
         {
+            if (_stopping is { } pending) return pending.Position;
+            if (State == PlaybackState.Preparing) return _cursorTick;
             CanonicalCompiledResult? active = _activeResult;
             TempoSampleMap? map = _activeTempoMap;
             if (active is null || map is null || State is PlaybackState.Stopped or PlaybackState.Error)
             {
                 return _cursorTick;
             }
-            return map.SampleFrameToTick(
+            return _lastTaskTick = map.SampleFrameToTick(
                 _backend.PositionFrames, active.StartTick, _backend.ActualSampleRate, active.EndTick);
         }
     }
 
-    public void Start(long? cursorTick = null, long? endTick = null)
+    public void Start(long? cursorTick = null, long? endTick = null) =>
+        FinishInline(StartCore(cursorTick, endTick, asynchronous: false, default));
+
+    public async Task StartAsync(long? cursorTick = null, long? endTick = null, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (State == PlaybackState.Error && !OutputDeviceSelectionRequired)
+            await ResetPlaybackEngineAsync();
+        await StartCore(cursorTick, endTick, asynchronous: true, cancellationToken);
+    }
+
+    private Task StartCore(long? cursorTick, long? endTick, bool asynchronous, CancellationToken token)
     {
         EnsureCanStartTask();
         long effectiveCursorTick = cursorTick ?? _cursorTick;
@@ -329,7 +351,7 @@ public sealed class PlaybackController : IDisposable
         _taskStartTick = effectiveCursorTick;
         _cursorTick = effectiveCursorTick;
         _requestedEndTick = endTick;
-        StartPreparedRange(effectiveCursorTick, effectiveEndTick, acquireEditLock: true);
+        return StartPreparedRange(effectiveCursorTick, effectiveEndTick, acquireEditLock: true, asynchronous, token);
     }
 
     public void StartEventInstrumentPreview(EventInstrumentPreviewRequest request)
@@ -353,18 +375,15 @@ public sealed class PlaybackController : IDisposable
         _instrumentPresetPreviewOwner = owner;
         try
         {
-        if (held)
-            StartHeldPreviewCore(window => InstrumentPresetPreviewCompiler.Compile(request, heldWindowEndTick: window),
-                (_, effective) => InstrumentPresetPreviewCompiler.Compile(request, effectiveGateEndTick: effective),
-                InstrumentPresetPreviewCompiler.Tempo, PlaybackTaskKind.InstrumentPresetPreview, false,
-                InstrumentPresetPreviewCompiler.TicksPerQuarterNote);
-        else StartPreview(() => InstrumentPresetPreviewCompiler.Compile(request), PlaybackTaskKind.InstrumentPresetPreview);
+            if (held)
+                FinishInline(StartHeldPreviewCore(window => InstrumentPresetPreviewCompiler.Compile(request, heldWindowEndTick: window),
+                    (_, effective) => InstrumentPresetPreviewCompiler.Compile(request, effectiveGateEndTick: effective),
+                    InstrumentPresetPreviewCompiler.Tempo, PlaybackTaskKind.InstrumentPresetPreview, false,
+                    InstrumentPresetPreviewCompiler.TicksPerQuarterNote));
+            else StartPreview(() => InstrumentPresetPreviewCompiler.Compile(request), PlaybackTaskKind.InstrumentPresetPreview);
         }
-        catch (Exception exception)
+        catch
         {
-            // Only this newly acquired preview can have touched the backend.
-            // A failed Start must not leave a partially started native task.
-            FailHeldPreview(exception);
             _instrumentPresetPreviewOwner = null;
             throw;
         }
@@ -376,7 +395,7 @@ public sealed class PlaybackController : IDisposable
         try
         {
             if (ActiveTaskKind == PlaybackTaskKind.InstrumentPresetPreview)
-                StopCore(applyCursorBehavior: false, releaseEditLock: true);
+                FinishInline(StopCore(StopReason.Preview, asynchronous: false));
         }
         finally { _instrumentPresetPreviewOwner = null; }
     }
@@ -411,13 +430,20 @@ public sealed class PlaybackController : IDisposable
     public void EndPitchAudition()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        if (State is PlaybackState.Stopping or PlaybackState.Preparing) return;
         if (_backend is ISimplePitchAuditionRealtimePlaybackBackend auditionBackend)
         {
             auditionBackend.EndPitchAudition();
         }
     }
 
-    public void StartHeldEventInstrumentPreview(EventInstrumentPreviewRequest request)
+    public void StartHeldEventInstrumentPreview(EventInstrumentPreviewRequest request) =>
+        FinishInline(StartKeyboardGate(request, asynchronous: false));
+
+    public Task StartHeldEventInstrumentPreviewAsync(EventInstrumentPreviewRequest request) =>
+        StartKeyboardGate(request, asynchronous: true);
+
+    private Task StartKeyboardGate(EventInstrumentPreviewRequest request, bool asynchronous)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (request.GateLengthTicks.HasValue)
@@ -427,7 +453,7 @@ public sealed class PlaybackController : IDisposable
                 nameof(request));
         }
         decimal previewTempo = ResolvePreviewTempo(_session.Project, request);
-        StartHeldPreviewCore(
+        return StartHeldPreviewCore(
             windowEndTick => new PreviewCompiler().CompileHeldEventInstrumentGateOpen(
                 _session.Project,
                 request,
@@ -442,7 +468,7 @@ public sealed class PlaybackController : IDisposable
             request.SubVoiceId.HasValue
                 ? PlaybackTaskKind.SubVoicePreview
                 : PlaybackTaskKind.EventInstrumentPreview,
-            releaseEditLockAtGateEnd: false);
+            releaseEditLockAtGateEnd: false, asynchronous: asynchronous);
     }
 
     public void StartHeldSegmentPitchRulerPreview(
@@ -483,7 +509,7 @@ public sealed class PlaybackController : IDisposable
         long projectStartTick = checked(
             segment.ProjectStartTick + (request.StartTick - segment.ContentOffsetTick));
         decimal previewTempo = ResolvePreviewTempo(_session.Project, projectStartTick);
-        StartHeldPreviewCore(
+        FinishInline(StartHeldPreviewCore(
             windowLengthTicks => new PreviewCompiler().CompileHeldSegmentNoteGateOpen(
                 _session.Project,
                 request,
@@ -496,16 +522,17 @@ public sealed class PlaybackController : IDisposable
                     effectiveGateEndTick),
             previewTempo,
             PlaybackTaskKind.EventInstrumentPreview,
-            releaseEditLockAtGateEnd: true);
+            releaseEditLockAtGateEnd: true));
     }
 
-    private void StartHeldPreviewCore(
+    private async Task StartHeldPreviewCore(
         Func<long, CanonicalCompiledResult> compileOpen,
         Func<long, long, CanonicalCompiledResult> compileEnd,
         decimal previewTempo,
         PlaybackTaskKind taskKind,
         bool releaseEditLockAtGateEnd,
-        int? ticksPerQuarterNote = null)
+        int? ticksPerQuarterNote = null,
+        bool asynchronous = false)
     {
         ArgumentNullException.ThrowIfNull(compileOpen);
         ArgumentNullException.ThrowIfNull(compileEnd);
@@ -552,19 +579,18 @@ public sealed class PlaybackController : IDisposable
         }
         catch (Exception exception)
         {
-            LastError = exception;
-            _activeResult = null;
-            _activePlan = null;
-            _activeTempoMap = null;
-            ClearHeldPreviewState();
-            ReleaseEditLock();
-            ActiveTaskKind = PlaybackTaskKind.None;
-            SetState(PlaybackState.Error);
+            await StopCore(StopReason.CommandFault, asynchronous, failure: exception);
             throw;
         }
     }
 
-    public HeldPreviewGateEndReport EndHeldPreviewGate(long? finalGateLengthTicks = null)
+    public HeldPreviewGateEndReport EndHeldPreviewGate(long? finalGateLengthTicks = null) =>
+        EndHeldGateCore(finalGateLengthTicks, asynchronous: false).GetAwaiter().GetResult();
+
+    public Task<HeldPreviewGateEndReport> EndHeldPreviewGateAsync(long? finalGateLengthTicks = null) =>
+        EndHeldGateCore(finalGateLengthTicks, asynchronous: true);
+
+    private async Task<HeldPreviewGateEndReport> EndHeldGateCore(long? finalGateLengthTicks, bool asynchronous)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!_heldPreviewGateOpen
@@ -582,9 +608,9 @@ public sealed class PlaybackController : IDisposable
             throw new ArgumentOutOfRangeException(nameof(finalGateLengthTicks));
         }
 
-        long consumedFrame = _backend.PositionFrames;
         try
         {
+            long consumedFrame = _backend.PositionFrames;
             long producerFrontier = heldBackend.PauseHeldPreviewAtProducerFrontier(
                 HeldPreviewBackendTimeout);
             long frozenGateLength = finalGateLengthTicks
@@ -648,7 +674,7 @@ public sealed class PlaybackController : IDisposable
         }
         catch (Exception exception)
         {
-            FailHeldPreview(exception);
+            await StopCore(StopReason.CommandFault, asynchronous, failure: exception);
             throw;
         }
     }
@@ -660,7 +686,7 @@ public sealed class PlaybackController : IDisposable
         {
             return;
         }
-        StopCore(applyCursorBehavior: false, releaseEditLock: true);
+        FinishInline(StopCore(StopReason.Preview, asynchronous: false));
     }
 
     public void StartSegmentPreview(MidoraId trackId, MidoraId segmentId)
@@ -674,7 +700,7 @@ public sealed class PlaybackController : IDisposable
     public void Stop()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        StopCore(applyCursorBehavior: true, releaseEditLock: true);
+        FinishInline(StopCore(StopReason.User, asynchronous: false));
     }
 
     public void SelectOutputDevice(string? deviceId)
@@ -700,129 +726,102 @@ public sealed class PlaybackController : IDisposable
         BeginDefaultPlaybackPreparation();
     }
 
-    public void Seek(long tick)
+    public void Seek(long tick) => FinishInline(SeekCore(tick, asynchronous: false));
+    public Task SeekAsync(long tick) => SeekCore(tick, asynchronous: true);
+
+    private Task SeekCore(long tick, bool asynchronous)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        RejectDuringTransition();
         if (tick < 0)
-        {
             throw new ArgumentOutOfRangeException(nameof(tick));
-        }
         if ((State is PlaybackState.Playing or PlaybackState.Buffering)
             && ActiveTaskKind == PlaybackTaskKind.MainTimeline)
         {
-            long? effectiveEndTick = EffectiveEndTick(_requestedEndTick);
-            if (effectiveEndTick < tick)
-            {
+            long? end = EffectiveEndTick(_requestedEndTick);
+            if (end < tick)
                 throw new ArgumentOutOfRangeException(nameof(tick),
                     "The seek target must not follow the effective playback or loop end.");
-            }
-            RestartAt(tick, effectiveEndTick);
+            return StopCore(StopReason.Restart, asynchronous, new(tick, end));
         }
-        else if ((State is PlaybackState.Stopped or PlaybackState.Error)
-            && ActiveTaskKind == PlaybackTaskKind.None)
-        {
-            _cursorTick = tick;
-        }
-        else
-        {
+        if (ActiveTaskKind != PlaybackTaskKind.None)
             throw new InvalidOperationException("Seek is unavailable in the current playback state.");
-        }
+        _cursorTick = tick;
+        return Task.CompletedTask;
     }
 
-    public void SetLoop(TickRange? range)
+    public void SetLoop(TickRange? range) => FinishInline(SetLoopCore(range, asynchronous: false));
+    public Task SetLoopAsync(TickRange? range) => SetLoopCore(range, asynchronous: true);
+
+    private Task SetLoopCore(TickRange? range, bool asynchronous)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        RejectDuringTransition();
         if (range.HasValue && (!range.Value.IsValid || range.Value.Length <= 0))
-        {
             throw new ArgumentOutOfRangeException(nameof(range));
-        }
-        if (_loopRange == range)
-        {
-            return;
-        }
+        if (_loopRange == range) return Task.CompletedTask;
         _loopRange = range;
         if (ActiveTaskKind != PlaybackTaskKind.MainTimeline
             || State is not PlaybackState.Playing and not PlaybackState.Buffering)
-        {
-            return;
-        }
+            return Task.CompletedTask;
 
         long tick = CurrentTick;
-        if (range.HasValue)
-        {
-            if (tick >= range.Value.EndTick)
-            {
-                tick = range.Value.StartTick;
-            }
-            RestartAt(tick, range.Value.EndTick);
-            return;
-        }
-
-        if (_requestedEndTick.HasValue && tick >= _requestedEndTick.Value)
-        {
-            StopCore(applyCursorBehavior: true, releaseEditLock: true);
-            return;
-        }
-        RestartAt(tick, _requestedEndTick);
+        if (range is { } loop)
+            return StopCore(StopReason.Restart, asynchronous,
+                new(tick >= loop.EndTick ? loop.StartTick : tick, loop.EndTick));
+        return _requestedEndTick.HasValue && tick >= _requestedEndTick.Value
+            ? StopCore(StopReason.Completed, asynchronous)
+            : StopCore(StopReason.Restart, asynchronous, new(tick, _requestedEndTick));
     }
 
-    public void Update()
+    public void Update() => FinishInline(UpdateCore(asynchronous: false));
+    public Task UpdateAsync() => UpdateCore(asynchronous: true);
+
+    private Task UpdateCore(bool asynchronous)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (State is not PlaybackState.Playing and not PlaybackState.Buffering)
+        if (State is not PlaybackState.Playing and not PlaybackState.Buffering || _stopping is not null)
+            return Task.CompletedTask;
+        try
         {
-            return;
-        }
-        if (_backend.OutputDeviceSelectionRequired)
-        {
-            EnterOutputDeviceSelectionRequired();
-            return;
-        }
-        if (_backend.IsFaulted)
-        {
-            EnterBackendError();
-            return;
-        }
-        // The callback can release and relatch between two UI polls. The
-        // underrun count, not a Playing edge or even a change in F, identifies it.
-        if (_backend is IBufferingRecoveryRealtimePlaybackBackend recoveryBackend)
-        {
-            if (recoveryBackend.CurrentRecovery is { } status)
+            if (ReadDeviceLoss() is { } loss)
+                return StopCore(StopReason.DeviceLost, asynchronous, failure: loss);
+            if (_backend.IsFaulted)
+                return StopCore(StopReason.Fault, asynchronous, failure: new InvalidOperationException(
+                    _backend.FaultDescription ?? "The realtime playback backend reported an unrecoverable fault."));
+
+            // The callback can release and relatch between two UI polls.
+            if (_backend is IBufferingRecoveryRealtimePlaybackBackend recoveryBackend)
             {
-                if (TryBeginBufferingRecovery(recoveryBackend, status))
+                if (recoveryBackend.CurrentRecovery is { } status)
                 {
+                    BeginBufferingRecovery(recoveryBackend, status);
                     SetState(PlaybackState.Buffering);
+                    return Task.CompletedTask;
                 }
-                return;
             }
+            else if (_backend.IsBuffering)
+                throw new NotSupportedException(
+                    "The selected realtime backend cannot prepare a complete natural recovery interval.");
+            if (_heldPreviewGateOpen)
+            {
+                try { ExtendHeldPreviewWindowIfNeeded(); }
+                catch (Exception ex) { return StopCore(StopReason.CommandFault, asynchronous, failure: ex); }
+            }
+            SetState(PlaybackState.Playing);
+            if (State != PlaybackState.Playing || !_backend.IsCompleted)
+                return Task.CompletedTask;
+            return _loopRange is { } loop && ActiveTaskKind == PlaybackTaskKind.MainTimeline
+                ? StopCore(StopReason.Restart, asynchronous, new(loop.StartTick, loop.EndTick))
+                : StopCore(StopReason.Completed, asynchronous);
         }
-        else if (_backend.IsBuffering)
+        catch (Exception ex) when (_stopping is null)
         {
-            EnterBufferingRecoveryError(new NotSupportedException(
-                "The selected realtime backend cannot prepare a complete natural recovery interval."));
-            return;
-        }
-        if (_heldPreviewGateOpen)
-        {
-            ExtendHeldPreviewWindowIfNeeded();
-        }
-        SetState(PlaybackState.Playing);
-        if (!_backend.IsCompleted)
-        {
-            return;
-        }
-        if (_loopRange.HasValue && ActiveTaskKind == PlaybackTaskKind.MainTimeline)
-        {
-            RestartAt(_loopRange.Value.StartTick, _loopRange.Value.EndTick);
-        }
-        else
-        {
-            StopCore(applyCursorBehavior: true, releaseEditLock: true);
+            return StopCore(StopReason.Fault, asynchronous, failure: ex);
         }
     }
 
     public void SetTrackMuted(MidoraId trackId, bool muted)
     {
+        RejectDuringTransition();
         EnsureTrackExists(trackId);
         bool changed = muted ? _mutedTracks.Add(trackId) : _mutedTracks.Remove(trackId);
         if (!changed) return;
@@ -841,6 +840,7 @@ public sealed class PlaybackController : IDisposable
 
     public void SetTrackSolo(MidoraId trackId, bool solo)
     {
+        RejectDuringTransition();
         EnsureTrackExists(trackId);
         bool changed = solo ? _soloTracks.Add(trackId) : _soloTracks.Remove(trackId);
         if (!changed) return;
@@ -864,7 +864,7 @@ public sealed class PlaybackController : IDisposable
         IReadOnlyCollection<MidoraId> muted, IReadOnlyCollection<MidoraId> solo,
         IReadOnlyCollection<MidoraId> mutedGroups, IReadOnlyCollection<MidoraId> soloGroups)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        RejectDuringTransition();
         if (_mutedTracks.SetEquals(muted) && _soloTracks.SetEquals(solo)
             && _mutedSharedGroups.SetEquals(mutedGroups) && _soloSharedGroups.SetEquals(soloGroups))
             return;
@@ -892,62 +892,7 @@ public sealed class PlaybackController : IDisposable
 
     public void SetTrackAudible(MidoraId trackId, bool audible) => SetTrackMuted(trackId, !audible);
 
-    public void ResetPlaybackEngine()
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        Exception? stopFailure = null;
-        if (State != PlaybackState.Stopped)
-        {
-            try
-            {
-                StopCore(applyCursorBehavior: true, releaseEditLock: true);
-            }
-            catch (Exception exception)
-            {
-                stopFailure = exception;
-            }
-        }
-
-        Exception? resetFailure = null;
-        try
-        {
-            _backend.Reset();
-        }
-        catch (Exception exception)
-        {
-            resetFailure = exception;
-        }
-        finally
-        {
-            Volatile.Write(ref _knownSampleRate, 0);
-            _session.InvalidateSampleDomainCaches();
-            _activeResult = null;
-            _activePlan = null;
-            _activeTempoMap = null;
-            ClearHeldPreviewState();
-            ActiveTaskKind = PlaybackTaskKind.None;
-            ReleaseEditLock();
-        }
-
-        if (resetFailure is null)
-        {
-            if (!OutputDeviceSelectionRequired)
-            {
-                LastError = null;
-            }
-            SetState(PlaybackState.Stopped);
-            return;
-        }
-
-        LastError = stopFailure is null
-            ? resetFailure
-            : new AggregateException(
-                "Playback stop and backend reset both failed.",
-                stopFailure,
-                resetFailure);
-        SetState(PlaybackState.Error);
-        throw LastError;
-    }
+    public void ResetPlaybackEngine() => FinishInline(StopCore(StopReason.Reset, asynchronous: false));
 
     /// <summary>
     /// Initializes the current realtime backend and keeps its persistent audio Worker ready for
@@ -973,47 +918,71 @@ public sealed class PlaybackController : IDisposable
         }
     }
 
-    public void Dispose()
+    public void Dispose() => FinishInline(DisposeCore(asynchronous: false));
+    public ValueTask DisposeAsync() => new(DisposeCore(asynchronous: true));
+
+    private Task? _disposeTask;
+
+    private Task DisposeCore(bool asynchronous)
     {
-        if (_disposed) return;
+        lock (_transition)
+        {
+            if (_disposed) return Task.CompletedTask;
+            if (_disposeTask is { } prior) return prior;
+            if (!asynchronous && (_stopping is not null || _preparing is not null))
+                throw new InvalidOperationException("Use DisposeAsync to drain a pending playback transition.");
+            _closing = true;
+            return _disposeTask = DisposeOwnedAsync(asynchronous);
+        }
+    }
+
+    private async Task DisposeOwnedAsync(bool asynchronous)
+    {
         _session.CompilationChanged -= HandleCompilationChangedForPrewarm;
         _session.EffectiveSoundFontChanged -= HandleEffectiveSoundFontChanged;
-        _prewarmCancellation.Cancel();
-        Task prewarmTask;
-        lock (_prewarmSync)
+        // Reserve the stop synchronously. A pending start may itself be
+        // awaiting this warm-up: do not let it start the device, or fail its
+        // own cleanup because the controller is closing, while we wait.
+        Task? drain = _stopping is { } pending ? pending.Released.Task
+            : State is not PlaybackState.Stopped and not PlaybackState.Error
+                ? StopCore(StopReason.Dispose, asynchronous)
+                : null;
+        Exception? failure = null;
+        TryCleanup(_prewarmCancellation.Cancel, ref failure);
+        Task warm;
+        lock (_prewarmSync) warm = _prewarmTask;
+        try
         {
-            prewarmTask = _prewarmTask;
+            if (asynchronous) await warm;
+            else warm.GetAwaiter().GetResult();
+        }
+        catch (OperationCanceledException) when (_prewarmCancellation.IsCancellationRequested) { }
+        catch (Exception ex) { failure = CombineStopErrors(failure, ex); }
+
+        if (drain is not null)
+        {
+            try { await drain; }
+            catch { ReleaseEditLock(); } // LastError retains any backend cleanup failure.
         }
         try
         {
-            prewarmTask.GetAwaiter().GetResult();
+            if (asynchronous) await Task.Run(_backend.Dispose);
+            else _backend.Dispose();
         }
-        catch (OperationCanceledException)
-        {
-        }
-        if (State != PlaybackState.Stopped)
-        {
-            try
-            {
-                StopCore(applyCursorBehavior: true, releaseEditLock: true);
-            }
-            catch
-            {
-                ReleaseEditLock();
-            }
-        }
-        try { _backend.Dispose(); }
+        catch (Exception ex) { failure = CombineStopErrors(failure, ex); }
         finally
         {
-            _activeResult = null;
-            _activePlan = null;
+            TryCleanup(() => _activeResult = null, ref failure);
+            TryCleanup(() => _activePlan = null, ref failure);
             _prewarmCancellation.Dispose();
             _disposed = true;
         }
+        if (failure is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
     }
 
     public void SetSharedGroupMuted(MidoraId sharedGroupId, bool muted)
     {
+        RejectDuringTransition();
         EnsureSharedGroupExists(sharedGroupId);
         bool changed = muted
             ? _mutedSharedGroups.Add(sharedGroupId)
@@ -1034,6 +1003,7 @@ public sealed class PlaybackController : IDisposable
 
     public void SetSharedGroupSolo(MidoraId sharedGroupId, bool solo)
     {
+        RejectDuringTransition();
         EnsureSharedGroupExists(sharedGroupId);
         bool changed = solo
             ? _soloSharedGroups.Add(sharedGroupId)
@@ -1070,73 +1040,6 @@ public sealed class PlaybackController : IDisposable
         {
             soundFontBackend.SetSoundFontSet(soundFonts, identity);
             Volatile.Write(ref _knownSampleRate, 0);
-        }
-    }
-
-    private void StartPreparedRange(long cursorTick, long? endTick, bool acquireEditLock)
-    {
-        _cursorTick = cursorTick;
-        try
-        {
-            if (acquireEditLock)
-            {
-                _editLockLease = _session.AcquireProjectEditLock();
-            }
-            ActiveTaskKind = PlaybackTaskKind.MainTimeline;
-            SetState(PlaybackState.Preparing);
-            string soundFont = RequireEffectiveSoundFont("Playback");
-            WaitForDefaultPlaybackPreparation();
-            int actualSampleRate = PrepareBackend();
-            CanonicalCompiledResult compiled = _session.CompileForPlayback(cursorTick, endTick);
-            if (!compiled.IsConsumable)
-            {
-                throw new CompilationRejectedException(compiled.Diagnostics);
-            }
-            if (compiled.EndTick < compiled.StartTick)
-            {
-                throw new InvalidOperationException("Playback range must not be reversed.");
-            }
-            if (compiled.EndTick == compiled.StartTick)
-            {
-                _activeResult = null;
-                _activePlan = null;
-                _activeTempoMap = null;
-                ClearHeldPreviewState();
-                ReleaseEditLock();
-                ActiveTaskKind = PlaybackTaskKind.None;
-                LastError = null;
-                SetState(PlaybackState.Stopped);
-                return;
-            }
-            // Runtime monitoring state is intentionally not part of Project or
-            // canonical compilation. Rebuild it only after the edit lock has
-            // frozen the Project so Tracks created since this controller was
-            // constructed cannot be omitted from the first realtime plan.
-            RebuildAudibleTracks();
-            MidiRenderPlan plan = _session.GetOrCreateRealtimeRenderPlan(
-                compiled,
-                actualSampleRate,
-                _audibleTracks);
-            ConfigureNextBufferingRecovery(compiled, plan);
-            SetNextPlaybackCacheMode(RealtimePlaybackCacheMode.UnitPcmAndPlaybackSpan);
-            _activeResult = compiled;
-            _activePlan = plan;
-            _backend.Start(plan, soundFont, _masterConfiguration);
-            _activeTempoMap = new(compiled.TicksPerQuarterNote, compiled.Tempos);
-            LastError = null;
-            SetState(_backend.IsBuffering ? PlaybackState.Buffering : PlaybackState.Playing);
-        }
-        catch (Exception exception)
-        {
-            LastError = exception;
-            _activeResult = null;
-            _activePlan = null;
-            _activeTempoMap = null;
-            ClearHeldPreviewState();
-            ReleaseEditLock();
-            ActiveTaskKind = PlaybackTaskKind.None;
-            SetState(PlaybackState.Error);
-            throw;
         }
     }
 
@@ -1184,14 +1087,7 @@ public sealed class PlaybackController : IDisposable
         }
         catch (Exception exception)
         {
-            LastError = exception;
-            _activeResult = null;
-            _activePlan = null;
-            _activeTempoMap = null;
-            ClearHeldPreviewState();
-            ReleaseEditLock();
-            ActiveTaskKind = PlaybackTaskKind.None;
-            SetState(PlaybackState.Error);
+            FinishInline(StopCore(StopReason.CommandFault, asynchronous: false, failure: exception));
             throw;
         }
     }
@@ -1212,48 +1108,40 @@ public sealed class PlaybackController : IDisposable
             return;
         }
 
-        try
+        long producerFrontier = heldBackend.PauseHeldPreviewAtProducerFrontier(
+            HeldPreviewBackendTimeout);
+        long extensionTicks = CalculateHeldPreviewWindowTicks(
+            _activeResult?.TicksPerQuarterNote ?? _session.Project.TicksPerQuarterNote,
+            _heldPreviewTempo,
+            HeldPreviewWindowSeconds);
+        long replacementWindowEndTick = _heldPreviewWindowEndTick >= long.MaxValue - extensionTicks
+            ? long.MaxValue
+            : _heldPreviewWindowEndTick + extensionTicks;
+        if (replacementWindowEndTick == _heldPreviewWindowEndTick)
         {
-            long producerFrontier = heldBackend.PauseHeldPreviewAtProducerFrontier(
-                HeldPreviewBackendTimeout);
-            long extensionTicks = CalculateHeldPreviewWindowTicks(
-                _activeResult?.TicksPerQuarterNote ?? _session.Project.TicksPerQuarterNote,
-                _heldPreviewTempo,
-                HeldPreviewWindowSeconds);
-            long replacementWindowEndTick = _heldPreviewWindowEndTick >= long.MaxValue - extensionTicks
-                ? long.MaxValue
-                : _heldPreviewWindowEndTick + extensionTicks;
-            if (replacementWindowEndTick == _heldPreviewWindowEndTick)
-            {
-                heldBackend.ResumeHeldPreviewFromProducerFrontier();
-                return;
-            }
-            CanonicalCompiledResult expanded = _heldPreviewOpenCompiler(
-                replacementWindowEndTick);
-            RequireConsumablePreview(expanded);
-            MidiRenderPlan expandedPlan = MidiRenderPlanAdapter.CreateRealtime(
-                expanded,
-                _backend.ActualSampleRate);
-            MidiRenderPlan replacement = MidiRenderPlanSplicer.SpliceAtProducerFrontier(
-                _activePlan,
-                expandedPlan,
-                producerFrontier);
-            using IDisposable replacementResultStorage = _session.RetainPreparationStorage(expanded);
-            using IDisposable replacementPlanStorage = _session.RetainPreparationStorage(replacement);
-            heldBackend.ReplaceHeldPreviewFutureAndResume(
-                replacement,
-                producerFrontier,
-                HeldPreviewBackendTimeout);
-            _activeResult = expanded;
-            _activePlan = replacement;
-            _activeTempoMap = new(expanded.TicksPerQuarterNote, expanded.Tempos);
-            _heldPreviewWindowEndTick = replacementWindowEndTick;
+            heldBackend.ResumeHeldPreviewFromProducerFrontier();
+            return;
         }
-        catch (Exception exception)
-        {
-            FailHeldPreview(exception);
-            throw;
-        }
+        CanonicalCompiledResult expanded = _heldPreviewOpenCompiler(
+            replacementWindowEndTick);
+        RequireConsumablePreview(expanded);
+        MidiRenderPlan expandedPlan = MidiRenderPlanAdapter.CreateRealtime(
+            expanded,
+            _backend.ActualSampleRate);
+        MidiRenderPlan replacement = MidiRenderPlanSplicer.SpliceAtProducerFrontier(
+            _activePlan,
+            expandedPlan,
+            producerFrontier);
+        using IDisposable replacementResultStorage = _session.RetainPreparationStorage(expanded);
+        using IDisposable replacementPlanStorage = _session.RetainPreparationStorage(replacement);
+        heldBackend.ReplaceHeldPreviewFutureAndResume(
+            replacement,
+            producerFrontier,
+            HeldPreviewBackendTimeout);
+        _activeResult = expanded;
+        _activePlan = replacement;
+        _activeTempoMap = new(expanded.TicksPerQuarterNote, expanded.Tempos);
+        _heldPreviewWindowEndTick = replacementWindowEndTick;
     }
 
     private static long CalculateHeldPreviewWindowTicks(
@@ -1317,33 +1205,6 @@ public sealed class PlaybackController : IDisposable
         }
     }
 
-    private void FailHeldPreview(Exception failure)
-    {
-        Exception? cleanupFailure = null;
-        try
-        {
-            _backend.Stop(flush: true);
-        }
-        catch (Exception exception)
-        {
-            cleanupFailure = exception;
-        }
-        _session.InvalidateSampleDomainCaches();
-        _activeResult = null;
-        _activePlan = null;
-        _activeTempoMap = null;
-        ClearHeldPreviewState();
-        ActiveTaskKind = PlaybackTaskKind.None;
-        ReleaseEditLock();
-        LastError = cleanupFailure is null
-            ? failure
-            : new AggregateException(
-                "Held Preview failed and backend cleanup also failed.",
-                failure,
-                cleanupFailure);
-        SetState(PlaybackState.Error);
-    }
-
     private void ClearHeldPreviewState()
     {
         _heldPreviewOpenCompiler = null;
@@ -1352,81 +1213,6 @@ public sealed class PlaybackController : IDisposable
         _heldPreviewWindowEndTick = 0;
         _heldPreviewGateOpen = false;
         _releaseEditLockAtHeldGateEnd = false;
-    }
-
-    private void RestartAt(long tick, long? endTick)
-    {
-        long stoppedTick = CurrentTaskTick;
-        bool backendStopped = false;
-        SetState(PlaybackState.Stopping);
-        try
-        {
-            _backend.Stop(flush: true);
-            backendStopped = true;
-            _activeResult = null;
-            _activePlan = null;
-            _activeTempoMap = null;
-            ClearHeldPreviewState();
-            StartPreparedRange(tick, endTick, acquireEditLock: false);
-        }
-        catch (Exception exception)
-        {
-            LastError = exception;
-            _activeResult = null;
-            _activePlan = null;
-            _activeTempoMap = null;
-            ClearHeldPreviewState();
-            _cursorTick = backendStopped ? tick : stoppedTick;
-            ActiveTaskKind = PlaybackTaskKind.None;
-            ReleaseEditLock();
-            SetState(PlaybackState.Error);
-            throw;
-        }
-    }
-
-    private void StopCore(bool applyCursorBehavior, bool releaseEditLock)
-    {
-        if (State == PlaybackState.Stopped) return;
-        PlaybackTaskKind stoppedTask = ActiveTaskKind;
-        long stoppedTick = CurrentTaskTick;
-        SetState(PlaybackState.Stopping);
-        try
-        {
-            _backend.Stop(flush: true);
-            _activeResult = null;
-            _activePlan = null;
-            _activeTempoMap = null;
-            ClearHeldPreviewState();
-            if (stoppedTask == PlaybackTaskKind.MainTimeline)
-            {
-                _cursorTick = applyCursorBehavior
-                    && _stopCursorBehavior == StopCursorBehavior.ReturnToPlaybackStart
-                    ? _taskStartTick
-                    : stoppedTick;
-            }
-            LastError = null;
-            ActiveTaskKind = PlaybackTaskKind.None;
-            SetState(PlaybackState.Stopped);
-        }
-        catch (Exception exception)
-        {
-            LastError = exception;
-            _activeResult = null;
-            _activePlan = null;
-            _activeTempoMap = null;
-            ClearHeldPreviewState();
-            if (stoppedTask == PlaybackTaskKind.MainTimeline)
-            {
-                _cursorTick = stoppedTick;
-            }
-            ActiveTaskKind = PlaybackTaskKind.None;
-            SetState(PlaybackState.Error);
-            throw;
-        }
-        finally
-        {
-            if (releaseEditLock) ReleaseEditLock();
-        }
     }
 
     private long? EffectiveEndTick(long? requested) => _loopRange?.EndTick ?? requested;
@@ -1458,7 +1244,8 @@ public sealed class PlaybackController : IDisposable
             AudioCacheSessionStore.AudioRecoverySpool spool =
                 _session.CreateBufferingRecoverySpool(checked(
                     maximumFrames * 2L * sizeof(float)));
-            recoveryBackend.SetNextBufferingRecoveryStorage(spool, maximumFrames);
+            try { recoveryBackend.SetNextBufferingRecoveryStorage(spool, maximumFrames); }
+            catch { spool.Dispose(); throw; }
         }
         catch (AudioRecoveryStorageUnavailableException exception)
         {
@@ -1486,14 +1273,14 @@ public sealed class PlaybackController : IDisposable
         return Math.Max(1, Math.Min(frames, plan.TotalFrameCount));
     }
 
-    private bool TryBeginBufferingRecovery(
+    private void BeginBufferingRecovery(
         IBufferingRecoveryRealtimePlaybackBackend recoveryBackend,
         BufferingRecoveryStatus status)
     {
         if (_requestedUnderrunCount > 0 && status.UnderrunCount == _requestedUnderrunCount
             && status.FailureFrame == _bufferingRecoveryStartFrame)
         {
-            return true;
+            return;
         }
         CanonicalCompiledResult compiled = _activeResult
             ?? throw new InvalidOperationException(
@@ -1503,89 +1290,43 @@ public sealed class PlaybackController : IDisposable
                 "The active Tempo map is unavailable during Buffering.");
         if (!recoveryBackend.HasBufferingRecoveryStorage)
         {
-            EnterBufferingRecoveryError(_recoveryStorageFailure
+            throw _recoveryStorageFailure
                 ?? new AudioRecoveryStorageUnavailableException(
                     "The complete Buffering recovery interval has no reserved storage.",
-                    new IOException("No recovery spool is active.")));
-            return false;
+                    new IOException("No recovery spool is active."));
         }
 
-        try
+        if (status.UnderrunCount <= _requestedUnderrunCount)
         {
-            if (status.UnderrunCount <= _requestedUnderrunCount)
-            {
-                throw new InvalidDataException("The latched audio underrun sequence did not advance.");
-            }
-            long failureFrame = status.FailureFrame;
-            long failureTick = map.SampleFrameToTick(
-                failureFrame,
-                compiled.StartTick,
-                _backend.ActualSampleRate,
-                compiled.EndTick);
-            if (failureTick >= compiled.EndTick)
-            {
-                return true;
-            }
-            BufferingRecoveryInterval interval = BufferingRecoveryPlanner.Plan(
-                compiled,
-                failureTick,
-                compiled.EndTick);
-            long recoveryEndFrame = map.TickToSampleFrame(
-                interval.EndTick,
-                compiled.StartTick,
-                _backend.ActualSampleRate);
-            if (recoveryEndFrame <= failureFrame)
-            {
-                throw new InvalidDataException(
-                    "The natural Buffering recovery interval did not advance a sample frame.");
-            }
-            _bufferingRecoveryStartFrame = failureFrame;
-            _bufferingRecoveryEndFrame = recoveryEndFrame;
-            recoveryBackend.BeginBufferingRecovery(recoveryEndFrame, status.UnderrunCount);
-            _requestedUnderrunCount = status.UnderrunCount;
-            return true;
+            throw new InvalidDataException("The latched audio underrun sequence did not advance.");
         }
-        catch (Exception exception)
+        long failureFrame = status.FailureFrame;
+        long failureTick = map.SampleFrameToTick(
+            failureFrame,
+            compiled.StartTick,
+            _backend.ActualSampleRate,
+            compiled.EndTick);
+        if (failureTick >= compiled.EndTick)
         {
-            EnterBufferingRecoveryError(exception);
-            return false;
+            return;
         }
-    }
-
-    private void EnterBufferingRecoveryError(Exception failure)
-    {
-        long failedTick = CurrentTaskTick;
-        PlaybackTaskKind failedTask = ActiveTaskKind;
-        Exception? cleanupError = null;
-        try
+        BufferingRecoveryInterval interval = BufferingRecoveryPlanner.Plan(
+            compiled,
+            failureTick,
+            compiled.EndTick);
+        long recoveryEndFrame = map.TickToSampleFrame(
+            interval.EndTick,
+            compiled.StartTick,
+            _backend.ActualSampleRate);
+        if (recoveryEndFrame <= failureFrame)
         {
-            _backend.Stop(flush: true);
+            throw new InvalidDataException(
+                "The natural Buffering recovery interval did not advance a sample frame.");
         }
-        catch (Exception exception)
-        {
-            cleanupError = exception;
-        }
-        _session.InvalidateSampleDomainCaches();
-        _activeResult = null;
-        _activePlan = null;
-        _activeTempoMap = null;
-        ClearHeldPreviewState();
-        if (failedTask == PlaybackTaskKind.MainTimeline)
-        {
-            _cursorTick = failedTick;
-        }
-        ActiveTaskKind = PlaybackTaskKind.None;
-        ReleaseEditLock();
-        _requestedUnderrunCount = 0;
-        _bufferingRecoveryStartFrame = -1;
-        _bufferingRecoveryEndFrame = -1;
-        LastError = cleanupError is null
-            ? failure
-            : new AggregateException(
-                "Buffering recovery failed and backend cleanup also failed.",
-                failure,
-                cleanupError);
-        SetState(PlaybackState.Error);
+        _bufferingRecoveryStartFrame = failureFrame;
+        _bufferingRecoveryEndFrame = recoveryEndFrame;
+        recoveryBackend.BeginBufferingRecovery(recoveryEndFrame, status.UnderrunCount);
+        _requestedUnderrunCount = status.UnderrunCount;
     }
 
     private string RequireEffectiveSoundFont(string operation)
@@ -1832,7 +1573,7 @@ public sealed class PlaybackController : IDisposable
 
     private void EnsureCanStartTask()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        RejectDuringTransition();
         if (OutputDeviceSelectionRequired)
         {
             throw new OutputDeviceSelectionRequiredException(
@@ -1848,40 +1589,9 @@ public sealed class PlaybackController : IDisposable
         }
     }
 
-    private void EnterBackendError()
-    {
-        long failedTick = CurrentTaskTick;
-        PlaybackTaskKind failedTask = ActiveTaskKind;
-        string description = _backend.FaultDescription ?? "The realtime playback backend reported an unrecoverable fault.";
-        Exception? cleanupError = null;
-        try
-        {
-            _backend.Stop(flush: true);
-        }
-        catch (Exception exception)
-        {
-            cleanupError = exception;
-        }
-        _session.InvalidateSampleDomainCaches();
-        _activeResult = null;
-        _activePlan = null;
-        _activeTempoMap = null;
-        ClearHeldPreviewState();
-        if (failedTask == PlaybackTaskKind.MainTimeline)
-        {
-            _cursorTick = failedTick;
-        }
-        ActiveTaskKind = PlaybackTaskKind.None;
-        ReleaseEditLock();
-        LastError = cleanupError is null
-            ? new InvalidOperationException(description)
-            : new AggregateException(description, cleanupError);
-        SetState(PlaybackState.Error);
-    }
-
     private void HandleCompilationChangedForPrewarm(object? sender, EventArgs eventArgs)
     {
-        if (_disposed
+        if (_disposed || _closing
             || State != PlaybackState.Stopped
             || Volatile.Read(ref _knownSampleRate) == 0
             || !_session.IsCompilationCurrent
@@ -1964,41 +1674,6 @@ public sealed class PlaybackController : IDisposable
         }
     }
 
-    private void EnterOutputDeviceSelectionRequired()
-    {
-        long failedTick = CurrentTaskTick;
-        PlaybackTaskKind failedTask = ActiveTaskKind;
-        string description = _backend.OutputDeviceSelectionReason
-            ?? "The active output device became unavailable.";
-        Exception? cleanupError = null;
-        try
-        {
-            _backend.Stop(flush: false);
-        }
-        catch (Exception exception)
-        {
-            cleanupError = exception;
-        }
-        _session.InvalidateSampleDomainCaches();
-        _activeResult = null;
-        _activePlan = null;
-        _activeTempoMap = null;
-        ClearHeldPreviewState();
-        if (failedTask == PlaybackTaskKind.MainTimeline)
-        {
-            _cursorTick = failedTick;
-        }
-        ActiveTaskKind = PlaybackTaskKind.None;
-        ReleaseEditLock();
-        OutputDeviceSelectionRequired = true;
-        OutputDeviceSelectionRequiredException selectionRequired = new(
-            $"{description} Select an output device explicitly before playback or preview can start again.");
-        LastError = cleanupError is null
-            ? selectionRequired
-            : new AggregateException(selectionRequired.Message, selectionRequired, cleanupError);
-        SetState(cleanupError is null ? PlaybackState.Stopped : PlaybackState.Error);
-    }
-
     private void SetState(PlaybackState state)
     {
         if (State == state) return;
@@ -2008,7 +1683,6 @@ public sealed class PlaybackController : IDisposable
 
     private void ReleaseEditLock()
     {
-        _editLockLease?.Dispose();
-        _editLockLease = null;
+        Interlocked.Exchange(ref _editLockLease, null)?.Dispose();
     }
 }

@@ -19,6 +19,7 @@ internal sealed class PersistentBassMidiAudioWorkerHost : IDisposable
     private readonly TimeSpan _defaultTimeout;
     private long _nextGeneration;
     private long _activePlaybackGeneration;
+    private bool _drainingPlayback;
     private bool _pitchAuditionConfigured;
     private bool _pitchAuditionActive;
     private string? _pitchAuditionDeviceId;
@@ -145,14 +146,14 @@ internal sealed class PersistentBassMidiAudioWorkerHost : IDisposable
     public string SoundFontPath => SoundFontPaths[0];
     public SharedAudioWorkerControl Control => _control;
     public AudioWorkerStatus Status => _control.ReadStatus();
-    public bool HasExited => _process.HasExited;
+    public bool HasExited => _disposed || _process.HasExited;
     internal int ProcessId => _process.Id;
 
     public string StandardError
     {
         get
         {
-            if (!_process.HasExited)
+            if (!HasExited)
             {
                 return string.Empty;
             }
@@ -190,7 +191,18 @@ internal sealed class PersistentBassMidiAudioWorkerHost : IDisposable
                 arguments,
                 _control.TryEnqueuePersistentStartPlayback);
             _activePlaybackGeneration = generation;
-            WaitForPlaybackAcceptance(generation, _defaultTimeout);
+            try { WaitForPlaybackAcceptance(generation, _defaultTimeout); }
+            catch
+            {
+                // No session has received this generation. A missing acceptance
+                // cannot release files until the host has actually exited.
+                if (_activePlaybackGeneration == generation)
+                {
+                    _drainingPlayback = true;
+                    Dispose();
+                }
+                throw;
+            }
             ResetPitchAuditionConfiguration();
             return generation;
         }
@@ -200,36 +212,35 @@ internal sealed class PersistentBassMidiAudioWorkerHost : IDisposable
     {
         lock (_sync)
         {
-            if (_activePlaybackGeneration != generation)
+            if (generation <= 0 || _activePlaybackGeneration != generation)
             {
                 throw new InvalidOperationException("The persistent audio worker playback generation is not active.");
             }
             PersistentAudioWorkerResponse response = WaitForResponse(generation, timeout);
             _activePlaybackGeneration = 0;
+            _drainingPlayback = false;
             CompleteExchange(generation);
             return response;
         }
     }
 
-    public void CancelActivePlayback(TimeSpan timeout)
+    public PersistentAudioWorkerResponse StopPlayback(long generation, bool flush, TimeSpan timeout)
     {
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_activePlaybackGeneration == 0)
-            {
-                return;
-            }
-            long generation = _activePlaybackGeneration;
-            if (_control.ReadStatus().PersistentResponseGeneration < generation
-                && !_control.TryEnqueueStop())
-            {
-                throw new InvalidOperationException(
-                    "The persistent audio worker command ring is full while cancelling playback.");
-            }
-            _ = WaitForResponse(generation, timeout);
-            _activePlaybackGeneration = 0;
-            CompleteExchange(generation);
+            if (generation <= 0 || _activePlaybackGeneration != generation || _drainingPlayback)
+                throw new InvalidOperationException("This playback generation cannot be stopped again.");
+            // One command at most, including failure and Dispose. Never consume
+            // another session's response or trust a terminal state alone.
+            _drainingPlayback = true;
+            AudioWorkerStatus status = Status;
+            if (status.PersistentResponseGeneration < generation
+                && status.State is not (AudioWorkerState.Completed or AudioWorkerState.Stopped
+                    or AudioWorkerState.OutputDeviceUnavailable or AudioWorkerState.Faulted)
+                && !_control.TryEnqueueStop(flush))
+                throw new InvalidOperationException("The bounded audio worker command ring is full.");
+            return CompletePlayback(generation, timeout);
         }
     }
 
@@ -457,7 +468,7 @@ internal sealed class PersistentBassMidiAudioWorkerHost : IDisposable
             _disposed = true;
             try
             {
-                if (!_process.HasExited)
+                if (!_drainingPlayback && !_process.HasExited)
                 {
                     if (_activePlaybackGeneration != 0)
                     {

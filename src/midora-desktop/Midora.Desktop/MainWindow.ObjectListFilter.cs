@@ -8,10 +8,10 @@ public partial class MainWindow
     private TimelineObjectListPane? ListFor(WorkspaceViewModel workspace) =>
         LaneTabHeader.Find<TimelineObjectListPane>(this, p => p.IsVisible && ReferenceEquals(p.DataContext, workspace));
 
-    private void OnObjectListFilterClick(object sender, RoutedEventArgs e)
+    private async void OnObjectListFilterClick(object sender, RoutedEventArgs e)
     {
         if (_session.Project is not { } project || _session.ActiveWorkspace is not { } workspace ||
-            workspace.ObjectList.Source is not { } source || !PrepareForModalSurface()) return;
+            workspace.ObjectList.Source is not { } source || !await PrepareForModalSurfaceAsync()) return;
         try
         {
             var dialog = new ObjectListFilterDialog(project, source) { Owner = this };

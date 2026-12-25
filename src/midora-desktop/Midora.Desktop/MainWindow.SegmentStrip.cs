@@ -89,7 +89,7 @@ public partial class MainWindow
     {
         if (!TryGetStripEditor(sender, out var view)) return;
         if (args.IsEditCursor) view.Strip.EditCursorTick = args.Tick;
-        else RunSynchronous("Set Playback Cursor", () => _session.SetPlaybackCursor(args.Tick));
+        else SetPlaybackCursor(args.Tick);
     }
 
     private async void OnSegmentStripItem(object? sender, TimelineItemEventArgs args)

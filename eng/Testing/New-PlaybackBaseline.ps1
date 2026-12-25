@@ -7,12 +7,16 @@ param(
     [switch] $RangeExperiment,
     [switch] $StopExperiment,
     [switch] $ReleaseTimings,
+    [switch] $StopBarriers,
     [switch] $AllowProductChanges
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 if ($ReleaseTimings -and !$StopExperiment) { throw 'Release timings extend the isolated Stop experiment.' }
+if ($StopBarriers -and ($StopExperiment -or $ReleaseTimings -or $BlockExperiment -or $RangeExperiment)) {
+    throw 'Stop barrier builds must be isolated from timing experiments.'
+}
 if(($RangeExperiment -and $BlockExperiment) -or ($StopExperiment -and ($RangeExperiment -or $BlockExperiment))){
     throw 'Cannot combine distinct experiments.'
 }
@@ -52,7 +56,7 @@ function Build-Subject($project, $destination, [switch] $Worker) {
         & "$PSScriptRoot/New-PlaybackRangeExperiment.ps1" -Destination $work
         $options += "-p:CustomAfterMicrosoftCommonTargets=$work/range/Range.targets"
     }
-    if($StopExperiment){ $options += "-p:CustomAfterMicrosoftCommonTargets=$work/stop-timing/Stop.targets" }
+    if($StopExperiment -or $StopBarriers){ $options += "-p:CustomAfterMicrosoftCommonTargets=$work/stop-timing/Stop.targets" }
     dotnet restore $project --locked-mode @options | Out-Host
     if ($LASTEXITCODE) { throw "Locked restore failed: $project" }
     $action = if ($Worker) { 'publish' } else { 'build' }
@@ -70,6 +74,7 @@ try {
     Write-Host "Building: $pair"
     if($ReleaseTimings){ & "$PSScriptRoot/New-PlaybackReleaseExperiment.ps1" -Destination $work }
     elseif($StopExperiment){ & "$PSScriptRoot/New-PlaybackStopExperiment.ps1" -Destination $work }
+    elseif($StopBarriers){ & "$PSScriptRoot/New-PlaybackBarrierExperiment.ps1" -Destination $work }
     Build-Subject 'src/midora-desktop/Midora.Desktop' $pair
     Build-Subject 'src/midora-audio/Midora.Audio.Bass.Worker' "$pair/audio-worker" -Worker
     & "$repo/src/midora-audio/Test-BassNative.ps1" -Directory "$pair/audio-worker" -Architecture win-x64 | Out-Host
@@ -93,6 +98,10 @@ try {
     if($RangeExperiment){
         $manifest.Experiment='range-jit-1'
         $manifest.ExperimentScript=(Get-FileHash "$PSScriptRoot/New-PlaybackRangeExperiment.ps1").Hash
+    }
+    if($StopBarriers){
+        $manifest.Experiment='stop-barriers-1'
+        $manifest.ExperimentScript=(Get-FileHash "$PSScriptRoot/New-PlaybackBarrierExperiment.ps1").Hash
     }
     if($StopExperiment){
         $manifest.Experiment='journal-timing-1'

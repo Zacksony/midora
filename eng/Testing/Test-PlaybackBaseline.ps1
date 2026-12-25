@@ -13,6 +13,10 @@ param(
     [switch] $StopExperiment,
     [switch] $InterruptTimings,
     [switch] $MatrixReview,
+    [switch] $WindowTransport,
+    [switch] $StopCommands,
+    [switch] $StopBarriers,
+    [switch] $PagedSeek,
     [switch] $AllowRealtimeAudio,
     [switch] $AllowWindow
 )
@@ -37,6 +41,14 @@ if ($StopExperiment -and $Suite -notin 'windowend','windowcontrol' -and !($Suite
 }
 if ($InterruptTimings -and $Suite -ne 'interrupt'){throw 'Interrupt timings require interrupt.'}
 if ($MatrixReview -and $Suite -ne 'matrix'){throw 'Matrix review requires matrix.'}
+if ($WindowTransport -and $Suite -notin 'screen','windowend','windowcontrol','windowloop') { throw 'Window transport requires an interactive stop suite.' }
+if ($StopBarriers -and !$StopCommands) { throw 'Stop barriers require the dedicated Stop commands suite.' }
+if ($StopCommands -and ($Suite -ne 'screen' -or $WindowTransport -or $ProbeReference)) {
+    throw 'Stop commands require an isolated screen suite using the current candidate.'
+}
+if ($PagedSeek -and ($Suite -ne 'screen' -or $StopCommands -or $WindowTransport)) {
+    throw 'Paged seek requires the isolated screen suite.'
+}
 $bank=''
 if($SoundFont){
     if ($Suite -ne 'buffers') { throw 'Extra SF2 allowed only with buffers.' }
@@ -51,7 +63,9 @@ function Assert-Subject([string]$pair) {
     if ($stamp.Schema -ne 1 -or $stamp.Worker -cne 'NativeAOT/win-x64' -or $stamp.Configuration -cne 'Release') {
         throw 'Unrecognized subject manifest.'
     }
-    if($stamp.Contains('Experiment') -ne ($Suite -eq 'block' -or $RangeExperiment -or $StopExperiment) -or
+    if($stamp.Contains('Experiment') -ne ($Suite -eq 'block' -or $RangeExperiment -or $StopExperiment -or $StopBarriers) -or
+        ($StopBarriers -and ($stamp.Experiment -cne 'stop-barriers-1' -or
+        $stamp.ExperimentScript -cne (Get-FileHash "$PSScriptRoot/New-PlaybackBarrierExperiment.ps1").Hash)) -or
         ($StopExperiment -and ($stamp.Experiment -cnotin 'journal-timing-1','journal-release-1' -or
         ($stamp.Experiment -ceq 'journal-release-1' -and (!$InterruptTimings -or
         $stamp.ReleaseScript -cne (Get-FileHash "$PSScriptRoot/New-PlaybackReleaseExperiment.ps1").Hash)) -or
@@ -79,6 +93,8 @@ function Invoke-Guard($directory,$index) {
     $psi.Environment['MIDORA_VI_TEST_BANK']=$bank
     $psi.Environment['MIDORA_VI_RANGE_TRACE']=[string][int]$RangeExperiment.IsPresent
     $psi.Environment['MIDORA_VI_STOP_TRACE']=[string][int]$StopExperiment.IsPresent
+    $psi.Environment['MIDORA_VI_BARRIERS']=[string][int]$StopBarriers.IsPresent
+    $psi.Environment['MIDORA_VI_PEER']='0'
     $psi.UseShellExecute=$false
     $psi.CreateNoWindow=$true
     $psi.Environment['MIDORA_INTERACTIVE_TESTS']=[string][int]$window
@@ -225,8 +241,91 @@ var desired = mode.Contains("stay") ? StopCursorBehavior.StayAtStoppedTick : Sto
                 Require(await (Task<bool>)refresh.Invoke(w, [true])!, "Window settings refresh failed");
                 Require(Field<StopCursorBehavior>(pb, "_stopCursorBehavior") == desired, "Window stop mode was not applied");
 '@
-        $cases.Replace($anchor,$configure) | Set-Content -LiteralPath "$work/WindowCases.cs" -Encoding utf8NoBOM
-        @'
+        if ($WindowTransport) {
+            # Use the actual stop handler in both subjects, not a synchronous
+            # non-UI adapter. During a wrap the count advances at Stopping, so
+            # submit the manual stop only once the restart has actually landed.
+            $stop='s.StopPlayback();'
+            if ($cases.Split($stop,[StringSplitOptions]::None).Length -ne 3) { throw 'Review manual stops.' }
+            $invoke=@'
+async Task StopFromWindow()
+        {
+            double deadline = Now + 40000;
+            while (s.PlaybackState == PlaybackState.Stopping || s.PlaybackState == PlaybackState.Preparing)
+            {
+                if (Now > deadline) throw new TimeoutException("Wrap did not complete");
+                await Task.Delay(1);
+            }
+            Require(s.IsPlaybackActive, "Manual stop lost its playback");
+            typeof(MainWindow).GetMethod("OnStopClick", flags)!.Invoke(w, [w, new RoutedEventArgs()]);
+            while (s.IsPlaybackActive)
+            {
+                if (Now > deadline) throw new TimeoutException("Stop did not complete");
+                await Task.Delay(4);
+            }
+            if (s.PlaybackFailure is Exception failure) throw failure;
+        }
+        int command = 0;
+'@
+            if ($cases.Split('int command = 0;',[StringSplitOptions]::None).Length -ne 2) { throw 'Review transport fixture.' }
+            $cases=$cases.Replace('int command = 0;',$invoke).Replace($stop,'await StopFromWindow();')
+        }
+        if ($StopCommands) {
+            Copy-Item -LiteralPath "$PSScriptRoot/PlaybackStopCommands.cs" -Destination "$work/WindowCases.cs"
+        } elseif ($PagedSeek) {
+            Copy-Item -LiteralPath "$PSScriptRoot/PlaybackPagedSeek.cs" -Destination "$work/WindowCases.cs"
+        } else {
+            $cases.Replace($anchor,$configure) | Set-Content -LiteralPath "$work/WindowCases.cs" -Encoding utf8NoBOM
+        }
+    # An additional diagnostic only. Do not use this switch for the paired
+    # elapsed time comparison. It records GC and UI handlers during stop.
+    $instrumentDispatch=$StopExperiment -and $WindowTransport
+    $dispatchItems=''
+    if ($instrumentDispatch) {
+        $adapter=(Get-Content -Raw -LiteralPath "$repo/eng/PlaybackProbe/Timing.cs").Replace([string][char]13,'')
+        $replacements=[ordered]@{
+            'sealed class Timing :'='sealed partial class Timing :'
+            'trans.Add((Now, pb.State));'='trans.Add((Now, pb.State)); Enter(pb.State);'
+            '!compilation.EditsLocked) FirstInput = t;'='!compilation.EditsLocked) { FirstInput = t; EndWatch(); }'
+            'MaxUnder = Math.Max(MaxUnder, status.UnderrunCount);'='ObserveSupply(t, status); MaxUnder = Math.Max(MaxUnder, status.UnderrunCount);'
+            'test = "ui",'='test = "ui", dispatch = DescribeStop(),'
+            'disposed = true; done = true;'='EndWatch(); disposed = true; done = true;'
+        }
+        foreach ($item in $replacements.GetEnumerator()) {
+            if ($adapter.Split($item.Key,[StringSplitOptions]::None).Length -ne 2) { throw 'Review stop clock.' }
+            $adapter=$adapter.Replace($item.Key,$item.Value)
+        }
+        $adapter | Set-Content -LiteralPath "$work/Timing.cs" -Encoding utf8NoBOM
+        Copy-Item -LiteralPath "$PSScriptRoot/PlaybackStopDispatch.cs" -Destination "$work/Dispatch.cs"
+        $dispatchItems=@'
+    <Compile Remove="Timing.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Timing.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Dispatch.cs" />
+'@
+    }
+    if ($StopCommands -and $StopBarriers) {
+        # Exactly one peer may join a live, already isolated screen probe. The
+        # memory job and the foreground host keep ownership of both workers.
+        $program=Get-Content -Raw -LiteralPath "$repo/eng/PlaybackProbe/Program.cs"
+        $lab=Get-Content -Raw -LiteralPath "$repo/eng/PlaybackProbe/WindowLab.cs"
+        $guard='Require(Environment.Is64BitProcess && OperatingSystem.IsWindows(), "Windows x64 required");'
+        $write='var saved = store.Save(pref, store.Load());'
+        $end='MusicSlot.Current.EnsureStorageReady();'
+        foreach($entry in @(@($program,$guard),@($lab,$write),@($lab,$end))){
+            if(([regex]::Matches($entry[0],[regex]::Escape($entry[1]))).Count -ne 1){ throw 'Peer probe hook changed.' }
+        }
+        $program.Replace($guard,($guard + "`nif (!guard && WindowCases.IsPeer) return WindowCases.RunPeer(args);")) |
+            Set-Content -LiteralPath "$work/Program.cs" -Encoding utf8NoBOM
+        $lab.Replace($write,('if (!WindowCases.IsPeer) { ' + $write)).Replace($end,(
+            '} else { Require(store.Load().Preferences.Playback.MasterVolumeDecibels == -90, "Peer volume"); } ' + $end)) |
+            Set-Content -LiteralPath "$work/WindowLab.cs" -Encoding utf8NoBOM
+        $dispatchItems=@'
+    <Compile Remove="Program.cs;WindowLab.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Program.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)WindowLab.cs" />
+'@
+    }
+    $windowTargets=@'
 <Project>
   <PropertyGroup Condition="'$(MSBuildProjectName)' == 'PlaybackProbe'">
     <PathMap>$(MSBuildThisFileDirectory)=/_/probe-window/,$(PathMap)</PathMap>
@@ -236,7 +335,9 @@ var desired = mode.Contains("stay") ? StopCursorBehavior.StayAtStoppedTick : Sto
     <Compile Include="$(MSBuildThisFileDirectory)WindowCases.cs" />
   </ItemGroup>
 </Project>
-'@ | Set-Content -LiteralPath "$work/WindowSettings.targets" -Encoding utf8NoBOM
+'@
+    if ($dispatchItems) { $windowTargets=$windowTargets.Replace('</ItemGroup>',"$dispatchItems`n  </ItemGroup>") }
+    $windowTargets | Set-Content -LiteralPath "$work/WindowSettings.targets" -Encoding utf8NoBOM
         $probeOptions+="-p:CustomAfterMicrosoftCommonTargets=$work/WindowSettings.targets"
     }
     if($Suite -eq 'cache'){
@@ -289,6 +390,11 @@ object[] args = type.GetConstructors().Single().GetParameters().Length switch
     if($ProbeReference){ $report.ProbeReferenceSha256=(Get-FileHash -LiteralPath "$reference/subject.json").Hash }
     if($InterruptTimings){ $report.InterruptTimings='restart-2' }
     if($MatrixReview){ $report.MatrixReview='stop-review-1' }
+    if($WindowTransport){ $report.WindowTransport='stop-handler-1' }
+    if($window -and $instrumentDispatch){ $report.StopDispatch='stopping-ui-2' }
+    if($StopCommands){ $report.StopCommands='stop-commands-1' }
+    if($StopBarriers){ $report.StopBarriers='stop-barriers-2' }
+    if($PagedSeek){ $report.PagedSeek='paged-ruler-1' }
     function Save-Report {
         $report | ConvertTo-Json -Depth 22 | Set-Content -LiteralPath "$work/results.new" -Encoding utf8NoBOM
         [IO.File]::Move("$work/results.new","$work/results.json",$true)

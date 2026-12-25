@@ -4,7 +4,9 @@
 param([Parameter(Mandatory)][string]$Projection,[Parameter(Mandatory)][string]$Boundary,
     [string]$WindowEnd,[string]$WindowLoop,[string]$Tooltip,[string]$Buffers,[string]$Restart,[string]$Prototype,[string]$End,
     [string]$Interrupt,[string]$IndexReport,[string]$RestoreTrace,[string]$Simulated,[string]$Offline,
-    [string]$StopTrace, [string]$SeekTrace, [string]$ReleaseTrace, [string]$MatrixReview)
+    [string]$StopTrace, [string]$SeekTrace, [string]$ReleaseTrace, [string]$MatrixReview,
+      [string]$StopCommands, [string]$StopBarriers, [string]$DispatchTrace, [string]$PagedSeek,
+      [string]$StopPairDirectory)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $compare=Join-Path $PSScriptRoot 'Compare-PlaybackBaseline.ps1'
@@ -123,6 +125,121 @@ $leak.Runs[0].ResidualBytes=4096
 $leak | ConvertTo-Json -Depth 32 -Compress | Set-Content -LiteralPath $copy -Encoding utf8NoBOM
 Assert-Review $copy 'incomplete cleanup'
 # Archived WPF runs can be checked without touching the desktop.
+if ($StopPairDirectory) {
+    $pairRunner=Join-Path $PSScriptRoot 'Read-PlaybackStopPairs.ps1'
+    $a=Join-Path $StopPairDirectory 'control-end-0.json.gz'
+    $b=Join-Path $StopPairDirectory 'end-0.json.gz'
+    $next=Join-Path $StopPairDirectory 'control-end-1.json.gz'
+    $pair=@(& $pairRunner -Before $a -After $b)
+    if($pair.Count -ne 2){throw 'Expected an independent cold-stop pair.'}
+    function Reject-Pair([string]$label,[string[]]$left,[string[]]$right,[string]$reason) {
+        try { $null=& $pairRunner -Before $left -After $right -RequireTargets }
+        catch {
+            if($_.Exception.Message -notmatch $reason){throw}
+            Write-Host "Rejected: $label"
+            return
+        }
+        throw "Accepted an invalid stop comparison: $label"
+    }
+    Reject-Pair 'unpaired stop' @($a,$next) $b 'per pair'
+    Reject-Pair 'duplicate stop' @($a,$a) @($b,$b) 'Duplicate round'
+    Reject-Pair 'changed round' $next $b 'changed reference: First'
+    if ($PagedSeek) { Reject-Pair 'substituted short probe' $PagedSeek $PagedSeek 'Requires windowend' }
+    foreach($case in 'prior acknowledgement','unlock before stopped','unlock after observation'){
+        $target=Read-PlaybackReport $b
+        $u=@($target.Runs[0].Rows.data | Where-Object test -eq 'ui')[0]
+        switch($case){
+            'prior acknowledgement' {
+                $u.Reply=$u.T0-1
+                $u.afterReply=$u.FirstInput-$u.Reply
+            }
+            'unlock before stopped' { $u.Unlocked=$u.Stopped-1 }
+            'unlock after observation' { $u.Unlocked=$u.FirstInput+60000 }
+        }
+        $target | ConvertTo-Json -Depth 32 -Compress | Set-Content -LiteralPath $copy -Encoding utf8NoBOM
+        Reject-Pair $case $a $copy 'Invalid full-length cold stop measurement'
+    }
+    foreach($metric in 'ack','queue'){
+        $target=Read-PlaybackReport $b
+        $u=@($target.Runs[0].Rows.data | Where-Object test -eq 'ui')[0]
+        if($metric -eq 'ack'){
+            $u.Reply=$u.FirstInput-250.01
+            $u.afterReply=$u.FirstInput-$u.Reply
+        } else { $u.end.input.max=[math]::Max(100.001,[double]$u.end.input.max) }
+        $target | ConvertTo-Json -Depth 32 -Compress | Set-Content -LiteralPath $copy -Encoding utf8NoBOM
+        Reject-Pair "missed stop target $metric" $a $copy 'missed a stop target'
+    }
+    # Run diagnostic rejection checks against private data-only copies.
+    $tracePath=Join-Path $StopPairDirectory 'diag-input-x.json.gz'
+    if(Test-Path -LiteralPath $tracePath){
+        $traceTool=Join-Path $PSScriptRoot 'Read-PlaybackStopDiagnostics.ps1'
+        $sourcePair=Join-Path $StopPairDirectory 'control-diag-input-x.json.gz'
+        $null=& $traceTool -Directory $StopPairDirectory -Pair 'diag-input-x'
+        $traceTarget=Join-Path $root 'diag-input-x.json.gz'
+        $index=Read-PlaybackReport (Join-Path $StopPairDirectory 'index.json')
+        Copy-Item -LiteralPath $sourcePair -Destination $root
+        foreach($why in 'wrong digest','truncated wake','unmatched wait','overlap count','invalid cycles','missing observer'){
+            $mutated=Read-PlaybackReport $tracePath
+            $d=@($mutated.Runs[0].Rows.data | Where-Object test -eq 'ui')[0]
+            $issue=switch($why) {
+                'wrong digest' { 'Missing or changed report' }
+                'truncated wake' { $d.wakeProbe.observations=50000; 'Truncated or invalid observer' }
+                'unmatched wait' { $d.waitTrace.observed++; 'Unmatched or truncated input' }
+                'overlap count' { $d.ui.queries.full=$d.ui.queries.count+1; 'Invalid query counters' }
+                'invalid cycles' { $d.worker.cycles=-1; 'Bad cycles sample' }
+                'missing observer' { $null=$d.Remove('waitTrace'); 'Wrong diagnostic observations' }
+            }
+            $file=[IO.File]::Create($traceTarget)
+            try {
+                $zip=[IO.Compression.GZipStream]::new($file,[IO.Compression.CompressionLevel]::Fastest,$true)
+                try { $zip.Write([Text.Encoding]::UTF8.GetBytes(($mutated | ConvertTo-Json -Compress -Depth 32))) }
+                finally { $zip.Dispose() }
+            } finally { $file.Dispose() }
+            $index.Reports['diag-input-x'].Sha256=if($why -ceq 'wrong digest'){'0'*64}else{(Get-FileHash -LiteralPath $traceTarget).Hash}
+            $index | ConvertTo-Json -Depth 16 | Set-Content -LiteralPath (Join-Path $root 'index.json') -Encoding utf8NoBOM
+            try { $null=& $traceTool -Directory $root -Pair 'diag-input-x' }
+            catch {
+                if($_.Exception.Message -notmatch $issue){throw}
+                Write-Host "Rejected: $why"
+                continue
+            }
+            throw "Accepted invalid stop diagnostics: $why"
+        }
+    }
+}
+if($PagedSeek){
+    $null=& $compare -Candidate $PagedSeek -SummaryOnly
+    Reject 'nonadjacent seek request' {param($r) ($r.Runs[0].Rows.data | Where-Object test -eq 'pagedseek').generation++} 'wrong paged seek' -Report $PagedSeek
+    Reject 'seek changed anchor' {param($r) ($r.Runs[0].Rows.data | Where-Object test -eq 'pagedseek').anchor=1250} 'wrong paged seek' -Report $PagedSeek
+    Reject 'omitted input probes' {param($r) ($r.Runs[0].Rows.data | Where-Object test -eq 'pagedseek').inputCount=0} 'invalid paged seek measurement' -Report $PagedSeek
+}
+if($StopCommands){
+    $null=& $compare -Candidate $StopCommands -SummaryOnly
+    Reject 'stop commands without adapter' {param($r) $r.StopCommands='unverified'} 'invalid command adapter' -Report $StopCommands
+    Reject 'duplicate stop while saving' {param($r) ($r.Runs[0].Rows.data | Where-Object { $_['action'] -eq 'save' }).stops++} 'window stop command' -Report $StopCommands
+    Reject 'unlocked during shutdown' {param($r) ($r.Runs[0].Rows.data | Where-Object { $_['action'] -eq 'reset' }).lockHeld=$false} 'window stop command' -Report $StopCommands
+    Reject 'preview owner leak' {param($r) ($r.Runs[0].Rows.data | Where-Object test -eq 'auditions').clean=$false} 'Preview owner leaked' -Report $StopCommands
+    Reject 'unclean retirement' {param($r) ($r.Runs[0].Rows.data | Where-Object { $_['action'] -eq 'exit' }).clean=$false} 'window retirement' -Report $StopCommands
+}
+if($StopBarriers){
+    $null=& $compare -Candidate $StopBarriers -SummaryOnly
+    Reject 'unknown barrier source' {param($r) $r.Subject.ExperimentScript='unknown'} 'invalid barrier suite' -Report $StopBarriers
+    Reject 'late callback after a prepare cancellation' {param($r) ($r.Runs[0].Rows.data | Where-Object { $_['stage'] -eq 'accepted' }).PositionFrame++} 'invalid barrier position' -Report $StopBarriers
+    Reject 'UI did not render while draining' {param($r) ($r.Runs[0].Rows.data | Where-Object { $_['stage'] -eq 'receive' }).renders=0} 'incomplete stop handshake' -Report $StopBarriers
+    Reject 'lost generation reused' {param($r) ($r.Runs[0].Rows.data | Where-Object { $_['stage'] -eq 'future' }).replacementReady=$false} 'bad failure recovery' -Report $StopBarriers
+    if((Read-PlaybackReport $StopBarriers).StopBarriers -eq 'stop-barriers-2'){
+        Reject 'cancel masked output loss' {param($r) ($r.Runs[0].Rows.data | Where-Object test -eq 'cancelLoss').rejected=$false} 'lost device ignored' -Report $StopBarriers
+    }
+    Reject 'foreign window stopped' {param($r) ($r.Runs[0].Rows.data | Where-Object test -eq 'isolation').stops++} 'window isolation' -Report $StopBarriers
+}
+if($DispatchTrace){
+    $null=& $compare -Candidate $DispatchTrace -SummaryOnly
+    Reject 'unknown dispatch observer' {param($r) $r.StopDispatch='other'} 'invalid dispatch observer' -Report $DispatchTrace
+    Reject 'unobserved dispatcher' {param($r) @($r.Runs[0].Rows.data | Where-Object test -eq 'ui')[0].Remove('dispatch')} 'dispatch trace missing' -Report $DispatchTrace
+    Reject 'negative starvation gap' {param($r) @($r.Runs[0].Rows.data | Where-Object test -eq 'ui')[0].dispatch.supply.Gap=-1} 'bad supply time' -Report $DispatchTrace
+    Reject 'unbounded dispatch' {param($r) @($r.Runs[0].Rows.data | Where-Object test -eq 'ui')[0].dispatch.calls=4097} 'invalid dispatch origin' -Report $DispatchTrace
+    Reject 'invalid UI occupation' {param($r) @($r.Runs[0].Rows.data | Where-Object test -eq 'ui')[0].dispatch.untilStopped.occupied=-1} 'invalid dispatch interval' -Report $DispatchTrace
+}
 if($StopTrace){
     $timings=@(& "$PSScriptRoot/Read-PlaybackStopTimings.ps1" -Path $StopTrace)
     if(!$timings.Count -or !$timings[0].Passed -or !$timings[0].LastVolumeAfterDrain) {
@@ -160,6 +277,8 @@ if($WindowEnd){
     Reject 'lost acknowledgement with time still present' {param($r) (FirstUi $r).Reply=$null} 'without acknowledgement' -Report $WindowEnd
     Reject 'invalid post-ack interval' {param($r) (FirstUi $r).afterReply=90000} 'post-reply timing' -Report $WindowEnd
     Reject 'missing last delivered frame' {param($r) (FirstUi $r).MaxFrame--} 'failure evidence' -Report $WindowEnd
+    Reject 'consumed beyond playback' {param($r) (FirstUi $r).MaxFrame=(FirstUi $r).Total+960} 'UI position out of range.*consumed=' -Report $WindowEnd
+    Reject 'rendered beyond playback' {param($r) (FirstUi $r).MaxRender=(FirstUi $r).Total+1} 'UI position out of range.*rendered=' -Report $WindowEnd
     Reject 'ignored callback allocation' {param($r) (FirstUi $r).alloc1=64} 'failure evidence' -Report $WindowEnd
     Reject 'ignored renderer allocation' {param($r) (FirstUi $r).alloc2=64} 'failure evidence' -Report $WindowEnd
     Reject 'different endpoint format' {
@@ -206,6 +325,8 @@ if($Simulated){
 if($WindowLoop){
     function SecondLoop($r){ @($r.Runs[0].Rows | Where-Object { $_.data.test -eq 'uiloop' })[1].data }
     Reject 'wrong observed rollover count' {param($r) (SecondLoop $r).Repeats++} 'loop state count' -Report $WindowLoop
+    Reject 'intermediate unlock during wrap' {param($r) (SecondLoop $r).states[1].state='Stopped'} 'loop restart order' -Report $WindowLoop
+    Reject 'restart without preparing' {param($r) (SecondLoop $r).states[1].state='Playing'} 'loop restart order' -Report $WindowLoop
     Reject 'position past the loop end' {
         param($r)
         $a=SecondLoop $r

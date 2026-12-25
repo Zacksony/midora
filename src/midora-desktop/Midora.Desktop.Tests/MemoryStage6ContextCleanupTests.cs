@@ -12,7 +12,7 @@ using Xunit;
 namespace Midora.Desktop.Tests;
 
 [Collection(DesktopSharedPresentationStateCollection.Name)]
-public sealed class MemoryStage6ContextCleanupTests
+public sealed partial class MemoryStage6ContextCleanupTests
 {
     [Theory]
     [InlineData("create", "none")]

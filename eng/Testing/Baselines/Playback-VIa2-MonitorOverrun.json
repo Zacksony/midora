@@ -1,0 +1,337 @@
+{
+  "ReportSha256": "C9B6A999C6C1AC10B549E4902C55003F228C9A2F6330261B57C31F6F9B47BC4B",
+  "Frequency": 10000000,
+  "Subject": {
+    "test": "subject",
+    "worker": "603D6EEA3A1F745BC6A16E575D935D2BED7C9E08850F097A4061F35A365A8F50",
+    "desktop": "86F8AEC1D62EAE92BA1FF53E3A77AE6722BB786CE3F1FD29486D743418767056",
+    "probe": "E321C51C8CAB1DCB43BC59E0FB727694673E5E7F53E2767864B6052A7F9F6396",
+    "cacheProbe": "D5D7422BD69F734A56E024EDAB32CAC84B055FF49D60506092AD7BC12CA5B8EC"
+  },
+  "Rows": [
+    {
+      "seq": 9,
+      "session": "monitor-9-2",
+      "timestamp": 24334869988,
+      "utc": "2026-12-24T15:57:12.5686665Z",
+      "data": {
+        "test": "started",
+        "name": "10-400-1600-normal-1-vbatch",
+        "t0": 2433261.6605,
+        "start": 218.406,
+        "length": 10,
+        "tracks": 400,
+        "rate": 1600,
+        "mode": "vbatch",
+        "index": 2,
+        "tail": "normal",
+        "hot": true,
+        "Bound": 16,
+        "Hits": 16,
+        "Span": false,
+        "Vm": "Arrangement",
+        "dpi": 1,
+        "ActualWidth": 1440,
+        "ActualHeight": 860,
+        "tick": 40
+      }
+    },
+    {
+      "seq": 10,
+      "session": "monitor-9-2",
+      "timestamp": 24340642266,
+      "utc": "2026-12-24T15:57:13.1458944Z",
+      "data": {
+        "test": "batch",
+        "name": "10-400-1600-normal-1-vbatch",
+        "i": 0,
+        "took": 31.276,
+        "trackCount": 400,
+        "chosen": 266,
+        "audible": 1,
+        "CurrentTick": 1160
+      }
+    },
+    {
+      "seq": 11,
+      "session": "monitor-9-2",
+      "timestamp": 24346286853,
+      "utc": "2026-12-24T15:57:13.7103532Z",
+      "data": {
+        "test": "batch",
+        "name": "10-400-1600-normal-1-vbatch",
+        "i": 1,
+        "took": 14.505,
+        "trackCount": 400,
+        "chosen": 266,
+        "audible": 0,
+        "CurrentTick": 2157
+      }
+    },
+    {
+      "seq": 12,
+      "session": "monitor-9-2",
+      "timestamp": 24351764006,
+      "utc": "2026-12-24T15:57:14.2580683Z",
+      "data": {
+        "test": "batch",
+        "name": "10-400-1600-normal-1-vbatch",
+        "i": 2,
+        "took": 0.613,
+        "trackCount": 400,
+        "chosen": 266,
+        "audible": 0,
+        "CurrentTick": 3192
+      }
+    },
+    {
+      "seq": 13,
+      "session": "monitor-9-2",
+      "timestamp": 24357275510,
+      "utc": "2026-12-24T15:57:14.8092188Z",
+      "data": {
+        "test": "batch",
+        "name": "10-400-1600-normal-1-vbatch",
+        "i": 3,
+        "took": 0.576,
+        "trackCount": 400,
+        "chosen": 266,
+        "audible": 0,
+        "CurrentTick": 4192
+      }
+    },
+    {
+      "seq": 14,
+      "session": "monitor-9-2",
+      "timestamp": 24363546623,
+      "utc": "2026-12-24T15:57:15.4363302Z",
+      "data": {
+        "test": "batch",
+        "name": "10-400-1600-normal-1-vbatch",
+        "i": 4,
+        "took": 74.486,
+        "trackCount": 400,
+        "chosen": 266,
+        "audible": 250,
+        "CurrentTick": 5332
+      }
+    },
+    {
+      "seq": 15,
+      "session": "monitor-9-2",
+      "timestamp": 24369034564,
+      "utc": "2026-12-24T15:57:15.9851268Z",
+      "data": {
+        "test": "batch",
+        "name": "10-400-1600-normal-1-vbatch",
+        "i": 5,
+        "took": 2.248,
+        "trackCount": 400,
+        "chosen": 266,
+        "audible": 0,
+        "CurrentTick": 6464
+      }
+    },
+    {
+      "seq": 16,
+      "session": "monitor-9-2",
+      "timestamp": 24374492723,
+      "utc": "2026-12-24T15:57:16.53094Z",
+      "data": {
+        "test": "batch",
+        "name": "10-400-1600-normal-1-vbatch",
+        "i": 6,
+        "took": 0.695,
+        "trackCount": 400,
+        "chosen": 266,
+        "audible": 0,
+        "CurrentTick": 7351
+      }
+    },
+    {
+      "seq": 17,
+      "session": "monitor-9-2",
+      "timestamp": 24380380542,
+      "utc": "2026-12-24T15:57:17.1197222Z",
+      "data": {
+        "test": "batch",
+        "name": "10-400-1600-normal-1-vbatch",
+        "i": 7,
+        "took": 46.919,
+        "trackCount": 400,
+        "chosen": 266,
+        "audible": 25,
+        "CurrentTick": 8471
+      }
+    },
+    {
+      "seq": 18,
+      "session": "monitor-9-2",
+      "timestamp": 24386194483,
+      "utc": "2026-12-24T15:57:17.7011162Z",
+      "data": {
+        "test": "batch",
+        "name": "10-400-1600-normal-1-vbatch",
+        "i": 8,
+        "took": 31.27,
+        "trackCount": 400,
+        "chosen": 266,
+        "audible": 400,
+        "CurrentTick": 9537
+      }
+    },
+    {
+      "seq": 19,
+      "session": "monitor-9-2",
+      "timestamp": 24442552808,
+      "utc": "2026-12-24T15:57:23.3369488Z",
+      "data": {
+        "test": "ui",
+        "name": "10-400-1600-normal-1-vbatch",
+        "manual": false,
+        "T0": 2433486.3933,
+        "command": 4,
+        "Terminal": 2443883.4829,
+        "Stopping": 2443883.8848,
+        "Stopped": 2443906.971,
+        "Reply": 2443899.5874,
+        "Unlocked": 2443915.5111,
+        "FirstFrame": 2443919.3575,
+        "FirstInput": 2443919.4097,
+        "Last": 2443883.4829,
+        "afterReply": 19.82230000011623,
+        "LayoutCount": 216,
+        "Buffers": 0,
+        "BufferMs": 0,
+        "MaxUnder": 0,
+        "MaxFrame": 480960,
+        "MaxRender": 480000,
+        "Total": 480000,
+        "LastRendered": 2443773.7676,
+        "LastValid": 2443868.4081,
+        "CurrentTick": 0,
+        "editable": true,
+        "released": true,
+        "State": 0,
+        "UnderrunCount": 0,
+        "alloc1": 0,
+        "alloc2": 0,
+        "during": {
+          "frame": {
+            "count": 395,
+            "p50": 17.005,
+            "p95": 52.245,
+            "p99": 58.79,
+            "max": 92.498
+          },
+          "cursor": {
+            "count": 183,
+            "p50": 59.923,
+            "p95": 88.863,
+            "p99": 127.844,
+            "max": 132.089
+          },
+          "tick": {
+            "count": 201,
+            "p50": 47.038,
+            "p95": 54.789,
+            "p99": 108.665,
+            "max": 137.57
+          },
+          "input": {
+            "count": 558,
+            "p50": 0.578,
+            "p95": 17.242,
+            "p99": 31.573,
+            "max": 91.854
+          },
+          "audio": {
+            "count": 599,
+            "p50": 15.589,
+            "p95": 16.125,
+            "p99": 78.083,
+            "max": 110.064
+          }
+        },
+        "end": {
+          "frame": {
+            "count": 5,
+            "p50": 26.493,
+            "p95": 37.847,
+            "p99": 37.847,
+            "max": 37.847
+          },
+          "cursor": {
+            "count": 2,
+            "p50": 18.968,
+            "p95": 47.032,
+            "p99": 47.032,
+            "max": 47.032
+          },
+          "tick": {
+            "count": 2,
+            "p50": 22.921,
+            "p95": 46.471,
+            "p99": 46.471,
+            "max": 46.471
+          },
+          "input": {
+            "count": 6,
+            "p50": 0.993,
+            "p95": 16.28,
+            "p99": 16.28,
+            "max": 16.28
+          },
+          "audio": {
+            "count": 2,
+            "p50": 15.075,
+            "p95": 15.483,
+            "p99": 15.483,
+            "max": 15.483
+          }
+        },
+        "ui": {
+          "ms": 10767.51,
+          "cpu": 6031.25,
+          "read": 138,
+          "write": 752133,
+          "reads": 4,
+          "writes": 134,
+          "mem": 279912448,
+          "ws": 390651904,
+          "alloc": 1351179944,
+          "g0": 74,
+          "g1": 52,
+          "g2": 41
+        },
+        "worker": {
+          "ms": 10767.66,
+          "cpu": 1468.75,
+          "read": 131383128,
+          "write": 43,
+          "reads": 2071,
+          "writes": 2,
+          "mem": 30728192,
+          "ws": 24838144,
+          "alloc": null,
+          "g0": null,
+          "g1": null,
+          "g2": null
+        },
+        "buffer": 2400,
+        "rate": 48000
+      }
+    },
+    {
+      "seq": 20,
+      "session": "monitor-9-2",
+      "timestamp": 24442559243,
+      "utc": "2026-12-24T15:57:23.337592Z",
+      "data": {
+        "test": "violation",
+        "name": "10-400-1600-normal-1-vbatch",
+        "reason": "Frame delivery not fully observed"
+      }
+    }
+  ]
+}

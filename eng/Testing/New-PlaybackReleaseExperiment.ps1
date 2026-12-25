@@ -20,21 +20,20 @@ function Source([string]$file){
 $session="$dir/PersistentBassMidiAudioWorkerSession.cs"
 $s=Source $session
 $s=Replace-Anchor $s 'StopTiming.Save("main-stop.csv", _generation, false);' 'StopTiming.Values[15] = _generation;'
-$s=Replace-Anchor $s '_disposed = true;
-            _cacheStaging?.Dispose();
-            _playbackSpanCacheStaging?.Dispose();
-            _eventStreamProducer?.Dispose();
-            CleanupOwnedTemporaryDirectory();' '_disposed = true;
-            StopTiming.Mark(0);
-            _cacheStaging?.Dispose();
-            StopTiming.Mark(1);
-            _playbackSpanCacheStaging?.Dispose();
-            StopTiming.Mark(2);
-            StopTiming.Values[11] = _eventStreamProducer is null ? -1 : 1;
-            _eventStreamProducer?.Dispose();
-            StopTiming.Mark(7);
-            CleanupOwnedTemporaryDirectory();
-            StopTiming.Mark(8);'
+$s=Replace-Anchor $s 'failure = Release(_cacheStaging, failure);
+        failure = Release(_playbackSpanCacheStaging, failure);
+        failure = Release(_eventStreamProducer, failure);
+        return Release(_ownedTemporaryDirectoryLease, failure);' 'StopTiming.Mark(0);
+        failure = Release(_cacheStaging, failure);
+        StopTiming.Mark(1);
+        failure = Release(_playbackSpanCacheStaging, failure);
+        StopTiming.Mark(2);
+        StopTiming.Values[11] = _eventStreamProducer is null ? -1 : 1;
+        failure = Release(_eventStreamProducer, failure);
+        StopTiming.Mark(7);
+        failure = Release(_ownedTemporaryDirectoryLease, failure);
+        StopTiming.Mark(8);
+        return failure;'
 [IO.File]::WriteAllText($session,$s,$utf8)
 $s=Source 'src/midora-audio/Midora.Audio/MidiRenderEventStreamProtocol.cs'
 # Sample the producer at cancellation and at the handler, before the

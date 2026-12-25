@@ -2,7 +2,7 @@
 
 2026-12-23 · [工作台](README.md) · [分步实施](17-Batch-VI-Implementation-Plan.md#order) · [已确认取舍](18-Batch-VI-Decisions.md) · [补充决定](20-Batch-VI-Follow-up.md#questions) · [Q-AUD20 已确认 A](20-Batch-VI-Follow-up.md#q-aud20) · [研究报告](15-Batch-VI-Investigation.md#results) · [历史读数](16-Batch-VI-Observations.md)
 
-**VI-0 实测另见[基线报告](21-Batch-VI-Baseline.md)。** 本文是复测协议，[VI-a1 停止接收](22-Batch-VI-a1.md)的实测另列，未执行的后续步骤仍为计划，下面的数字是历史基线、确定性预期或明确标注的候选目标。原 [UAT-EP-09/10 研究要求](04-Playback-and-Defaults.md#w8) 保留；[产品人工验收](#uat) 另列子号，届时只验已开通路径。
+**VI-0 实测另见[基线报告](21-Batch-VI-Baseline.md)。** 本文是复测协议，[VI-a1 停止接收](22-Batch-VI-a1.md)、[VI-a2 异步停止](23-Batch-VI-a2.md)的实测另列，未执行的后续步骤仍为计划，下面的数字是历史基线、确定性预期或明确标注的候选目标。原 [UAT-EP-09/10 研究要求](04-Playback-and-Defaults.md#w8) 保留；[产品人工验收](#uat) 另列子号，届时只验已开通路径。
 
 <a id="base"></a>
 
@@ -56,6 +56,10 @@
 **S2 · 状态与等待。** 独立注入慢回执、慢强制落盘、慢设备释放、慢接收、锁竞争；覆盖 Stop 与自然结束同时到、Preparing/Buffering 内 Stop、自动 Stop 的成功/错误/取消、已在 Stopping 时再次请求、旧回执、立即编辑/重播、换工程、关进程和两实例。配额 0/将满/下调、不足空间、旧命中、积压、崩溃回收、仍在读的租约和异应用未知文件。检查编辑锁、光标、原命令仅续行一次、余额、错误分类、孤儿与下次命中。入口：[缓存会话](../../src/midora-core/Midora.Application.Tests/AudioCacheSessionStoreTests.cs)、[生命周期](../../src/midora-core/Midora.Playback.Tests/SessionPreparationLifecycleTests.cs)、[前置停止和任务互斥](../../src/midora-core/Midora.Application.Tests/ApplicationTaskCoordinatorTests.cs)。
 
 **S3 · 时间与尾部。** 覆盖 0、1、24、非整块、自然静音、接近尾部有尖峰、末次欠载后恢复、不同请求大小、尾部带填零、端点进度冻结/读失败/变化、用户主动 Stop 与曲尾抢占。正 Tick 不足一帧复造 TPQN 32,767、Tick 1 起 300 BPM、48 kHz、[830,831)，分别有覆盖段和无覆盖段，再测首段为零/整圈非零及反例。核对不存在内部异常、忙等、伪造一帧、漏状态与失锁。真实设备使用已知尾部标记，分别记录最后有效提交、排队、首次可证排尽、收到停止和释放；另验证主动停止不拖到曲尾。
+
+**S3 补充反例（VI-a2 期间的 a1 实测）。** [原始观测行](../../eng/Testing/Baselines/Playback-VIa2-InterruptedControl.json)与[时序](23-Batch-VI-a2.md#early-completion)：Worker 已发布 Completed，Stop 前消费位置仍少 480 帧，稍后才观察到完整位置。b1 必须覆盖回调已取走最后数据、尚未更新提交进度时让控制线程观测的交错，同时检查首个 Completed、Stop 前读数及最终回执，不能用重读最终位置覆盖先前的错误或把消费完成等同于端点排尽。
+
+**S3 / M3 补充反例（VI-a2 期间的 400 轨热播）。** [monitor-9-2 原始行](../../eng/Testing/Baselines/Playback-VIa2-MonitorOverrun.json)的最大消费位置 480,960 帧，最大渲染位置及总长均为 480,000。记录 9 次监听切换，未记录欠载。与上一条提前完成分别验证：每次重建前后核对最后实际提交、回退、旧代剩余、环首尾及换代后首块，直至最后一帧；含已在途回调、连续合并、临近 EOS、末次有效提交与无效补零。不能把位置截在总长，也不能将“首个达到终点”的时刻当作超出终点的那一刻。详见[追加复核](23-Batch-VI-a2.md#monitor-overrun)。
 
 <a id="zero-cases"></a>
 

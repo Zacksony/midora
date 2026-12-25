@@ -1,0 +1,319 @@
+{
+  "SourceLogSha256": "1F2C1712EB2E4EC5A2516D05294108A13DB366B79EDD9C7E9A8E6D1FCFADB9A1",
+  "Frequency": 10000000,
+  "Subject": {
+    "test": "subject",
+    "worker": "603D6EEA3A1F745BC6A16E575D935D2BED7C9E08850F097A4061F35A365A8F50",
+    "desktop": "86F8AEC1D62EAE92BA1FF53E3A77AE6722BB786CE3F1FD29486D743418767056",
+    "probe": "12AAB9C77597AF7EAFD6F4FA073CC71BF8088DFB34C2E0A7B7B9E2ABB6631C16",
+    "cacheProbe": "D5D7422BD69F734A56E024EDAB32CAC84B055FF49D60506092AD7BC12CA5B8EC"
+  },
+  "Rows": [
+    {
+      "seq": 7,
+      "session": "screen-10-1",
+      "timestamp": 268318809424,
+      "utc": "2026-12-24T08:29:58.9626743Z",
+      "data": {
+        "test": "started",
+        "name": "12-16-160-normal-0-tipquick",
+        "t0": 26831012.4034,
+        "start": 847.362,
+        "length": 12,
+        "tracks": 16,
+        "rate": 160,
+        "mode": "tipquick",
+        "index": 1,
+        "tail": "normal",
+        "hot": false,
+        "Bound": 16,
+        "Hits": 0,
+        "Span": false,
+        "Vm": "Arrangement",
+        "dpi": 1,
+        "ActualWidth": 1440,
+        "ActualHeight": 860,
+        "tick": 180
+      }
+    },
+    {
+      "seq": 8,
+      "session": "screen-10-1",
+      "timestamp": 268332494578,
+      "utc": "2026-12-24T08:30:00.3311899Z",
+      "data": {
+        "test": "tip",
+        "name": "12-16-160-normal-0-tipquick",
+        "k": "none",
+        "index": 0,
+        "openAt": 26832753.1226,
+        "closeAt": 26833023.3605,
+        "dpi": 1,
+        "dx": 0,
+        "real": false,
+        "open": false,
+        "label": "Project Settings",
+        "ms": 0.002,
+        "cpu": 0,
+        "pos": null,
+        "bytes": 0,
+        "layouts": 6,
+        "g": 8,
+        "h": 7,
+        "i": 7,
+        "closeMs": 0.001,
+        "before": {
+          "frame": {
+            "count": 14,
+            "p50": 16.972,
+            "p95": 54.09,
+            "p99": 54.09,
+            "max": 54.09
+          },
+          "cursor": {
+            "count": 7,
+            "p50": 59.864,
+            "p95": 72.098,
+            "p99": 72.098,
+            "max": 72.098
+          },
+          "tick": {
+            "count": 8,
+            "p50": 47.205,
+            "p95": 53.418,
+            "p99": 53.418,
+            "max": 53.418
+          },
+          "input": {
+            "count": 60,
+            "p50": 0.159,
+            "p95": 3.882,
+            "p99": 19.639,
+            "max": 19.639
+          },
+          "audio": {
+            "count": 33,
+            "p50": 9.552,
+            "p95": 14.457,
+            "p99": 14.533,
+            "max": 14.533
+          }
+        },
+        "around": {
+          "frame": {
+            "count": 8,
+            "p50": 13.415,
+            "p95": 46.225,
+            "p99": 46.225,
+            "max": 46.225
+          },
+          "cursor": {
+            "count": 5,
+            "p50": 46.442,
+            "p95": 59.234,
+            "p99": 59.234,
+            "max": 59.234
+          },
+          "tick": {
+            "count": 4,
+            "p50": 48.42,
+            "p95": 58.215,
+            "p99": 58.215,
+            "max": 58.215
+          },
+          "input": {
+            "count": 25,
+            "p50": 0.399,
+            "p95": 17.954,
+            "p99": 21.125,
+            "max": 21.125
+          },
+          "audio": {
+            "count": 17,
+            "p50": 9.533,
+            "p95": 11.044,
+            "p99": 11.044,
+            "max": 11.044
+          }
+        },
+        "after": {
+          "frame": {
+            "count": 5,
+            "p50": 31.885,
+            "p95": 45.699,
+            "p99": 45.699,
+            "max": 45.699
+          },
+          "cursor": {
+            "count": 3,
+            "p50": 61.542,
+            "p95": 74.516,
+            "p99": 74.516,
+            "max": 74.516
+          },
+          "tick": {
+            "count": 4,
+            "p50": 48.31,
+            "p95": 61.474,
+            "p99": 61.474,
+            "max": 61.474
+          },
+          "input": {
+            "count": 17,
+            "p50": 0.16,
+            "p95": 26.998,
+            "p99": 26.998,
+            "max": 26.998
+          },
+          "audio": {
+            "count": 14,
+            "p50": 9.52,
+            "p95": 14.47,
+            "p99": 14.47,
+            "max": 14.47
+          }
+        }
+      }
+    },
+    {
+      "seq": 9,
+      "session": "screen-10-1",
+      "timestamp": 268343378698,
+      "utc": "2026-12-24T08:30:01.4196017Z",
+      "data": {
+        "test": "tip",
+        "name": "12-16-160-normal-0-tipquick",
+        "k": "auto",
+        "index": 1,
+        "openAt": 26833811.3765,
+        "closeAt": 26834127.8385,
+        "dpi": 1,
+        "dx": 1,
+        "real": false,
+        "open": false,
+        "label": "Project Settings",
+        "ms": 45.1,
+        "cpu": 109.375,
+        "pos": null,
+        "bytes": 215336,
+        "layouts": 10,
+        "g": 11,
+        "h": 10,
+        "i": 10,
+        "closeMs": 0.03,
+        "before": {
+          "frame": {
+            "count": 14,
+            "p50": 15.018,
+            "p95": 47.744,
+            "p99": 47.744,
+            "max": 47.744
+          },
+          "cursor": {
+            "count": 7,
+            "p50": 54.315,
+            "p95": 59.942,
+            "p99": 59.942,
+            "max": 59.942
+          },
+          "tick": {
+            "count": 8,
+            "p50": 46.035,
+            "p95": 58.393,
+            "p99": 58.393,
+            "max": 58.393
+          },
+          "input": {
+            "count": 37,
+            "p50": 0.235,
+            "p95": 33.941,
+            "p99": 37.221,
+            "max": 37.221
+          },
+          "audio": {
+            "count": 33,
+            "p50": 9.531,
+            "p95": 14.537,
+            "p99": 14.55,
+            "max": 14.55
+          }
+        },
+        "around": {
+          "frame": {
+            "count": 12,
+            "p50": 18.393,
+            "p95": 40.863,
+            "p99": 40.863,
+            "max": 40.863
+          },
+          "cursor": {
+            "count": 5,
+            "p50": 50.733,
+            "p95": 72.802,
+            "p99": 72.802,
+            "max": 72.802
+          },
+          "tick": {
+            "count": 5,
+            "p50": 48.141,
+            "p95": 72.926,
+            "p99": 72.926,
+            "max": 72.926
+          },
+          "input": {
+            "count": 1,
+            "p50": 251.339,
+            "p95": 251.339,
+            "p99": 251.339,
+            "max": 251.339
+          },
+          "audio": {
+            "count": 22,
+            "p50": 9.542,
+            "p95": 14.525,
+            "p99": 14.662,
+            "max": 14.662
+          }
+        },
+        "after": {
+          "frame": {
+            "count": 6,
+            "p50": 15.055,
+            "p95": 39.569,
+            "p99": 39.569,
+            "max": 39.569
+          },
+          "cursor": {
+            "count": 4,
+            "p50": 48.843,
+            "p95": 60.236,
+            "p99": 60.236,
+            "max": 60.236
+          },
+          "tick": {
+            "count": 4,
+            "p50": 47.229,
+            "p95": 48.055,
+            "p99": 48.055,
+            "max": 48.055
+          },
+          "input": {
+            "count": 5,
+            "p50": 0.109,
+            "p95": 83.546,
+            "p99": 83.546,
+            "max": 83.546
+          },
+          "audio": {
+            "count": 14,
+            "p50": 9.528,
+            "p95": 16.417,
+            "p99": 16.417,
+            "max": 16.417
+          }
+        }
+      }
+    }
+  ],
+  "FailureFirstLine": "System.IO.InvalidDataException: No visible Tooltip: auto"
+}

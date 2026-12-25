@@ -5,7 +5,7 @@ using Midora.Midi;
 
 namespace Midora.Playback.Tests;
 
-public sealed class PlaybackTests
+public sealed partial class PlaybackTests
 {
     [Fact]
     public void PresetWithoutSoundFontReleasesEditLockAndDoesNotMoveMainCursor()
@@ -2197,6 +2197,11 @@ public sealed class PlaybackTests
         public int HeldResumeCount { get; private set; }
         public bool HeldProducerPaused { get; private set; }
         public bool ThrowPrepare { get; set; }
+        public Action? OnPrepare { get; set; }
+        public Action? OnPause { get; set; }
+        public Action? OnStart { get; set; }
+        public Action? OnStop { get; set; }
+        public Action? OnReset { get; set; }
         public bool ThrowStop { get; set; }
         public bool ThrowReset { get; set; }
         public MidiRenderPlan? LastStartedPlan { get; private set; }
@@ -2214,6 +2219,7 @@ public sealed class PlaybackTests
         public int Prepare()
         {
             PrepareCount++;
+            OnPrepare?.Invoke();
             if (ThrowPrepare)
             {
                 throw new InvalidOperationException("Injected prepare failure.");
@@ -2225,6 +2231,7 @@ public sealed class PlaybackTests
             Assert.Equal(ActualSampleRate, plan.SampleRate);
             Assert.True(File.Exists(soundFontPath));
             StartCount++;
+            OnStart?.Invoke();
             LastStartedPlan = plan;
             LastMasterConfiguration = master;
             PositionFrames = 0;
@@ -2234,6 +2241,7 @@ public sealed class PlaybackTests
         public void Stop(bool flush)
         {
             StopCount++;
+            OnStop?.Invoke();
             LastStopFlush = flush;
             if (ThrowStop)
             {
@@ -2251,6 +2259,7 @@ public sealed class PlaybackTests
         }
         public long PauseHeldPreviewAtProducerFrontier(TimeSpan timeout)
         {
+            OnPause?.Invoke();
             Assert.True(timeout > TimeSpan.Zero);
             Assert.False(HeldProducerPaused);
             HeldPauseCount++;
@@ -2279,6 +2288,7 @@ public sealed class PlaybackTests
         public void Reset()
         {
             ResetCount++;
+            OnReset?.Invoke();
             if (ThrowReset)
             {
                 throw new InvalidOperationException("Injected reset failure.");
@@ -2292,9 +2302,8 @@ public sealed class PlaybackTests
             OutputDeviceSelectionReason = null;
             IsFaulted = false;
         }
-        public void Dispose()
-        {
-        }
+        public int DisposeCount { get; private set; }
+        public void Dispose() => DisposeCount++;
     }
 
     private sealed class RecoveryBackend
@@ -2329,6 +2338,7 @@ public sealed class PlaybackTests
         public bool HasBufferingRecoveryStorage => _activeSpool is not null
             || _activeMemoryFrameCapacity > 0;
         public int BeginRecoveryCount { get; private set; }
+        public Action? OnStop { get; set; }
         public long RecoveryEndFrame { get; private set; }
         public int StopCount { get; private set; }
         public bool AcceptMemoryFallback { get; init; } = true;
@@ -2378,6 +2388,7 @@ public sealed class PlaybackTests
         public void Stop(bool flush)
         {
             StopCount++;
+            OnStop?.Invoke();
             _activeSpool?.Dispose();
             _activeSpool = null;
             _activeMemoryFrameCapacity = 0;

@@ -332,3 +332,183 @@ $controls.MatrixReview='eng/Testing/Baselines/Playback-VIa1/review-c.json.gz'
 ```
 
 [VI-a1 结果和限制](../../misc/Midora-Editing-and-Playback-2026-12-21/22-Batch-VI-a1.md)另列；以上脚本不运行任何新播放。
+
+<a id="stop-async"></a>
+
+## 7. VI-a2：停止请求、界面响应与同代回执
+
+使用 [VI-a2 复测记录](../../misc/Midora-Editing-and-Playback-2026-12-21/23-Batch-VI-a2.md)。默认静默；**只有当次分别获准实窗与真实端点时**才运行下面的 W+A 命令，包括所有子进程。它们使用隔离的工程、偏好和现有低电平测试夹具，会显示窗口、改变焦点、使用默认端点；不发送系统按键，不录音。先用第 1 节的方法分别建出未改动 a1 和候选，保留两个 subject 路径；避免并行测时。以下 `$old` 为未改动 a1，`$pair` 为待测正式二进制。
+
+```powershell
+$measure='./eng/Testing/Test-PlaybackBaseline.ps1'
+# 真实的手动 Stop 走相同主窗处理器。两边都使用 a1 引用；不用同步控制台 Stop 冒充窗口。
+foreach ($round in 0,1,2) {
+    foreach ($subject in $old,$pair) {
+        & $measure -Subject $subject -ProbeReference $old -Suite windowend -WindowTransport -First $round -AllowWindow -AllowRealtimeAudio
+    }
+}
+foreach ($subject in $old,$pair) {
+    foreach ($suite in 'screen','windowcontrol','windowloop') {
+        & $measure -Subject $subject -ProbeReference $old -Suite $suite -WindowTransport -Repeat 3 -AllowWindow -AllowRealtimeAudio
+    }
+}
+# 以下是验证路径，不参与正式时间差。仅编译到隔离的探针宿主。
+& $measure -Subject $pair -Suite screen -StopCommands -Repeat 3 -AllowWindow -AllowRealtimeAudio
+$gates = & ./eng/Testing/New-PlaybackBaseline.ps1 -StopBarriers
+& $measure -Subject $gates -Suite screen -StopCommands -StopBarriers -Repeat 3 -AllowWindow -AllowRealtimeAudio
+$clock = & ./eng/Testing/New-PlaybackBaseline.ps1 -StopExperiment
+& $measure -Subject $clock -Suite windowend -WindowTransport -StopExperiment -AllowWindow -AllowRealtimeAudio
+```
+
+- `-WindowTransport` 仅替换窗口夹具的两处手动停止入口。等回绕完成后再主动停止；没有绕过产品的 Stopping 拒绝逻辑。以原始 `Stopping`、`Reply`、`Stopped`、`Unlocked`、`FirstInput`、`end.input.max` 区分停止、回执、解锁后首个 Input 优先级任务和停止窗口最坏输入排队。4 ms 是观察线程名义间隔，不是时间戳精度保证；回执观察和 Dispatcher 事件可能被抢占，不把两点差值直接当成缓存接收。
+- `-StopCommands` 运行 [前置命令和预览归属](PlaybackStopCommands.cs)；执行真实窗口处理器、工程切换、取消、保存、重置、关闭与退出。额外的 `-StopBarriers` 只接受[匹配实验副本](New-PlaybackBarrierExperiment.ps1)，在准备已受理、设备释放、回执、强制落盘、主端接收处分别留置；`stop-barriers-2` 另在首轮启动状态读取前留置启动方、让真实 Worker 走设备丢失出口，再取消启动，核实同一代的失效状态跨交接保留、必须重新选择且位置不丢。这是实验副本模拟分支，不变更真实端点。另验证异常退出、丢失/越代回执与重建。同根双窗口子进程只在独立测试 Job 内启动，要求同一宿主、相同交互许可、父进程的一次性标记和已核验音量；仅延迟一个 Worker 的回执。阻塞点不在音频回调，不靠增加产品超时通过。
+- `-StopExperiment -WindowTransport` 启用 [Dispatcher 观察](PlaybackStopDispatch.cs) 与既有 Stop 分段。只观测 Stopping 到首个输入，按 Stopped 分界；截断或嵌套需单列，首尾恰处执行中、原生输入、排队空隙等不一定能归到某项操作。不拿该探针的时间替代无计时插桩的正式结果。
+
+分页工程跳转用 [PlaybackPagedSeek](PlaybackPagedSeek.cs) 单独做 A/B，沿用 `interrupt` 的 4 s / 64 轨导入、循环、四次静音/独奏和第一次 Seek。通过 WPF 时间尺处理器进入；同一份探针以旧版为编译引用。用前置 Input 观察是否阻塞，同代编辑锁、响应、设备探测后的重启请求、实际推进、原锚点和音频指标也要核实。不用处理器返回时间代替声音跳转耗时。
+
+```powershell
+# 同样需要当次明确授权 W 和 A。
+foreach ($subject in $old,$pair) {
+    & $measure -Subject $subject -ProbeReference $old -Suite screen -PagedSeek -Repeat 3 -AllowWindow -AllowRealtimeAudio
+}
+```
+
+### 7.1 已有证据离线复算（不启动桌面或音频）
+
+```powershell
+$a2='eng/Testing/Baselines/Playback-VIa2'
+$all = & ./eng/Testing/Export-PlaybackBaseline.ps1 -Check $a2
+$all | Where-Object { $_.Violations -or $_.Missing } | Format-Table
+$rows = & ./eng/Testing/Read-PlaybackStopPairs.ps1 -Directory $a2 -RequireTargets
+$rows | Format-Table Arm,Round,AfterReplyMs,MaxInputQueueMs,StopToInputMs,Underruns,InTarget
+$rows | Where-Object { $_.Missing -or $_.Failures } | Format-List Arm,Round,Missing,Failures
+# 先运行第 6 节创建 $controls 的代码块。沿用 VI-0、a1 的基础负例。
+& ./eng/Testing/Test-PlaybackBaselineComparison.ps1 @controls -StopCommands "$a2/commands.json.gz" -StopBarriers "$a2/barriers.json.gz" -DispatchTrace "$a2/trace-end.json.gz" -PagedSeek "$a2/paged.json.gz" -StopPairDirectory $a2
+```
+
+[长曲配对汇总](Read-PlaybackStopPairs.ps1)也接受 `-Before $oldFiles -After $newFiles` 两个等长路径数组。要求每边固定一套构建、每轮只测一次、各轮条件一致并以相同轮号配对，比较时先执行完整的单报告结构与对照校验。目标按候选冷播首段逐次判定：回执至首个已解锁输入 ≤250 ms（按原始时间戳之差），停止邻域输入排队最大值 ≤100 ms（沿用探针输出精度 0.001 ms）。不按汇总表展示精度判定。时间窗口按 [Timing](../PlaybackProbe/Timing.cs) 的 Stopping 前 30 ms 到首个已解锁输入后 40 ms，含与之相交的等待。串行输入观察，排队时不重复投递。
+
+`-RequireTargets` 还拒绝候选独立播放失败；不代替全面复核。任何缺测计数单独显示（例如停止邻域已无两个不同的音频位置可供计算间隔）；不填 0、不计算缺失项收益、不改变 `-FailOnRegression` 行为。其他对照仍用第 6 节的 Compare 方法，例如 `control-paged.json.gz` 对 `paged.json.gz`。主端 GiB 为整段累计分配量，不是常驻内存。
+
+### 7.2 逐对检查完整 VI-a2 归档（静默）
+
+`control-*` 是 a1，去掉该前缀就是同条件候选。`reverse` 是独立的第 3 号长曲反向顺序复核；`recheck-*` 不覆盖首组。脚本校验配对条件，列出双方失败与缺测，以及候选需分析的中位数变化。它是调查清单，不是失败豁免。一次早停、未生成完整报告的对照[原始行](Baselines/Playback-VIa2-InterruptedControl.json)不在归档索引或配对分母内。另有 [400 轨监听越界的原始行](Baselines/Playback-VIa2-MonitorOverrun.json)：进程已结束，但实测消费位置超长 960 帧。不能进入通过结构校验的归档，也不能把复跑当成消除此反例。比较器分开拒绝消费或渲染越界、命令数或终态错误。仅有同版实验或开发目录冒烟的报告仍需 §7.1 全量校验。
+
+```powershell
+$a2='eng/Testing/Baselines/Playback-VIa2'
+$cmp='./eng/Testing/Compare-PlaybackBaseline.ps1'
+$pairRows=& ./eng/Testing/Read-PlaybackStopPairs.ps1 -Before "$a2/control-reverse.json.gz" -After "$a2/reverse.json.gz" -RequireTargets
+$pairRows | Format-Table Arm,Round,AfterReplyMs,MaxInputQueueMs,StopToInputMs,Underruns,InTarget
+$catalog=Get-Content -LiteralPath "$a2/index.json" -Raw | ConvertFrom-Json -AsHashtable
+$recheck=foreach ($prior in $catalog.Reports.Keys | Where-Object { $_ -clike 'control-*' } | Sort-Object) {
+    $newName=$prior.Substring(8)
+    if (!$catalog.Reports.Contains($newName)) { throw "Missing peer $newName" }
+    $pair=(& $cmp -Baseline "$a2/$prior.json.gz" -Candidate "$a2/$newName.json.gz") | ConvertFrom-Json -AsHashtable
+    [pscustomobject]@{ Name=$newName; OldFailures=$pair.Baseline.Failures.Count; NewFailures=$pair.Failures.Count
+        OldMissing=$pair.Baseline.Missing.Count; NewMissing=$pair.Missing.Count
+        Review=$pair.Investigate.Count; Keys=($pair.Investigate -join ';') }
+}
+$recheck | Format-Table Name, OldFailures, NewFailures, OldMissing, NewMissing, Review
+$recheck | Where-Object Review | Format-List Name,Keys
+& ./eng/Testing/Test-PlaybackJournalEvidence.ps1 -Dual "$a2/dual.json.gz" -Coordination "$a2/coordination.json.gz" -Stem "$a2/stem.json.gz" -VolumeFault "$a2/rollback.json.gz"
+```
+
+重跑时先确认当前提交、未提交源码范围和权限。负例、索引校验与离线比较都不要求重跑真实设备。仅在重跑已核对的未提交构建时给 `New-PlaybackBaseline.ps1` 显式添加 `-AllowProductChanges`；基准与候选不要共用同一份变动中的安装目录。
+
+### 7.3 停止以外的额外观测（静默读取）
+
+先按 §7.1 校验整包，再运行：
+
+```powershell
+$rows = & ./eng/Testing/Read-PlaybackStopDiagnostics.ps1
+$rows | Where-Object { $_.Case -like '60-*-0-arr' } |
+    Format-Table Pair,Arm,Round,Case,Queries,Suppressed,Records,AllocMiB,MiBPerQuery,WaitP50,Above12,Gen2,PauseMs
+$rows | Where-Object { $_.Case -like '*-endmanual' } |
+    Format-Table Pair,Arm,Round,DuringMaxMs,Over20,Over30,BusyAtMax,PauseAtMax,PostAtMax,Nested,EndMaxMs
+$rows | Where-Object { $_.Region -eq 'Live' -or $_.Case -like '*-vbatch' } |
+    Format-Table Pair,Arm,Round,Case,MainCpuMsSec,MainCyclesSec,WorkerCpuMsSec,WorkerCyclesSec,Queries,Underrun,ReportPassed
+```
+
+也可用 `-Pair diag-wake-x,diag-wake-y` 筛选。脚本读取索引、校验摘要，按 `control-` 找同探针对照并执行 Compare。每行是一次播放，`ReportPassed / Missing` 属于整份报告，并非该行独立判定。保留已知欠载与缺测。UI 的 Window 覆盖观测器启动至结束；非 UI 缓冲 Live 为已有稳态采样段，缺失留空，不用总 CPU 补。查询计数是整次生产，不把稳态分配除以全程查询数。代码样例只读归档，不启动设备或任何测量宿主。诊断仅供归因，**不要用附加采样覆盖 §7 正式计时**。
+
+复建这些一次性的观测需在独立探针宿主内按下面口径加仪器；不能直接拿普通 `screen` 的输出替代。没有改待测主程序、Worker、Sleep 周期或音频线程。所有实窗/实时重测仍分别需要当次授权。
+
+- `diag-w-x/y`、`diag-mem7`、`diag-sf/min50/multi`：分别是 windowcontrol、带额外独立分配抽样的 windowcontrol、buffers 指定真实 SF2、buffers 20/50、monitor。在 [Snapshot](../PlaybackProbe/ProcessSnapshot.cs) 原区间端点取各进程 `QueryProcessCycleTime`；本进程附 `GC.GetTotalPauseDuration()` 与 `JitInfo.GetCompilationTime()` 的毫秒差。UI 在 Stop 后、Report 前从本轮已退出的生产者对象读查询、全抑制、抑制来源与输出条数，不能再访问已释放的映射。缓冲用已有 ProducerAtStop。周期数不是定频秒；JIT 可能多线程累加。
+- `diag-wake-x/y`：窗口版另在 [Timing.Watch](../PlaybackProbe/Timing.cs) 原有共享状态读数后记同一时间戳，预分配 50,000 个槽，观测结束后再排序。统计相邻间隔的 p50、p95、p99、最大、<8 和 >12 ms 个数；是独立观察线程被调度的间隔，非 WASAPI 采样周期。
+- `diag-input-x/y`（screen、实际 Stop 入口）及 `diag-input-monitor`（monitor，含静置、批量监听和整批拒绝）：记录输入到达、`BeginInvoke` 返回和 Input 委托时间、GC 暂停累计差、Dispatcher 操作首尾。仅在播放开始 350 ms 后到 Stopping 前 180 ms 的 during 窗口取最长六次，记录等待区间内已观察到的操作重叠长度与最大段优先级。未覆盖时间不自动算成空闲、阻塞、设备或系统耗时；存在嵌套时不能以重叠和做精确分摊。
+
+### 7.4 单独复核两次帧数异常和监听重建（静默）
+
+以下是**已有失败或追加实验**的离线读数，不是把异常当成通过的基线。前者无完整对照报告，后者被帧数校验拒绝，两者都不加入配对中位数。原始数据链接和计时解释见[对照提前完成](../../misc/Midora-Editing-and-Playback-2026-12-21/23-Batch-VI-a2.md#early-completion)及[候选越界](../../misc/Midora-Editing-and-Playback-2026-12-21/23-Batch-VI-a2.md#monitor-overrun)。
+
+```powershell
+$prefix='eng/Testing/Baselines/Playback-VIa2'
+$early=(Get-Content -Raw -LiteralPath "$prefix-InterruptedControl.json" | ConvertFrom-Json).data
+$late=(Get-Content -Raw -LiteralPath "$prefix-MonitorOverrun.json" | ConvertFrom-Json).Rows.data
+$ui=@($late | Where-Object test -eq 'ui')
+if ($ui.Count -ne 1 -or @($late | Where-Object test -eq 'violation').Count -ne 1) { throw 'Expected one rejected playback' }
+[pscustomobject]@{
+    ControlAtStopMinusTotal=$early.LastFrame-$early.total
+    ControlFullObservedAfterCompletedMs=[math]::Round($early.endPlay-$early.complete,3)
+    CandidateMaxMinusTotal=$ui[0].MaxFrame-$ui[0].Total
+    CandidateMaxRenderMinusTotal=$ui[0].MaxRender-$ui[0].Total
+} | Format-List
+```
+
+应分别得到 −480 帧、111.815 ms、+960 帧、0 帧。两项帧数是 Stop 前读数与整场最大读数，不能混用，时间差也不是音频长度。
+
+下列 [CSV](Baselines/Playback-VIa2-MonitorTrace.csv) 是**追加插桩副本**的 20 场（5 进程，每进程 4 场）。按轮、场景顺序检查；每次重建 1～6 共六行，0、7、8 为整次播放的边界。这里验证暂停后没有额外回调、重置回到同一个点以及终点值；未插桩的那条失败不能凭此消除。
+
+```powershell
+$trace=Import-Csv -LiteralPath "$prefix-MonitorTrace.csv"
+$cases=@($trace | Group-Object round,case)
+if ($trace.Count -ne 420 -or $cases.Count -ne 20) { throw 'Unexpected trace size' }
+$starts=foreach ($case in $cases) {
+    $r=$case.Group
+    if ($r[0].stage -ne '0' -or $r[-2].stage -ne '7' -or $r[-1].stage -ne '8') { throw $case.Name }
+    foreach ($end in $r[-2],$r[-1]) {
+        foreach ($key in 'consumed','ringRead','ringWrite','rendered','reference') {
+            if ([long]$end.$key -ne 480000) { throw $case.Name }
+        }
+    }
+    for ($i=1; $i -lt $r.Count-2; $i+=6) {
+        $s=$r[$i..($i+5)]
+        if (($s.stage -join '') -ne '123456' -or @($s[1..4].callbackCount | Select-Object -Unique).Count -ne 1) {
+            throw $case.Name
+        }
+        $anchor=[long]$s[1].reference
+        foreach ($key in 'consumed','ringRead','ringWrite','rendered') {
+            if ([long]$s[3].$key -ne $anchor) { throw $case.Name }
+        }
+        if ([long]$s[4].consumed -ne $anchor -or $s[5].consumed -ne $s[5].ringRead) { throw $case.Name }
+        [pscustomobject]@{ Rewind=[long]$s[1].ringRead-$anchor; FirstAdvance=[long]$s[5].consumed-$anchor }
+    }
+}
+$starts | Measure-Object Rewind -Minimum -Maximum | Format-List Count,Minimum,Maximum
+$starts | Group-Object FirstAdvance | Select-Object Count,Name
+```
+
+### 7.5 9KX2 同机配对（不替代历史基线）
+
+[同环境摘要](Baselines/Playback-VIa2-PostEdit.json) 用于离线查阅。每个指标保留两个三轮中位数，顺序为 a1、a2；`SharedChecks` 仅收录两份完整报告经原比较器逐项核对一致的结果。[原自检及正式比较](PostEditPerformance.md)仍是验收门。下面只复算相对性能提示，并把与 R1～R5 的输出差异拆为画面和其他项；不能以摘要证明历史像素相同或完整重复硬门。
+
+```powershell
+$post=Get-Content -Raw -LiteralPath 'eng/Testing/Baselines/Playback-VIa2-PostEdit.json' | ConvertFrom-Json -AsHashtable
+$ref=Get-Content -Raw -LiteralPath 'eng/Testing/Baselines/PostEdit-R1-R5.json' | ConvertFrom-Json -AsHashtable
+if ($post.Suite -cne 'PostEdit-VIa2-Pair' -or $post.Schema -ne 1 -or $post.RepeatsPerArm -ne 3 -or
+    ($post.Order -join '/') -cne 'Control/Candidate' -or $post.Fixture -cne $ref.Fixture -or
+    $post.Measures.Count -ne 236 -or $post.SharedChecks.Count -ne 89) { throw 'Invalid PostEdit pair' }
+$changed=@($ref.Checks.Keys | Where-Object { $post.SharedChecks[$_] -cne $ref.Checks[$_] })
+$alerts=foreach ($key in $ref.Measures.Keys) {
+    $v=$post.Measures[$key]
+    if ($v.Count -ne 2 -or $v[0] -lt 0 -or $v[1] -lt 0) {throw $key}
+    $floor=if ($key.EndsWith('.MiB')) {96} else {100}
+    if ($v[1] -gt ($v[0] * 1.3) -and $v[1] -gt ($v[0] + $floor)) { $key }
+}
+[pscustomobject]@{
+    HistoricalPixelChanges=@($changed|Where-Object { $_.EndsWith('.pixels') }).Count
+    OtherChanges=@($changed|Where-Object { !$_.EndsWith('.pixels') }).Count
+    RelativeSignals=@($alerts).Count
+    Signals=($alerts -join ',')
+}
+```

@@ -40,9 +40,9 @@ public partial class MainWindow
         RestoreRegionLater();
     }
 
-    internal void EditInstrumentChange(WorkspaceViewModel workspace, long tick, MidoraId? id, Action<long>? accepted = null)
+    internal async void EditInstrumentChange(WorkspaceViewModel workspace, long tick, MidoraId? id, Action<long>? accepted = null)
     {
-        if (!PrepareForModalSurface()) return;
+        if (!await PrepareForModalSurfaceAsync()) return;
         if (!_session.CanEditProject || GetInstrumentLaneOwner(workspace) is not { } owner) return;
         var values = new InstrumentSelectionValues(0, 0, 0);
         if (id is { } changeId)
@@ -75,9 +75,9 @@ public partial class MainWindow
         { tick = read.Tick; values = new(read.BankMsb, read.BankLsb, read.Program); return true; }
     }
 
-    private void OnSelectInitialInstrumentClick(object sender, RoutedEventArgs e)
+    private async void OnSelectInitialInstrumentClick(object sender, RoutedEventArgs e)
     {
-        if (!PrepareForModalSurface()) return;
+        if (!await PrepareForModalSurfaceAsync()) return;
         if (_session.Project is not { } project || _session.ActiveWorkspace is not InstrumentWorkspaceViewModel { ObjectId: { } id } workspace
             || !_session.CanEditProject) return;
         var instrument = project.EventInstruments.FirstOrDefault(value => value.Id == id);

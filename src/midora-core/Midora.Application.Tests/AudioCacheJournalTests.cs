@@ -212,21 +212,56 @@ public sealed class AudioCacheJournalTests : IDisposable
     {
         using var store = Session();
         using var spool = Complete(store, A, B);
-        if (queue)
+        // Queue and adopt under the same reentrant monitor. Otherwise the writer
+        // can turn this into a second "already packed" case before adoption.
+        var gate = typeof(AudioCacheSessionStore).GetField("_sync",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(store)!;
+        ReusableAudioReadLease? lease = null;
+        try
         {
-            var pending = store.CreateRecoverySpool(1);
-            pending.Stream.WriteByte(42);
-            store.QueueReusableBatch(pending, [new(A, 0, 1)]);
+            lock (gate)
+            {
+                if (queue)
+                {
+                    var pending = store.CreateRecoverySpool(1);
+                    pending.Stream.WriteByte(42);
+                    store.QueueReusableBatch(pending, [new(A, 0, 1)]);
+                }
+                else Assert.True(store.PublishReusable(A, [42]).Published);
+                lease = Assert.IsType<ReusableAudioReadLease>(store.AcquireReusableReadLease([A]));
+                Assert.Equal(queue ? ReusableAudioReadExtentKind.RawPayload : ReusableAudioReadExtentKind.PackBlock,
+                    Assert.Single(lease.Entries[A].Extents).Kind);
+                Adopt(store, spool, A, B);
+                var snapshot = store.GetSnapshot();
+                Assert.Equal(1, snapshot.JournalPublishedEntryCount);
+                Assert.Equal(queue ? 1 : 0, snapshot.PendingPublishCount);
+                long pendingCost = queue ? ComputeRecordLength(1) : 0;
+                Assert.Equal(pendingCost, snapshot.WriterBacklogBytes);
+                var budget = store.ReadSharedBudget();
+                Assert.Equal(pendingCost, budget.Reserved);
+                Assert.Equal(ComputeRecordLength(Content.Length) + (queue ? 0 : ComputeRecordLength(1)), budget.Live);
+                // Streaming reads must work immediately, even before packing.
+                using var immediate = new MemoryStream();
+                Assert.True(store.TryCopyReusable(A, immediate, out long length));
+                Assert.Equal(1, length);
+                Assert.Equal(new byte[] { 42 }, immediate.ToArray());
+                Assert.True(store.TryReadReusable(B, out var second));
+                Assert.Equal(Content, second);
+            }
+
+            // TryReadReusable checks the Pack itself, not the pending spool.
+            Assert.True(SpinWait.SpinUntil(() => store.GetSnapshot().PendingPublishCount == 0,
+                TimeSpan.FromSeconds(5)));
+            Assert.Equal(0, store.GetSnapshot().WriterBacklogBytes);
+            Assert.Equal(0, store.ReadSharedBudget().Reserved);
+            Assert.Equal(ComputeRecordLength(1) + ComputeRecordLength(Content.Length), store.ReadSharedBudget().Live);
+            Assert.True(store.TryReadReusable(A, out var first));
+            Assert.Equal(new byte[] { 42 }, first);
+            Assert.True(store.TryReadReusable(B, out var packed));
+            Assert.Equal(Content, packed);
+            Assert.True(File.Exists(lease.Entries[A].Extents[0].Path));
         }
-        else Assert.True(store.PublishReusable(A, [42]).Published);
-        using var lease = Assert.IsType<ReusableAudioReadLease>(store.AcquireReusableReadLease([A]));
-        Adopt(store, spool, A, B);
-        Assert.Equal(1, store.GetSnapshot().JournalPublishedEntryCount);
-        Assert.True(store.TryReadReusable(A, out var first));
-        Assert.Equal(new byte[] { 42 }, first);
-        Assert.True(store.TryReadReusable(B, out var second));
-        Assert.Equal(Content, second);
-        Assert.True(File.Exists(lease.Entries[A].Extents[0].Path));
+        finally { lease?.Dispose(); }
     }
 
     [Fact]

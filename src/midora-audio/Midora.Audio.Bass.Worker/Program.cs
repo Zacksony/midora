@@ -562,10 +562,25 @@ public static class Program
         renderWorker.Start();
 
         int prefillThreshold = ring.PrefillFrameCount;
+        // A cancellation can arrive as soon as the host accepts the
+        // generation. Do not start WASAPI merely to stop it afterwards.
+        bool CancelBeforeOutput()
+        {
+            if (!control.TryDequeuePendingStop(out _)) return false;
+            control.PublishState(AudioWorkerState.Stopping);
+            renderWorker.Stop();
+            rollingSource?.StopPreparation();
+            FinalizeAndMarkCacheCaptures(cacheStagingPath, playbackSpanCacheStagingPath, renderer, playbackSpanSource);
+            control.PublishRuntimeStatus(AudioWorkerState.Stopped, 0,
+                GetRenderPosition(renderer, playbackSpanSource), ring.UnderrunCount, 0,
+                GetRenderingAllocatedBytes(renderWorker, rollingSource, renderer));
+            return true;
+        }
         while (ring.AvailableFrameCount < prefillThreshold
             && !ring.ProducerCompleted
             && !ring.ProducerFaulted)
         {
+            if (CancelBeforeOutput()) return 0;
             Thread.Sleep(1);
         }
         if (ring.ProducerFaulted)
@@ -574,6 +589,7 @@ public static class Program
                 $"Render-ahead Preparing failed: {DescribeRenderAheadFault(renderWorker, renderer)}");
         }
 
+        if (CancelBeforeOutput()) return 0;
         BassWasapiOutputDeviceFactory factory = new(
             new BassWasapiAudioOutputDeviceSettings(deviceBufferRequestMilliseconds));
         AudioOutputDeviceInfo device = SelectDevice(factory, requestedDeviceId);
@@ -592,6 +608,7 @@ public static class Program
             || plan.EventStreamDescriptor is not null;
         WorkerBufferingRecovery recovery = new(
             control, ring, renderWorker, recoverySource, recoveryStorageFailure, requiresMonitoringColdStart, renderer);
+        if (CancelBeforeOutput()) return 0;
         output.Start();
         control.PublishRuntimeStatus(
             AudioWorkerState.Playing,

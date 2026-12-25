@@ -175,6 +175,22 @@ function Read-Playback([string] $path) {
     Check 'CacheProbe' $r.CacheProbeSha256
     $suite=$r.Suite
     $matrixReview=$r.Contains('MatrixReview')
+    $stopCommands=$r.Contains('StopCommands')
+    $pagedSeek=$r.Contains('PagedSeek')
+    if ($pagedSeek) {
+        Assert-True ($suite -ceq 'screen' -and $r.PagedSeek -ceq 'paged-ruler-1' -and
+            !$stopCommands -and !$r.Contains('WindowTransport')) 'invalid paged seek adapter'
+        Check 'PagedSeek' $r.PagedSeek
+    }
+    if ($stopCommands) {
+        Assert-True ($suite -ceq 'screen' -and $r.StopCommands -ceq 'stop-commands-1' -and
+            !$r.Contains('WindowTransport') -and !$r.Contains('ProbeReferenceSha256')) 'invalid command adapter'
+        Check 'StopCommands' $r.StopCommands
+    }
+    if ($r.Contains('WindowTransport')) {
+        Assert-True ($suite -cin 'screen','windowend','windowcontrol','windowloop' -and $r.WindowTransport -ceq 'stop-handler-1') 'unexpected window transport adapter'
+        Check 'WindowTransport' $r.WindowTransport
+    }
     if ($matrixReview) {
         Assert-True ($suite -ceq 'matrix' -and $r.MatrixReview -ceq 'stop-review-1') 'matrix review scope'
         Check 'MatrixReview' $r.MatrixReview
@@ -196,7 +212,19 @@ function Read-Playback([string] $path) {
     $traced=$r.Subject.Contains('Experiment') -and $r.Subject.Experiment -ceq 'range-jit-1'
     $releaseTrace=$r.Subject.Contains('Experiment') -and $r.Subject.Experiment -ceq 'journal-release-1'
     $stopTrace=$releaseTrace -or ($r.Subject.Contains('Experiment') -and $r.Subject.Experiment -ceq 'journal-timing-1')
-    Assert-True ($r.Subject.Contains('Experiment') -eq ($suite -eq 'block' -or $traced -or $stopTrace)) 'experiment/production mix'
+    $dispatchTrace=$r.Contains('StopDispatch')
+    if($dispatchTrace){
+        Assert-True ($stopTrace -and $r.Contains('WindowTransport') -and $r.StopDispatch -cin 'stopping-ui-1','stopping-ui-2') 'invalid dispatch observer'
+        Check 'StopDispatch' $r.StopDispatch
+    }
+    $barriers=$r.Contains('StopBarriers')
+    if($barriers){
+        Assert-True ($stopCommands -and $r.StopBarriers -cin 'stop-barriers-1','stop-barriers-2' -and
+            $r.Subject.Experiment -ceq 'stop-barriers-1' -and
+            $r.Subject.ExperimentScript -cmatch '^[0-9A-F]{64}$') 'invalid barrier suite'
+        Check 'StopBarriers' @($r.StopBarriers,$r.Subject.ExperimentScript)
+    }
+    Assert-True ($r.Subject.Contains('Experiment') -eq ($suite -eq 'block' -or $traced -or $stopTrace -or $barriers)) 'experiment/production mix'
     if($stopTrace){
         $interruptTrace=$suite -ceq 'interrupt' -and $shutdownTimes -and $r.InterruptTimings -ceq 'restart-2'
         if($releaseTrace){
@@ -405,6 +433,7 @@ function Read-Playback([string] $path) {
         $nextCommand=@{}
         # Each controller owns a session; command numbers restart for a new Worker.
         $lastStop=@{}
+        $barrierGeneration=0
         $needsRecovery=@{}
         $cycleFrames=@{tiny=24;one=1;sub=216;odd=7925;silent=21432;tempo=98800;limit=7224;long=724152}
         # Establish the focused workload before interpreting row clocks or
@@ -447,6 +476,9 @@ function Read-Playback([string] $path) {
                 'zero-actual' {
                     if($d.observed -ne 'no exception'){$faultName=$id; $reason="positive tick zero-frame loop: $($d.observed)"}
                 }
+                'pagedseek' {
+                    if ($d.alloc -or $d.faults) { $faultName=$d.name; $reason='Unexpected starvation or audio allocation in paged seek' }
+                }
                 'ui' {
                     if($(if($d.manual){$d.MaxFrame -le 0 -or $d.MaxFrame -ge $d.Total}else{$d.MaxFrame -ne $d.Total -or $d.MaxRender -ne $d.Total})){
                         $unreported.Enqueue(@{session=$id;name=$d.name;reason='Frame delivery not fully observed'})
@@ -478,6 +510,65 @@ function Read-Playback([string] $path) {
                 }
                 'skip-monitor' {$gaps.Add("Missing monitor $($d.n)")}
                 'host' {Check 'WPF' $d}
+                'pagedseek' {
+                    $identity=$d.name
+                    Assert-True ($pagedSeek -and $d.name -ceq 'ruler' -and $d.first -gt 0 -and
+                        $d.generation -eq ($d.first+2) -and $d.locked -and $d.plays -eq 1 -and $d.prepares -eq 1 -and
+                        $d.stopCount -eq 1 -and $d.anchor -eq 400 -and $d.StartTick -eq 1250 -and $d.EndTick -eq 2400 -and
+                        $d.TotalFrameCount -eq 27600 -and $d.frameNow -gt 0 -and $d.frameNow -lt 27600 -and
+                        $d.faults -ge 0 -and $d.alloc -ge 0) 'wrong paged seek'
+                    Assert-True ($d.start -gt 0 -and $d.stopAt -ge $d.start -and $d.prepareAt -gt $d.stopAt -and
+                        $d.playingAt -gt $d.prepareAt -and $d.delivered -ge ($d.playingAt-$d.start) -and
+                        $d.inputCount -gt 0 -and $d.during -ge 0 -and $d.during -le $d.inputCount -and
+                        $d.returned -gt 0 -and $d.firstInput -ge $d.returned -and $d.maxQueue -gt 0) 'invalid paged seek measurement'
+                    foreach($field in 'returned','firstInput','maxQueue','delivered') { Metric "seek/$field" $d[$field] }
+                    Metric 'seek/stop' ($d.prepareAt-$d.stopAt)
+                    Metric 'seek/prepare' ($d.playingAt-$d.prepareAt)
+                }
+                'barrier' {
+                    $identity=$d.stage
+                    Assert-True ($barriers -and $identity -cin 'accepted','reply','device','flush','receive' -and
+                        $d.generation -gt $barrierGeneration -and $d.wait -ge 320 -and $d.inputs -ge 3 -and
+                        $d.inputs -eq $d.renders -and !$d.UnderrunCount -and !$d.CallbackAllocatedBytes -and
+                        !$d.RenderingAllocatedBytes) "incomplete stop handshake: $identity"
+                    $barrierGeneration=$d.generation
+                    $frames=$d.PositionFrame
+                    Assert-True $(switch($identity) {
+                        'accepted' { $frames -eq 0 }
+                        'flush' { $frames -eq 192000 }
+                        'receive' { $frames -eq 240000 }
+                        default { $frames -gt 0 -and $frames -lt 96000 }
+                    }) "invalid barrier position: $identity"
+                }
+            'cancelLoss' {
+                $identity='device'
+                Assert-True ($barriers -and $r.StopBarriers -ceq 'stop-barriers-2' -and
+                    $d.generation -gt $barrierGeneration -and $d.cursor -eq 311 -and
+                    $d.rejected -eq $true -and $d.reselected -eq $true) 'lost device ignored during cancellation'
+            }
+            'untrusted' {
+                $identity=$d.stage
+                Assert-True ($barriers -and $identity -cin 'exit','missing','future' -and
+                    $d.position -gt 120 -and $d.stopped -and $d.replacementReady) "bad failure recovery: $identity"
+            }
+        'auditions' {
+            $identity='ownership'
+            Assert-True ($stopCommands -and $d.keyboard -eq 3 -and $d.preset -eq 2 -and
+                $d.main -and $d.cursor -eq 175 -and $d.clean) 'Preview owner leaked'
+        }
+        'isolation' {
+            $identity='peer'
+            Assert-True ($barriers -and $d.separate -and $d.clean -and $d.restarts -eq 1 -and $d.stops -eq 3) 'window isolation'
+        }
+                'command' {
+                    $identity=$d.action
+                    Assert-True ($stopCommands -and $identity -cin 'prepare','save','reset','open' -and
+                        $d.stops -eq 1 -and $d.lockHeld -and $d.oneThread -and $d.editable) 'window stop command'
+                }
+                'retired' {
+                    $identity=$d.action
+                    Assert-True ($stopCommands -and $identity -cin 'close','exit' -and $d.clean) 'window retirement'
+                }
                 'viewports' {Check 'WPF/workspace' $d}
                 'monitors' {
                     Assert-True ($d.count -gt 0 -and $d.sizes.Count -eq $d.count -and $d.scale -gt 0) 'monitor list'
@@ -764,6 +855,28 @@ function Read-Playback([string] $path) {
                     Assert-True ($d.name -ceq $inputs[$id].name -and $d.editable -and $d.released -and $d.Stopped -ge $d.Stopping -and
                         $d.Stopping -gt 0 -and $d.FirstInput -gt 0 -and $d.rate -eq 48000 -and $d.buffer -gt 0) "UI stop $id"
                     $pref=if($suite -eq 'window'){"window/$($inputs[$id].rate)/$($inputs[$id].tracks)/$($inputs[$id].mode)"}else{$d.name}
+                Assert-True ($d.Contains('dispatch') -eq $dispatchTrace) "dispatch trace missing or unexpected $id"
+                if($dispatchTrace){
+                    $obs=$d.dispatch
+                    Assert-True ($obs.Time -gt 0 -and $obs.Time -le $d.Stopping -and
+                        $obs.calls -ge 0 -and $obs.calls -le 4096) "invalid dispatch origin $id"
+                    if($obs.overlap -or $obs.overflow){$gaps.Add("Dispatcher overlap/overflow $id")}
+                if ($r.StopDispatch -ceq 'stopping-ui-2') {
+                    $sample=$obs.supply
+                    Assert-True (($sample.At -gt 0) -eq ($d.MaxUnder -gt 0) -and $sample.Gap -ge 0 -and
+                        ($sample.At -eq 0 -or $sample.At -ge $d.T0) -and $sample.Consumed -ge 0 -and
+                        $sample.Rendered -ge 0 -and $sample.Consumed -le $d.Total) "bad supply time $id"
+                }
+                    foreach($stage in 'untilStopped','afterStopped'){
+                        $slice=$obs[$stage]
+                        Assert-True ($slice.wall -ge 0 -and $slice.jit -ge 0 -and $slice.pauses -ge 0 -and
+                            $slice.uiBytes -ge 0 -and $slice.occupied -ge $slice.max -and $slice.max -ge 0 -and
+                            ($obs.overlap -or $slice.wall -ge $slice.occupied-0.001)) "invalid dispatch interval $id"
+                        foreach($field in 'wall','uiBytes','pauses','jit','occupied','max'){
+                            Metric "$pref/$stage/$field" $slice[$field]
+                        }
+                    }
+                }
                     $inputCase=$inputs[$id]
                     $mode=$inputCase.mode
                     $expectedCommands=switch ($mode) {
@@ -774,9 +887,11 @@ function Read-Playback([string] $path) {
                         'vfail' {3}
                         default {0}
                     }
+                    Assert-True ($d.MaxFrame -ge 0 -and $d.MaxFrame -le $d.Total -and
+                        $d.MaxRender -ge 0 -and $d.MaxRender -le $d.Total) (
+                        "UI position out of range $id (consumed=$($d.MaxFrame), rendered=$($d.MaxRender), total=$($d.Total))")
                     Assert-True ($nextCommand[$id] -eq $expectedCommands -and $d.State -eq 0 -and
-                        $d.manual -eq ($mode -in 'early','manual','endmanual') -and $d.MaxFrame -ge 0 -and
-                        $d.MaxRender -ge 0 -and $d.MaxFrame -le $d.Total -and $d.MaxRender -le $d.Total -and
+                        $d.manual -eq ($mode -in 'early','manual','endmanual') -and
                         $d.FirstInput -le $row.timestamp*1000.0/$frequency) "UI command sequence or terminal state $id"
                     if($null -ne $d.Reply){
                         Assert-True ($null -ne $d.afterReply -and [math]::Abs(($d.FirstInput-$d.Reply)-$d.afterReply) -lt 0.001) "post-reply timing $id"
@@ -891,6 +1006,11 @@ function Read-Playback([string] $path) {
                         if($state.state -ceq 'Stopping'){$stops++}
                     }
                     Assert-True ($stops -eq $d.Repeats -and $d.states[-1].state -ceq 'Stopped') "loop state count $id"
+                    # Five real cold restarts, then the operator Stop. The
+                    # transition list is event-driven (not 4 ms sampling).
+                    # Keep any Buffering transitions for the separate health check.
+                    $sequence=$d.states.state -join ','
+                    Assert-True ($sequence -cmatch '^(?:Playing,|Buffering,)*(?:Stopping,Preparing,(?:Playing,|Buffering,)+){5,}Stopping,Stopped$') "loop restart order $id"
                     # Sampling can miss short generations. Check those actually seen.
                     $key=0; $time=0
                     foreach($gSeen in $d.g){
@@ -1128,7 +1248,12 @@ function Read-Playback([string] $path) {
             'endpoint' {@{frontier=24;plan=4}}
             'prototype' {@{continuous=12;plan=8}}
             'interrupt' {@{interrupt=2}}
-            'screen' {@{host=1;started=4;tip=5;ui=4}}
+            'screen' {
+                if($barriers){ @{host=1;auditions=1;command=4;retired=2;barrier=5;untrusted=3;isolation=1} }
+                elseif($stopCommands){ @{host=1;auditions=1;command=4;retired=2} }
+                elseif($pagedSeek){ @{host=1;pagedseek=1} }
+                else { @{host=1;started=4;tip=5;ui=4} }
+            }
             'tooltip' {@{host=1;started=1;tip=35;ui=1}}
             'window' {@{host=1;started=32;ui=32;switch=64}}
             'windowend' {@{host=1;started=4;ui=4}}
@@ -1138,6 +1263,7 @@ function Read-Playback([string] $path) {
             'restore' {@{host=1;started=7;ui=7;switch=48}}
             default {throw "Unknown suite $suite"}
         }
+    if($barriers -and $r.StopBarriers -ceq 'stop-barriers-2'){ $expected.cancelLoss=1 }
         $expected.subject=1
         if($r.Audio){$expected.device=2}
         if($r.Window){

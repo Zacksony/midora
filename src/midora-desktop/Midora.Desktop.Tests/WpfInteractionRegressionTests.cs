@@ -1773,7 +1773,8 @@ public sealed partial class WpfInteractionRegressionTests(Xunit.Abstractions.ITe
         {
             XElement menuItem = document.Descendants(presentation + "MenuItem").Single(element =>
                 string.Equals((string?)element.Attribute("Header"), header, StringComparison.Ordinal));
-            Assert.Equal("{Binding HasProject}", (string?)menuItem.Attribute("IsEnabled"));
+            Assert.Equal(header == "Close Project" ? "{Binding CanAutoStopProject}" : "{Binding HasProject}",
+                (string?)menuItem.Attribute("IsEnabled"));
         }
 
         XElement projectSettings = document.Descendants(presentation + "Button").Single(element =>

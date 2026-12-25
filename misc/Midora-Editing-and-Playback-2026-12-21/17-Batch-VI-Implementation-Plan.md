@@ -2,7 +2,7 @@
 
 2026-12-23 · [工作台](README.md) · [修订 6 · 11/11](18-Batch-VI-Decisions.md) · [修订 7 · 7/7](20-Batch-VI-Follow-up.md#questions) · [修订 8 · 1/1](20-Batch-VI-Follow-up.md#q-aud20) · [工程复测与人工清单](19-Batch-VI-Verification.md) · [调查](15-Batch-VI-Investigation.md#results) / [原始读数](16-Batch-VI-Observations.md)
 
-**状态：[VI-0 工程基线](21-Batch-VI-Baseline.md)已建立，[VI-a1 停止接收](22-Batch-VI-a1.md)已实施，下一步 a2。** W8 调查与 W9 实验已交付。修订 6～8 的 19 项决定均已确认，连同前五轮共 76/76。06、07 的原始占位和最终答复分别保留，两处正确性缺陷并入 [b2](#zero)。本表是计划，不登记 UAT-EP-09/10 通过。
+**状态：[VI-0 工程基线](21-Batch-VI-Baseline.md)已建立，[VI-a1 停止接收](22-Batch-VI-a1.md)、[VI-a2 异步停止](23-Batch-VI-a2.md)已实施，a3 未触发。下一步 [VI-b1](#end)。** W8 调查与 W9 实验已交付。修订 6～8 的 19 项决定均已确认，连同前五轮共 76/76。06、07 的原始占位和最终答复分别保留，两处正确性缺陷并入 [b2](#zero)。本表是计划，不登记 UAT-EP-09/10 通过。
 
 **先冻结失败对照，修复会改变结果的边界，再比较速度。** 停止、提示、多轨、连续循环分步交付。可先做 VI-0、a 和 b2 的独立对照；d 的分页优化不得建立在漏事件的参考上。W9 已决定进入产品设计，手动交接按 15～20 A 设计，先做[输入次序对照](19-Batch-VI-Verification.md#handoff-order)，再接真实交付边界。
 
@@ -62,6 +62,8 @@
 失败按 §13.5.5、§19.10：尽力清理并保留错误与位置；保存可继续，打开/关闭/导出提示风险并确认。设备丢失、Worker 异常退出与普通缓存保留 Warning 分流。重测预览键盘、音色试听、自动停止、显式 Reset、连续换工程和同根两实例。
 
 ### a3 · 02 A 已许可，只有 a1+a2 后仍有接收长尾才实施
+
+**本轮结论：未触发，保留条件，不实施。** [a2 正式冷播](23-Batch-VI-a2.md#cold-stop) 3 轮回执到可编辑输入最坏 216.35 ms、输入排队最坏 49.48 ms，另一次反向顺序复核 196.79 / 48.54 ms。不需要用后台延迟接收换取解锁，仍等待本代清理完成。下一步 [b1](#end) 还需覆盖 [Completed 先于完整消费计数的对照反例](23-Batch-VI-a2.md#early-completion)与 [400 轨热播消费位置越界](23-Batch-VI-a2.md#monitor-overrun)；监听重建交错也纳入 M3。
 
 - 回执前仍有 `Flush(true)` 或设备 `Free` 的耗时，不是延后接收能消除的。只在[复测](19-Batch-VI-Verification.md#stop) 证明回执后主因仍是独立接收时才做。若慢在别处，保留 a1+a2，先重新归因。
 - 候选：每会话串行接收，最多一份在执行、一份等待，受独立元数据预算和同 ProgramRoot 可用字节预留共同限制。只移交独立文件租约、只读目录和有效性凭据；不带可变工程、Worker 工作区、活动连接或旧 Window。Segment journal、普通 spool、playback span、compact 各自证明能否分离，不能整包无条件丢到线程池。

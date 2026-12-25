@@ -9,10 +9,12 @@ $parent=[IO.Directory]::CreateDirectory("$PSScriptRoot/../../.tmp")
 if($parent.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)){throw 'Unsafe temporary root'}
 $stub=(New-Item -ItemType Directory -Path "$($parent.FullName)/VI-deny-$([guid]::NewGuid().ToString('N'))").FullName
 
+$denials=[System.Collections.Generic.List[string]]::new()
 function Expect-Refusal([hashtable]$request,[string]$why) {
     try { $null=& $runner -Subject $stub @request }
     catch {
         if($_.Exception.Message -notlike "$why*"){throw}
+        $denials.Add($why)
         return
     }
     throw "Missing rejection: $why"
@@ -35,4 +37,16 @@ Expect-Refusal @{Suite='interrupt';InterruptTimings=$true} 'Missing -AllowRealti
 Expect-Refusal @{Suite='interrupt';StopExperiment=$true;InterruptTimings=$true} 'Missing -AllowRealtimeAudio'
 Expect-Refusal @{Suite='projection';MatrixReview=$true} 'Matrix review'
 Expect-Refusal @{Suite='matrix';MatrixReview=$true} 'Missing -AllowRealtimeAudio'
-Write-Host "Rejected $($devices.Count+$windows.Count) live groups without permissions, and 11 invalid requests; no executable invoked."
+Expect-Refusal @{Suite='projection';WindowTransport=$true} 'Window transport'
+Expect-Refusal @{Suite='windowend';WindowTransport=$true} 'Missing -AllowRealtimeAudio'
+Expect-Refusal @{Suite='windowend';WindowTransport=$true;AllowRealtimeAudio=$true} 'Missing -AllowWindow'
+Expect-Refusal @{Suite='boundary';StopCommands=$true} 'Stop commands'
+Expect-Refusal @{Suite='screen';StopCommands=$true} 'Missing -AllowRealtimeAudio'
+Expect-Refusal @{Suite='screen';StopCommands=$true;AllowRealtimeAudio=$true} 'Missing -AllowWindow'
+Expect-Refusal @{Suite='projection';StopBarriers=$true} 'Stop barriers require'
+Expect-Refusal @{Suite='screen';StopCommands=$true;StopBarriers=$true} 'Missing -AllowRealtimeAudio'
+Expect-Refusal @{Suite='screen';StopCommands=$true;StopBarriers=$true;AllowRealtimeAudio=$true} 'Missing -AllowWindow'
+Expect-Refusal @{Suite='projection';PagedSeek=$true} 'Paged seek'
+Expect-Refusal @{Suite='screen';PagedSeek=$true} 'Missing -AllowRealtimeAudio'
+Expect-Refusal @{Suite='screen';PagedSeek=$true;AllowRealtimeAudio=$true} 'Missing -AllowWindow'
+Write-Host "Rejected $($devices.Count+$windows.Count) live groups without permissions, and $($denials.Count-$devices.Count-$windows.Count) invalid requests; no executable invoked."

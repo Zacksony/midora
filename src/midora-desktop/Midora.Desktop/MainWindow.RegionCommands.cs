@@ -135,6 +135,11 @@ public partial class MainWindow
     {
         try
         {
+            if (key is Key.P or Key.Q or Key.E or Key.T or Key.F2 && _session.IsInstrumentKeyboardPreview)
+            {
+                var target = CommandElement;
+                if (!await PrepareForModalSurfaceAsync() || !ReferenceEquals(target, CommandElement)) return;
+            }
             if (key != Key.C && !(key == Key.P && HeaderRegion) && !_session.CanEditProject) return;
             var allowed = AllowsRegionSelection(workspace, key);
             if (!allowed.HasValue && key is Key.C or Key.X)
