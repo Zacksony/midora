@@ -105,6 +105,8 @@ public sealed partial class PlaybackTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => start);
         Assert.Equal(1, b.StopCount);
         Assert.Equal(atStart ? 1 : 0, b.StartCount);
+        Assert.Equal(PlaybackTaskKind.None, b.Reserved);
+        Assert.Equal(atStart ? 0 : 1, b.UnusedOutputCount);
         Assert.Equal(reset ? 1 : 0, b.ResetCount);
         Assert.Null(c.LastError);
         Assert.Equal(PlaybackState.Stopped, c.State);

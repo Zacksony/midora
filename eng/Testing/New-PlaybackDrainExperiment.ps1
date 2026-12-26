@@ -69,8 +69,10 @@ foreach($entry in $files) {
                 PlaybackDrainTrace.Mark(3, origin, ((AudioFrameRingBuffer)_audioRenderSource).ReadPositionFrame);'
         }
         'Program.cs' {
-            $src=Inject $src 'librariesLoaded: true);
-                        PublishPersistentResponse(' 'librariesLoaded: true);
+            $src=Inject $src 'librariesLoaded: true, prepared: prepared.Pending ? prepared : null, owner: parent, exchange: generation);
+                        prepared.Dispose();
+                        PublishPersistentResponse(' 'librariesLoaded: true, prepared: prepared.Pending ? prepared : null, owner: parent, exchange: generation);
+                        prepared.Dispose();
                         PlaybackDrainTrace.Save(generation);
                         PublishPersistentResponse('
             $src=Inject $src 'output.Start();

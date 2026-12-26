@@ -417,6 +417,126 @@ public sealed partial class PlaybackTests
         Assert.NotSame(first, afterInvalidation);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CancelledPlanDoesNotStartOrPoisonMonitoring(bool prewarmed)
+    {
+        var project = CreateProject();
+        using var session = new ProjectCompilationSession(project);
+        var compiled = session.CompileForPlayback(0, 960);
+        var audible = project.Tracks.Select(t => t.Id).ToHashSet();
+        var ready = prewarmed ? session.GetOrCreateRealtimeRenderPlan(compiled, 48000, audible) : null;
+        using var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+        var error = Assert.Throws<OperationCanceledException>(() =>
+            session.GetOrCreateRealtimeRenderPlan(compiled, 48000, new HashSet<MidoraId>(), cancel.Token));
+        Assert.Equal(cancel.Token, error.CancellationToken);
+        var replay = session.GetOrCreateRealtimeRenderPlan(compiled, 48000, audible);
+        Assert.True(replay.InitiallyDisabledSourceIndices.IsEmpty);
+        if (prewarmed) Assert.Same(ready, replay);
+    }
+
+    [Theory]
+    [InlineData(0, null, 48000, true)]
+    [InlineData(10, null, 48000, false)]
+    [InlineData(0, 240L, 48000, false)]
+    [InlineData(0, null, 44100, false)]
+    [InlineData(0, null, 48000, false, true)]
+    [InlineData(0, null, 48000, false, false, true)]
+    public async Task OnlyAnIdenticalPreparationCanDelayPlayback(
+        long start, long? end, int actualRate, bool match, bool endpointChanged = false, bool invalidate = false)
+    {
+        string font = CreateTemporarySoundFont();
+        try
+        {
+            using var session = new ProjectCompilationSession(CreateProject(), font);
+            var backend = new FakeBackend();
+            await using var controller = new PlaybackController(session, backend);
+            controller.WarmUpAudioBackend();
+            Assert.Equal(0, session.PlaybackRangeCacheHitCount);
+            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var reserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var preparing = new CancellationTokenSource();
+            // Stop just before publishing a projected plan, without holding
+            // a real source lock or scheduling a machine-dependent slow job.
+            void Set(string name, object value) => typeof(PlaybackController)
+                .GetField(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                .SetValue(controller, value);
+            Set("_prewarmTask", gate.Task);
+            Set("_prewarmRequest", preparing);
+            Set("_prewarmDomain", session.SampleDomainGeneration);
+            if (invalidate) session.InvalidateSampleDomainCaches();
+            backend.OnPrepare = () =>
+            {
+                if (endpointChanged) backend.ActualEndpointId = "new endpoint";
+                backend.ActualSampleRate = actualRate;
+                reserved.TrySetResult();
+            };
+            try
+            {
+                Task active = controller.StartAsync(start, end);
+                await reserved.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                if (match)
+                {
+                    Assert.False(active.IsCompleted);
+                    gate.SetResult();
+                }
+                await active.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.Equal(!match, preparing.IsCancellationRequested);
+                Assert.Equal(actualRate, backend.LastStartedPlan!.SampleRate);
+                await controller.StopAsync();
+            }
+            finally
+            {
+                gate.TrySetResult();
+                Set("_prewarmRequest", null!);
+            }
+        }
+        finally { File.Delete(font); }
+    }
+
+    [Fact]
+    public void OnlyEndpointOrSampleRateChangesDiscardPlansAfterPreviews()
+    {
+        string font = CreateTemporarySoundFont();
+        try
+        {
+            using var project = CreateProject();
+            using var session = new ProjectCompilationSession(project, font);
+            var backend = new FakeBackend();
+            using var controller = new PlaybackController(session, backend);
+            controller.WarmUpAudioBackend();
+            var compiled = session.CompileForPlayback(0, null);
+            var tracks = project.Tracks.Select(t => t.Id).ToHashSet();
+            MidiRenderPlan GetPlan() => session.GetOrCreateRealtimeRenderPlan(compiled, 48000, tracks);
+            var before = GetPlan();
+            controller.BeginPitchAudition(60, 100);
+            controller.EndPitchAudition();
+            Assert.Same(before, GetPlan());
+            var preset = Guid.NewGuid();
+            controller.StartInstrumentPresetPreview(preset, new(0, 0, 0), held: true);
+            controller.StopInstrumentPresetPreview(preset);
+            Assert.Same(before, GetPlan());
+            backend.ActualEndpointId = "same-rate-new-output";
+            controller.StartInstrumentPresetPreview(preset, new(0, 0, 0), held: true);
+            controller.StopInstrumentPresetPreview(preset);
+            var rebound = GetPlan();
+            Assert.NotSame(before, rebound);
+            controller.BeginPitchAudition(70, 100);
+            controller.EndPitchAudition();
+            Assert.Same(rebound, GetPlan());
+            backend.ActualSampleRate = 44100;
+            controller.BeginPitchAudition(64, 100);
+            controller.EndPitchAudition();
+            Assert.NotSame(rebound, GetPlan());
+            controller.Start();
+            Assert.Equal(44100, backend.LastStartedPlan!.SampleRate);
+            controller.Stop();
+        }
+        finally { File.Delete(font); }
+    }
+
     [Fact]
     public void DefaultPlaybackPreparationWarmsCanonicalAndSampleDomainCachesBeforeStart()
     {
@@ -2172,9 +2292,14 @@ public sealed partial class PlaybackTests
     private sealed class FakeBackend
         : IRealtimePlaybackBackend,
           IHeldPreviewRealtimePlaybackBackend,
+        IRealtimePlaybackOutputReservation,
+        ISimplePitchAuditionRealtimePlaybackBackend,
           IRealtimePlaybackCacheBackend
     {
-        public int ActualSampleRate { get; init; } = 48_000;
+        public int ActualSampleRate { get; set; } = 48_000;
+        public string? ActualEndpointId { get; set; } = "default-test";
+        public void BeginPitchAudition(int pitch, int velocity, PlaybackMasterConfiguration master) { }
+        public void EndPitchAudition() { }
         public long PositionFrames { get; set; }
         public long RenderPositionFrames => ExplicitRenderPositionFrames ?? PositionFrames;
         public long? ExplicitRenderPositionFrames { get; set; }
@@ -2216,6 +2341,24 @@ public sealed partial class PlaybackTests
         public void SetNextPlaybackCacheMode(RealtimePlaybackCacheMode mode) =>
             CacheModes.Add(mode);
 
+        public PlaybackTaskKind Reserved { get; private set; }
+        public int UnusedOutputCount { get; private set; }
+
+        public int ReserveOutput(PlaybackTaskKind kind, CancellationToken token)
+        {
+            Assert.NotEqual(PlaybackTaskKind.None, kind);
+            Assert.Equal(PlaybackTaskKind.None, Reserved);
+            int rate = Prepare();
+            Reserved = kind;
+            return rate;
+        }
+
+        public void ReleaseUnusedOutput()
+        {
+            if (Reserved != PlaybackTaskKind.None) UnusedOutputCount++;
+            Reserved = PlaybackTaskKind.None;
+        }
+
         public int Prepare()
         {
             PrepareCount++;
@@ -2230,6 +2373,7 @@ public sealed partial class PlaybackTests
         {
             Assert.Equal(ActualSampleRate, plan.SampleRate);
             Assert.True(File.Exists(soundFontPath));
+            Reserved = PlaybackTaskKind.None;
             StartCount++;
             OnStart?.Invoke();
             LastStartedPlan = plan;
@@ -2240,6 +2384,7 @@ public sealed partial class PlaybackTests
         }
         public void Stop(bool flush)
         {
+            ReleaseUnusedOutput();
             StopCount++;
             OnStop?.Invoke();
             LastStopFlush = flush;

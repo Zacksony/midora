@@ -6,6 +6,8 @@ param([Parameter(Mandatory)][string] $Destination)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 function Patch-Once([string] $source, [string] $at, [string] $replace) {
+    $at=$at.Replace([string][char]13,'')
+    $replace=$replace.Replace([string][char]13,'')
     $idx=$source.IndexOf($at,[StringComparison]::Ordinal)
     if ($idx -lt 0 -or $source.LastIndexOf($at,[StringComparison]::Ordinal) -ne $idx) {
         throw "Journal timing anchor missing or ambiguous: $at"
@@ -113,8 +115,10 @@ foreach($entry in $files) {
         }
         'Program.cs' {
             $src=Patch-Once $src 'control.PublishPersistentPlaybackAcceptance(generation);' 'Array.Clear(StopTiming.Values); control.PublishPersistentPlaybackAcceptance(generation);'
-            $src=Patch-Once $src 'librariesLoaded: true);
-                        PublishPersistentResponse(' 'librariesLoaded: true);
+            $src=Patch-Once $src 'librariesLoaded: true, prepared: prepared.Pending ? prepared : null, owner: parent, exchange: generation);
+                        prepared.Dispose();
+                        PublishPersistentResponse(' 'librariesLoaded: true, prepared: prepared.Pending ? prepared : null, owner: parent, exchange: generation);
+                        prepared.Dispose();
                         StopTiming.Mark(11);
                         StopTiming.Save("worker-stop.csv", generation, true);
                         PublishPersistentResponse('

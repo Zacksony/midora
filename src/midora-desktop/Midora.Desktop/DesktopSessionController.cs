@@ -1083,12 +1083,12 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         finally { if (ReferenceEquals(context, _context)) RefreshTransportProperties(); }
     }
 
-    internal async Task EndKeyboardPreviewAsync()
+    internal async Task EndKeyboardPreviewAsync(long? inputLengthTicks = null)
     {
         var context = _context;
         if (context?.Playback?.IsHeldPreviewGateOpen != true || !IsInstrumentKeyboardPreview || InTransportTransition)
             return;
-        try { await context.Tasks!.EndHeldPreviewGateAsync(); }
+        try { await context.Tasks!.EndHeldPreviewGateAsync(inputLengthTicks); }
         finally { if (ReferenceEquals(context, _context)) RefreshTransportProperties(); }
     }
 
@@ -1386,9 +1386,10 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         return ExecutePreparedPreservingWorkspaceSelection(staged, workspace);
     }
 
-    internal void StartInstrumentPresetPreview(Guid owner, InstrumentPresetPreviewRequest request, bool held) =>
+    internal void StartInstrumentPresetPreview(Guid owner, InstrumentPresetPreviewRequest request, bool held,
+        CancellationToken cancellationToken) =>
         (_context?.Tasks ?? throw new InvalidOperationException(PlaybackUnavailableReason ?? "Realtime Preview is unavailable."))
-            .StartInstrumentPresetPreview(owner, request, held);
+        .StartInstrumentPresetPreview(owner, request, held, cancellationToken);
 
     internal void StopInstrumentPresetPreview(Guid owner) => _context?.Tasks?.StopInstrumentPresetPreview(owner);
     internal void ReleaseInstrumentPresetPreviewKey(Guid owner) => _context?.Tasks?.ReleaseInstrumentPresetPreviewKey(owner);
@@ -1943,6 +1944,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
                 await Task.Run(
                     () => playback.WarmUpAudioBackend(cancellationToken),
                     cancellationToken);
+                playback.ScheduleDefaultPlanIfReady();
             }
         }
         finally
@@ -1972,6 +1974,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
             await Task.Run(
                 () => playback.WarmUpAudioBackend(cancellationToken),
                 cancellationToken);
+            playback.ScheduleDefaultPlanIfReady();
             return null;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

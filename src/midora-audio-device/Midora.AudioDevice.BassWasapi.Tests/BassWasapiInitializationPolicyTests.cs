@@ -58,6 +58,20 @@ public sealed class BassWasapiInitializationPolicyTests
             flags, sampleRate, channelCount, sampleFormat));
     }
 
+    [Fact]
+    public void ReusingTheSameEndpointRequiresTheExactInitializedFormatAndBuffer()
+    {
+        var info = new BASSWASAPI.BASS_WASAPI_INFO {
+            initflags = BASSWASAPI.BASS_WASAPI_EVENT, freq = 48000, chans = 2,
+            format = BASSWASAPI.BASS_WASAPI_FORMAT_FLOAT, buflen = 8 * 480
+        };
+        Assert.True(BassWasapiOutputDevice.MatchesPreparedFormat(info, 48000, 480));
+        Assert.False(BassWasapiOutputDevice.MatchesPreparedFormat(info, 44100, 480));
+        Assert.False(BassWasapiOutputDevice.MatchesPreparedFormat(info, 48000, 960));
+        info.buflen++;
+        Assert.False(BassWasapiOutputDevice.MatchesPreparedFormat(info, 48000, 480));
+    }
+
     [Theory]
     [InlineData(5)]
     [InlineData(50)]

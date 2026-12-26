@@ -39,14 +39,27 @@ public enum AudioWorkerControlCommandKind : byte
     PitchAuditionNoteOff,
     PersistentShutdown,
     PitchAuditionUpdate,
-    PitchAuditionEnd
+    PitchAuditionEnd,
+    PersistentReleaseOutput
 }
 
 public readonly record struct AudioWorkerControlCommand(
     AudioWorkerControlCommandKind Kind,
     MidiMonitoringCommand MonitoringCommand,
     long Payload = 0,
-    long RecoveryUnderrunCount = 0);
+    long RecoveryUnderrunCount = 0)
+{
+    // Only exchange records carry a monotonically increasing request number.
+    // Other payloads are e.g. an underrun count, pitch, or preview generation.
+    internal bool IsRetiredExchange(long accepted) =>
+        Payload > 0 && Payload <= accepted &&
+        Kind is AudioWorkerControlCommandKind.PersistentProbe
+            or AudioWorkerControlCommandKind.PersistentReleaseOutput
+            or AudioWorkerControlCommandKind.PersistentStartPlayback
+            or AudioWorkerControlCommandKind.PitchAuditionNoteOn
+            or AudioWorkerControlCommandKind.PitchAuditionNoteOff
+            or AudioWorkerControlCommandKind.PersistentShutdown;
+}
 
 [StructLayout(LayoutKind.Sequential, Pack = 8)]
 public readonly record struct AudioWorkerStatus(
@@ -71,7 +84,7 @@ public readonly record struct AudioWorkerStatus(
 [SupportedOSPlatform("windows")]
 public sealed unsafe class SharedAudioWorkerControl : IDisposable
 {
-    public const int ProtocolVersion = 9;
+    public const int ProtocolVersion = 10;
     public const int CommandCapacity = 1_024;
 
     private const int Magic = 0x4357414d;
@@ -454,6 +467,9 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
     public bool TryEnqueuePersistentProbe(long generation) =>
         TryEnqueuePersistentCommand(AudioWorkerControlCommandKind.PersistentProbe, generation);
 
+    public bool TryEnqueuePersistentReleaseOutput(long generation) =>
+        TryEnqueuePersistentCommand(AudioWorkerControlCommandKind.PersistentReleaseOutput, generation);
+
     public bool TryEnqueuePersistentStartPlayback(long generation) =>
         TryEnqueuePersistentCommand(AudioWorkerControlCommandKind.PersistentStartPlayback, generation);
 
@@ -729,6 +745,7 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
             or AudioWorkerControlCommandKind.HeldPreviewResume
             or AudioWorkerControlCommandKind.BufferingRecoveryPrepare
             or AudioWorkerControlCommandKind.PersistentProbe
+            or AudioWorkerControlCommandKind.PersistentReleaseOutput
             or AudioWorkerControlCommandKind.PersistentStartPlayback
             or AudioWorkerControlCommandKind.PitchAuditionNoteOn
             or AudioWorkerControlCommandKind.PitchAuditionNoteOff
@@ -798,6 +815,7 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
         }
 
         if (kind is AudioWorkerControlCommandKind.PersistentProbe
+            or AudioWorkerControlCommandKind.PersistentReleaseOutput
             or AudioWorkerControlCommandKind.PersistentStartPlayback
             or AudioWorkerControlCommandKind.PitchAuditionNoteOn
             or AudioWorkerControlCommandKind.PitchAuditionNoteOff

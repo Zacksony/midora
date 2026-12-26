@@ -7,6 +7,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $dir=(New-Item -Type Directory -Path "$Destination/stop-timing").FullName
 function Replace-Once([string]$source,[string]$before,[string]$after) {
+    $before=$before.Replace([string][char]13,'')
+    $after=$after.Replace([string][char]13,'')
     $at=$source.IndexOf($before,[StringComparison]::Ordinal)
     if ($at -lt 0 -or $source.LastIndexOf($before,[StringComparison]::Ordinal) -ne $at) {
         throw "Review Stop barrier: $before"
@@ -75,15 +77,17 @@ foreach($entry in @(
         'Program.cs' {
             # Freeze the injected flag once during preparation. No I/O or
             # wait in the callback or in the active playback control loop.
-            $source=Replace-Once $source 'Func<bool> stopCommandPending = control.HasPendingStopCommand;' 'bool simulateLoss = PlaybackBarrier.Inject("before-start-poll");
-        Func<bool> stopCommandPending = control.HasPendingStopCommand;'
+            $source=Replace-Once $source 'Func<bool> stopCommandPending = StopPending;' 'bool simulateLoss = PlaybackBarrier.Inject("before-start-poll");
+        Func<bool> stopCommandPending = StopPending;'
             # Simulate loss in the playback loop only, not in late Stop cleanup.
             $source=Replace-Once $source 'if (output.DeviceLost)
             {' 'if (simulateLoss || output.DeviceLost)
             {'
             $source=Replace-Once $source 'control.PublishPersistentPlaybackAcceptance(generation);' 'control.PublishPersistentPlaybackAcceptance(generation); PlaybackBarrier.Hold("accepted");'
-            $source=Replace-Once $source 'librariesLoaded: true);
-                        PublishPersistentResponse(' 'librariesLoaded: true);
+            $source=Replace-Once $source 'librariesLoaded: true, prepared: prepared.Pending ? prepared : null, owner: parent, exchange: generation);
+                        prepared.Dispose();
+                        PublishPersistentResponse(' 'librariesLoaded: true, prepared: prepared.Pending ? prepared : null, owner: parent, exchange: generation);
+                        prepared.Dispose();
                         PlaybackBarrier.Hold("reply");
                         if (PlaybackBarrier.Inject("exit"))
                             System.Environment.Exit(71);

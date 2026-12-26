@@ -328,7 +328,7 @@ static class WindowCases
         }
     }
 
-    static async Task ExerciseAuditions(MainWindow w, DesktopSessionController s)
+    static async Task ExerciseAuditions(MainWindow w, DesktopSessionController s, int round)
     {
         var (pb, compile, backend) = Read(s);
         int process = Worker(backend).Id;
@@ -358,19 +358,64 @@ static class WindowCases
             Require(!s.CanEditProject && compile.EditsLocked && s.CurrentTick == cursor, "Keyboard gate lock");
         }
         await Press();
-        Invoke(w, "OnPreviewNoteReleased", key, args);
+        // VI-d0 publishes the audio state before the input continuation
+        // retires. A release here must stick to that key until it closes.
+        bool measured = args.GetType().GetProperty("Gesture") != null;
+        var release = args;
+        if (measured && round % 2 != 0)
+        {
+            release = new(60, 100);
+            var time = args.GetType().GetProperty("InputTimeTicks")!;
+            time.SetValue(release, (long)time.GetValue(args)! + 500_000L);
+        }
+        Invoke(w, "OnPreviewNoteReleased", key, release);
+        bool deferred = pb.IsHeldPreviewGateOpen;
+        if (measured)
+        {
+            await Until(() =>
+            {
+                Require(s.IsInstrumentKeyboardPreview && compile.EditsLocked && !s.CanEditProject
+                    && s.CurrentTick == cursor, "Release dropped keyboard ownership before gate end");
+                return !pb.IsHeldPreviewGateOpen;
+            }, "gesture did not close");
+            Require(pb.LastHeldPreviewGateEndReport?.FinalGateLengthTicks == (round % 2 == 0 ? 1 : 100),
+                "Wrong gate duration at keyboard handoff");
+        }
         Require(!pb.IsHeldPreviewGateOpen && s.IsInstrumentKeyboardPreview, "Key-up lost tail owner");
         await Dispatcher.Yield(DispatcherPriority.DataBind);
-        Require(add.IsEnabled && !s.CanEditProject, "The real audition preflight button is not reachable");
-        add.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent, add));
-        Require(pb.State == PlaybackState.Stopping && compile.EditsLocked && instrument.SubVoices.Count == 1,
-            "The command edited before Stop completed");
-        await Until(() => !s.IsPlaybackActive && instrument.SubVoices.Count == 2, "edit after released tail");
-        Require(s.CanEditProject && !compile.EditsLocked && s.CurrentTick == cursor, "Keyboard tail retained the lock");
-        s.Undo();
-        await compile.EnsureCurrentCompilationAsync();
-        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-        Require(instrument.SubVoices.Count == 1 && !s.Document!.IsModified, "Audition edit was not reversible exactly once");
+        long? releaseTicks = pb.LastHeldPreviewGateEndReport?.FinalGateLengthTicks;
+        async Task InterruptWithEdit()
+        {
+            Require(add.IsEnabled && add.IsVisible && s.CanRequestInstrumentEdit && !s.CanEditProject,
+                "The real audition preflight button is not reachable");
+            add.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent, add));
+            Require(pb.State == PlaybackState.Stopping && compile.EditsLocked && instrument.SubVoices.Count == 1,
+                "The command edited before Stop completed");
+            await Until(() => !s.IsPlaybackActive && instrument.SubVoices.Count == 2, "edit after released tail");
+            Require(s.CanEditProject && !compile.EditsLocked && s.CurrentTick == cursor, "Keyboard tail retained the lock");
+            s.Undo();
+            await compile.EnsureCurrentCompilationAsync();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Require(instrument.SubVoices.Count == 1 && !s.Document!.IsModified, "Audition edit was not reversible exactly once");
+        }
+        await InterruptWithEdit();
+        bool interruptedOpen = false;
+        if (measured)
+        {
+            add = FindAdd(w) ?? throw new Exception("Missing edit button after Undo.");
+            await Press();
+            // A backend Playing flag can precede the WPF binding pass.
+            // Dispatch the pair at real input priority, never synthesize
+            // clicks on an as-yet disabled button. Assert before releasing.
+            await Dispatcher.Yield(DispatcherPriority.Input);
+            Require(pb.IsHeldPreviewGateOpen && s.IsInstrumentKeyboardPreview &&
+                add.IsEnabled && s.CanRequestInstrumentEdit, "Keyboard edit unavailable at input");
+            Invoke(w, "OnPreviewNoteReleased", key, release);
+            interruptedOpen = pb.IsHeldPreviewGateOpen;
+            // No yield after key-up. Editing must cancel either the
+            // pending handoff or the tail, before the command runs.
+            await InterruptWithEdit();
+        }
         await Press();
         Click(w, "OnOpenArrangementClick");
         await Until(() => ReferenceEquals(s.ActiveWorkspace, arrangement) && !s.IsPlaybackActive, "navigation");
@@ -411,7 +456,8 @@ static class WindowCases
             Worker(backend).Id == process, "Navigation preempted main playback or replaced Worker");
         await s.StopPlaybackAsync();
         Require(s.CurrentTick == cursor && s.CanEditProject && !compile.EditsLocked, "Wrong cursor after auditions");
-        Log(new { test = "auditions", keyboard = 3, preset = 2, main = true, cursor, clean = true });
+        Log(new { test = "auditions", keyboard = measured ? 4 : 3, preset = 2, main = true, cursor,
+            deferred, releaseTicks, interruptedOpen, gateMeasured = measured, clean = true });
     }
 
     public static async Task Run(string suite, int round, MainWindow w, DesktopSessionController s)
@@ -447,7 +493,7 @@ static class WindowCases
             await ExerciseTwoWindows(s, first);
             await ExerciseUntrustedExit(s);
         }
-        await ExerciseAuditions(w, s);
+        await ExerciseAuditions(w, s, round);
         var worker = Worker(backend);
         int original = worker.Id;
         bool oneThread = true, lockHeld = true;

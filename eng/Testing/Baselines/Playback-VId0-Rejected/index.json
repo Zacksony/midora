@@ -1,0 +1,72 @@
+{
+  "Schema": 1,
+  "Suite": "startup-rejected",
+  "Reports": {
+    "rejected-mo1ds0": {
+      "Reason": "old-prefix",
+      "Index": 1,
+      "Rows": 18,
+      "Sha256": "6EF81067525ACDA3815FACAA020B2A79CFC7D803BAC2BA853D43A0379F82F5C7"
+    },
+    "rejected-mo3ds0": {
+      "Reason": "old-prefix",
+      "Index": 3,
+      "Rows": 18,
+      "Sha256": "354FDA30FA2DA28FDDEA060EF7764469910D93C9FC0BB1675B18737ECC3DE75C"
+    },
+    "rejected-mo5ds0": {
+      "Reason": "old-prefix",
+      "Index": 5,
+      "Rows": 18,
+      "Sha256": "8A6597469A62FAC3CD2A6AE2613D7F825EF3E1D46FEDA96E6883309550CD470B"
+    },
+    "rejected-safex1both": {
+      "Reason": "warm-cpu",
+      "Index": 1,
+      "Rows": 8,
+      "Sha256": "38144644B4B6D19B9CF3C30BADCE51F2D70C528C1DCB91D9A2D60E1D228E6087"
+    },
+    "rejected-safex1pw2": {
+      "Reason": "warm-cpu",
+      "Index": 1,
+      "Rows": 8,
+      "Sha256": "267FF56BD6369B65537579A137717C9E5FBD01A1BFA7CD4D4EE73492FD996F1F"
+    },
+    "rejected-safex2both": {
+      "Reason": "warm-cpu",
+      "Index": 2,
+      "Rows": 8,
+      "Sha256": "CE28BDD7E99DE16F2B83AEBFECFF0AA796AABCFA9B66289A8410C2A32EC9E781"
+    },
+    "rejected-safex2pw2": {
+      "Reason": "warm-cpu",
+      "Index": 2,
+      "Rows": 8,
+      "Sha256": "EF56B911396CEE1640DE0CE64E65D0BEC3FC084D2433E64FF92E22A0D2AC4ADA"
+    },
+    "rejected-safex3both": {
+      "Reason": "warm-cpu",
+      "Index": 3,
+      "Rows": 8,
+      "Sha256": "AA6655757F2A792D7974B7977DB58B3AC596105A67C72BC74323101000CC2089"
+    },
+    "rejected-safex3pw2": {
+      "Reason": "warm-cpu",
+      "Index": 3,
+      "Rows": 8,
+      "Sha256": "1111BC021DD535D5BED99E53916D9AE9844A74D41360F7C1912E7B0BB86EFFAB"
+    },
+    "rejected-vint": {
+      "Reason": "fixture-too-short",
+      "Index": 0,
+      "Rows": 16,
+      "Sha256": "8DD2480CD5678E1479B9AC38E390547751B2F8857295A0DE67E69EE687B17923"
+    },
+    "rejected-vquickmin": {
+      "Reason": "short-first-request",
+      "Index": 0,
+      "Rows": 11,
+      "Sha256": "0DFC57EBDFC1D9CD24965613AA8BD41F5562D561CC62B0BC533F7403DB8623A1"
+    }
+  }
+}

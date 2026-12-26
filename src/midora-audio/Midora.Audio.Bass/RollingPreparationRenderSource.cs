@@ -19,7 +19,8 @@ internal sealed unsafe class RollingPreparationRenderSource : IAudioRenderSource
     public RollingPreparationRenderSource(
         IAudioRenderSource underlying,
         long totalFrameCount,
-        TimeSpan startupTimeout)
+        TimeSpan startupTimeout,
+        Func<bool>? stopPending = null)
     {
         _underlying = underlying ?? throw new ArgumentNullException(nameof(underlying));
         if (totalFrameCount < 0)
@@ -50,30 +51,38 @@ internal sealed unsafe class RollingPreparationRenderSource : IAudioRenderSource
             workFrames,
             "Midora Rolling Segment Preparation",
             allowRestartAfterEndOfStream: true);
-        _worker.Start();
+        try
+        {
+            _worker.Start();
 
-        int startupFrames = (int)Math.Min(
-            totalFrameCount,
-            RollingAudioPreparationPolicy.MillisecondsToFrames(
-                underlying.Format.SampleRate,
-                RollingAudioPreparationPolicy.StartupMilliseconds));
-        long deadline = Environment.TickCount64 + checked((long)startupTimeout.TotalMilliseconds);
-        while (_prepared.AvailableFrameCount < startupFrames
-            && !_prepared.ProducerCompleted
-            && !_prepared.ProducerFaulted)
-        {
-            if (Environment.TickCount64 >= deadline)
+            int startupFrames = (int)Math.Min(
+                totalFrameCount,
+                RollingAudioPreparationPolicy.MillisecondsToFrames(
+                    underlying.Format.SampleRate,
+                    RollingAudioPreparationPolicy.StartupMilliseconds));
+            long deadline = Environment.TickCount64 + checked((long)startupTimeout.TotalMilliseconds);
+            while (_prepared.AvailableFrameCount < startupFrames
+                && !_prepared.ProducerCompleted
+                && !_prepared.ProducerFaulted)
             {
-                StopPreparation();
-                throw new TimeoutException(
-                    "Rolling audio preparation did not reach the 2-second startup watermark in time.");
+                if (stopPending?.Invoke() == true) return;
+                if (Environment.TickCount64 >= deadline)
+                {
+                    throw new TimeoutException(
+                        "Rolling audio preparation did not reach the 2-second startup watermark in time.");
+                }
+                Thread.Sleep(1);
             }
-            Thread.Sleep(1);
+            if (_prepared.ProducerFaulted)
+            {
+                throw new MidoraAudioException(
+                    "Rolling audio preparation faulted before the startup watermark.");
+            }
         }
-        if (_prepared.ProducerFaulted)
+        catch
         {
-            throw new MidoraAudioException(
-                "Rolling audio preparation faulted before the startup watermark.");
+            Dispose();
+            throw;
         }
     }
 

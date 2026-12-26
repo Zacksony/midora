@@ -52,6 +52,15 @@ public interface ICancellableRealtimePlaybackPreparationBackend
     int Prepare(CancellationToken cancellationToken);
 }
 
+// Only an actual task may hold the unopened-for-playback output from
+// format negotiation until Start. Ordinary Prepare remains probe-only.
+public interface IRealtimePlaybackOutputReservation
+{
+    string? ActualEndpointId => null;
+    int ReserveOutput(PlaybackTaskKind kind, CancellationToken cancellationToken);
+    void ReleaseUnusedOutput();
+}
+
 public interface ICancellableRealtimePlaybackStartBackend
 {
     void Start(MidiRenderPlan plan, string soundFontPath, PlaybackMasterConfiguration master, CancellationToken cancellationToken);
@@ -88,7 +97,7 @@ public interface IRealtimePlaybackSoundFontBackend
 
 public interface ISimplePitchAuditionRealtimePlaybackBackend
 {
-    void BeginPitchAudition(int pitch, int velocity);
+    void BeginPitchAudition(int pitch, int velocity, PlaybackMasterConfiguration master);
     void EndPitchAudition();
 }
 
@@ -151,7 +160,13 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
     private readonly CancellationTokenSource _prewarmCancellation = new();
     private Task _prewarmTask = Task.CompletedTask;
     private long _prewarmRequestGeneration;
+    private bool _prewarmRunning;
+    private bool _prewarmRequiresKnownRate;
+    private long _supersededDefault;
+    private long _prewarmDomain = -1;
+    private CancellationTokenSource? _prewarmRequest;
     private int _knownSampleRate;
+    private string? _knownEndpointId;
     private CanonicalCompiledResult? _activeResultValue;
     private MidiRenderPlan? _activePlanValue;
     private IDisposable? _activeResultStorage;
@@ -281,19 +296,7 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
     public void BeginDefaultPlaybackPreparation()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        lock (_prewarmSync)
-        {
-            // An in-flight compilation callback may outlive unsubscription.
-            // Do not publish a warm-up after Dispose has captured the last one.
-            if (_closing) return;
-            _prewarmRequestGeneration = checked(_prewarmRequestGeneration + 1);
-            if (_prewarmTask.IsCompleted)
-            {
-                _prewarmTask = Task.Run(
-                    RunDefaultPlaybackPreparationLoop,
-                    _prewarmCancellation.Token);
-            }
-        }
+        RequestDefaultPreparation(requireKnownRate: false);
     }
 
     public long CurrentTick
@@ -370,8 +373,10 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
 
     private Guid? _instrumentPresetPreviewOwner;
 
-    public void StartInstrumentPresetPreview(Guid owner, InstrumentPresetPreviewRequest request, bool held)
+    public void StartInstrumentPresetPreview(Guid owner, InstrumentPresetPreviewRequest request, bool held,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (owner == Guid.Empty) throw new ArgumentException("A preview owner is required.", nameof(owner));
         request.Validate();
         EnsureCanStartTask();
@@ -382,8 +387,9 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
                 FinishInline(StartHeldPreviewCore(window => InstrumentPresetPreviewCompiler.Compile(request, heldWindowEndTick: window),
                     (_, effective) => InstrumentPresetPreviewCompiler.Compile(request, effectiveGateEndTick: effective),
                     InstrumentPresetPreviewCompiler.Tempo, PlaybackTaskKind.InstrumentPresetPreview, false,
-                    InstrumentPresetPreviewCompiler.TicksPerQuarterNote));
-            else StartPreview(() => InstrumentPresetPreviewCompiler.Compile(request), PlaybackTaskKind.InstrumentPresetPreview);
+                InstrumentPresetPreviewCompiler.TicksPerQuarterNote, cancellationToken: cancellationToken));
+            else StartPreview(() => InstrumentPresetPreviewCompiler.Compile(request), PlaybackTaskKind.InstrumentPresetPreview,
+                cancellationToken);
         }
         catch
         {
@@ -427,7 +433,11 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
             throw new NotSupportedException(
                 "The selected realtime backend does not support simple pitch audition.");
         }
-        auditionBackend.BeginPitchAudition(pitch, velocity);
+        lock (_backendPreparationSync)
+        {
+            auditionBackend.BeginPitchAudition(pitch, velocity, _masterConfiguration);
+            if (_backend.ActualSampleRate > 0) ObserveSampleRate(_backend.ActualSampleRate);
+        }
     }
 
     public void EndPitchAudition()
@@ -443,10 +453,10 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
     public void StartHeldEventInstrumentPreview(EventInstrumentPreviewRequest request) =>
         FinishInline(StartKeyboardGate(request, asynchronous: false));
 
-    public Task StartHeldEventInstrumentPreviewAsync(EventInstrumentPreviewRequest request) =>
-        StartKeyboardGate(request, asynchronous: true);
+    public Task StartHeldEventInstrumentPreviewAsync(EventInstrumentPreviewRequest request, CancellationToken cancellationToken = default) =>
+        StartKeyboardGate(request, asynchronous: true, cancellationToken);
 
-    private Task StartKeyboardGate(EventInstrumentPreviewRequest request, bool asynchronous)
+    private Task StartKeyboardGate(EventInstrumentPreviewRequest request, bool asynchronous, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (request.GateLengthTicks.HasValue)
@@ -456,6 +466,7 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
                 nameof(request));
         }
         decimal previewTempo = ResolvePreviewTempo(_session.Project, request);
+        request = request with { Tempo = previewTempo };
         return StartHeldPreviewCore(
             windowEndTick => new PreviewCompiler().CompileHeldEventInstrumentGateOpen(
                 _session.Project,
@@ -471,7 +482,7 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
             request.SubVoiceId.HasValue
                 ? PlaybackTaskKind.SubVoicePreview
                 : PlaybackTaskKind.EventInstrumentPreview,
-            releaseEditLockAtGateEnd: false, asynchronous: asynchronous);
+            releaseEditLockAtGateEnd: false, asynchronous: asynchronous, cancellationToken: cancellationToken);
     }
 
     public void StartHeldSegmentPitchRulerPreview(
@@ -535,7 +546,7 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
         PlaybackTaskKind taskKind,
         bool releaseEditLockAtGateEnd,
         int? ticksPerQuarterNote = null,
-        bool asynchronous = false)
+        bool asynchronous = false, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(compileOpen);
         ArgumentNullException.ThrowIfNull(compileEnd);
@@ -547,44 +558,50 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
         }
         _ = RequireEffectiveSoundFont("Held Preview");
 
+        using var work = new Preparation(cancellationToken);
+        var token = work.Cancellation.Token;
+        token.ThrowIfCancellationRequested();
+        _editLockLease = asynchronous ? _session.AcquirePlaybackReadLock() : _session.AcquireProjectEditLock();
+        ActiveTaskKind = taskKind;
+        if (asynchronous) _preparing = work;
+        Exception? failure = null;
+        bool buffering = false;
         try
         {
-            _editLockLease = _session.AcquireProjectEditLock();
-            ActiveTaskKind = taskKind;
             SetState(PlaybackState.Preparing);
             string soundFont = RequireEffectiveSoundFont("Held Preview");
             long initialWindowEndTick = CalculateHeldPreviewWindowTicks(
-                ticksPerQuarterNote ?? _session.Project.TicksPerQuarterNote,
-                previewTempo,
-                HeldPreviewWindowSeconds);
-            CanonicalCompiledResult compiled = compileOpen(initialWindowEndTick);
-            RequireConsumablePreview(compiled);
-            int actualSampleRate = PrepareBackend();
-            _session.InvalidateSampleDomainCaches();
-            MidiRenderPlan plan = MidiRenderPlanAdapter.CreateRealtime(
-                compiled,
-                actualSampleRate);
-            ConfigureNextBufferingRecovery(compiled, plan);
-            SetNextPlaybackCacheMode(RealtimePlaybackCacheMode.Disabled);
-            _activeResult = compiled;
-            _activePlan = plan;
-            _backend.Start(plan, soundFont, _masterConfiguration);
-            _activeTempoMap = new(compiled.TicksPerQuarterNote, compiled.Tempos);
+                ticksPerQuarterNote ?? _session.Project.TicksPerQuarterNote, previewTempo, HeldPreviewWindowSeconds);
+            PreparedRange Prepare()
+            {
+                if (asynchronous) _session.WaitForSourcePublication(token);
+                token.ThrowIfCancellationRequested();
+                CanonicalCompiledResult result = compileOpen(initialWindowEndTick);
+                RequireConsumablePreview(result);
+                token.ThrowIfCancellationRequested();
+                int rate = PrepareTaskOutput(taskKind, token);
+                token.ThrowIfCancellationRequested();
+                var plan = MidiRenderPlanAdapter.CreateRealtime(result, rate, token);
+                return new(result, plan, new(result.TicksPerQuarterNote, result.Tempos));
+            }
+            PreparedRange range = asynchronous ? await Task.Run(Prepare, token) : Prepare();
+            token.ThrowIfCancellationRequested();
+            _activeResult = range.Result;
+            _activePlan = range.Plan!;
+            _activeTempoMap = range.TempoMap;
+            void Start() => StartBackend(range.Result, range.Plan!, soundFont, token, RealtimePlaybackCacheMode.Disabled);
+            if (asynchronous) await Task.Run(Start, token);
+            else Start();
+            token.ThrowIfCancellationRequested();
+            buffering = _backend.IsBuffering;
             _heldPreviewOpenCompiler = compileOpen;
             _heldPreviewEndCompiler = compileEnd;
             _heldPreviewTempo = previewTempo;
             _heldPreviewWindowEndTick = initialWindowEndTick;
-            _heldPreviewGateOpen = true;
             _releaseEditLockAtHeldGateEnd = releaseEditLockAtGateEnd;
-            LastHeldPreviewGateEndReport = null;
-            LastError = null;
-            SetState(_backend.IsBuffering ? PlaybackState.Buffering : PlaybackState.Playing);
         }
-        catch (Exception exception)
-        {
-            await StopCore(StopReason.CommandFault, asynchronous, failure: exception);
-            throw;
-        }
+        catch (Exception error) { failure = error; }
+        await PublishPreparedTask(work, failure, asynchronous, buffering, held: true);
     }
 
     public HeldPreviewGateEndReport EndHeldPreviewGate(long? finalGateLengthTicks = null) =>
@@ -721,9 +738,13 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
                 "The playback output device can only be selected while playback is stopped.");
         }
 
-        _backend.SelectOutputDevice(deviceId);
-        Volatile.Write(ref _knownSampleRate, 0);
-        _session.InvalidateSampleDomainCaches();
+        lock (_backendPreparationSync)
+        {
+            _backend.SelectOutputDevice(deviceId);
+            Volatile.Write(ref _knownSampleRate, 0);
+            _knownEndpointId = null;
+            _session.InvalidateSampleDomainCaches();
+        }
         OutputDeviceSelectionRequired = false;
         LastError = null;
         BeginDefaultPlaybackPreparation();
@@ -1046,7 +1067,8 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
         }
     }
 
-    private void StartPreview(Func<CanonicalCompiledResult> compile, PlaybackTaskKind taskKind)
+    private void StartPreview(Func<CanonicalCompiledResult> compile, PlaybackTaskKind taskKind,
+        CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(compile);
@@ -1067,12 +1089,14 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
             {
                 throw new CompilationRejectedException(compiled.Diagnostics);
             }
-            int actualSampleRate = PrepareBackend();
-            _session.InvalidateSampleDomainCaches();
+            cancellationToken.ThrowIfCancellationRequested();
+            int actualSampleRate = PrepareTaskOutput(taskKind, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             bool shortPreview = compiled.EndTick > compiled.StartTick
                 && TempoSampleMap.ProjectFrameCount(compiled, actualSampleRate) == 0;
             if (compiled.EndTick <= compiled.StartTick || shortPreview)
             {
+                ReleaseUnusedOutput();
                 _instrumentPresetPreviewOwner = null;
                 LastSkippedRange = shortPreview ? SkippedAudioRange.Preview : null;
                 LastError = null;
@@ -1081,17 +1105,21 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
                 SetState(PlaybackState.Stopped);
                 return;
             }
-            MidiRenderPlan plan = MidiRenderPlanAdapter.CreateRealtime(compiled, actualSampleRate);
-            ConfigureNextBufferingRecovery(compiled, plan);
-            SetNextPlaybackCacheMode(taskKind == PlaybackTaskKind.SegmentPreview
-                ? RealtimePlaybackCacheMode.UnitPcm
-                : RealtimePlaybackCacheMode.Disabled);
+            MidiRenderPlan plan = MidiRenderPlanAdapter.CreateRealtime(compiled, actualSampleRate, cancellationToken);
             _activeResult = compiled;
             _activePlan = plan;
-            _backend.Start(plan, soundFont, _masterConfiguration);
+            StartBackend(compiled, plan, soundFont, cancellationToken, taskKind == PlaybackTaskKind.SegmentPreview
+                ? RealtimePlaybackCacheMode.UnitPcm
+                : RealtimePlaybackCacheMode.Disabled);
+            cancellationToken.ThrowIfCancellationRequested();
             _activeTempoMap = new(compiled.TicksPerQuarterNote, compiled.Tempos);
             LastError = null;
             SetState(_backend.IsBuffering ? PlaybackState.Buffering : PlaybackState.Playing);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            FinishInline(StopCore(StopReason.Preview, asynchronous: false));
+            throw;
         }
         catch (Exception exception)
         {
@@ -1180,14 +1208,12 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
 
     private static decimal ResolvePreviewTempo(
         MidoraProject project,
-        long tick) => project.Conductor.Tempos
-            .Where(value => value.Tick <= tick)
-            .OrderBy(value => value.Tick)
-            .LastOrDefault()?.BeatsPerMinute
-        ?? project.Conductor.Tempos
-            .OrderBy(value => value.Tick)
-            .FirstOrDefault()?.BeatsPerMinute
-        ?? 120m;
+        long tick)
+    {
+        var snapshot = project.Conductor.Tempos.CaptureQuerySnapshot();
+        return snapshot.TryGetAtOrBeforeTick(tick, out var value) ? value.BeatsPerMinute
+            : snapshot.Count != 0 ? snapshot.GetByOrdinal(0).BeatsPerMinute : 120m;
+    }
 
     private static long FirstTickAtOrAfterFrame(
         TempoSampleMap map,
@@ -1607,88 +1633,151 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
         }
     }
 
+    // Publication and format negotiation can finish in either order.
+    // Never make the foreground open/settings workflow wait for a plan.
+    public void ScheduleDefaultPlanIfReady() => HandleCompilationChangedForPrewarm(this, EventArgs.Empty);
+
     private void HandleCompilationChangedForPrewarm(object? sender, EventArgs eventArgs)
     {
-        if (_disposed || _closing
-            || State != PlaybackState.Stopped
-            || Volatile.Read(ref _knownSampleRate) == 0
-            || !_session.IsCompilationCurrent
-            || _session.CompilationState != ProjectCompilationState.Succeeded)
+        if (_disposed || _closing) return;
+        if (!_session.IsCompilationCurrent || _session.CompilationState != ProjectCompilationState.Succeeded)
         {
+            SupersedeDefaultPreparation();
             return;
         }
-        BeginDefaultPlaybackPreparation();
+        if (State == PlaybackState.Stopped && Volatile.Read(ref _knownSampleRate) != 0)
+            RequestDefaultPreparation(requireKnownRate: true);
+    }
+
+    private void RequestDefaultPreparation(bool requireKnownRate)
+    {
+        lock (_prewarmSync)
+        {
+            if (_closing || State != PlaybackState.Stopped || requireKnownRate && _knownSampleRate == 0) return;
+            _prewarmRequestGeneration++;
+            _prewarmRequiresKnownRate = requireKnownRate;
+            if (_prewarmRunning)
+            {
+                if (_prewarmDomain != _session.SampleDomainGeneration) _prewarmRequest?.Cancel();
+                return;
+            }
+            _prewarmRunning = true;
+            _prewarmTask = Task.Run(RunDefaultPlaybackPreparationLoop);
+        }
     }
 
     private void RunDefaultPlaybackPreparationLoop()
     {
-        CancellationToken cancellationToken = _prewarmCancellation.Token;
         while (true)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            long requestGeneration;
+            using var request = CancellationTokenSource.CreateLinkedTokenSource(_prewarmCancellation.Token);
+            var token = request.Token;
+            long generation;
+            bool requireKnown;
             lock (_prewarmSync)
             {
-                requestGeneration = _prewarmRequestGeneration;
+                generation = _prewarmRequestGeneration;
+                _prewarmRequest = request;
+                _prewarmDomain = _session.SampleDomainGeneration;
+                requireKnown = _prewarmRequiresKnownRate;
+                if (generation <= _supersededDefault || State is not (PlaybackState.Stopped or PlaybackState.Preparing) || _closing) request.Cancel();
             }
             try
             {
-                int sampleRate = Volatile.Read(ref _knownSampleRate);
-                if (sampleRate == 0)
+                token.ThrowIfCancellationRequested();
+                int rate = Volatile.Read(ref _knownSampleRate);
+                if (rate == 0 && !requireKnown)
                 {
-                    sampleRate = PrepareBackend(cancellationToken);
+                    lock (_backendPreparationSync)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (_knownSampleRate != 0) rate = _knownSampleRate;
+                        else if (State is PlaybackState.Stopped or PlaybackState.Preparing)
+                            rate = PrepareBackend(token);
+                    }
                 }
-                cancellationToken.ThrowIfCancellationRequested();
-                _session.PrewarmDefaultRealtimeRenderPlan(sampleRate);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
+                if (rate > 0) _session.PrewarmDefaultRealtimeRenderPlan(rate, token);
             }
             catch
             {
-                // Best effort only. Formal preparation and diagnostics still run
-                // synchronously when playback is explicitly requested.
+                // Speculative work never supplies the diagnostics or permission
+                // for actual playback; that request must validate independently.
             }
             lock (_prewarmSync)
             {
-                if (requestGeneration == _prewarmRequestGeneration)
+                _prewarmRequest = null;
+                if (_closing || generation == _prewarmRequestGeneration || State != PlaybackState.Stopped)
                 {
+                    _prewarmRunning = false;
                     return;
                 }
             }
         }
     }
 
-    private void WaitForDefaultPlaybackPreparation()
+    private Task DefaultPreparationFor(long cursorTick, long? endTick)
     {
-        Task task;
         lock (_prewarmSync)
         {
-            task = _prewarmTask;
-        }
-        try
-        {
-            task.GetAwaiter().GetResult();
-        }
-        catch (OperationCanceledException) when (_prewarmCancellation.IsCancellationRequested)
-        {
-            throw new ObjectDisposedException(nameof(PlaybackController));
+            if (cursorTick == 0 && endTick is null &&
+                (_prewarmDomain < 0 || _prewarmDomain == _session.SampleDomainGeneration) &&
+                _prewarmRequest?.IsCancellationRequested != true)
+                return _prewarmTask;
+            SupersedeDefaultPreparation();
+            return Task.CompletedTask;
         }
     }
 
-    private int PrepareBackend()
-        => PrepareBackend(CancellationToken.None);
+    private void SupersedeDefaultPreparation()
+    {
+        lock (_prewarmSync)
+        {
+            _supersededDefault = _prewarmRequestGeneration;
+            _prewarmRequest?.Cancel();
+        }
+    }
+
+
+    private int PrepareTaskOutput(PlaybackTaskKind kind, CancellationToken token)
+    {
+        if (_backend is not IRealtimePlaybackOutputReservation reservation)
+            return PrepareBackend(token);
+        lock (_backendPreparationSync)
+        {
+            token.ThrowIfCancellationRequested();
+            return ObserveSampleRate(reservation.ReserveOutput(kind, token));
+        }
+    }
+
+    private void ReleaseUnusedOutput()
+    {
+        lock (_backendPreparationSync)
+            (_backend as IRealtimePlaybackOutputReservation)?.ReleaseUnusedOutput();
+    }
+
+    private int ObserveSampleRate(int sampleRate)
+    {
+        var endpoint = (_backend as IRealtimePlaybackOutputReservation)?.ActualEndpointId;
+        int previous = Interlocked.Exchange(ref _knownSampleRate, sampleRate);
+        bool changed = !string.Equals(_knownEndpointId, endpoint, StringComparison.Ordinal);
+        _knownEndpointId = endpoint;
+        if (previous != 0 && (previous != sampleRate || changed))
+        {
+            SupersedeDefaultPreparation();
+            _session.InvalidateSampleDomainCaches();
+        }
+        return sampleRate;
+    }
 
     private int PrepareBackend(CancellationToken cancellationToken)
     {
         lock (_backendPreparationSync)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             int sampleRate = _backend is ICancellableRealtimePlaybackPreparationBackend cancellable
                 ? cancellable.Prepare(cancellationToken)
                 : _backend.Prepare();
-            Volatile.Write(ref _knownSampleRate, sampleRate);
-            return sampleRate;
+            return ObserveSampleRate(sampleRate);
         }
     }
 

@@ -25,7 +25,8 @@ public sealed class PersistentAudioWorkerExchangeTests
                 Succeeded: true,
                 ActualSampleRate: 48_000,
                 ActualDeviceBufferFrameCount: 512,
-                Error: string.Empty);
+                Error: string.Empty,
+                EndpointId: "test-Ω/1");
             PersistentAudioWorkerExchange.WriteResponse(directory, generation, expected);
             Assert.True(PersistentAudioWorkerExchange.TryReadResponse(
                 directory,

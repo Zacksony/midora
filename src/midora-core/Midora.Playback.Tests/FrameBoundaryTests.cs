@@ -51,6 +51,8 @@ public sealed partial class PlaybackTests
             Assert.False(session.EditsLocked);
             Assert.Empty(backend.CacheModes);
             Assert.Equal(0, backend.StartCount);
+            Assert.Equal(PlaybackTaskKind.None, backend.Reserved);
+            Assert.Equal(1, backend.UnusedOutputCount);
             Assert.Equal(loop ? 0 : 830, playback.CurrentTick);
             await playback.StartAsync(830, 832);
             Assert.Equal(1, backend.LastStartedPlan!.TotalFrameCount);
@@ -110,6 +112,8 @@ public sealed partial class PlaybackTests
             Assert.Equal(88, playback.CurrentTick);
             Assert.False(session.EditsLocked);
             Assert.Equal(0, backend.StartCount);
+            Assert.Equal(PlaybackTaskKind.None, backend.Reserved);
+            Assert.Equal(1, backend.UnusedOutputCount);
             playback.StartEventInstrumentPreview(new(project.EventInstruments[0].Id, GateLengthTicks: 1, Tempo: 300));
             Assert.Equal(PlaybackState.Playing, playback.State);
             Assert.True(backend.LastStartedPlan!.TotalFrameCount > 0);

@@ -1246,6 +1246,8 @@ every active Unit/Root committed event record needed through Startup
 the existing Startup PCM requirement
 ```
 
+提交必须是已验证可读的完整连续前缀，而不是请求水位、首个分块或内存消费队列填满。终点不足 2 s 时只到终点（含所需终结后缀）；已验证可覆盖的 PCM 命中无需重新提交其抑制的事件。事件水位不要求同时驻留整窗记录或准备 2 s PCM；既有预填独立满足。热启动也要复核修订、设备策略及实际格式。
+
 随后 canonical range reader、sample projection、rolling event producer、Worker event consumer、BASSMIDI renderer、Pack writer与设备消费并行滚动。一个超长Segment只需要其开头窗口；距离当前光标超过Target High的Segment数量、Note数量、event数量和source page bytes不得决定启动等待。
 
 初版 rolling event transport固定为每个session一个append-only data file和一个named memory-mapped control block。Data record固定24 bytes：
@@ -1385,7 +1387,7 @@ Event Instrument 预览面板需要提供一排虚拟钢琴键盘。
 鼠标左键按下 = Gate Start
 鼠标左键松开 = Gate End
 ```
-鼠标按下时立即开始发声。
+当前键盘、目标与交互状态允许按下时立即受理，按本次真实准备条件尽早发声，不承诺瞬时交付。等待配置同步、同一入口旧任务清理或任务接手期间的正常松键不撤销有效按下。
 按住期间视为 Gate 仍未结束。
 松开时向预览任务发送 Gate End，之后按生命周期规则进入：
 ```text
@@ -1443,14 +1445,9 @@ velocity 在 Gate Start 固定。
 
 ### 13.22.7 held Preview 的因果 Gate
 
-以下初版交互统一属于 held Preview：
+本节适用于 Event Instrument / SubVoice 虚拟键盘按住预览。音色选择器手按见 §13.31。钢琴卷帘的 Pitch Ruler 和编辑过程纯音高提示见 §13.24.5，不生成正式预览实例。
 
-```text
-Event Instrument / SubVoice 虚拟键盘按住预览
-Segment Editor 左侧 Pitch Ruler 琴键按住预览
-```
-
-它们必须复用同一套 Gate Start / Gate End 控制、Preview CompileContext、canonical 生成与正式实时音频链，不得为钢琴卷帘另写裸 MIDI 试听路径。
+按入口、所有者、请求代和目标配对。受理时记录单调输入时间、键及力度；同一次正常抬起只附加一次时间戳，不覆盖按下。尚未启动时，只要仍是最新合法请求，启动一次并尽早结束 Gate，不重放等待时长。允许接收的新按键（含同键重按）替代旧意图；停止锁定期间不接收新的替换，拒绝的按键与迟到的旧松键不影响已受理项。异常丢捕获、失焦、切页、关闭、停止、失效优先清理，未启动的不再补播；不得停止其他所有者。
 
 Gate Start 时最终 Gate Length 尚未知，因此：
 
@@ -1459,6 +1456,8 @@ MappingContext.gateLength = Int64.MaxValue
 ```
 
 `Int64.MaxValue` 只表示 Gate 尚未结束。Gate End 到达后冻结实际 Gate Length，并固定从 producer 尚未渲染的第一个 sample frame 起影响后续输出；不得回写已消费或已进入 Render-Ahead ring 的 PCM，不得用 `previewGateLength` 或预测值冒充最终值。保持用户当前 Render-Ahead 设置，不为 held Preview 静默改用更小的专用缓冲。
+
+正常松键的实际 Gate Length = max(1, round(单调输入时差秒数 × 本次冻结 BPM × TPQN / 60))，只在最后取整、正半向上。包括准备与 Buffering 期间实际按住的时间，不计松键后等待，不从帧数推算，不把值钳制到渲染前沿，也不等待该长度播放完。无法可靠表示、溢出或与哨兵冲突须停止清理并报告。最小一 Tick 不承诺额外一帧。
 
 从 Gate End 输入到对应 Release 生效的延迟必须计入并报告预览交互延迟；最坏情况允许包含当前 Render-Ahead。该因果结果不承诺与事后使用最终 Gate Length 执行一次固定长度预览完全等价。
 
@@ -1516,28 +1515,9 @@ Segment 预览播放时，UI 可以显示独立的 Segment 预览光标，但不
 
 ### 13.24.5 Segment Editor 钢琴卷帘交互预览
 
-Segment Editor 初版必须提供：
+逻辑 Segment、MIDI Segment 和 SubVoice 的 Pitch Ruler、Draw 创建与已有的移调拖动使用独立的纯音高提示。按下或实际换音时停止旧音、启动当前音；抬起、交互取消、失效或让位时关音并清理。该提示不使用轨道 Program、Event Instrument、Mapping、监听、Pre-Roll 或正式编译结果；不创建 Project Note，不改变手势的编辑提交，不使用预览 Gate Length 或音乐缓存。不可用只报告试听失败。
 
-```text
-左侧 Pitch Ruler 琴键按住预览
-```
-
-Pitch Ruler 预览使用当前 Segment 所属 Logical Track 绑定的 Event Instrument；绑定缺失、损坏、不兼容或无法编译时，按普通 Preview 失败规则报告，不得改用通用钢琴音色、裸 SoundFont preset 或其他 Event Instrument 代替。
-
-Pitch Ruler 预览：
-
-```text
-鼠标左键按下目标琴键 = Gate Start
-鼠标左键松开或交互取消 = Gate End
-pitch = 被按下琴键的 MIDI note number
-velocity = 当前 Event Instrument 预览 velocity
-实际 Gate Length = 在本次固定 previewTempo 下由按住时长换算的 tick 长度
-不创建或修改 Project Note
-```
-
-Pitch Ruler audition 不创建 Logical Segment Instance，因此不应用 Event Instrument `Pre-Roll Ticks`，按等效值 0 从预览 Gate Start 展开模板。它仍使用当前绑定 Definition 的其他正式生命周期与 Mapping 语义。
-
-单音符放置手势不启动声音 Preview；只使用第 18、20 章规定的虚线视觉草稿。该视觉草稿不创建额外 Project 对象，不单独进入 Undo / Redo。Pitch Ruler 点击没有 Project 编辑副作用，只报告预览不可用。
+音高提示也须使用已配置的音色库、实时 voices、实际输出格式、Playback Master Volume → Limiter 和设备安全约束。设备回调只消费准备好的 float32 帧；不得在回调内调用 BASS 解码。正式任务必须能让该提示让位。以上例外不适用于正式 Segment、Event Instrument、SubVoice 预览和音色选择器。
 ---
 ## 13.25 空项目播放
 空项目在有有效 SoundFont 的情况下允许点击播放。
@@ -1659,4 +1639,6 @@ IPC 延迟和吞吐量计入 §13.19.12 的约 200 ms 性能基准。
 自动试听首次默认启用、Key=60、Velocity=100、Gate=500ms；这些字段保存为程序偏好。有限 Gate 通过正式 tick/sample 时序结束，不能由 UI Timer/Thread.Sleep 发 NoteOff。手按键使用 held-gate 预览窗口，松键结束 Gate。模式仅供本次试听，初值取可知目标模式；名称不保证该 preset 一定存在或发声。
 
 每个弹窗具有显式试听 owner；最新选择取代旧请求，至多一个执行请求和一个可替换待处理请求。编辑提交、确认、取消和关闭先等待停止自有试听，禁止迟到结果重启。不能为了试听抢停普通 Project 播放。无 Enabled SoundFont、设备/加载错误只报告试听不可用，合法 draft 仍可提交；清理失败必须明确报告，不把未完成的 Stop 当作成功。
+
+手按沿用 §13.22.7 的受理、松开配对及取消规则。手按与自动选择互相替换的待处理项仍只有一个；正常松键不能挤掉其按下。独立试听不采用当前工程 Tempo 或事件乐器映射；自动定长不受手势时长影响。
 ---

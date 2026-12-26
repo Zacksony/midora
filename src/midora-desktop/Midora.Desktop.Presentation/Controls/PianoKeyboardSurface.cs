@@ -10,6 +10,20 @@ namespace Midora.Desktop.Presentation.Controls;
 
 public sealed class PianoKeyEventArgs(int note, int velocity) : EventArgs
 {
+    public long Gesture { get; init; }
+    public long InputTimeTicks { get; init; } = Environment.TickCount64 * TimeSpan.TicksPerMillisecond;
+    public bool Cancelled { get; init; }
+
+    // WPF timestamps are the low 32 bits of the per-boot millisecond clock.
+    // Unwrap each input to the nearest epoch, not the previous epoch.
+    // The two clock reads can straddle a timer update. A message stamped
+    // 1 ms ahead must not turn into a press almost 2^32 ms in the past.
+    // Only a single message's dispatch lag (not a hold) must fit 2^31 ms.
+    internal static long ExpandTimestamp(int timestamp, long nowMilliseconds)
+    {
+        int queued = unchecked((int)nowMilliseconds - timestamp);
+        return checked((nowMilliseconds - queued) * TimeSpan.TicksPerMillisecond);
+    }
     public int Note { get; } = note;
     public int Velocity { get; } = velocity;
 }
@@ -37,6 +51,7 @@ public sealed class PianoKeyboardSurface : Control
     private static readonly Brush BlackHover = FrozenBrush(0xffe0444e);
     private static readonly Brush LabelBrush = FrozenBrush(0xff657083);
     private static readonly Pen BorderPen = FrozenPen(0xff343a46);
+    private long _gesture;
     private readonly List<KeyLayout> _keys = [];
     private readonly Dictionary<int, FormattedText> _labelCache = [];
     private double _layoutWidth = -1;
@@ -146,25 +161,30 @@ public sealed class PianoKeyboardSurface : Control
             }
         }
         if (hit is not KeyLayout key) return;
+        if (_pressedNote is not null) ReleasePressedNote(e.Timestamp, cancelled: true);
         _pressedNote = key.Note;
         _pressedVelocity = CalculatePreviewVelocity(
             point.Y - key.Bounds.Top,
             key.Bounds.Height);
-        CaptureMouse();
+        if (!CaptureMouse() || !IsMouseCaptured || _pressedNote is null)
+        {
+            _pressedNote = null;
+            return;
+        }
         InvalidateVisual();
-        NotePressed?.Invoke(this, new(key.Note, _pressedVelocity));
+        NotePressed?.Invoke(this, Input(key.Note, _pressedVelocity, e.Timestamp, ++_gesture, false));
         e.Handled = true;
     }
 
     protected override void OnMouseUp(MouseButtonEventArgs e)
     {
         base.OnMouseUp(e);
-        if (e.ChangedButton == MouseButton.Left) ReleasePressedNote();
+        if (e.ChangedButton == MouseButton.Left) ReleasePressedNote(e.Timestamp, cancelled: false);
     }
 
     protected override void OnLostMouseCapture(MouseEventArgs e)
     {
-        ReleasePressedNote();
+        ReleasePressedNote(e.Timestamp, cancelled: true);
         base.OnLostMouseCapture(e);
     }
 
@@ -176,14 +196,23 @@ public sealed class PianoKeyboardSurface : Control
         base.OnMouseWheel(e);
     }
 
-    private void ReleasePressedNote()
+    private static PianoKeyEventArgs Input(int note, int velocity, int timestamp, long gesture, bool cancelled) =>
+        new(note, velocity)
+        {
+            Gesture = gesture,
+            InputTimeTicks = PianoKeyEventArgs.ExpandTimestamp(timestamp, Environment.TickCount64),
+            Cancelled = cancelled
+        };
+
+    private void ReleasePressedNote(int timestamp, bool cancelled)
     {
         if (_pressedNote is not int note) return;
         int velocity = _pressedVelocity;
+        var release = Input(note, velocity, timestamp, _gesture, cancelled);
         _pressedNote = null;
         if (IsMouseCaptured) ReleaseMouseCapture();
         InvalidateVisual();
-        NoteReleased?.Invoke(this, new(note, velocity));
+        NoteReleased?.Invoke(this, release);
     }
 
     internal static int CalculatePreviewVelocity(double y, double height)

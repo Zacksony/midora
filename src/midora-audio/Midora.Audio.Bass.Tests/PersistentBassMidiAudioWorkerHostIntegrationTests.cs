@@ -72,6 +72,82 @@ public sealed class PersistentBassMidiAudioWorkerHostIntegrationTests
     [RealtimeAudioFact]
     [Trait("Category", "Interactive")]
     [Trait("Device", "RealtimeAudio")]
+    public void StaleExchangeCannotReleaseAnotherReservationOrExitTheHost()
+    {
+        InteractiveAudio.Require();
+        string? formal = Environment.GetEnvironmentVariable("MIDORA_TEST_NATIVE_AOT_REALTIME_WORKER");
+        bool managed = string.IsNullOrWhiteSpace(formal);
+        string path = managed ? NativeAudioIntegrationEnvironment.RequireManagedWorkerPath() : formal!;
+        using var host = new PersistentBassMidiAudioWorkerHost(
+            path, NativeAudioIntegrationEnvironment.RequireNativeDirectory(),
+            NativeAudioIntegrationEnvironment.RequireSoundFontPath(),
+            TimeSpan.FromSeconds(15), allowManagedTestWorker: managed);
+        int pid = host.ProcessId;
+        var device = host.Probe(null, 50, OutputPurpose.Playback);
+        Assert.False(string.IsNullOrWhiteSpace(device.EndpointId));
+        host.ReleaseOutput();
+        long retired = host.Status.PersistentResponseGeneration;
+        foreach (var purpose in new[] { OutputPurpose.Preview, OutputPurpose.Playback })
+        {
+            // Probe the same endpoint by ID and by default policy. No stream is started.
+            string? selection = purpose == OutputPurpose.Playback ? null : device.EndpointId;
+            Assert.Equal(device, host.Probe(selection, 50, purpose));
+            Assert.Throws<InvalidOperationException>(() => host.Probe(selection, 50));
+            Assert.Throws<InvalidOperationException>(() => host.BeginPitchAudition(selection, 50, 60, 1, 500, 100, -90, true));
+            // Simulate a duplicate command after its files have already been retired.
+            // Releasing the current generation is a FIFO fence; no timing guess.
+            Assert.True(host.Control.TryEnqueuePersistentReleaseOutput(retired));
+            host.ReleaseOutput();
+            long after = host.Status.PersistentResponseGeneration;
+            Assert.Equal(retired + 2, after);
+            Assert.Equal(AudioWorkerState.Stopped, host.Status.State);
+            host.ReleaseOutput();
+            Assert.Equal(after, host.Status.PersistentResponseGeneration);
+            Assert.False(host.HasExited);
+            Assert.Equal(pid, host.ProcessId);
+            retired = after;
+        }
+
+        var rate = host.Probe(null, 50, OutputPurpose.Playback).ActualSampleRate;
+        using var session = new PersistentBassMidiAudioWorkerSession(
+            host, new MidiRenderPlan(rate, rate * 5L, ports: []), new string('b', 64),
+            new BassMidiRendererSettings(500, InitialReleaseAudioRuntimePolicy.WorkFrameCount),
+            AudioMasterSettings.LimiterV2, 100, 50, null, TimeSpan.FromSeconds(15), audioCache: null,
+            bufferingRecoverySpoolPath: null, bufferingRecoveryMemoryFrameCapacity: 0,
+            playbackSpanCacheEnabled: false);
+        var timeout = TimeSpan.FromSeconds(4);
+        var progress = WaitForProgress(session, 0, timeout);
+        Assert.True(host.Control.TryEnqueuePersistentReleaseOutput(retired));
+        Assert.True(host.Control.TryEnqueuePersistentProbe(retired));
+        Assert.True(host.Control.TryEnqueuePersistentStartPlayback(retired));
+        Assert.True(host.Control.TryEnqueuePersistentShutdown(retired));
+        // A finished dequeue plus new content proves the playback loop made
+        // progress on the same generation. Do not rely on Stop overtaking it.
+        Assert.True(SpinWait.SpinUntil(() => !host.Control.HasQueuedCommands(), timeout));
+        var stillPlaying = WaitForProgress(session, progress.PositionFrame, timeout);
+        Assert.Equal(progress.PersistentPlaybackAcceptedGeneration, stillPlaying.PersistentPlaybackAcceptedGeneration);
+        session.Stop(flush: true, timeout);
+        Assert.Equal(0, session.Status.FaultCode);
+        Assert.False(host.HasExited);
+
+        // The next exchange is not a replay. Its missing plan must still
+        // reach validation, report failure, and release its own reservation.
+        host.Probe(null, 50, OutputPurpose.Playback);
+        string[] invalid = Enumerable.Repeat(string.Empty, 23).ToArray();
+        invalid[2] = Path.Combine(host.NativeDirectory, $"missing-plan-{Guid.NewGuid():N}");
+        invalid[3] = host.SoundFontPath;
+        invalid[4] = host.NativeDirectory;
+        long next = host.StartPlayback(invalid);
+        Assert.False(host.CompletePlayback(next, timeout).Succeeded);
+        Assert.Equal(device, host.Probe(null, 50, OutputPurpose.Playback));
+        host.ReleaseOutput();
+        Assert.Equal(pid, host.ProcessId);
+        Assert.False(host.HasExited);
+    }
+
+    [RealtimeAudioFact]
+    [Trait("Category", "Interactive")]
+    [Trait("Device", "RealtimeAudio")]
     public void IndependentWorkersKeepTheirOwnExchangeAndPlaybackAcrossPeerFailure()
     {
         InteractiveAudio.Require();
@@ -103,7 +179,9 @@ public sealed class PersistentBassMidiAudioWorkerHostIntegrationTests
                 bufferingRecoverySpoolPath: null, bufferingRecoveryMemoryFrameCapacity: 0,
                 playbackSpanCacheEnabled: false);
             var before = WaitForProgress(session, 0, TimeSpan.FromSeconds(4));
-            first.BeginPitchAudition(null, 50, 60, 1);
+            var pitchFormat = first.BeginPitchAudition(null, 50, 60, 1, 500, 100, -90, true);
+            Assert.True(pitchFormat.ActualSampleRate > 0 && pitchFormat.ActualDeviceBufferFrameCount > 0);
+            Assert.Equal(pitchFormat, first.BeginPitchAudition(null, 50, 61, 1, 500, 100, -90, true));
             first.EndPitchAudition();
             _ = Midora.Common.MidoraOwnedTemporaryDirectoryLease.ClearInactiveDirectories(
                 Midora.Common.MidoraProgramData.Current.AudioWorkerExchangeDirectory);

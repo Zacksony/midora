@@ -1,6 +1,8 @@
 using System.Reflection;
 using Midora.Application;
+using Midora.Compiler;
 using Midora.Domain;
+using Midora.Midi;
 using Midora.Persistence;
 using Midora.Playback;
 
@@ -72,5 +74,84 @@ internal static class PlaybackSamples
             Console.WriteLine($"Verified {name}: {seconds} s / {end} ticks");
         }
         return 0;
+    }
+
+    // D0: separate from the sub-frame samples; no SoundFont or output device required.
+    public static async Task<int> WriteAuditionAsync(string folder)
+    {
+        const string name = "09gh-Audition";
+        const int tpqn = 480, end = 8 * tpqn;
+        using var p = new MidoraProject(tpqn);
+        p.Metadata.ProjectName = name;
+        p.Conductor.Tempos[0] = p.Conductor.Tempos[0] with { BeatsPerMinute = 120 };
+        p.Conductor.EndMarker = new(p, end);
+
+        var direct = new PureMidiTrack(p) { Name = "MIDI - pulse at 0 s" };
+        var root = new MidiChannelRoot(p) { Name = "Direct", ChannelMode = MidiChannelMode.Melodic };
+        ProjectGraphConstruction.AddPureMidiTrack(p, root, direct, addRoot: true);
+        var midi = new MidiSegment(p) { LengthTicks = end };
+        midi.Notes.Add(new(p) { Key = 60, StartTick = 0, LengthTicks = tpqn,
+            NoteOnVelocity = 40, NoteOnOrder = 0, NoteOffOrder = 1 });
+        direct.Segments.Add(midi);
+
+        var instrument = EventInstrumentLibrary.Create(p, "Keyboard - change template key");
+        instrument.TemplateLengthTicks = 2 * tpqn;
+        instrument.RequiresChannelIsolation = true;
+        instrument.SubVoices.Single().Events.Add(TemplateEvent.Note(p, 0, 2 * tpqn, 60, 40));
+        var logical = new LogicalTrack(p) { Name = "Logical - pulse at 2 s" };
+        ProjectGraphConstruction.AddIndependentLogicalTrack(p, logical, instrument.Id);
+        var segment = new Segment(p) { LengthTicks = end };
+        segment.Notes.Add(new(p) { Note = 60, Velocity = 40, StartTick = 4 * tpqn, LengthTicks = 2 * tpqn });
+        logical.Segments.Add(segment);
+
+        string directory = Path.GetFullPath(folder);
+        if (Path.Exists(directory)) throw new IOException("Choose a new destination for the test project.");
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, name + ".midora");
+        var packages = new MidoraProjectPackageV1(typeof(PlaybackSamples).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion);
+        await packages.SaveCopyAsync(p, ProjectPresentationStateV3.Empty, path);
+        await using var opened = await packages.OpenAsync(path);
+        using var compiler = new Midora.Compiler.MidoraCompiler();
+        var result = compiler.CompileFull(opened.Project);
+        VerifyNotes(result, 60, [0, 4 * tpqn], [tpqn, 6 * tpqn]);
+        if (result.EndTick != end || TempoSampleMap.ProjectFrameCount(result, 48_000) != 192_000)
+            throw new InvalidDataException("Unexpected audition sample duration.");
+        var definition = opened.Project.EventInstruments.Single();
+        var preview = new PreviewCompiler();
+        foreach (bool sub in new[] { false, true })
+        {
+            var key = new EventInstrumentPreviewRequest(definition.Id, sub ? definition.SubVoices.Single().Id : null,
+                60, 40, Tempo: 120m);
+            VerifyNotes(preview.CompileHeldEventInstrumentGateOpen(opened.Project, key, end), 60, [0]);
+            // A 48-tick key press can have 96 ticks of audio already rendered.
+            // Close at the causal frontier, not the frozen mapping length.
+            VerifyNotes(preview.CompileHeldEventInstrumentGateEnd(opened.Project, key, 48, 96), 60, [0], [96]);
+        }
+
+        // Recheck after an edit, without changing the saved sample.
+        definition.SubVoices.Single().Events.Single().Number = 72;
+        var edited = new EventInstrumentPreviewRequest(definition.Id, null, 60, 40, Tempo: 120m);
+        VerifyNotes(preview.CompileHeldEventInstrumentGateOpen(opened.Project, edited, end), 72, [0]);
+        Console.WriteLine($"Verified {name}: MIDI and logical onsets, held and released previews.");
+        return 0;
+    }
+
+    private static void VerifyNotes(CanonicalCompiledResult result, int key, long[] starts, long[]? stops = null)
+    {
+        if (!result.IsConsumable)
+            throw new InvalidDataException(string.Join("; ", result.Diagnostics.Take(5)));
+        // Pure MIDI note-on and note-off both carry the DirectMidi role.
+        var notes = result.QueryEventPages(result.StartTick, result.EndTick, true)
+            .SelectMany(page => page.Items)
+            .Where(item => item.Message.MessageType is MidiMessageType.NoteOn or MidiMessageType.NoteOff)
+            .ToArray();
+        var attacks = notes.Where(item => item.Message.MessageType == MidiMessageType.NoteOn && item.Message.Byte2 > 0);
+        var releases = notes.Where(item => item.Message.MessageType == MidiMessageType.NoteOff || item.Message.Byte2 == 0);
+        if (!attacks.Select(item => item.Tick).SequenceEqual(starts)
+            || stops is not null && !releases.Select(item => item.Tick).SequenceEqual(stops)
+            || notes.Any(item => item.Message.Byte1 != key) || attacks.Any(item => item.Message.Byte2 != 40))
+            throw new InvalidDataException("Unexpected audition onset, release, pitch or velocity: "
+                + string.Join(", ", notes.Select(item => $"{item.Tick}:{item.Message}:{item.Message.Byte1}:{item.Message.Byte2}")));
     }
 }

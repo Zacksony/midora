@@ -16,6 +16,9 @@ public sealed unsafe class AudioFrameRingBuffer : IAudioRenderSource, IDisposabl
     private bool _disposed;
 
     public AudioFrameRingBuffer(AudioFormat format, int capacityFrameCount)
+        : this(format, capacityFrameCount, 0) { }
+
+    public AudioFrameRingBuffer(AudioFormat format, int capacityFrameCount, int deviceBufferFrames)
     {
         format.Validate();
         if (format.ChannelCount != 2 || format.SampleFormat != AudioSampleFormat.Float32)
@@ -28,6 +31,11 @@ public sealed unsafe class AudioFrameRingBuffer : IAudioRenderSource, IDisposabl
             throw new ArgumentOutOfRangeException(nameof(capacityFrameCount));
         }
 
+        if (deviceBufferFrames < 0) throw new ArgumentOutOfRangeException(nameof(deviceBufferFrames));
+        // Small or unaligned rings can otherwise stall forever at the 75% mark:
+        // e.g. 3 x 256 ready, 192 slots free, first device request = 960.
+        // Never grow the configured ring or wait for more than it can hold.
+        PrefillFrameCount = Math.Clamp(deviceBufferFrames, (int)(capacityFrameCount * 3L / 4), capacityFrameCount);
         Format = format;
         _capacityFrameCount = capacityFrameCount;
         nuint byteCount = checked((nuint)capacityFrameCount * (nuint)format.BytesPerFrame);
@@ -38,7 +46,7 @@ public sealed unsafe class AudioFrameRingBuffer : IAudioRenderSource, IDisposabl
 
     public int CapacityFrameCount => _capacityFrameCount;
 
-    public int PrefillFrameCount => (int)(_capacityFrameCount * 3L / 4);
+    public int PrefillFrameCount { get; }
 
     public int AvailableFrameCount
     {

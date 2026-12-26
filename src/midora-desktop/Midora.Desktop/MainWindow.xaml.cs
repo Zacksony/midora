@@ -245,6 +245,7 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        ForgetKeyboardGesture();
         _windowTips.Close();
         InvalidateFileDrop();
         ComponentDispatcher.EnterThreadModal -= OnModalStateChanged;
@@ -659,6 +660,7 @@ public partial class MainWindow : Window
                 isError: true);
             return false;
         }
+        ForgetKeyboardGesture();
         if (!_session.IsPlaybackActive) return true;
         var document = _session.Document;
         _transportRequest++;
@@ -800,6 +802,7 @@ public partial class MainWindow : Window
     private async void OnPlayClick(object sender, RoutedEventArgs e)
     {
         if (!_session.CanPlayback || _pendingProjectStop || _operationInProgress) return;
+        ForgetKeyboardGesture();
         long request = ++_transportRequest;
         var document = _session.Document;
         try
@@ -827,6 +830,7 @@ public partial class MainWindow : Window
     private async void OnStopClick(object sender, RoutedEventArgs e)
     {
         if (!_session.CanStopPlayback || _pendingProjectStop) return;
+        ForgetKeyboardGesture();
         _transportRequest++;
         _spaceStartedPlayback = false;
         try { await _session.StopPlaybackAsync(); }
@@ -3374,17 +3378,22 @@ public partial class MainWindow : Window
         });
     }
 
+    private KeyboardGesture? _keyboardGesture;
+
+    private void ForgetKeyboardGesture() => _keyboardGesture = null;
+
     private async void OnPreviewNotePressed(object? sender, PianoKeyEventArgs e)
     {
-        if (sender is not FrameworkElement
-            {
-                DataContext: InstrumentWorkspaceViewModel
-                {
-                    ObjectId: MidoraId instrumentId
-                } workspace
-            }
-            || _session.Project is null)
+        if (sender is not FrameworkElement { DataContext: InstrumentWorkspaceViewModel
+                { ObjectId: MidoraId instrumentId } workspace }
+            || !ReferenceEquals(workspace, _session.ActiveWorkspace)
+            || _session.Project is not { } project || _session.Document is not { } document
+            || _settingsClosed || _operationInProgress || _closeRequestInProgress
+            || _pendingProjectStop || _session.PlaybackState == Midora.Playback.PlaybackState.Stopping)
+            return;
+        if (!_session.CanPreview && !_session.IsInstrumentKeyboardPreview)
         {
+            _session.SetStatusMessage(_session.PlaybackUnavailableReason ?? "Preview is unavailable.", isError: true);
             return;
         }
         if (workspace.IsPreviewMuted)
@@ -3392,38 +3401,84 @@ public partial class MainWindow : Window
             _session.SetStatusMessage("Preview is muted for this Event Instrument Workspace.", isError: true);
             return;
         }
-        MidoraId? subVoiceId = workspace.PreviewMode == InstrumentPreviewMode.SelectedSubVoice
-            || workspace.IsPreviewSoloSelected
-            ? workspace.ActiveSubVoiceId
-            : null;
-        if ((workspace.PreviewMode == InstrumentPreviewMode.SelectedSubVoice
-             || workspace.IsPreviewSoloSelected)
-            && subVoiceId is null)
+        bool Single() => workspace.PreviewMode == InstrumentPreviewMode.SelectedSubVoice || workspace.IsPreviewSoloSelected;
+        MidoraId? subVoiceId = Single() ? workspace.ActiveSubVoiceId : null;
+        if (Single() && subVoiceId is null)
         {
             ShowError("Start Held Preview", "Create or select a SubVoice before using Selected SubVoice Preview.");
             return;
         }
-        long request = ++_auditionRequest;
-        if (CanReceiveSettings && !await TryRefreshSettingsAsync(background: false)) return;
-        if (_session.IsInstrumentKeyboardPreview && !_session.InTransportTransition
-            && !await _session.StopEventInstrumentKeyboardPreviewForEditingAsync()) return;
-        if (_settingsClosed || request != _auditionRequest || _operationInProgress
-            || !ReferenceEquals(workspace, _session.ActiveWorkspace) || _session.InTransportTransition) return;
+
+        long revision = document.PublicationRevision;
+        long cursor = _session.CurrentTick;
+        KeyboardGesture? gesture = null;
+        bool Current() => ReferenceEquals(_keyboardGesture, gesture)
+            && !_settingsClosed && !_closeRequestInProgress && !_operationInProgress && !_pendingProjectStop
+            && ReferenceEquals(document, _session.Document) && document.PublicationRevision == revision
+            && ReferenceEquals(workspace, _session.ActiveWorkspace) && !workspace.IsPreviewMuted
+            && Single() == subVoiceId.HasValue && (!Single() || workspace.ActiveSubVoiceId == subVoiceId);
         try
         {
+            var tempos = project.Conductor.Tempos.CaptureQuerySnapshot();
+            decimal tempo = tempos.TryGetAtOrBeforeTick(cursor, out var value) ? value.BeatsPerMinute
+                : tempos.Count != 0 ? tempos.GetByOrdinal(0).BeatsPerMinute : 120m;
+            gesture = _keyboardGesture = new(sender, e, tempo, project.TicksPerQuarterNote);
+            // The incoming key is already admitted. A normal release during the
+            // outgoing stop belongs to it; a third key during Stopping is not admitted.
+            if (_session.IsInstrumentKeyboardPreview &&
+                !await _session.StopEventInstrumentKeyboardPreviewForEditingAsync()) return;
+            if (!Current() || !_session.CanPreview) return;
+            if (CanReceiveSettings && !await TryRefreshSettingsAsync(background: false)) return;
+            if (!Current() || !_session.CanPreview) return;
             await _session.StartKeyboardPreviewAsync(new EventInstrumentPreviewRequest(
-                instrumentId, subVoiceId, e.Note, e.Velocity, GateLengthTicks: null, CursorTick: _session.CurrentTick),
-                () => !_settingsClosed && request == _auditionRequest
-                    && ReferenceEquals(workspace, _session.ActiveWorkspace));
+                instrumentId, subVoiceId, e.Note, e.Velocity, GateLengthTicks: null, Tempo: tempo, CursorTick: cursor), Current);
+            if (!Current())
+            {
+                // A target or mode can be invalidated while the backend is
+                // starting even if we did not lose capture. Never strand
+                // its open gate or stop a later key / main playback.
+                if (ReferenceEquals(_keyboardGesture, gesture) && _session.IsInstrumentKeyboardPreview)
+                    await _session.StopEventInstrumentKeyboardPreviewForEditingAsync();
+                return;
+            }
+            if (!_session.IsInstrumentKeyboardPreview) return;
+            gesture.Started = true;
+            if (gesture.Released) await FinishKeyboardGestureAsync(gesture);
         }
-        catch (Exception ex) { ShowError("Start Held Preview", ex.Message); }
+        catch (OperationCanceledException) when (!_session.IsInstrumentKeyboardPreview || !Current()) { }
+        catch (Exception ex)
+        {
+            if (gesture is null || Current()) ShowError("Start Held Preview", ex.Message);
+        }
+        finally
+        {
+            if (gesture?.Started != true && ReferenceEquals(_keyboardGesture, gesture)) ForgetKeyboardGesture();
+        }
     }
 
     private async void OnPreviewNoteReleased(object? sender, PianoKeyEventArgs e)
     {
-        _auditionRequest++;
-        try { await _session.EndKeyboardPreviewAsync(); }
-        catch (Exception ex) { ShowError("End Held Preview", ex.Message); }
+        if (_keyboardGesture is not { } gesture || !gesture.Matches(sender, e) || gesture.Released) return;
+        if (e.Cancelled)
+        {
+            ForgetKeyboardGesture();
+            await _session.StopEventInstrumentKeyboardPreviewForEditingAsync();
+            return;
+        }
+        gesture.Release(e.InputTimeTicks);
+        if (gesture.Started) await FinishKeyboardGestureAsync(gesture);
+    }
+
+    private async Task FinishKeyboardGestureAsync(KeyboardGesture gesture)
+    {
+        if (!ReferenceEquals(_keyboardGesture, gesture)) return;
+        ForgetKeyboardGesture();
+        try { await _session.EndKeyboardPreviewAsync(gesture.Length); }
+        catch (Exception ex)
+        {
+            await _session.StopEventInstrumentKeyboardPreviewForEditingAsync();
+            ShowError("End Held Preview", ex.Message);
+        }
     }
 
     private async void OnAddLogicalParameterClick(object sender, RoutedEventArgs e)
@@ -8936,6 +8991,7 @@ public partial class MainWindow : Window
 
     internal bool PrepareForModalSurface()
     {
+        ForgetKeyboardGesture();
         // Synchronous consumers may validate readiness, never wait on the
         // dispatcher. Stop is requested at the command's async entry point.
         if (_session.IsInstrumentKeyboardPreview)
@@ -8949,10 +9005,11 @@ public partial class MainWindow : Window
     // Reading another workspace is allowed even during a main playback
     // drain. Only a keyboard audition belongs to the tab being left.
     private Task<bool> PrepareForNavigationAsync() =>
-        _session.IsInstrumentKeyboardPreview ? PrepareForModalSurfaceAsync() : Task.FromResult(true);
+        _session.IsInstrumentKeyboardPreview || _keyboardGesture is not null ? PrepareForModalSurfaceAsync() : Task.FromResult(true);
 
     private async Task<bool> PrepareForModalSurfaceAsync()
     {
+        ForgetKeyboardGesture();
         if (_session.PlaybackState == Midora.Playback.PlaybackState.Stopping) return false;
         if (!_session.IsInstrumentKeyboardPreview) return true;
         var source = _session.ActiveWorkspace;
@@ -9012,6 +9069,7 @@ public partial class MainWindow : Window
 
     private async void OnEditingSurfaceContextMenuOpening(object sender, ContextMenuEventArgs e)
     {
+        ForgetKeyboardGesture();
         if (!_session.IsInstrumentKeyboardPreview) return;
         e.Handled = true;
         DependencyObject? source = e.OriginalSource as DependencyObject;
@@ -9030,6 +9088,7 @@ public partial class MainWindow : Window
     private async void OnMainMenuSubmenuOpened(object sender, RoutedEventArgs e)
     {
         _windowTips.Cancel();
+        ForgetKeyboardGesture();
         if (!_session.IsInstrumentKeyboardPreview || e.OriginalSource is not MenuItem item) return;
         // Keyboard navigation can open the menu without pointer preflight.
         item.IsSubmenuOpen = false;
@@ -9239,6 +9298,11 @@ public partial class MainWindow : Window
 
     private void OnWindowDeactivated(object? sender, EventArgs e)
     {
+        if (_keyboardGesture is not null || _session.IsInstrumentKeyboardPreview)
+        {
+            ForgetKeyboardGesture();
+            _ = _session.StopEventInstrumentKeyboardPreviewForEditingAsync();
+        }
         _session.ActiveWorkspace?.CancelOverviewDrag();
         if (Mouse.Captured is TimelineSurface surface) surface.CancelRulerDrag();
         InvalidateFileDrop();
@@ -9551,6 +9615,7 @@ public partial class MainWindow : Window
             _windowTips.Cancel();
         if (e.PropertyName == nameof(DesktopSessionController.ActiveWorkspace))
         {
+            ForgetKeyboardGesture();
             ClearTimelineCommandTargets();
             ResetRegion();
             QueueRegionRecovery();

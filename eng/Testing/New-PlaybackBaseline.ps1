@@ -9,11 +9,17 @@ param(
     [switch] $ReleaseTimings,
     [switch] $StopBarriers,
     [switch] $DrainExperiment,
+    [switch] $StartupExperiment,
+    [switch] $StartupSlots,
     [switch] $AllowProductChanges
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
+if ($StartupSlots -and !$StartupExperiment) { throw 'StartupSlots requires -StartupExperiment.' }
+if ($StartupExperiment -and ($DrainExperiment -or $StopExperiment -or $StopBarriers -or $ReleaseTimings -or $BlockExperiment -or $RangeExperiment)) {
+    throw 'Startup instrumentation must run by itself.'
+}
 if ($DrainExperiment -and ($StopExperiment -or $StopBarriers -or $ReleaseTimings -or $BlockExperiment -or $RangeExperiment)) {
     throw 'Drain instrumentation requires an isolated Worker.'
 }
@@ -65,6 +71,7 @@ function Build-Subject($project, $destination, [switch] $Worker) {
         $options += "-p:CustomAfterMicrosoftCommonTargets=$work/range/Range.targets"
     }
     if($StopExperiment -or $StopBarriers){ $options += "-p:CustomAfterMicrosoftCommonTargets=$work/stop-timing/Stop.targets" }
+    if($StartupExperiment){ $options += "-p:CustomAfterMicrosoftCommonTargets=$work/startup/Startup.targets" }
     dotnet restore $project --locked-mode @options | Out-Host
     if ($LASTEXITCODE) { throw "Locked restore failed: $project" }
     $action = if ($Worker) { 'publish' } else { 'build' }
@@ -80,6 +87,8 @@ try {
     $work = (New-Item -Type Directory -Path "$repo/.tmp/VI-Pair-$([guid]::NewGuid().ToString('N').Substring(0,10))").FullName
     $pair = "$work/subject"
     Write-Host "Building: $pair"
+    if($StartupExperiment){ & "$PSScriptRoot/New-PlaybackStartupExperiment.ps1" -Destination $work }
+    if($StartupSlots){ & "$PSScriptRoot/New-PlaybackStartupSlotExperiment.ps1" -Destination $work }
     if($ReleaseTimings){ & "$PSScriptRoot/New-PlaybackReleaseExperiment.ps1" -Destination $work }
     elseif($StopExperiment){ & "$PSScriptRoot/New-PlaybackStopExperiment.ps1" -Destination $work }
     elseif($StopBarriers){ & "$PSScriptRoot/New-PlaybackBarrierExperiment.ps1" -Destination $work }
@@ -98,6 +107,12 @@ try {
     $manifest = [ordered]@{
         Schema=1; Source=$source; Sdk=(dotnet --version); BuiltUtc=[DateTime]::UtcNow.ToString('O')
         Worker='NativeAOT/win-x64'; Configuration='Release'; Files=$files
+    }
+    if($StartupExperiment){
+        $manifest.Experiment='startup-qpc-1'
+        $manifest.ExperimentScript=(Get-FileHash "$PSScriptRoot/New-PlaybackStartupExperiment.ps1").Hash
+        $manifest.StartupSource=(Get-FileHash "$PSScriptRoot/PlaybackStartupTrace.cs").Hash
+        if($StartupSlots){ $manifest.SlotScript=(Get-FileHash "$PSScriptRoot/New-PlaybackStartupSlotExperiment.ps1").Hash }
     }
     if($DrainExperiment){
         $manifest.Experiment='endpoint-drain-1'

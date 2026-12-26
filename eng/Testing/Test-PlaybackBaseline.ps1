@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string] $Subject,
-    [ValidateSet('projection','slices','prefetch','block','solo','simulated','range','index','cache','journal','interrupt','screen','window','tooltip','windowend','windowcontrol','windowloop','monitor','restore','boundary','loops','restart','prototype','endpoint','query','smoke','calibrate','matrix','end','buffers','overhead')][string] $Suite='projection',
+    [ValidateSet('startup','startlevel','startwarm','projection','slices','prefetch','block','solo','simulated','range','index','cache','journal','interrupt','screen','window','tooltip','windowend','windowcontrol','windowloop','monitor','restore','boundary','loops','restart','prototype','endpoint','query','smoke','calibrate','matrix','end','buffers','overhead')][string] $Suite='projection',
     [ValidateRange(0,99)][int] $First=0,
     [ValidateRange(1,100)][int] $Repeat=1,
     [ValidateRange(20,2000)][int] $Ahead=100,
@@ -23,6 +23,12 @@ param(
     [switch] $PagedSeek,
     [switch] $FrameBoundary,
     [switch] $TipLifecycle,
+    [ValidateSet('quick','idle','retention','main','cross','clock','change','seek','edit','cancel','fault','barrier','preview','auditions','pitch','handoff','gestures','settings','delayed','silent','lead','logical','auto','combined','quota','invalid','ui-pitch','interleave','fresh','long','long-clock','slots','landing','previews','compete','primed')]
+    [string] $StartupCase='quick',
+    [ValidateSet('D1','D2','D3','DX2','DX3','DH')][string]$StartupDevice='D1',
+    [ValidateSet('Original','A','Landing','Both','PW0','PW1','PW2')][string]$Preparation='A',
+    [switch] $MinimalStartup,
+    [switch] $LegacyPitch,
     [switch] $AllowRealtimeAudio,
     [switch] $AllowWindow
 )
@@ -33,8 +39,21 @@ if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw 'Windows x64 require
 $repo=(Resolve-Path -LiteralPath "$PSScriptRoot/../..").Path
 $pair=(Resolve-Path -LiteralPath $Subject).Path
 $Suite=$Suite.ToLowerInvariant()
-$audio=$Suite -in 'block','prefetch','solo','smoke','calibrate','matrix','end','buffers','overhead','restart','prototype','endpoint','screen','window','tooltip','windowend','windowcontrol','windowloop','monitor','restore','interrupt'
-$window=$Suite -in 'screen','window','tooltip','windowend','windowcontrol','windowloop','monitor','restore'
+$audio=$Suite -in 'startup','block','prefetch','solo','smoke','calibrate','matrix','end','buffers','overhead','restart','prototype','endpoint','screen','window','tooltip','windowend','windowcontrol','windowloop','monitor','restore','interrupt'
+$window=$Suite -in 'startup','screen','window','tooltip','windowend','windowcontrol','windowloop','monitor','restore'
+$startup=$Suite -in 'startup','startlevel','startwarm'
+if($startup -and ($RangeExperiment -or $StopExperiment -or $InterruptTimings -or $MatrixReview -or $WindowTransport -or $StopCommands -or $StopBarriers -or $Drain -or $DrainExperiment -or $TailRebuild -or $DrainFaults -or $PagedSeek -or $FrameBoundary -or $TipLifecycle)){throw 'Run startup cases separately.'}
+if($Suite -ne 'startup' -and ($MinimalStartup -or $PSBoundParameters.ContainsKey('StartupCase'))){throw 'Choose -Suite startup.'}
+$StartupCase=$StartupCase.ToLowerInvariant()
+if ($MinimalStartup -and $StartupCase -ne 'quick') { throw 'MinimalStartup is only for quick calibration.' }
+$slotProbe=$Suite -eq 'startup' -and $StartupCase -eq 'slots'
+if($slotProbe -and $StartupDevice -ne 'D1'){ throw 'Slot barriers require D1.' }
+if ($StartupCase -eq 'previews' -and $Preparation -notlike 'PW*' -or $StartupCase -eq 'landing' -and $Preparation -like 'PW*' -or
+    $StartupCase -in 'compete','primed' -and $Preparation -notin 'A','Landing','PW2','Both' -or
+    $StartupCase -notin 'previews','landing','compete','primed' -and $Preparation -ne 'A') { throw 'Pair preparation with landing or previews/compete.' }
+if ($StartupDevice -ne 'D1' -and ($Suite -ne 'startup' -or $MinimalStartup)) {throw 'Device experiments require full startup instrumentation.'}
+if($LegacyPitch -and ($Suite -ne 'startlevel' -or $SoundFont)){throw 'Synthetic offline P1 only.'}
+if($Suite -eq 'startup' -and $SoundFont -and $StartupCase -ne 'quick'){throw 'Use quick for the 4 s extension.'}
 if ($audio -and !$AllowRealtimeAudio) { throw 'Missing -AllowRealtimeAudio. Current user permission is required.' }
 if ($window -and !$AllowWindow) { throw 'Missing -AllowWindow. Current user permission is required.' }
 if ($Suite -eq 'end' -and $First+$Repeat -gt 6) { throw 'end: indices 0..5' }
@@ -43,7 +62,7 @@ if ($Drain -and $Suite -ne 'endpoint') { throw 'Drain cases require the endpoint
 if ($TailRebuild -and (!$Drain -or $Request -ne 50 -or $Ahead -ne 100)) { throw 'Tail rebuild requires -Drain and default buffers.' }
 if ($DrainFaults -and (!$Drain -or !$DrainExperiment -or $TailRebuild -or $Request -ne 50 -or $Ahead -ne 100)) { throw 'Drain fault tests require -Drain -DrainExperiment, default buffers and no -TailRebuild.' }
 if ($DrainExperiment -and !($Drain -or $Suite -eq 'monitor')) { throw 'Trace only the dedicated drain or monitoring cases.' }
-if ($Suite -ne 'buffers' -and !$Drain -and ($Ahead -ne 100 -or $Request -ne 50)) { throw 'Only buffers and drain accept other settings.' }
+if ($Suite -notin 'buffers','startup' -and !$Drain -and ($Ahead -ne 100 -or $Request -ne 50)) { throw 'Only buffers and drain accept other settings.' }
 
 if ($RangeExperiment -and $Suite -notin 'restore','range'){throw 'Range instrumentation requires range or restore.'}
 if ($StopExperiment -and $Suite -notin 'windowend','windowcontrol' -and !($Suite -eq 'interrupt' -and $InterruptTimings)){
@@ -68,7 +87,7 @@ if ($TipLifecycle -and ($Suite -ne 'screen' -or $StopCommands -or $WindowTranspo
 $measureTips=$Suite -eq 'tooltip' -or ($Suite -eq 'screen' -and !$StopCommands -and !$PagedSeek -and !$FrameBoundary -and !$TipLifecycle)
 $bank=''
 if($SoundFont){
-    if ($Suite -ne 'buffers') { throw 'Extra SF2 allowed only with buffers.' }
+    if ($Suite -notin 'buffers','startup','startlevel') { throw 'Extra SF2 allowed only with buffers.' }
     $item=Get-Item -LiteralPath $SoundFont
     if ($item -isnot [IO.FileInfo] -or $item.Extension -ine '.sf2' -or
         [IO.DriveInfo]::new($item.FullName).DriveType -ne 'Fixed') { throw 'Expected local SF2.' }
@@ -80,7 +99,13 @@ function Assert-Subject([string]$pair) {
     if ($stamp.Schema -ne 1 -or $stamp.Worker -cne 'NativeAOT/win-x64' -or $stamp.Configuration -cne 'Release') {
         throw 'Unrecognized subject manifest.'
     }
-    if($stamp.Contains('Experiment') -ne ($Suite -eq 'block' -or $RangeExperiment -or $StopExperiment -or $StopBarriers -or $DrainExperiment) -or
+    if($stamp.Contains('SlotScript') -ne $slotProbe -or
+        ($slotProbe -and $stamp.SlotScript -cne (Get-FileHash "$PSScriptRoot/New-PlaybackStartupSlotExperiment.ps1").Hash)) {
+        throw 'Slot injection and the selected test must match exactly.'
+    }
+    if($stamp.Contains('Experiment') -ne (($startup -and !$LegacyPitch -and ($Suite -eq 'startup' -or $stamp.Contains('Experiment') -and $stamp.Experiment -eq 'startup-qpc-1')) -or $Suite -eq 'block' -or $RangeExperiment -or $StopExperiment -or $StopBarriers -or $DrainExperiment) -or
+        ($Suite -eq 'startup' -and ($stamp.Experiment -cne 'startup-qpc-1' -or
+            $stamp.StartupSource -cne (Get-FileHash "$PSScriptRoot/PlaybackStartupTrace.cs").Hash)) -or
         ($DrainExperiment -and ($stamp.Experiment -cne 'endpoint-drain-1' -or
         $stamp.DrainSource -cne (Get-FileHash "$PSScriptRoot/PlaybackDrainTrace.cs").Hash -or
         $stamp.ExperimentScript -cne (Get-FileHash "$PSScriptRoot/New-PlaybackDrainExperiment.ps1").Hash)) -or
@@ -111,6 +136,15 @@ function Invoke-Guard($directory,$index) {
     $psi=[Diagnostics.ProcessStartInfo]::new((Get-Command dotnet -CommandType Application).Source)
     $psi.WorkingDirectory="$directory/host"
     $psi.Environment['MIDORA_VI_TEST_BANK']=$bank
+    $psi.Environment['MIDORA_VI_PREPARE']=$Preparation
+    $psi.Environment['MIDORA_VI_STARTUP']=$StartupCase
+    $psi.Environment['MIDORA_VI_STRATEGY']=[string]@{D1=1;D2=2;D3=3;DX2=12;DX3=13;DH=21}[$StartupDevice]
+    $psi.Environment['MIDORA_VI_STARTUP_LIGHT']=[string][int]$MinimalStartup.IsPresent
+    $null=$psi.Environment.Remove('MIDORA_VI_QPC')
+    $null=$psi.Environment.Remove('MIDORA_VI_LEGACY')
+    if ($LegacyPitch) {
+        $psi.Environment['MIDORA_VI_LEGACY']=(Resolve-Path -LiteralPath "$pair/../build/bin/Midora.Audio.Bass.Worker/release_win-x64/Midora.Audio.Bass.Worker.dll").Path
+    }
     $psi.Environment['MIDORA_VI_RANGE_TRACE']=[string][int]$RangeExperiment.IsPresent
     $psi.Environment['MIDORA_VI_STOP_TRACE']=[string][int]$StopExperiment.IsPresent
     $psi.Environment['MIDORA_VI_BARRIERS']=[string][int]$StopBarriers.IsPresent
@@ -153,6 +187,11 @@ try {
     Write-Host "Run: $work"
     $bin="$work/probe"
     $probeOptions=@()
+    if ($startup) {
+        & "$PSScriptRoot/New-PlaybackStartupProbe.ps1" -Work $work -CompareWarmPcm:($Suite -eq 'startwarm') -Slots:$slotProbe
+        $probeOptions+="-p:CustomAfterMicrosoftCommonTargets=$work/StartupProbe.targets"
+        $instrumentDispatch=$false
+    }
     if ($Drain) {
         Copy-Item -LiteralPath "$PSScriptRoot/PlaybackDrainCases.cs" -Destination "$work/PlaybackDrainCases.cs"
         @'
@@ -278,7 +317,7 @@ if (backend.Device.IsFaulted || backend.OutputDeviceSelectionRequired || Now >= 
 '@ | Set-Content -LiteralPath "$work/Interruptions.targets" -Encoding utf8NoBOM
         $probeOptions+="-p:CustomAfterMicrosoftCommonTargets=$work/Interruptions.targets"
     }
-    if($window){
+    if($window -and !$startup){
         # SetFollowPlaybackEnabled saves a new desktop preference revision.
         # A subsequent shared-settings poll can replace a private controller-only
         # override. Use the isolated store and the real window refresh path.
@@ -475,6 +514,15 @@ object[] args = type.GetConstructors().Single().GetParameters().Length switch
         CacheProbeSha256=(Get-FileHash -LiteralPath "$bin/Midora.Audio.Bass.Tests.dll").Hash
         ProbeSha256=(Get-FileHash -LiteralPath "$bin/Midora.Desktop.Tests.dll").Hash; Runs=$runs
     }
+    if($startup){
+        $report.Startup='startup-1'
+        $report.Case=$StartupCase
+        $report.Preparation=$Preparation
+        if($Suite -eq 'startwarm'){ $report.EditOnlyProof=1; $report.HeldWaveProof=1; $report.PitchCostProof=1 }
+        $report.StartupDevice=$StartupDevice
+        $report.Minimal=$MinimalStartup.IsPresent
+        $report.LegacyPitch=$LegacyPitch.IsPresent
+    }
     if($ProbeReference){ $report.ProbeReferenceSha256=(Get-FileHash -LiteralPath "$reference/subject.json").Hash }
     if($InterruptTimings){ $report.InterruptTimings='restart-2' }
     if($MatrixReview){ $report.MatrixReview='stop-review-1' }
@@ -555,8 +603,17 @@ object[] args = type.GetConstructors().Single().GetParameters().Length switch
     $report.Passed=$report.Violations -eq 0
     $report.Complete=$true
     $report.Finished=[DateTime]::UtcNow.ToString('O')
-    Save-Report
-    Write-Host "Result: $work/results.json"
-    $null=& "$PSScriptRoot/Compare-PlaybackBaseline.ps1" -Candidate "$work/results.json" -SummaryOnly
+    if ($Suite -eq 'startup') {
+        . "$PSScriptRoot/PlaybackStartupReport.ps1"
+        Write-Host "Result: $work/results.json"
+        Complete-StartupReport $report $work |
+            Format-Table Round,Name,Tracks,Density,Hot,Submit,Delta,CorrectPrefix,t42,Underruns,CallbackBytes,RenderBytes -Auto | Out-Host
+    } else {
+        Save-Report
+        Write-Host "Result: $work/results.json"
+        if (!$startup) {
+            $null=& "$PSScriptRoot/Compare-PlaybackBaseline.ps1" -Candidate "$work/results.json" -SummaryOnly
+        }
+    }
     if (!$report.Passed) { throw "Collected $($report.Violations) violations. The gate did not pass." }
 } finally { Pop-Location }

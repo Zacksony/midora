@@ -98,11 +98,13 @@ $worker=Edit $worker '                        control.PublishPersistentPlaybackA
 '@
 $worker=Edit $worker @'
                             soundFont,
-                            librariesLoaded: true);
+                            librariesLoaded: true, prepared: prepared.Pending ? prepared : null, owner: parent, exchange: generation);
+                        prepared.Dispose();
                         PublishPersistentResponse(
 '@ @'
                             soundFont,
-                            librariesLoaded: true);
+                            librariesLoaded: true, prepared: prepared.Pending ? prepared : null, owner: parent, exchange: generation);
+                        prepared.Dispose();
                         BlockExperiment.Finish();
                         PublishPersistentResponse(
 '@

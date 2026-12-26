@@ -10,8 +10,8 @@ public sealed unsafe class BassWasapiOutputDevice : IAudioOutputDevice
 {
     private readonly OutputSubmissionTimeline _timeline = new();
     private AudioOutputDeviceInfo _info;
-    private readonly IAudioRenderSource _audioRenderSource;
-    private GCHandle _sourceHandle;
+    private IAudioRenderSource _audioRenderSource;
+    private OutputCallbackOwner<BassWasapiOutputDevice>? _callbacks;
     private int _deviceIndex;
     private bool _isInitialized;
     private bool _isStarted;
@@ -71,6 +71,48 @@ public sealed unsafe class BassWasapiOutputDevice : IAudioOutputDevice
 
     public double LastCallbackPeriodMilliseconds =>
         LastCallbackFrameCount * 1_000d / Info.AudioFormat.SampleRate;
+
+    // This output has been initialized but not started. Recheck the
+    // endpoint by index as well as ID (the list may have been reordered).
+    internal void BindPreparedSource(IAudioRenderSource source, bool followDefault)
+    {
+        ThrowIfDisposed();
+        if (_isStarted || _timeline.Enabled || _timeline.Consumed != 0 || CallbackFaulted ||
+            CleanupFaulted || IsOutputSelectionInvalidated(followDefault, DefaultDeviceChanged, DeviceLost))
+            throw new MidoraAudioDeviceException("The prepared WASAPI output is no longer available.");
+
+        SetCurrentDeviceOrThrow();
+        BASSWASAPI.BASS_WASAPI_DEVICEINFO endpoint;
+        if (BASSWASAPI.GetDeviceInfo((uint)_deviceIndex, &endpoint) == 0)
+            ThrowBassWasapiError("BASS_WASAPI_GetDeviceInfo");
+        if (!BassWasapiOutputDeviceFactory.IsEligibleOutputDevice(endpoint.flags)
+            || !string.Equals(Marshal.PtrToStringUTF8((nint)endpoint.id), _info.Id, StringComparison.Ordinal)
+            || endpoint.mixfreq != _info.AudioFormat.SampleRate
+            || followDefault && _info.IsSystemDefault != ((endpoint.flags & BASSWASAPI.BASS_DEVICE_DEFAULT) != 0))
+            throw new MidoraAudioDeviceException("The prepared WASAPI endpoint changed during preparation.");
+
+        if (source.Format != Info.AudioFormat)
+            throw new MidoraAudioDeviceException("The prepared output and source formats differ.");
+        ValidateInitializedFormat();
+        Volatile.Write(ref _audioRenderSource, source);
+    }
+
+    // Control/producer thread only. Do not allocate, enumerate endpoints or
+    // resolve names on the continuous pitch-update path.
+    internal void ValidateInitializedFormat()
+    {
+        SetCurrentDeviceOrThrow();
+        BASSWASAPI.BASS_WASAPI_INFO actual;
+        if (BASSWASAPI.GetInfo(&actual) == 0)
+            ThrowBassWasapiError("BASS_WASAPI_GetInfo");
+        if (!MatchesPreparedFormat(actual, Info.AudioFormat.SampleRate, _actualBufferFrameCount))
+            throw new MidoraAudioDeviceException("Device format changed; rebuild sample-domain state.");
+    }
+
+    internal static bool MatchesPreparedFormat(BASSWASAPI.BASS_WASAPI_INFO actual, int sampleRate, uint frames) =>
+        BassWasapiInitializationPolicy.IsSupportedRuntimeFormat(actual.initflags, actual.freq, actual.chans, actual.format)
+        && BassWasapiInitializationPolicy.TryGetBufferFrameCount(actual.buflen, out uint actualFrames)
+        && actualFrames == frames && actual.freq == sampleRate;
 
     public void Start()
     {
@@ -195,6 +237,17 @@ public sealed unsafe class BassWasapiOutputDevice : IAudioOutputDevice
         }
 
         _timeline.Disable();
+        try { ReleaseNativeDevice(); }
+        finally
+        {
+            _callbacks?.Dispose();
+            _callbacks = null;
+            _isDisposed = true;
+        }
+    }
+
+    private void ReleaseNativeDevice()
+    {
         bool deviceSelected = true;
         if (_isStarted || _notifyInstalled || _isInitialized)
         {
@@ -234,42 +287,47 @@ public sealed unsafe class BassWasapiOutputDevice : IAudioOutputDevice
 
             _isInitialized = false;
         }
-
-        if (_sourceHandle.IsAllocated)
-        {
-            _sourceHandle.Free();
-        }
-
-        _isDisposed = true;
     }
 
     private void Initialize(BassWasapiAudioOutputDeviceSettings settings)
     {
         FindDeviceOrThrow(_info.Id, out _, out _deviceIndex);
-        _sourceHandle = GCHandle.Alloc(this, GCHandleType.Normal);
+        _callbacks = new(this);
 
-        if (0 == BASSWASAPI.Init(
-            device: _deviceIndex,
-            freq: BassWasapiInitializationPolicy.RequestedFrequency,
-            chans: BassWasapiInitializationPolicy.RequestedChannelCount,
-            flags: BassWasapiInitializationPolicy.InitializationFlags,
-            buffer: settings.DeviceBufferRequestMilliseconds / 1_000f,
-            period: BassWasapiInitializationPolicy.RequestedPeriodSeconds,
-            proc: &BassWasapiProc,
-            user: (void*)GCHandle.ToIntPtr(_sourceHandle)
-        ))
+        int initialized;
+        try
+        {
+            initialized = BASSWASAPI.Init(
+                device: _deviceIndex,
+                freq: BassWasapiInitializationPolicy.RequestedFrequency,
+                chans: BassWasapiInitializationPolicy.RequestedChannelCount,
+                flags: BassWasapiInitializationPolicy.InitializationFlags,
+                buffer: settings.DeviceBufferRequestMilliseconds / 1_000f,
+                period: BassWasapiInitializationPolicy.RequestedPeriodSeconds,
+                proc: &BassWasapiProc,
+                user: (void*)_callbacks.Token);
+        }
+        catch
+        {
+            _callbacks.Dispose();
+            _callbacks = null;
+            throw;
+        }
+        if (initialized == 0)
         {
             int error = BassErrorCode();
-            _sourceHandle.Free();
+            _callbacks.Dispose();
+            _callbacks = null;
             throw new MidoraAudioDeviceException($"BASS_WASAPI_Init failed with BASS error {error}.");
         }
 
         _isInitialized = true;
-        SetCurrentDeviceOrThrow();
+        try { SetCurrentDeviceOrThrow(); }
+        catch (Exception failure) { throw FinalizeInitializationFailure(failure); }
 
         if (BASSWASAPI.SetNotify(
             &BassWasapiNotify,
-            (void*)GCHandle.ToIntPtr(_sourceHandle)) == 0)
+            (void*)_callbacks.Token) == 0)
         {
             int error = BassErrorCode();
             throw FinalizeInitializationFailure(new MidoraAudioDeviceException(
@@ -398,19 +456,20 @@ public sealed unsafe class BassWasapiOutputDevice : IAudioOutputDevice
             return 0;
         }
 
+        OutputCallbackOwner<BassWasapiOutputDevice>? owner = null;
         BassWasapiOutputDevice? device = null;
         long allocatedBeforeCallback = GC.GetAllocatedBytesForCurrentThread();
         try
         {
-            GCHandle handle = GCHandle.FromIntPtr((nint)user);
-            device = handle.Target as BassWasapiOutputDevice;
+            owner = OutputCallbackOwner<BassWasapiOutputDevice>.Enter((nint)user);
+            device = owner?.Target;
             if (device is null)
             {
                 NativeMemory.Clear(buffer, length);
                 return length;
             }
 
-            IAudioRenderSource source = device._audioRenderSource;
+            IAudioRenderSource source = Volatile.Read(ref device._audioRenderSource);
             if (source.Format.BytesPerFrame != BassWasapiInitializationPolicy.BytesPerFrame
                 || length % BassWasapiInitializationPolicy.BytesPerFrame != 0)
             {
@@ -444,6 +503,7 @@ public sealed unsafe class BassWasapiOutputDevice : IAudioOutputDevice
                     ref device._callbackAllocatedBytes,
                     GC.GetAllocatedBytesForCurrentThread() - allocatedBeforeCallback);
             }
+            owner?.Exit();
         }
     }
 
@@ -458,10 +518,11 @@ public sealed unsafe class BassWasapiOutputDevice : IAudioOutputDevice
             return;
         }
 
+        OutputCallbackOwner<BassWasapiOutputDevice>? owner = null;
         try
         {
-            GCHandle handle = GCHandle.FromIntPtr((nint)user);
-            if (handle.Target is not BassWasapiOutputDevice device)
+            owner = OutputCallbackOwner<BassWasapiOutputDevice>.Enter((nint)user);
+            if (owner?.Target is not { } device)
             {
                 return;
             }
@@ -481,6 +542,7 @@ public sealed unsafe class BassWasapiOutputDevice : IAudioOutputDevice
         {
             // Native notification boundary: no exception may escape.
         }
+        finally { owner?.Exit(); }
     }
 
     internal static bool IsDeviceLossNotification(uint notify, uint deviceIndex, int selectedDeviceIndex) =>

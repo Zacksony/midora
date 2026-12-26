@@ -29,6 +29,7 @@ public sealed class BassWasapiChildPlaybackBackend
       ISimplePitchAuditionRealtimePlaybackBackend,
       IBufferingRecoveryRealtimePlaybackBackend,
       ICancellableRealtimePlaybackPreparationBackend,
+    IRealtimePlaybackOutputReservation,
       ICancellableRealtimePlaybackStartBackend
 {
     private readonly BassWasapiChildPlaybackOptions _options;
@@ -92,6 +93,7 @@ public sealed class BassWasapiChildPlaybackBackend
     private int? CurrentExitCode => _session?.ExitCode ?? _lastExitCode;
 
     public int ActualSampleRate => _actualSampleRate;
+    public string? ActualEndpointId { get; private set; }
 
     public int ActualDeviceBufferFrameCount => _actualDeviceBufferFrameCount;
 
@@ -158,6 +160,25 @@ public sealed class BassWasapiChildPlaybackBackend
         => Prepare(CancellationToken.None);
 
     public int Prepare(CancellationToken cancellationToken)
+        => PrepareCore(PlaybackTaskKind.None, cancellationToken);
+
+    int IRealtimePlaybackOutputReservation.ReserveOutput(PlaybackTaskKind kind, CancellationToken cancellationToken)
+        => PrepareCore(kind, cancellationToken);
+
+    void IRealtimePlaybackOutputReservation.ReleaseUnusedOutput() => ReleaseUnusedOutput();
+
+    private void ReleaseUnusedOutput()
+    {
+        try { _host?.ReleaseOutput(); }
+        catch (Exception failure)
+        {
+            if (DiscardPersistentHost() is { } cleanup)
+                throw new AggregateException("Output release and worker cleanup failed.", failure, cleanup);
+            throw;
+        }
+    }
+
+    private int PrepareCore(PlaybackTaskKind kind, CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_session is not null)
@@ -178,7 +199,12 @@ public sealed class BassWasapiChildPlaybackBackend
                     cancellationToken)
                 : EnsurePersistentHost().Probe(
                     _selectedDeviceId,
-                    _options.DeviceBufferRequestMilliseconds);
+                    _options.DeviceBufferRequestMilliseconds, kind switch
+                    {
+                        PlaybackTaskKind.None => OutputPurpose.Probe,
+                        PlaybackTaskKind.MainTimeline => OutputPurpose.Playback,
+                        _ => OutputPurpose.Preview
+                    });
         }
         catch (Exception preparationFailure)
         {
@@ -194,6 +220,7 @@ public sealed class BassWasapiChildPlaybackBackend
         }
         cancellationToken.ThrowIfCancellationRequested();
         _actualSampleRate = result.ActualSampleRate;
+        ActualEndpointId = result.EndpointId;
         _actualDeviceBufferFrameCount = result.ActualDeviceBufferFrameCount;
         return _actualSampleRate;
     }
@@ -359,13 +386,14 @@ public sealed class BassWasapiChildPlaybackBackend
         _soundFontPaths = normalizedPaths;
         _soundFontSetCacheIdentity = cacheIdentity;
         _actualSampleRate = 0;
+        ActualEndpointId = null;
         _actualDeviceBufferFrameCount = 0;
         // SetSoundFontSet only changes the frozen configuration. Application Preferences
         // explicitly follows this with Prepare so the replacement persistent host opens the
         // original files immediately; other callers may still prepare lazily at task startup.
     }
 
-    public void BeginPitchAudition(int pitch, int velocity)
+    public void BeginPitchAudition(int pitch, int velocity, PlaybackMasterConfiguration master)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_session is not null)
@@ -375,11 +403,15 @@ public sealed class BassWasapiChildPlaybackBackend
         }
         try
         {
-            EnsurePersistentHost().BeginPitchAudition(
+            var format = EnsurePersistentHost().BeginPitchAudition(
                 _selectedDeviceId,
                 _options.DeviceBufferRequestMilliseconds,
                 pitch,
-                velocity);
+                velocity, _options.RendererSettings.MaximumSampleVoicesPerUnitStream,
+                _options.RenderAheadMilliseconds, master.VolumeDecibels, master.LimiterEnabled);
+            _actualSampleRate = format.ActualSampleRate;
+            ActualEndpointId = format.EndpointId;
+            _actualDeviceBufferFrameCount = format.ActualDeviceBufferFrameCount;
         }
         catch (Exception auditionFailure)
         {
@@ -511,7 +543,14 @@ public sealed class BassWasapiChildPlaybackBackend
             // handing the prepared plan to the host.
             _nextPlaybackCacheMode = RealtimePlaybackCacheMode.Disabled;
             _nextRecoveryMemoryFrameCapacity = 0;
-            Interlocked.Exchange(ref _nextRecoverySpool, null)?.Dispose();
+            // A failed temporary-file release must not strand a live
+            // WASAPI reservation in the persistent Worker (or vice versa).
+            if (Interlocked.Exchange(ref _nextRecoverySpool, null) is { } spool)
+            {
+                if (ExecuteGuaranteedRelease(spool.Dispose, ReleaseUnusedOutput) is { } error)
+                    throw error;
+            }
+            else ReleaseUnusedOutput();
             return;
         }
 
@@ -554,6 +593,7 @@ public sealed class BassWasapiChildPlaybackBackend
         catch (Exception ex) { failure = ex; }
         failure = CombineFailures(failure, DiscardPersistentHost());
         _actualSampleRate = 0;
+        ActualEndpointId = null;
         _actualDeviceBufferFrameCount = 0;
         _lastStatus = default;
         _lastStandardError = null;
@@ -578,6 +618,7 @@ public sealed class BassWasapiChildPlaybackBackend
 
         _selectedDeviceId = deviceId;
         _actualSampleRate = 0;
+        ActualEndpointId = null;
         _actualDeviceBufferFrameCount = 0;
         _lastStatus = default;
         _lastStandardError = null;

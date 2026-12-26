@@ -18,6 +18,7 @@ public partial class InstrumentSelectionDialog : Window
     private readonly bool _inheritance;
     private readonly Func<InstrumentSelectionValues, Task<string?>> _submit;
     private readonly InstrumentPresetAuditionSession? _audition;
+    private (long Gesture, long Request)? _manualKey;
     private bool _updating = true;
     private bool _finishing;
     private bool _mayClose;
@@ -42,6 +43,11 @@ public partial class InstrumentSelectionDialog : Window
         AuditionPreferences = preferences;
         InitializeComponent();
         if (session is not null) _audition = new(session, Dispatcher, message => SetStatus(message ?? ""));
+        Deactivated += (_, _) =>
+        {
+            _manualKey = null;
+            if (!_finishing) _audition?.Stop();
+        };
         foreach (var box in new[] { MsbOverride, LsbOverride, ProgramOverride })
             box.Visibility = allowInheritance ? Visibility.Visible : Visibility.Collapsed;
         MsbOverride.IsChecked = !allowInheritance || values.BankMsb.HasValue;
@@ -158,18 +164,20 @@ public partial class InstrumentSelectionDialog : Window
     }
     private void PreviewAutomatic()
     {
-        _audition?.Stop();
-        if (ReadPreviewSettings() && AuditionPreferences.Automatic) Preview(held: false);
+        _manualKey = null;
+        if (ReadPreviewSettings() && AuditionPreferences.Automatic && TryValues(out _)) Preview(held: false);
+        else _audition?.Stop();
     }
-    private void Preview(bool held)
+    private void Preview(bool held, PianoKeyEventArgs? input = null)
     {
         if (_finishing || !ReadPreviewSettings() || !TryValues(out var values)) return;
         var address = values.Resolve(_inherited);
         if (_audition is null) { SetStatus("Preview unavailable. Instrument editing remains available."); return; }
         SetStatus(held ? "Preview · release the key to end the note" : "Preview");
-        _audition.Play(new(address.BankMsb, address.BankLsb, address.Program,
+        long revision = _audition.Play(new(address.BankMsb, address.BankLsb, address.Program,
             AuditionPreferences.Key, AuditionPreferences.Velocity, AuditionPreferences.DurationMilliseconds,
-            ModeBox.SelectedItem is MidiChannelMode mode ? mode : MidiChannelMode.Melodic), held);
+            ModeBox.SelectedItem is MidiChannelMode mode ? mode : MidiChannelMode.Melodic), held, input?.InputTimeTicks);
+        if (input is not null && revision != 0) _manualKey = (input.Gesture, revision);
     }
     private void OnPreviewKeyPressed(object? sender, PianoKeyEventArgs e)
     {
@@ -177,9 +185,15 @@ public partial class InstrumentSelectionDialog : Window
         KeyBox.Text = e.Note.ToString(CultureInfo.InvariantCulture);
         VelocityBox.Text = e.Velocity.ToString(CultureInfo.InvariantCulture);
         _updating = false;
-        Preview(held: true);
+        Preview(held: true, input: e);
     }
-    private void OnPreviewKeyReleased(object? sender, PianoKeyEventArgs e) => _audition?.Release();
+    private void OnPreviewKeyReleased(object? sender, PianoKeyEventArgs e)
+    {
+        if (_manualKey is not { } key || e.Gesture != key.Gesture) return;
+        _manualKey = null;
+        if (e.Cancelled) _audition?.Stop(key.Request);
+        else _audition?.Release(key.Request, e.InputTimeTicks);
+    }
     private void SetStatus(string message, bool error = false)
     {
         StatusText.Text = message;

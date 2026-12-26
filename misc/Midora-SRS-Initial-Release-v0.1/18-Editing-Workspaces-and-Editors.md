@@ -149,13 +149,13 @@ Logical Segment、Midi Segment 与 SubVoice Piano Roll 的顶部工具栏必须�
 - MIDI Note 60 显示为 C4；
 - 音名只在每个八度的 C 键显示，其他键不显示音名；
 - 初版不在键位上写 MIDI Note 编号；若其他 UI 必须显示黑键音名，仍使用升号；
-- 鼠标左键按下键位发起 held Preview，松开或取消结束 Gate；
-- 该预览不创建 Project Note，并严格使用第 13.22.7、13.24.5 节的因果 Gate 与当前 Segment 绑定的 Event Instrument。
+- 鼠标左键按下键位发起 §13.24.5 的纯音高提示，松开或取消结束；
+- 提示不创建 Project Note，不使用当前 Segment 绑定的 Event Instrument；
 - Pitch Ruler 不提供右键语义；右键按下必须由 Ruler 自身消费，不显示空 Context Menu，也不得把事件冒泡到 Timeline Canvas。
 ### 18.2.4 Note Editor
 使用共享 piano roll 编辑 Logical Note 或 Direct MIDI Note；数据访问、命令提交和诊断通过领域 adapter 区分，不得复制第三套渲染/命中测试/选择/手势实现。
 
-新建单个 Logical Note 的放置手势不得启动声音预览。Draw 模式只显示当前 pitch、位置和默认长度的虚线视觉预览；该视觉预览不是 Project 数据。点击已有 Note 时，将该 Note 的长度复制为后续创建的默认 Note 长度，但不修改该 Note。
+新建单个 Logical Note 的放置手势按 §13.24.5 试听纯音高。Draw 模式显示当前 pitch、位置和默认长度的虚线视觉预览；该视觉预览不是 Project 数据。点击已有 Note 时，将该 Note 的长度复制为后续创建的默认 Note 长度，但不修改该 Note。
 
 只有 Draw 模式允许拖动或 Resize Logical Note；Select 模式的单次左键按下始终发起框选，即使起点位于 Note 上也不得先命中或单独选择该 Note，并且不得直接移动、Resize 或双击创建 Note。移动和 Resize 期间必须显示位置与长度预览，并隐藏创建预览。
 

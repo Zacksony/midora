@@ -6,12 +6,15 @@ internal readonly record struct PersistentAudioWorkerResponse(
     bool Succeeded,
     int ActualSampleRate,
     int ActualDeviceBufferFrameCount,
-    string Error);
+    string Error,
+    string EndpointId = "");
+
+internal enum OutputPurpose { Probe, Playback, Preview }
 
 internal static class PersistentAudioWorkerExchange
 {
     private const int Magic = 0x3157414d;
-    private const int Version = 1;
+    private const int Version = 2;
     private const int MaximumArgumentCount = 64;
     private const int MaximumStringByteCount = 1024 * 1024;
 
@@ -72,6 +75,7 @@ internal static class PersistentAudioWorkerExchange
             writer.Write(response.ActualSampleRate);
             writer.Write(response.ActualDeviceBufferFrameCount);
             WriteString(writer, response.Error ?? string.Empty);
+            WriteString(writer, response.EndpointId);
         });
 
     public static bool TryReadResponse(
@@ -95,6 +99,7 @@ internal static class PersistentAudioWorkerExchange
             reader.ReadBoolean(),
             reader.ReadInt32(),
             reader.ReadInt32(),
+            ReadString(reader),
             ReadString(reader));
         if (stream.Position != stream.Length)
         {

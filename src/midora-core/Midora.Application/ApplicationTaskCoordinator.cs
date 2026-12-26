@@ -237,10 +237,11 @@ public sealed class ApplicationTaskCoordinator : IDisposable, IAsyncDisposable
     public void StartHeldEventInstrumentPreview(EventInstrumentPreviewRequest request) =>
         StartKeyboardPreviewCore(request, asynchronous: false).GetAwaiter().GetResult();
 
-    public Task StartHeldEventInstrumentPreviewAsync(EventInstrumentPreviewRequest request) =>
-        StartKeyboardPreviewCore(request, asynchronous: true);
+    public Task StartHeldEventInstrumentPreviewAsync(EventInstrumentPreviewRequest request, CancellationToken cancellationToken = default) =>
+        StartKeyboardPreviewCore(request, asynchronous: true, cancellationToken);
 
-    private async Task StartKeyboardPreviewCore(EventInstrumentPreviewRequest request, bool asynchronous)
+    private async Task StartKeyboardPreviewCore(EventInstrumentPreviewRequest request, bool asynchronous,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
         // The UI admits a replacement only after it has rechecked the key
@@ -249,26 +250,21 @@ public sealed class ApplicationTaskCoordinator : IDisposable, IAsyncDisposable
         ApplicationTaskKind taskKind = request.SubVoiceId.HasValue
             ? ApplicationTaskKind.SubVoicePreview
             : ApplicationTaskKind.EventInstrumentPreview;
-        if (asynchronous)
-            await StartPlaybackTaskCore(taskKind,
-                () => _playback.StartHeldEventInstrumentPreviewAsync(request), asynchronous: true);
-        else
-            StartPlaybackTask(taskKind, () => _playback.StartHeldEventInstrumentPreview(request));
-        lock (_sync)
+        await StartPlaybackTaskCore(taskKind, () =>
         {
-            if (_activeTaskKind == taskKind)
-            {
-                _activeHeldEventInstrumentKeyboardPreview = true;
-                _releasedHeldEventInstrumentKeyboardPreview = false;
-            }
-        }
+            cancellationToken.ThrowIfCancellationRequested();
+            if (asynchronous) return _playback.StartHeldEventInstrumentPreviewAsync(request, cancellationToken);
+            _playback.StartHeldEventInstrumentPreview(request);
+            return Task.CompletedTask;
+        }, asynchronous, keyboard: true);
     }
 
-    public void StartInstrumentPresetPreview(Guid owner, InstrumentPresetPreviewRequest request, bool held)
+    public void StartInstrumentPresetPreview(Guid owner, InstrumentPresetPreviewRequest request, bool held,
+        CancellationToken cancellationToken = default)
     {
         _playback.StopInstrumentPresetPreview(owner);
         StartPlaybackTask(ApplicationTaskKind.EventInstrumentPreview,
-            () => _playback.StartInstrumentPresetPreview(owner, request, held));
+            () => _playback.StartInstrumentPresetPreview(owner, request, held, cancellationToken));
     }
 
     public void StopInstrumentPresetPreview(Guid owner) => _playback.StopInstrumentPresetPreview(owner);
@@ -813,7 +809,8 @@ public sealed class ApplicationTaskCoordinator : IDisposable, IAsyncDisposable
         StartPlaybackTaskCore(taskKind, () => { start(); return Task.CompletedTask; }, asynchronous: false)
             .GetAwaiter().GetResult();
 
-    private async Task StartPlaybackTaskCore(ApplicationTaskKind taskKind, Func<Task> start, bool asynchronous)
+    private async Task StartPlaybackTaskCore(ApplicationTaskKind taskKind, Func<Task> start, bool asynchronous,
+        bool keyboard = false)
     {
         long generation;
         lock (_sync)
@@ -841,6 +838,9 @@ public sealed class ApplicationTaskCoordinator : IDisposable, IAsyncDisposable
                 _activeTaskKind = taskKind;
                 _phase = ApplicationTaskPhase.Preparing;
                 _lockLevel = ApplicationLockLevel.ProjectEdit;
+                // Admit keyboard-only cancellation before the first asynchronous preparation.
+                _activeHeldEventInstrumentKeyboardPreview = keyboard;
+                _releasedHeldEventInstrumentKeyboardPreview = false;
             }
             await start();
         }

@@ -318,6 +318,9 @@ public sealed unsafe class BassMidiRenderer
 
     public AudioFormat Format => new(_plan.SampleRate, 2, AudioSampleFormat.Float32);
 
+    internal bool HasStartupEventPrefix() =>
+        _eventStreamReader?.HasStartupPrefix(_plan.SampleRate, _plan.TotalFrameCount) ?? true;
+
     public long PositionFrames => _positionFrames;
 
     public long RenderPositionFrames => _renderPositionFrames;

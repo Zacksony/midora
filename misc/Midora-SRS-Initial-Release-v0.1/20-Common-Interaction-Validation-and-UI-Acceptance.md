@@ -1935,9 +1935,9 @@ Compile 和 MIDI Export 不依赖 SoundFont 加载。
 13. `.midora` 只保存第 3.11、16.33 节显式版本化的 Project presentation 白名单，不保存其他 UI View State；
 14. 初版所有正式 UI 文案使用 English；
 15. 初版正式尺寸与布局验收以 Windows 100% DPI 为准；
-16. Segment Editor 左侧 Pitch Ruler 按下即开始、松开即结束单键 held Preview，且不创建 Project Note；
-17. 新建单个 Logical Note 的放置手势只提供虚线视觉预览，不启动音频 Preview；
-18. Pitch Ruler 与 Event Instrument / SubVoice 虚拟键盘复用同一因果 Gate、`Int64.MaxValue` 哨兵、未渲染 frontier、互斥、零分配和清理规则，不存在独立裸 MIDI 路径；
+16. 三种卷帘的 Pitch Ruler 按下、换音、松开和取消使用独立纯音高提示，不创建 Project Note；
+17. Draw 放置时虚线草稿与纯音高反馈同步；输出设置有效且音频失败不改变编辑；
+18. Event Instrument / SubVoice 虚拟键盘保持因果 Gate、`Int64.MaxValue` 哨兵、未渲染前沿和实际按住时长；有效短按与取消可区分。纯音高与正式试听都遵守互斥、输出保护、零分配和清理规则；
 19. 无 SF2、已有播放任务或输出不可用时，合法单音符放置仍可提交，并且只形成一个 Project Undo。
 20. Instrument Catalog Editor 不显示内部 ID，Cancel 零写入，Replace/Merge 在一次确认后原子保存；SF2 scan 不读取 sample payload、不重建 Worker。
 21. `Add Event Binding...` 对 current/multiple/all SubVoice 一次提交；缺 owner只建空入口、不建 tick 0 event，任一失败无 partial Project edit。

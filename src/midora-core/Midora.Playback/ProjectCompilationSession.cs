@@ -999,6 +999,11 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
         CanonicalCompiledResult result,
         int sampleRate,
         IReadOnlySet<MidoraId> audibleTrackIds)
+        => GetOrCreateRealtimeRenderPlan(result, sampleRate, audibleTrackIds, default);
+
+    internal MidiRenderPlan GetOrCreateRealtimeRenderPlan(
+        CanonicalCompiledResult result, int sampleRate, IReadOnlySet<MidoraId> audibleTrackIds,
+        CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(result);
         ArgumentNullException.ThrowIfNull(audibleTrackIds);
@@ -1009,21 +1014,24 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
                 nameof(result));
         }
 
-        MidiRenderPlan basePlan = GetOrCreateRealtimeBasePlan(result, sampleRate);
+        MidiRenderPlan basePlan = GetOrCreateRealtimeBasePlan(result, sampleRate, token);
 
         ReadOnlySpan<long> sourceIds = basePlan.SourceIds;
         // A Root source owns the shared lifecycle and final Unit mix; child Track
         // sources carry the actual monitoring filters. Disabling the Root would
         // discard the complete Pure MIDI Unit after synthesis.
-        HashSet<long> rootSourceIds = basePlan.UnitFragments
-            .ToArray()
-            .Where(fragment => fragment.MidiChannelRootId > 0)
-            .Select(fragment => fragment.MidiChannelRootId)
-            .ToHashSet();
+        HashSet<long> rootSourceIds = [];
+        var fragments = basePlan.UnitFragments;
+        for (int i = 0; i < fragments.Length; i++)
+        {
+            if ((i & 1023) == 0) token.ThrowIfCancellationRequested();
+            if (fragments[i].MidiChannelRootId > 0) rootSourceIds.Add(fragments[i].MidiChannelRootId);
+        }
         int[] disabled = new int[sourceIds.Length];
         int disabledCount = 0;
         for (int sourceIndex = 0; sourceIndex < sourceIds.Length; sourceIndex++)
         {
+            if ((sourceIndex & 1023) == 0) token.ThrowIfCancellationRequested();
             long sourceId = sourceIds[sourceIndex];
             if (!rootSourceIds.Contains(sourceId)
                 && !audibleTrackIds.Contains(new MidoraId(sourceId)))
@@ -1031,25 +1039,33 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
                 disabled[disabledCount++] = sourceIndex;
             }
         }
+        token.ThrowIfCancellationRequested();
         return basePlan.WithInitiallyDisabledSourceIndices(
             disabled.AsSpan(0, disabledCount));
     }
 
     public void PrewarmDefaultRealtimeRenderPlan(int sampleRate)
+        => PrewarmDefaultRealtimeRenderPlan(sampleRate, default);
+
+    internal void PrewarmDefaultRealtimeRenderPlan(int sampleRate, CancellationToken token)
     {
         if (sampleRate <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(sampleRate));
         }
-        CanonicalCompiledResult result = CompileForPlayback(0, null);
+        token.ThrowIfCancellationRequested();
+        long generation;
+        lock (_sync) generation = _sampleDomainGeneration;
+        CanonicalCompiledResult result = CompileForPlayback(0, null, token);
+        token.ThrowIfCancellationRequested();
         if (!result.IsConsumable || result.IsPartial || result.EndTick == result.StartTick
             || TempoSampleMap.ProjectFrameCount(result, sampleRate) == 0) return;
-        _ = GetOrCreateRealtimeBasePlan(result, sampleRate);
+        _ = GetOrCreateRealtimeBasePlan(result, sampleRate, token, generation);
     }
 
     private MidiRenderPlan GetOrCreateRealtimeBasePlan(
         CanonicalCompiledResult result,
-        int sampleRate)
+        int sampleRate, CancellationToken token = default, long? expectedGeneration = null)
     {
         (long Fingerprint, long StartTick, long EndTick, int SampleRate) key =
             (result.Fingerprint, result.StartTick, result.EndTick, sampleRate);
@@ -1057,6 +1073,9 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            token.ThrowIfCancellationRequested();
+            if (expectedGeneration.HasValue && expectedGeneration != _sampleDomainGeneration)
+                throw new OperationCanceledException("Stale preparation.");
             if (_executionMode == ProjectCompilationExecutionMode.Background
                 && !IsCompilationCurrentCore())
             {
@@ -1073,10 +1092,11 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
         // Projection is deliberately outside _sync. A very dense Project can
         // take noticeable CPU time here; background prewarming must never make
         // an edit wait on this session lock.
-        MidiRenderPlan created = MidiRenderPlanAdapter.CreateRealtime(result, sampleRate);
+        MidiRenderPlan created = MidiRenderPlanAdapter.CreateRealtime(result, sampleRate, token);
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            token.ThrowIfCancellationRequested();
             if (generation == _sampleDomainGeneration)
             {
                 if (_realtimePlans.TryGetValue(key, out MidiRenderPlan? concurrent))
@@ -1564,6 +1584,18 @@ public sealed class ProjectCompilationSession : IDisposable, IRealtimePlaybackCa
             return new ProjectEditLockLease(this, playbackRead: true);
         }
     }
+
+    // The playback read lease already excludes new edits. Only a writer that
+    // passed admission just before the lease may still be finishing. The fast
+    // path is non-blocking even when that writer is publishing a large edit.
+    internal bool TryObserveSourcePublication()
+    {
+        if (!Monitor.TryEnter(_projectGate)) return false;
+        Monitor.Exit(_projectGate);
+        return true;
+    }
+
+    internal long SampleDomainGeneration => Volatile.Read(ref _sampleDomainGeneration);
 
     internal void WaitForSourcePublication(CancellationToken cancellationToken)
     {

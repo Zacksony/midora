@@ -22,6 +22,11 @@ public static class MidiRenderPlanAdapter
         => CreateCore(compiled, sampleRate, audibleTrackIds: null,
             preserveFilteredTrackEvents: false, restrictToFileSampleRateRange: false);
 
+    internal static MidiRenderPlan CreateRealtime(
+        CanonicalCompiledResult compiled, int sampleRate, CancellationToken cancellationToken)
+        => CreateCore(compiled, sampleRate, audibleTrackIds: null,
+            preserveFilteredTrackEvents: false, restrictToFileSampleRateRange: false, cancellationToken);
+
     public static MidiRenderPlan CreateRealtime(
         CanonicalCompiledResult compiled,
         int sampleRate,
@@ -144,6 +149,7 @@ public static class MidiRenderPlanAdapter
                 orderedFragmentEvents = new(fragmentEvents.Length);
             for (int eventIndex = 0; eventIndex < fragmentEvents.Length; eventIndex++)
             {
+                if ((eventIndex & 1023) == 0) cancellationToken.ThrowIfCancellationRequested();
                 CanonicalAudioUnitEvent value = fragmentEvents[eventIndex];
                 if (!IsSupportedByInitialReleaseAudioProjection(value.Message))
                 {

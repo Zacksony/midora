@@ -2,9 +2,9 @@
 
 2026-12-23 · [工作台](README.md) · [修订 6 · 11/11](18-Batch-VI-Decisions.md) · [修订 7 · 7/7](20-Batch-VI-Follow-up.md#questions) · [修订 8 · 1/1](20-Batch-VI-Follow-up.md#q-aud20) · [工程复测与人工清单](19-Batch-VI-Verification.md) · [调查](15-Batch-VI-Investigation.md#results) / [原始读数](16-Batch-VI-Observations.md)
 
-**状态：[VI-0 工程基线](21-Batch-VI-Baseline.md)已建立，[VI-a1 停止接收](22-Batch-VI-a1.md)、[VI-a2 异步停止](23-Batch-VI-a2.md)已实施，a3 未触发。[VI-b1 端点排尽](25-Batch-VI-b1.md)、[VI-b2 采样边界](26-Batch-VI-b2.md)、[VI-c 主窗提示](27-Batch-VI-c.md)已实施；待[① UAT-EP-09.a～c](27-Batch-VI-c.md#uat)验收，下一步 [VI-d0](24-Batch-VI-d0-Startup.md)。** W8 调查与 W9 实验已交付。修订 6～11 的 30 项决定均已确认，连同前五轮共 87/87。06、07 的原始占位和最终答复分别保留，两处正确性缺陷并入 [b2](#zero)。本表是计划，不登记 UAT-EP-09/10 通过。
+**状态：[VI-0 工程基线](21-Batch-VI-Baseline.md)已建立，[VI-a1 停止接收](22-Batch-VI-a1.md)、[VI-a2 异步停止](23-Batch-VI-a2.md)已实施，a3 未触发。[VI-b1 端点排尽](25-Batch-VI-b1.md)、[VI-b2 采样边界](26-Batch-VI-b2.md)、[VI-c 主窗提示](27-Batch-VI-c.md)已实施；待[① UAT-EP-09.a～c](27-Batch-VI-c.md#uat)验收，[VI-d0](28-Batch-VI-d0.md)已实施，下一步 VI-d。** W8 调查与 W9 实验已交付。修订 6～11 的 30 项决定均已确认，连同前五轮共 87/87。06、07 的原始占位和最终答复分别保留，两处正确性缺陷并入 [b2](#zero)。本表是计划，不登记 UAT-EP-09/10 通过。
 
-**2026-12-25 追加 EP-31：** 已确认 VI-c → [VI-d0 起播与试听](24-Batch-VI-d0-Startup.md) → VI-d → VI-e → VI-f。[修订 9 已确认 4/4](24-Batch-VI-d0-Startup.md#questions)，[修订 10 已确认 4/4](24-Batch-VI-d0-Startup.md#follow-up)，[修订 11 已确认 3/3](24-Batch-VI-d0-Startup.md#preview-questions)。[11 项结论及采用条件](24-Batch-VI-d0-Startup.md#decisions)已整理，未实施，人工验收并入②。
+**2026-12-25 追加 EP-31：** 已确认 VI-c → [VI-d0 起播与试听](24-Batch-VI-d0-Startup.md) → VI-d → VI-e → VI-f。[修订 9 已确认 4/4](24-Batch-VI-d0-Startup.md#questions)，[修订 10 已确认 4/4](24-Batch-VI-d0-Startup.md#follow-up)，[修订 11 已确认 3/3](24-Batch-VI-d0-Startup.md#preview-questions)。[11 项结论及采用条件](24-Batch-VI-d0-Startup.md#decisions)已整理；[实施、实验和复测](28-Batch-VI-d0.md)独立保留，人工验收并入②。
 
 **先冻结失败对照，修复会改变结果的边界，再比较速度。** 停止、提示、起播、多轨、连续循环分步交付。可先做 VI-0、a 和 b2 的独立对照；d 的分页优化不得建立在漏事件的参考上。W9 已决定进入产品设计，手动交接按 15～20 A 设计，先做[输入次序对照](19-Batch-VI-Verification.md#handoff-order)，再接真实交付边界。
 
@@ -18,7 +18,7 @@
 | [VI-a](#stop) W8·EP-17 | 连续索引、停止期间主窗可响应；按实测决定是否延后接收 | 0；a3 取决于 [02](18-Batch-VI-Decisions.md#q-aud02) | 中高 / 大 | ① |
 | [VI-b](#end) W8/W9 公共边界 | 端点收尾、任务零帧、局部零帧段、同帧事件完整性 | b1 接 a2；b2 可从 0 独立开始。[03、06、07 已定](18-Batch-VI-Decisions.md)；[13 A、14 A](20-Batch-VI-Follow-up.md#questions) 分别处理定长预览与 WAV | 高 / 大 | ① |
 | [VI-c](#tip) W8·EP-21 | 常用文字提示不新开弹出窗 | 独立于音频；[04](18-Batch-VI-Decisions.md#q-aud04) | 中 / 中 | ① |
-| [VI-d0](#startup) W8·EP-31 | 主播放首帧与试听分别提速；验证供给、设备交接、落点和事件乐器预备 | b1、b2、c 后重建对照；[21～24 已确认](24-Batch-VI-d0-Startup.md#questions)，[25～28 已确认](24-Batch-VI-d0-Startup.md#follow-up)，[29～31 已确认](24-Batch-VI-d0-Startup.md#preview-questions) | 高 / 大 | ② |
+| [VI-d0](#startup) W8·EP-31 · [已实施](28-Batch-VI-d0.md) | 主播放首帧与试听分别提速；验证供给、设备交接、落点和事件乐器预备 | b1、b2、c 后重建对照；[21～24 已确认](24-Batch-VI-d0-Startup.md#questions)，[25～28 已确认](24-Batch-VI-d0-Startup.md#follow-up)，[29～31 已确认](24-Batch-VI-d0-Startup.md#preview-questions) | 高 / 大 | ② |
 | [VI-d](#cold) W8·EP-23 | 减少冷播小窗口分配和重复遍历 | 0、b2.2～3 与 d0 移交；先复用工作区，再测页和目录 | 中高 / 大 | ② |
 | [VI-e](#hot) W8·EP-23 | 热播按流复用已校验的整块 | 复跑 d0 起播；与 d 分开测；与 a1 的 Pack 读写互验 | 中 / 中 | ② |
 | [VI-f](#monitor) W8·EP-23 | 监听状态求值不拖主窗；输出切换另过验证 | d/e 后；f2 取决于 [05](18-Batch-VI-Decisions.md#q-aud05) | 高 / 大 | ② |
@@ -168,6 +168,8 @@
 - [27 追加：d0.PW](24-Batch-VI-d0-Startup.md#preview-preparation) 在打开或编辑活动事件乐器后，独立比较共享上下文、键相关首窗的收益与浪费。与 23 共用后台总预算，不复用其直接实装授权。[31 B：PW3 单独验证原生采样预载](24-Batch-VI-d0-Startup.md#sample-preload)。先证实资源上限、可回收与前台让位，不能证明则记录具体限制，不运行原生组、不影响正式 Preparing 和 PW0～2。
 
 [工程复测](19-Batch-VI-Verification.md#startup)保留修正前和正确参考。按 [24 A](24-Batch-VI-d0-Startup.md#q-aud24)，未达性能目标仍可继续：首批供给的查询/排序、PCM 读验分别交给 d、e，沿用 d0 对照复验；其他剩余问题单列。等待设备或试听预处理实验决定不阻断无关优化，未获批准的实验方案不进入后续正式基准。硬门不变。
+
+[本机配对及未达项](28-Batch-VI-d0.md)保留。采用单次预约、供给与预填双条件、同键准备合并和试听手势修复。跨次保留、设备提示、推测落点、按键预编译及采样推测均不进入正式对照。d/e 复测要区分首个工程与同进程后续工程、事件供给与热读。 [后续设备决策 Q-AUD32](28-Batch-VI-d0.md#follow-up) 不改变本次 D1 的冻结口径。
 
 <a id="cold"></a>
 

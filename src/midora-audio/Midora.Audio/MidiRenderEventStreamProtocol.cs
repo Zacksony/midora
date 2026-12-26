@@ -373,6 +373,25 @@ public sealed class MidiRenderEventStreamReader : IDisposable
             TaskScheduler.Default);
     }
 
+    // Publication is independent of the renderer's partial safe frontier.
+    // Waiting for SafeThroughFrame here would deadlock with a full event
+    // ring behind a full PCM ring. The producer flushes before publishing.
+    internal bool HasStartupPrefix(int sampleRate, long totalFrameCount)
+    {
+        if (IsFaulted)
+            throw new InvalidDataException("The rolling MIDI event reader failed during preparation.");
+        if (!_control.TryReadPublishedState(out var state)) return false;
+        if (state.IsFaulted)
+            throw new InvalidDataException("The rolling MIDI event producer failed during preparation.");
+        if (state.Generation != 0 || state.BaseRecordOffset != 0 ||
+            state.ThroughFrame > totalFrameCount || state.IsCompleted && state.ThroughFrame != totalFrameCount)
+            throw new InvalidDataException("The initial rolling MIDI event prefix is inconsistent with the plan.");
+        int window = RollingAudioPreparationPolicy.MillisecondsToFrames(
+            sampleRate, RollingAudioPreparationPolicy.StartupMilliseconds);
+        // A short range has one more publication: its terminal suffix.
+        return totalFrameCount <= window ? state.IsCompleted : state.ThroughFrame >= window;
+    }
+
     public long SafeThroughFrame => Volatile.Read(ref _safeThroughFrame);
     public bool IsCompleted => Volatile.Read(ref _completed) != 0;
     public bool IsFaulted => Volatile.Read(ref _faulted) != 0;
@@ -485,7 +504,7 @@ public sealed class MidiRenderEventStreamReader : IDisposable
                     // N+1's loaded count. Dense streams make that race wide
                     // enough to fault the reader during Mute/Solo replacement.
                     MidiRenderEventStreamPublishedState published =
-                        _control.ReadPublishedState();
+                        _control.ReadPublishedState(_cancellation.Token);
                     if (published.IsFaulted)
                     {
                         Volatile.Write(ref _faulted, 1);
@@ -546,7 +565,7 @@ public sealed class MidiRenderEventStreamReader : IDisposable
                         Volatile.Write(ref _writePosition, write + enqueued);
                     }
                     MidiRenderEventStreamPublishedState latest =
-                        _control.ReadPublishedState();
+                        _control.ReadPublishedState(_cancellation.Token);
                     if (latest.Generation == _activeGeneration)
                     {
                         published = latest;
@@ -656,44 +675,45 @@ internal sealed class MidiRenderEventStreamControl : IDisposable
     }
 
     public long RequestedThroughFrame => _view.ReadInt64(RequestedOffset);
-    public MidiRenderEventStreamPublishedState ReadPublishedState()
+    public MidiRenderEventStreamPublishedState ReadPublishedState() => ReadPublishedState(default);
+
+    internal MidiRenderEventStreamPublishedState ReadPublishedState(CancellationToken token)
     {
+        SpinWait wait = new();
+        long deadline = 0;
         while (true)
         {
-            long before = _view.ReadInt64(SequenceOffset);
-            if ((before & 1) != 0)
-            {
-                Thread.SpinWait(1);
-                continue;
-            }
-            Thread.MemoryBarrier();
-            long recordCount = _view.ReadInt64(CommittedCountOffset);
-            long throughFrame = _view.ReadInt64(CommittedThroughOffset);
-            int state = _view.ReadInt32(StateOffset);
-            long generation = _view.ReadInt64(GenerationOffset);
-            long baseRecordOffset = _view.ReadInt64(BaseRecordOffset);
-            Thread.MemoryBarrier();
-            long after = _view.ReadInt64(SequenceOffset);
-            if (before == after && (after & 1) == 0)
-            {
-                if (recordCount < 0
-                    || throughFrame < 0
-                    || state is < 0 or > 2
-                    || generation < 0
-                    || baseRecordOffset < 0
-                    || baseRecordOffset > (long.MaxValue / RecordByteCount) - recordCount)
-                {
-                    throw new InvalidDataException(
-                        "The rolling MIDI event stream published an invalid state.");
-                }
-                return new(
-                    recordCount,
-                    throughFrame,
-                    state,
-                    generation,
-                    baseRecordOffset);
-            }
+            if (TryReadPublishedState(out var state)) return state;
+            token.ThrowIfCancellationRequested();
+            if (wait.Count > 0 && Environment.TickCount64 >= deadline)
+                throw new TimeoutException("The rolling MIDI event publication did not complete.");
+            if (wait.Count == 0) deadline = Environment.TickCount64 + 30_000;
+            wait.SpinOnce();
         }
+    }
+
+    // One attempt for callers which must still service Stop while a writer
+    // is between the two sequence publications.
+    internal bool TryReadPublishedState(out MidiRenderEventStreamPublishedState snapshot)
+    {
+        snapshot = default;
+        long before = _view.ReadInt64(SequenceOffset);
+        if ((before & 1) != 0) return false;
+        Thread.MemoryBarrier();
+        long recordCount = _view.ReadInt64(CommittedCountOffset);
+        long throughFrame = _view.ReadInt64(CommittedThroughOffset);
+        int state = _view.ReadInt32(StateOffset);
+        long generation = _view.ReadInt64(GenerationOffset);
+        long baseRecordOffset = _view.ReadInt64(BaseRecordOffset);
+        Thread.MemoryBarrier();
+        if (before != _view.ReadInt64(SequenceOffset)) return false;
+
+        if (recordCount < 0 || throughFrame < 0 || state is < 0 or > 2 || generation < 0
+            || baseRecordOffset < 0 || baseRecordOffset > (long.MaxValue / RecordByteCount) - recordCount)
+            throw new InvalidDataException("The rolling MIDI event stream published an invalid state.");
+
+        snapshot = new(recordCount, throughFrame, state, generation, baseRecordOffset);
+        return true;
     }
 
     public static MidiRenderEventStreamControl Create(string name)

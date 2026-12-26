@@ -154,7 +154,7 @@ Segment 预览如果绑定到项目时间位置，应按该位置解析 Tempo、
 预览编译不占用 Project 正式编译资源，但仍应模拟 Channel Group 需求。如果单实例需求超过系统上限，应报错。
 Segment 预览应遵守 Segment End 硬边界和 Reset 规则。
 
-第 13.22.7、13.24.5 节定义的 held Preview 是唯一允许 Gate Length 在 Gate Start 时尚未确定的 Preview CompileContext。它必须复用同一 Event Instrument 展开、Mapping、生命周期、资源分配、同 tick 排序和 canonical 消费管线，但采用因果增量语义：
+第 13.22.7 节定义的 held Preview 是唯一允许 Gate Length 在 Gate Start 时尚未确定的 Preview CompileContext。它必须复用同一 Event Instrument 展开、Mapping、生命周期、资源分配、同 tick 排序和 canonical 消费管线，但采用因果增量语义：
 
 ```text
 Gate Start 至 Gate End 前：MappingContext.gateLength = Int64.MaxValue

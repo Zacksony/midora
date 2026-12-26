@@ -1,0 +1,264 @@
+#requires -Version 7.2
+# Offline reader checks. Do not start the reported subjects or extract files.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$Quick,
+    [Parameter(Mandatory)][string]$Gesture,
+    [Parameter(Mandatory)][string]$Pitch,
+    [Parameter(Mandatory)][string]$Cancel,
+    [string]$Preview,
+    [string]$Settings,
+    [string]$Edit,
+    [string]$Seek,
+    [string]$Quota,
+    [string]$Previews,
+    [string]$Change,
+    [string]$Protected,
+    [string]$Held,
+    [string]$Slots,
+    [string]$Auditions,
+    [string]$LongClock
+)
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+. "$PSScriptRoot/PlaybackReport.ps1"
+. "$PSScriptRoot/PlaybackStartupReport.ps1"
+$reader="$PSScriptRoot/Compare-PlaybackStartup.ps1"
+$parent=[IO.Directory]::CreateDirectory("$PSScriptRoot/../../.tmp")
+if($parent.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)){ throw 'Unsafe temporary root' }
+$work=(New-Item -ItemType Directory -Path "$($parent.FullName)/VI-check-startup-$([guid]::NewGuid().ToString('N'))").FullName
+$path=Join-Path $work 'variant.json'
+
+function Reject($description, $edit) {
+    $copy=$raw | ConvertFrom-Json -AsHashtable -Depth 32
+    $run=$copy.Runs[0]
+    $values=@($run.Rows | ForEach-Object data)
+    $items=@($values | Where-Object { $_.test -in 'gesture','pitch','audition','startup','interruption' })
+    $item=$items[0]
+    & $edit
+    $copy | ConvertTo-Json -Depth 32 -Compress | Set-Content -LiteralPath $path -Encoding utf8NoBOM
+    try { $null=& $reader -Candidate $path -Baseline $subject -AsData }
+    catch {
+        if (!$_.Exception.Message.StartsWith('Startup report:')) { throw }
+        return $description
+    }
+    throw "Accepted damaged report: $description"
+}
+function Mark([int]$kind) {
+    foreach($m in $item.marks) { if ($m[3] -eq $kind) { return ,$m } }
+    throw "Missing mark $kind"
+}
+
+function Reject-Offline($test, $expected, $edit) {
+    $copy=$raw | ConvertFrom-Json -AsHashtable -Depth 32
+    $values=@($copy.Runs[0].Rows | ForEach-Object data)
+    & $edit
+    $copy | ConvertTo-Json -Depth 32 -Compress | Set-Content -LiteralPath $path -Encoding utf8NoBOM
+    try { $null=& "$PSScriptRoot/Export-PlaybackBaseline.ps1" -Inspect $path }
+    catch {
+        if (!$_.Exception.Message.StartsWith($expected)) { throw }
+        return $test
+    }
+    throw "Accepted broken offline report: $test"
+}
+
+try {
+    foreach ($offline in $Protected,$Held) {
+        if (!$offline) { continue }
+        $null=& "$PSScriptRoot/Export-PlaybackBaseline.ps1" -Inspect $offline
+        $raw=Read-PlaybackReport $offline | ConvertTo-Json -Depth 32 -Compress
+        if ($offline -eq $Protected) {
+            Reject-Offline 'pitch output gain' 'Invalid protected pitch level' { $values[2].peak=1.0 }
+            Reject-Offline 'pitch maximum voices' 'Invalid protected pitch level' { $values[2].voices=500 }
+            Reject-Offline 'wrong protected key' 'Invalid protected pitch level' { $values[2].key-- }
+            Reject-Offline 'missing level check' 'Missing startup levels' { $values[-2].maximum=1.0 }
+        } else {
+            Reject-Offline 'PW1/PW2 difference' 'Mismatched warm PCM' {
+                $pcm=@($values | Where-Object test -eq 'held-pcm')
+                $pcm[4].digest='0'*64
+            }
+            Reject-Offline 'gate length replaced with frontier' 'Invalid warm PCM' {
+                $pcm=@($values | Where-Object test -eq 'held-pcm')
+                $pcm[0].held=$pcm[0].Tick
+            }
+            Reject-Offline 'allocation in pitch preparation' 'Invalid pitch measurement' { $values[-2].allocation=1 }
+            Reject-Offline 'two identical protection modes' 'Missing pitch cost measurement' { $values[-2].limiter=$false }
+            Reject-Offline 'negative pull time' 'Invalid pitch measurement clock' { $values[-2].pullUs[0]=-1 }
+        }
+    }
+    foreach ($subject in $Quick,$Gesture,$Pitch,$Cancel,$Preview,$Settings,$Edit,$Seek,$Quota,$Previews,$Change,$Slots,$Auditions,$LongClock) {
+        if (!$subject) { continue }
+        $report=Read-PlaybackReport $subject
+        $raw=$report | ConvertTo-Json -Depth 32 -Compress
+        $reference=@(& $reader -Candidate $subject -Baseline $subject -AsData)
+        if (!$reference.Count -or ($reference | Where-Object Delta)) { throw 'Bad positive pair' }
+        switch ($report.Case) {
+            'quick' {
+                Reject 'incomplete' { $copy.Complete=$false }
+                Reject 'sticky rejection' { $copy['EvidenceRejected']=$true }
+                Reject 'unmatched probe' { $values[1].probe='different' }
+                Reject 'guard' { $run.Guard.stopReason='timeout' }
+                Reject 'clock' { $values[4].initialization[1][4]++ }
+                Reject 'row order' { $run.Rows[3].seq++ }
+                Reject 'owner' { $item.serial++ }
+                Reject 'pid' { (Mark 40)[2]=$item.uiPid }
+                Reject 'creation' { (Mark 29)[4]++ }
+                Reject 'zero content' { (Mark 40)[5]=0 }
+                Reject 'early submission' { (Mark 40)[1]=(Mark 2)[1]-1 }
+                Reject 'duplicate submission' { $item.marks+=,@(16000,(Mark 40)[1],$item.workerPid,40,1,1,1,1) }
+                Reject 'overrun' { (Mark 52)[6]++ }
+                Reject 'allocation' { (Mark 52)[4]++ }
+                Reject 'terminal' { (Mark 53)[4]-- }
+                Reject 'wrong input' { $values[4].input='different' }
+                Reject 'wrong rate' { (Mark 30)[4]++ }
+                Reject 'wrong buffer' { (Mark 36)[4]++ }
+                Reject 'device' { @($values | Where-Object { $_.test -eq 'device' })[-1].token='different' }
+                Reject 'wrong revision' { $item.revision++ }
+                Reject 'incorrect partial match' { $item.Hits++ }
+                Reject 'hot missing block' { $items[1].Hits-- }
+                Reject 'unmatched interval' { $item.wait+=50 }
+                Reject 'wrong stop' { $item.stop = $item.end }
+                Reject 'no PCM' { (Mark 34)[4]=0 }
+                Reject 'wrong coverage' { (Mark 24)[4]-- }
+                Reject 'publication before demand' { (Mark 25)[1]=(Mark 24)[1]-1 }
+                Reject 'reversed prefix' { @($item.marks | Where-Object { $_[3] -eq 25 })[1][4]=(Mark 25)[4]-1 }
+                Reject 'missing first slice' { $omit=(Mark 25)[0]; $item.marks=@($item.marks | Where-Object { $_[0] -ne $omit }) }
+                Reject 'decreasing prefix count' { @($item.marks | Where-Object { $_[3] -eq 25 })[1][5]=0 }
+                Reject 'premature terminal' { (Mark 25)[6]=1 }
+                Reject 'visible before demand' { (Mark 27)[1]=(Mark 24)[1]-1 }
+                Reject 'missing hot silence' { foreach($m in $items[1].marks){ if($m[3] -eq 25){$m[5]=1; break} } }
+                Reject 'metadata without events' { $item.producer=$null }
+                Reject 'not committed' { foreach($m in $item.marks){ if($m[3] -eq 25){$m[4]=0} } }
+                Reject 'late publication' { foreach($m in $item.marks){ if($m[3] -eq 25){$m[1]=$item.end} } }
+                Reject 'empty data' { $copy.Runs=@() }
+                # Repacking changes the physical file hash, not the process.
+                $raw | Set-Content -LiteralPath $path -Encoding utf8NoBOM
+                if ((Get-FileHash -LiteralPath $path).Hash -eq (Get-FileHash -LiteralPath $subject).Hash) {
+                    Add-Content -LiteralPath $path -Value ' ' -Encoding utf8NoBOM
+                }
+                try {
+                    $null=& "$PSScriptRoot/Read-PlaybackStartupPairs.ps1" -Before $subject -After $path -AsData
+                    throw 'Accepted a second copy of the same run as independent data'
+                } catch {
+                    if (!$_.Exception.Message.StartsWith('Repeated process witness:')) { throw }
+                    'repacked process'
+                }
+                # Duplicate the finalization path, not just the offline reader.
+                $output=Join-Path $work 'results.json'
+                try {
+                    $null=Complete-StartupReport $report $work
+                    $published=Read-PlaybackReport $output
+                    if (!$published.Passed) { throw 'A complete valid run did not publish' }
+                    $sample=@($published.Runs[0].Rows | ForEach-Object data | Where-Object test -eq 'startup')[0]
+                    $eventStream=$sample.marks
+                    foreach ($m in $eventStream) {
+                        if ($m[3] -eq 25) { $m[1]=$sample.end }
+                    }
+                    try {
+                        $null=Complete-StartupReport $published $work
+                        throw 'Published invalid timing as a successful measurement'
+                    } catch {
+                        if ($_.Exception.Message -cne 'Startup report: started before prefix') { throw }
+                    }
+                    $bad=Read-PlaybackReport $output
+                    if ($bad.Passed -or !$bad.EvidenceRejected -or !$bad.Complete -or $bad.Violations -or
+                        $bad.Runs[0].Rows.Count -ne $report.Runs[0].Rows.Count) { throw 'Lost evidence verdict' }
+                    'late publication on disk'
+                } finally {
+                    if (Test-Path -LiteralPath $output) { Remove-Item -LiteralPath $output }
+                    $pending=Join-Path $work 'results.new'
+                    if (Test-Path -LiteralPath $pending) { Remove-Item -LiteralPath $pending }
+                }
+            }
+            'gestures' {
+                Reject 'retracted' { $item.success=$true }
+                Reject 'action removed' { $item.action='key-focus' }
+                Reject 'lost ending' {
+                    $item=@($items | Where-Object { $_.test -eq 'gesture' -and $_.action -eq 'key-tail' })[0]
+                    (Mark 47)[3]=0
+                }
+                Reject 'lost key' { @($items | Where-Object { $_.test -eq 'gesture' -and $_.action -eq 'key-tail' })[0].success=$false }
+            }
+            'pitch' {
+                Reject 'unprotected' { $item=@($items | Where-Object { $_.test -eq 'pitch' })[0]; (Mark 60)[5]=0 }
+                Reject 'release before takeover' { $item=@($items | Where-Object { $_.test -eq 'pitch' })[0]; (Mark 63)[1]=(Mark 61)[1]-1 }
+                Reject 'unreleased' { $item=@($items | Where-Object { $_.test -eq 'pitch' })[0]; (Mark 63)[3]=0 }
+            }
+            'cancel' {
+                Reject 'late delivery' { $item.cancellation[-1][3]=40 }
+                Reject 'locked' { $item.editable=$false }
+                Reject 'never stalled' { foreach($m in $item.cancellation){ if($m[3] -eq 55){$m[3]=0} } }
+            }
+            'preview' {
+                Reject 'lost physical release' { (Mark 47)[3]=0 }
+                Reject 'no output after release' { (Mark 48)[3]=0 }
+                Reject 'late notification charged to gate' { (Mark 66)[6]+=5000 }
+                Reject 'delivery is from another frontier' { (Mark 48)[6]++ }
+                Reject 'wrong input owner' { (Mark 65)[4]++ }
+                Reject 'selector release missing' {
+                    $item=@($items | Where-Object { $_.test -eq 'audition' -and $_.name -eq 'P4-short' })[0]
+                    (Mark 74)[3]=0
+                }
+            }
+            'settings' {
+                Reject 'old worker not closed' { $item.closed=$false }
+                Reject 'unrelated worker' { $item.replaced++ }
+                Reject 'cancellation not early' { $item.released=$item.end }
+                Reject 'wrong duration after replacing worker' { $items[1].gate.FinalGateLengthTicks++ }
+            }
+            'edit' {
+                Reject 'prior revision' { $items[2].revision-- }
+            }
+            'seek' {
+                Reject 'wrong start tick' { $items[2].from++ }
+            }
+            'quota' {
+                Reject 'quota still bound' { $items[1].Bound++ }
+                Reject 'stale cache' { $items[3].Hits++ }
+                Reject 'more than the edited track' { $items[3].producer.EmittedRecordCount++ }
+                Reject 'unexpected transfer on undo' { $items[5].producer.EmittedRecordCount++ }
+            }
+            'previews' {
+                Reject 'reused canceled gesture' { ($values | Where-Object test -eq 'warm')[0].Used=$true }
+                Reject 'wrong warm mode' { ($values | Where-Object test -eq 'warm')[1].mode='corrupt' }
+                Reject 'over budget' { ($values | Where-Object test -eq 'warm')[2].Outcome='over' }
+                Reject 'unreported preparation' { ($values | Where-Object test -eq 'warm')[3].test='skip' }
+                Reject 'bad preparation name' { ($values | Where-Object test -eq 'warm')[4].name='missing' }
+            }
+            'auditions' {
+                Reject 'wrong SubVoice selection' { $items[2].keyboardSub=$false }
+                Reject 'unexpected solo' { $items[0].keyboardSub=$true }
+            }
+            'long-clock' {
+                Reject 'shortened cold' { $items[0].producer.EmittedRecordCount-- }
+                Reject 'wrong hot cutoff' { $items[1].limitMs=1000 }
+                Reject 'clock before playback' { ($values | Where-Object test -eq clock)[0].begin=$items[0].observed-1 }
+                Reject 'lost long clock' { ($values | Where-Object test -eq clock)[0].serial++ }
+                Reject 'bad pause accounting' { ($values | Where-Object test -eq clock)[0].pauseOrigin=-1 }
+                Reject 'missing slow channel' { ($values | Where-Object test -eq clock)[0].longCounts[2]=-1 }
+                Reject 'negative window count' { $items[0].producer.QueriedWindowCount=-1 }
+                Reject 'missing suppression count' { $items[1].producer.Remove('FullySuppressedWindowCount') }
+                Reject 'fractional window count' { $items[1].producer.QueriedWindowCount=3.5 }
+                Reject 'negative desktop allocation' { $items[0].ui.alloc=-1 }
+            }
+            'slots' {
+                Reject 'missing slot build' { $copy.Subject.Remove('SlotScript') }
+                Reject 'never held the read' { foreach($m in $items[1].cancellation){ if($m[3] -eq 77){$m[3]=0} } }
+                Reject 'edit allowed before response' { $items[1].locked=$false }
+                Reject 'wrong reply generation' { foreach($m in $items[1].cancellation){ if($m[3] -eq 82){$m[4]++} } }
+                Reject 'insufficient hot prefix' { foreach($m in $items[1].cancellation){ if($m[3] -eq 25){$m[4]=0} } }
+                Reject 'empty first slot' { $item=$items[2]; (Mark 79)[5]=0 }
+                Reject 'no retry' { $items[3].Hits=0 }
+            }
+            'change' {
+                Reject 'batch edit missing revision' { $items[5].revision-- }
+                Reject 'stale end marker' { $items[11].total=$items[10].total }
+                Reject 'incorrect undo hit' { $items[8].Hits=0 }
+            }
+            default { throw 'Unknown case' }
+        }
+    }
+} finally {
+    if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
+    [IO.Directory]::Delete($work)
+}

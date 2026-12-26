@@ -226,6 +226,21 @@ if($StopCommands){
     Reject 'duplicate stop while saving' {param($r) ($r.Runs[0].Rows.data | Where-Object { $_['action'] -eq 'save' }).stops++} 'window stop command' -Report $StopCommands
     Reject 'unlocked during shutdown' {param($r) ($r.Runs[0].Rows.data | Where-Object { $_['action'] -eq 'reset' }).lockHeld=$false} 'window stop command' -Report $StopCommands
     Reject 'preview owner leak' {param($r) ($r.Runs[0].Rows.data | Where-Object test -eq 'auditions').clean=$false} 'Preview owner leaked' -Report $StopCommands
+    $audition=(Read-PlaybackReport $StopCommands).Runs[0].Rows.data | Where-Object test -eq 'auditions'
+    if($audition.Contains('gateMeasured') -and $audition.gateMeasured) {
+        Reject 'missing keyboard handoff' {param($r) ($r.Runs[0].Rows.data | Where-Object test -eq 'auditions').gateMeasured='false'} 'Invalid keyboard measurement flag' -Report $StopCommands
+        Reject 'substituted key release duration' {param($r) ($r.Runs[0].Rows.data | Where-Object test -eq 'auditions').releaseTicks++} 'Keyboard handoff not measured' -Report $StopCommands
+        Reject 'unobserved key release' {param($r) ($r.Runs[0].Rows.data | Where-Object test -eq 'auditions').deferred=$null} 'Keyboard handoff not measured' -Report $StopCommands
+        Reject 'unobserved immediate edit' {param($r) ($r.Runs[0].Rows.data | Where-Object test -eq 'auditions').interruptedOpen='false'} 'Keyboard handoff not measured' -Report $StopCommands
+        Reject 'lost immediate edit' {param($r) ($r.Runs[0].Rows.data | Where-Object test -eq 'auditions').keyboard=3} 'Preview owner leaked' -Report $StopCommands
+        if ((Read-PlaybackReport $StopCommands).Runs.Count -gt 1) {
+            Reject 'inconsistent keyboard handoff coverage' {param($r)
+                $a=$r.Runs[1].Rows.data | Where-Object test -eq 'auditions'
+                $a.gateMeasured=$false
+                $a.keyboard=3
+            } 'changed fixture KeyboardHandoff' -Report $StopCommands
+        }
+    }
     Reject 'unclean retirement' {param($r) ($r.Runs[0].Rows.data | Where-Object { $_['action'] -eq 'exit' }).clean=$false} 'window retirement' -Report $StopCommands
 }
 if($StopBarriers){

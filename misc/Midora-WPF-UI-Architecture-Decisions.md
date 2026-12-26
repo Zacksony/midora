@@ -235,7 +235,7 @@
 
 - 决定：Segment 与 SubVoice Piano Roll 的 Draw 空白放置共用一个 transient Note draft。Pointer Down 冻结 start tick 和默认 length；水平拖动改变 length，纵向拖动把当前 lane clamp 到 MIDI Key `0..127` 并改变 draft pitch。MouseUp 仅以最终 pitch/length 提交一次正式创建命令。
 - 决定：Pointer Down 以及每次 draft pitch 实际变化时，调用既有独立 pure-Note audition stream；该 stream 先 All Sound Off 再 NoteOn，不读取 Event Instrument、Mapping、Program 或其他事件。Pointer Up、Escape、capture 丢失和取消都执行 NoteOff + All Sound Off。
-- 依据：用户于 2026-08-15 明确要求创建 Note 时可上下拖动改变 Key 并即时试听。该决定替代 SRS 18.2.4 中“新建 Logical Note 不启动声音预览”的旧交互限制；未修改 SRS 原文。
+- 依据：用户于 2026-08-15 明确要求创建 Note 时可上下拖动改变 Key 并即时试听。该决定替代 SRS 18.2.4 中“新建 Logical Note 不启动声音预览”的旧交互限制；已于 VI-d0 按 Q-AUD12/28 同步 §13.24.5、§18.2 和 INV-039；输出链见 ADR-AUDIO-027。
 - 边界：试听只属于 transient interaction，不进入 Project、Undo/Redo、编译、canonical result、缓存或持久化；音频不可用时创建语义不改变。
 
 ## ADR-UI-033：选择集变换、精确起点冲突与受限批量表达式

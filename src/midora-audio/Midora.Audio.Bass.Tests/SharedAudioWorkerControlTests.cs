@@ -9,10 +9,29 @@ namespace Midora.Audio.Bass.Tests;
 public sealed class SharedAudioWorkerControlTests
 {
     [Fact]
-    public void CurrentRealtimeControlAbiIsVersionNine()
+    public void CurrentRealtimeControlAbiIsVersionTen()
     {
-        Assert.Equal(9, SharedAudioWorkerControl.ProtocolVersion);
+        Assert.Equal(10, SharedAudioWorkerControl.ProtocolVersion);
         Assert.Equal(88, System.Runtime.InteropServices.Marshal.SizeOf<AudioWorkerStatus>());
+    }
+
+    [Fact]
+    public void OnlySupersededExchangeRecordsAreStale()
+    {
+        foreach (var kind in Enum.GetValues<AudioWorkerControlCommandKind>())
+        {
+            var command = new AudioWorkerControlCommand(kind, default, 17);
+            bool exchanged = kind is AudioWorkerControlCommandKind.PersistentProbe
+                or AudioWorkerControlCommandKind.PersistentReleaseOutput
+                or AudioWorkerControlCommandKind.PersistentStartPlayback
+                or AudioWorkerControlCommandKind.PitchAuditionNoteOn
+                or AudioWorkerControlCommandKind.PitchAuditionNoteOff
+                or AudioWorkerControlCommandKind.PersistentShutdown;
+            Assert.False(command.IsRetiredExchange(16));
+            Assert.Equal(exchanged, command.IsRetiredExchange(17));
+            Assert.Equal(exchanged, command.IsRetiredExchange(long.MaxValue));
+            Assert.False((command with { Payload = 0 }).IsRetiredExchange(17));
+        }
     }
 
     [Fact]
@@ -108,6 +127,7 @@ public sealed class SharedAudioWorkerControlTests
         Assert.True(producer.TryEnqueuePersistentShutdown(105));
         Assert.True(producer.TryEnqueuePitchAuditionUpdate(64, 100));
         Assert.True(producer.TryEnqueuePitchAuditionEnd());
+        Assert.True(producer.TryEnqueuePersistentReleaseOutput(106));
         AssertPersistentCommand(
             consumer,
             AudioWorkerControlCommandKind.PersistentProbe,
@@ -135,6 +155,7 @@ public sealed class SharedAudioWorkerControlTests
         Assert.True(consumer.TryDequeue(out AudioWorkerControlCommand auditionEnd));
         Assert.Equal(AudioWorkerControlCommandKind.PitchAuditionEnd, auditionEnd.Kind);
         Assert.Equal(0, auditionEnd.Payload);
+        AssertPersistentCommand(consumer, AudioWorkerControlCommandKind.PersistentReleaseOutput, 106);
     }
 
     private static void AssertPersistentCommand(

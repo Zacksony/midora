@@ -56,6 +56,8 @@ dotnet test src/midora-desktop/midora-desktop.slnx -c Release -e MIDORA_INTERACT
 
 [VI-c 主窗提示](PlaybackBaseline.md#window-tips)：同控件开关、光标和输入的成对复算、生命周期与回退检查、人工验收项目生成。已有报告与样本生成均可静默使用；重跑窗口测量需要当次实窗与实际音频两项授权。
 
+[VI-d0 起播与试听](PlaybackBaseline.md#startup)：合成电平、音色与预备预算先离线检查；真实主窗到设备的起播、设备策略及试听组同时要求当次实窗与实时音频授权。归档回读不打开窗口或音频。
+
 ## 仅在用户明确同意后运行
 
 先说明要验证的范围及影响。每次只开所需项目与开关，有更小范围时按测试名继续筛选。实窗测试可能抢焦点、弹菜单和捕获鼠标；实时音频测试会访问真实输出设备，可能发声。它们不互相授权，不授权 computer-use、本地发布、提交或推送。

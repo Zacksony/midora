@@ -79,6 +79,56 @@ public sealed class AudioFrameRingBufferTests
         }
     }
 
+    [Theory]
+    [InlineData(960, 1056, 960)]
+    [InlineData(960, 2400, 960)]
+    [InlineData(882, 970, 882)]
+    [InlineData(160, 176, 160)]
+    [InlineData(961, 961, 961)]
+    [InlineData(4800, 2400, 3600)]
+    [InlineData(4800, 4096, 4096)]
+    public unsafe void StartupFillsTheFirstDevicePullEvenWhenLastWriteIsShort(
+        int capacity, int deviceFrames, int required)
+    {
+        var source = new CountingSource(capacity * 5);
+        using var ring = new AudioFrameRingBuffer(source.Format, capacity, deviceFrames);
+        using var worker = new AudioRenderAheadWorker(source, ring, Math.Min(256, capacity));
+        Assert.Equal(capacity, ring.CapacityFrameCount);
+        Assert.Equal(required, ring.PrefillFrameCount);
+        worker.Start();
+        Assert.True(SpinWait.SpinUntil(() => ring.AvailableFrameCount >= required, TimeSpan.FromSeconds(3)));
+        float* output = stackalloc float[required * 2];
+        var read = ring.PullFrames(output, required);
+        Assert.Equal(required, read.FrameCount);
+        Assert.Equal(0, ring.UnderrunCount);
+        for (int i = 0; i < required; i++) Assert.Equal(i, output[2 * i]);
+        worker.Stop();
+        Assert.False(ring.ProducerFaulted);
+        Assert.Equal(0, worker.RenderingThreadAllocatedBytes);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(191)]
+    [InlineData(769)]
+    [InlineData(959)]
+    public unsafe void DevicePrefillDoesNotPadShortSourcesOrWaitBeyondEof(int total)
+    {
+        var source = new CountingSource(total);
+        using var ring = new AudioFrameRingBuffer(source.Format, 960, 2400);
+        using var worker = new AudioRenderAheadWorker(source, ring, 256);
+        worker.Start();
+        Assert.True(SpinWait.SpinUntil(() => ring.ProducerCompleted, TimeSpan.FromSeconds(3)));
+        float* output = stackalloc float[960 * 2];
+        var result = ring.PullFrames(output, 960);
+        Assert.Equal(AudioPullStatus.EndOfStream, result.Status);
+        Assert.Equal(total, result.FrameCount);
+        for (int i = 0; i < 960; i++) Assert.Equal(i < total ? i : 0, output[2 * i]);
+        Assert.Equal(0, ring.UnderrunCount);
+        worker.Stop();
+        Assert.Equal(0, worker.RenderingThreadAllocatedBytes);
+    }
+
     [Fact]
     public unsafe void RenderAheadWorkerFinishesWithNoManagedAllocation()
     {

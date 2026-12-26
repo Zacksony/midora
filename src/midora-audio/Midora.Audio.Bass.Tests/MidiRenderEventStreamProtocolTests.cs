@@ -5,6 +5,69 @@ namespace Midora.Audio.Bass.Tests;
 public sealed class MidiRenderEventStreamProtocolTests
 {
     [Theory]
+    [InlineData(1)]
+    [InlineData(96_000)]
+    [InlineData(96_001)]
+    [InlineData(9_600_000)]
+    public void DemandDoesNotSatisfyStartupAndShortRangesRequireTheTerminalCommit(long frames)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string name = $"midora-prefix-{Guid.NewGuid():N}";
+        using var control = MidiRenderEventStreamControl.Create(name);
+        string path = Path.GetTempFileName();
+        try
+        {
+            using var reader = new MidiRenderEventStreamReader(new(name, path));
+            reader.RequestThrough(frames);
+            Assert.False(reader.HasStartupPrefix(48_000, frames));
+            long prefix = Math.Min(96_000, frames);
+            control.Publish(0, prefix - 1, false, 0, 0);
+            Assert.False(reader.HasStartupPrefix(48_000, frames));
+            control.Publish(0, prefix, false, 0, 0);
+            Assert.Equal(frames > 96_000, reader.HasStartupPrefix(48_000, frames));
+            control.Publish(0, frames, true, 0, 0);
+            Assert.True(reader.HasStartupPrefix(48_000, frames));
+            control.PublishFault();
+            Assert.Throws<InvalidDataException>(() => reader.HasStartupPrefix(48_000, frames));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Theory]
+    [InlineData(95999, true, 0)]
+    [InlineData(96001, false, 0)]
+    [InlineData(96000, true, 1)]
+    public void StartupRejectsTruncatedWrongLengthAndReplacementPrefixes(long through, bool terminal, long generation)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string name = $"midora-invalid-{Guid.NewGuid():N}";
+        using var control = MidiRenderEventStreamControl.Create(name);
+        string path = Path.GetTempFileName();
+        try
+        {
+            control.Publish(0, through, terminal, generation, 0);
+            using var reader = new MidiRenderEventStreamReader(new(name, path));
+            Assert.Throws<InvalidDataException>(() => reader.HasStartupPrefix(48_000, 96_000));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void IncompletePublicationCanBeCancelledWithoutWaitingForTheWriter()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string name = $"midora-partial-{Guid.NewGuid():N}";
+        using var control = MidiRenderEventStreamControl.Create(name);
+        using var map = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting(name);
+        using var view = map.CreateViewAccessor();
+        view.Write(48, 1L); // v5: unpaired sequence write
+        Assert.False(control.TryReadPublishedState(out _));
+        Assert.Throws<OperationCanceledException>(() => control.ReadPublishedState(new CancellationToken(true)));
+        view.Write(48, 2L);
+        Assert.True(control.TryReadPublishedState(out _));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void InvalidLastSourceDoesNotChangeDemandOrPermanentlyBypassCachedOwners(bool cacheHit)
@@ -132,6 +195,7 @@ public sealed class MidiRenderEventStreamProtocolTests
             reader.RequestThrough(10_000);
             Assert.True(SpinWait.SpinUntil(() => reader.IsCompleted, TimeSpan.FromSeconds(5)));
 
+            Assert.True(reader.HasStartupPrefix(plan.SampleRate, plan.TotalFrameCount));
             Assert.False(reader.TryPeek(out _));
             Assert.Equal(0, producer.Snapshot.EmittedRecordCount);
             Assert.True(producer.Snapshot.FullySuppressedWindowCount > 0);
@@ -428,6 +492,7 @@ public sealed class MidiRenderEventStreamProtocolTests
                     TimeSpan.FromSeconds(5)),
                 "The reader filled with future events without exposing a safe render frontier.");
             Assert.False(reader.IsFaulted);
+            Assert.True(SpinWait.SpinUntil(() => reader.HasStartupPrefix(1000, 1000), TimeSpan.FromSeconds(5)));
 
             int received = 0;
             long deadline = Environment.TickCount64 + 15_000;
@@ -557,6 +622,8 @@ public sealed class MidiRenderEventStreamProtocolTests
                     reader.Seek(1);
                 }
                 reader.RequestThrough(1);
+                if (pass == 0)
+                    Assert.True(SpinWait.SpinUntil(() => reader.HasStartupPrefix(48000, 1), TimeSpan.FromSeconds(5)));
                 long deadline = Environment.TickCount64 + 15_000;
                 int received = 0;
                 while (!reader.IsCompleted || reader.TryPeek(out _))

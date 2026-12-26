@@ -8,6 +8,8 @@ $ErrorActionPreference='Stop'
 $dir="$Destination/stop-timing"
 $utf8=[Text.UTF8Encoding]::new($false)
 function Replace-Anchor([string]$source,[string]$before,[string]$after){
+    $before=$before.Replace([string][char]13,'')
+    $after=$after.Replace([string][char]13,'')
     $pos=$source.IndexOf($before,[StringComparison]::Ordinal)
     if($pos -lt 0 -or $source.LastIndexOf($before,[StringComparison]::Ordinal) -ne $pos){
         throw "Review release instrumentation: $before"
@@ -45,8 +47,8 @@ $s=Replace-Anchor $s '_cancellation.Token.ThrowIfCancellationRequested();
                 _cancellation.Token.ThrowIfCancellationRequested();
                 Volatile.Write(ref _stopPhase, 2);
                 if (TryApplyPendingRewind('
-$s=Replace-Anchor $s 'if (producedThrough >= _totalFrameCount)' 'Volatile.Write(ref _stopPhase, 3);
-                if (producedThrough >= _totalFrameCount)'
+$s=Replace-Anchor $s 'bool terminal = producedThrough == _totalFrameCount;' 'Volatile.Write(ref _stopPhase, 3);
+                bool terminal = producedThrough == _totalFrameCount;'
 $s=Replace-Anchor $s 'MidiRenderEventDemandSnapshot demand = _demand.Capture();' 'Volatile.Write(ref _stopPhase, 4);
                 MidiRenderEventDemandSnapshot demand = _demand.Capture();'
 $s=Replace-Anchor $s 'foreach (ScheduledPortMidiMessage value in values)' 'Volatile.Write(ref _stopPhase, 5);

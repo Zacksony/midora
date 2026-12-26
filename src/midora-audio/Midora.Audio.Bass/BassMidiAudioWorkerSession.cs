@@ -7,7 +7,10 @@ namespace Midora.Audio.Bass;
 
 public readonly record struct BassMidiAudioWorkerProbeResult(
     int ActualSampleRate,
-    int ActualDeviceBufferFrameCount);
+    int ActualDeviceBufferFrameCount)
+{
+    public string? EndpointId { get; init; }
+}
 
 [SupportedOSPlatform("windows")]
 public sealed class BassMidiAudioWorkerSession : IDisposable, IBassMidiAudioWorkerSession

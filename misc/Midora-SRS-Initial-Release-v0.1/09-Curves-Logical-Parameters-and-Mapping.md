@@ -609,7 +609,7 @@ instance-local Gate horizon = Pre-Roll Ticks + MappingContext.gateLength
 
 `Cut Previous` 的截断点使用新实例的提前后 origin。若该点早于旧实例的 Logical Gate Start，旧实例的截断专用 MappingContext 必须使用 `gateLength = 0`；这是 Overlap Policy 对既有实例的确定性截断哨兵，不表示 Project 中允许零长度 Logical Note，也不得扩展到普通编译输入。
 
-只有第 13.22.7、13.24.5 节定义的 held Preview 因果 Gate 子上下文允许在 Gate End 尚未发生时使用：
+只有第 13.22.7 节定义的 held Preview 因果 Gate 子上下文允许在 Gate End 尚未发生时使用：
 
 ```text
 gateLength = Int64.MaxValue

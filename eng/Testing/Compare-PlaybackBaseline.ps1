@@ -661,7 +661,15 @@ function Read-Playback([string] $path) {
             }
         'auditions' {
             $identity='ownership'
-            Assert-True ($stopCommands -and $d.keyboard -eq 3 -and $d.preset -eq 2 -and
+            Assert-True (!$d.Contains('gateMeasured') -or $d.gateMeasured -is [bool]) 'Invalid keyboard measurement flag'
+            $withHandoff=$d.Contains('gateMeasured') -and $d.gateMeasured
+            Check 'KeyboardHandoff' $withHandoff
+            if ($withHandoff) {
+                Assert-True ($d.Contains('releaseTicks') -and $d.Contains('deferred') -and $d.Contains('interruptedOpen') -and
+                    ($d.releaseTicks -is [long] -or $d.releaseTicks -is [int]) -and
+                    $d.releaseTicks -eq $(if($num%2){100}else{1}) -and $d.deferred -is [bool] -and $d.interruptedOpen -is [bool]) 'Keyboard handoff not measured'
+            }
+            Assert-True ($stopCommands -and $d.keyboard -eq $(if($withHandoff){4}else{3}) -and $d.preset -eq 2 -and
                 $d.main -and $d.cursor -eq 175 -and $d.clean) 'Preview owner leaked'
         }
         'isolation' {

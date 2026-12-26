@@ -44,7 +44,8 @@ public static class Program
                     throw new ArgumentException("Invalid probe argument count.");
                 }
                 control = SharedAudioWorkerControl.Open(args[1]);
-                return RunProbe(args, control);
+                _ = RunProbe(args, control);
+                return 0;
             }
 
             if (string.Equals(args[0], "list-output-devices", StringComparison.Ordinal))
@@ -68,7 +69,7 @@ public static class Program
 
             if (string.Equals(args[0], "realtime-host", StringComparison.Ordinal))
             {
-                if (args.Length != 5)
+                if (args.Length != 7)
                 {
                     throw new ArgumentException("Invalid persistent realtime host argument count.");
                 }
@@ -120,7 +121,7 @@ public static class Program
     private static int GetFaultCode(Exception failure) =>
         failure is OutputDrainException drain ? drain.FaultCode : 1;
 
-    private static int RunProbe(
+    private static string RunProbe(
         string[] args,
         SharedAudioWorkerControl control,
         bool librariesLoaded = false)
@@ -155,7 +156,62 @@ public static class Program
         }
 
         control.PublishPrepared(actualSampleRate, actualBufferFrames);
-        return 0;
+        return probe.Info.Id;
+    }
+
+    // Single writer: the idle host loop owns this slot. A generation
+    // transfers it to RunPlayback only after the ring is ready. Losing
+    // the host, an exception or an empty range closes an unconsumed slot.
+    private sealed class PreparedOutput : IDisposable
+    {
+        private BassWasapiOutputDevice? _device;
+        private string? _selection;
+        private int _requestMs;
+        private long _generation;
+        public bool Pending => _device is not null;
+        public string EndpointId => _device!.Info.Id;
+        public int DeviceBufferFrames => checked((int)_device!.ActualBufferFrameCount);
+
+        public void Reserve(SharedAudioWorkerControl control, long generation, string? selection,
+            int requestMs, OutputPurpose purpose)
+        {
+            if (Pending || requestMs is < 5 or > 200 || purpose is not (OutputPurpose.Playback or OutputPurpose.Preview))
+                throw new InvalidDataException("Invalid or overlapping output reservation.");
+            BassWasapiOutputDeviceFactory factory = new(new BassWasapiAudioOutputDeviceSettings(requestMs));
+            var endpoint = SelectDevice(factory, selection);
+            _selection = selection;
+            _requestMs = requestMs;
+            _generation = generation;
+            _device = (BassWasapiOutputDevice)factory.Open(endpoint, new SilentSource(endpoint.AudioFormat));
+            control.PublishPrepared(_device.Info.AudioFormat.SampleRate, checked((int)_device.ActualBufferFrameCount));
+        }
+
+        public BassWasapiOutputDevice Take(long generation, string? selection, int requestMs, IAudioRenderSource source)
+        {
+            Verify(generation);
+            if (_selection != selection || _requestMs != requestMs)
+                throw new InvalidDataException("The prepared output configuration does not match this task.");
+            var device = _device!;
+            device.BindPreparedSource(source, selection is null);
+            _device = null;
+            return device;
+        }
+
+        public void Verify(long generation)
+        {
+            if (!Pending || generation <= 0 || _generation != generation)
+                throw new InvalidDataException("The prepared output does not belong to this operation.");
+        }
+
+        public void Dispose()
+        {
+            var output = _device;
+            if (output is null) return;
+            _device = null;
+            output.Dispose();
+            if (output.CleanupFaulted)
+                throw new MidoraAudioDeviceException($"Prepared WASAPI cleanup failed with BASS error {output.CleanupErrorCode}.");
+        }
     }
 
     private static int RunPersistentRealtimeHost(
@@ -172,10 +228,12 @@ public static class Program
         string nativeDirectory = InitialReleaseAudioWorkerProtocolPolicy.RequireExistingDirectory(
             args[4],
             "native library");
+        using var parent = new PersistentWorkerOwner(ParseInt32(args[5]), ParseInt64(args[6]));
         LoadBassLibraries(nativeDirectory, includeWasapi: true);
         SoundFontConfiguration[] soundFonts = SoundFontSetFile.Read(soundFontSetPath);
         using PersistentBassMidiSoundFont soundFont = new(soundFonts);
-        using PersistentPitchAudition audition = new(soundFont);
+        using PersistentPitchAudition audition = new(soundFont, parent);
+        using PreparedOutput prepared = new();
         control.PublishState(AudioWorkerState.Created);
         PublishPersistentResponse(
             control,
@@ -183,11 +241,13 @@ public static class Program
             0,
             new(true, 0, 0, string.Empty));
 
+        long lastExchange = 0;
         while (true)
         {
+            if (parent.HasExited()) return 0;
             if (!control.TryDequeue(out AudioWorkerControlCommand command))
             {
-                Thread.Sleep(1);
+                if (!audition.Pump()) Thread.Sleep(1);
                 continue;
             }
 
@@ -228,7 +288,11 @@ public static class Program
                 continue;
             }
 
+            // The producer retires both files as soon as the response is
+            // received. A replay must not touch them or the current output.
+            if (command.IsRetiredExchange(lastExchange)) continue;
             long generation = command.Payload;
+            lastExchange = generation;
             string[] request;
             try
             {
@@ -238,6 +302,8 @@ public static class Program
             }
             catch (Exception exception)
             {
+                try { prepared.Dispose(); }
+                catch (Exception cleanup) { exception = new AggregateException(exception, cleanup); }
                 PublishPersistentResponse(
                     control,
                     exchangeDirectory,
@@ -248,6 +314,7 @@ public static class Program
 
             if (command.Kind == AudioWorkerControlCommandKind.PersistentShutdown)
             {
+                prepared.Dispose();
                 PublishPersistentResponse(
                     control,
                     exchangeDirectory,
@@ -262,15 +329,25 @@ public static class Program
                 {
                     case AudioWorkerControlCommandKind.PersistentProbe:
                         {
-                            if (request.Length != 2)
+                            if (request.Length != 3 || prepared.Pending)
                             {
                                 throw new InvalidDataException(
                                     "The persistent audio probe request is invalid.");
                             }
                             audition.SuspendForFormalPlayback();
-                            string[] probeArgs =
-                                ["probe", control.Name, nativeDirectory, request[0], request[1]];
-                            _ = RunProbe(probeArgs, control, librariesLoaded: true);
+                            OutputPurpose purpose = (OutputPurpose)ParseInt32(request[2]);
+                            string endpointId;
+                            if (purpose is OutputPurpose.Probe)
+                            {
+                                string[] probeArgs = ["probe", control.Name, nativeDirectory, request[0], request[1]];
+                                endpointId = RunProbe(probeArgs, control, librariesLoaded: true);
+                            }
+                            else
+                            {
+                                control.PublishState(AudioWorkerState.Preparing);
+                                prepared.Reserve(control, generation, EmptyToNull(request[0]), ParseInt32(request[1]), purpose);
+                                endpointId = prepared.EndpointId;
+                            }
                             AudioWorkerStatus status = control.ReadStatus();
                             PublishPersistentResponse(
                                 control,
@@ -280,11 +357,18 @@ public static class Program
                                     true,
                                     status.ActualSampleRate,
                                     status.ActualDeviceBufferFrameCount,
-                                    string.Empty));
+                                    string.Empty, endpointId));
                             break;
                         }
+                    case AudioWorkerControlCommandKind.PersistentReleaseOutput:
+                        if (request.Length != 1) throw new InvalidDataException("Invalid output release.");
+                        prepared.Verify(ParseInt64(request[0]));
+                        prepared.Dispose();
+                        control.PublishState(AudioWorkerState.Stopped);
+                        PublishPersistentResponse(control, exchangeDirectory, generation, new(true, 0, 0, string.Empty));
+                        break;
                     case AudioWorkerControlCommandKind.PersistentStartPlayback:
-                        if (request.Length != 23
+                        if (request.Length != 24 || prepared.Pending != (ParseInt64(request[23]) != 0)
                             || !string.Equals(
                                 Path.GetFullPath(request[3]),
                                 soundFonts[0].Path,
@@ -306,7 +390,8 @@ public static class Program
                             request,
                             control,
                             soundFont,
-                            librariesLoaded: true);
+                            librariesLoaded: true, prepared: prepared.Pending ? prepared : null, owner: parent, exchange: generation);
+                        prepared.Dispose();
                         PublishPersistentResponse(
                             control,
                             exchangeDirectory,
@@ -314,7 +399,7 @@ public static class Program
                             new(true, 0, 0, string.Empty));
                         break;
                     case AudioWorkerControlCommandKind.PitchAuditionNoteOn:
-                        if (request.Length != 4)
+                        if (request.Length != 8 || prepared.Pending)
                         {
                             throw new InvalidDataException(
                                 "The pitch audition NoteOn request is invalid.");
@@ -323,12 +408,16 @@ public static class Program
                             EmptyToNull(request[0]),
                             ParseInt32(request[1]),
                             ParseInt32(request[2]),
-                            ParseInt32(request[3]));
+                            ParseInt32(request[3]),
+                            ParseInt32(request[4]),
+                            ParseInt32(request[5]),
+                            ParseSingle(request[6]),
+                            InitialReleaseAudioWorkerProtocolPolicy.ParseBoolean(request[7], "limiterEnabled"));
                         PublishPersistentResponse(
                             control,
                             exchangeDirectory,
                             generation,
-                            new(true, 0, 0, string.Empty));
+                            new(true, audition.SampleRate, audition.BufferFrames, string.Empty, audition.EndpointId));
                         break;
                     case AudioWorkerControlCommandKind.PitchAuditionNoteOff:
                         if (request.Length != 0)
@@ -350,6 +439,10 @@ public static class Program
             }
             catch (Exception exception)
             {
+                if (parent.HasExited(force: true)) return 0;
+                // An invalid or stale release carries no authority over a newer slot.
+                try { if (command.Kind != AudioWorkerControlCommandKind.PersistentReleaseOutput) prepared.Dispose(); }
+                catch (Exception cleanup) { exception = new AggregateException(exception, cleanup); }
                 if (command.Kind == AudioWorkerControlCommandKind.PersistentStartPlayback)
                 {
                     control.PublishFault(GetFaultCode(exception));
@@ -378,7 +471,7 @@ public static class Program
         string[] args,
         SharedAudioWorkerControl control,
         PersistentBassMidiSoundFont? persistentSoundFont,
-        bool librariesLoaded)
+        bool librariesLoaded, PreparedOutput? prepared = null, PersistentWorkerOwner? owner = null, long exchange = 0)
     {
         control.PublishState(AudioWorkerState.Preparing);
         string planPath = InitialReleaseAudioWorkerProtocolPolicy.RequireExistingFile(
@@ -502,11 +595,17 @@ public static class Program
                     playbackSpanCacheHit);
         IAudioRenderSource unpreparedRenderSource =
             (IAudioRenderSource?)playbackSpanSource ?? renderer;
+        bool StopPending()
+        {
+            owner?.ThrowIfExited();
+            return control.HasPendingStopCommand();
+        }
+        Func<bool> stopCommandPending = StopPending;
         using RollingPreparationRenderSource? rollingSource = rollingPreparationEnabled
             ? new RollingPreparationRenderSource(
                 unpreparedRenderSource,
                 plan.TotalFrameCount,
-                TimeSpan.FromSeconds(30))
+                TimeSpan.FromSeconds(30), stopCommandPending)
             : null;
         IAudioRenderSource primaryRenderSource =
             (IAudioRenderSource?)rollingSource ?? unpreparedRenderSource;
@@ -559,7 +658,9 @@ public static class Program
         int ringCapacityFrames = InitialReleaseAudioRuntimePolicy.BufferMillisecondsToFrameCapacity(
             plan.SampleRate,
             renderAheadMilliseconds);
-        using AudioFrameRingBuffer ring = new(renderer.Format, ringCapacityFrames);
+        int openingFrames = prepared?.DeviceBufferFrames
+            ?? InitialReleaseAudioRuntimePolicy.BufferMillisecondsToFrameCapacity(plan.SampleRate, 20);
+        using AudioFrameRingBuffer ring = new(renderer.Format, ringCapacityFrames, openingFrames);
         int workFrameCount = InitialReleaseAudioRuntimePolicy.WorkFramesForRingCapacity(ringCapacityFrames);
         using AudioRenderAheadWorker renderWorker = new(
             renderSource,
@@ -573,6 +674,7 @@ public static class Program
         // generation. Do not start WASAPI merely to stop it afterwards.
         bool CancelBeforeOutput()
         {
+            owner?.ThrowIfExited();
             if (!control.TryDequeuePendingStop(out _)) return false;
             control.PublishState(AudioWorkerState.Stopping);
             renderWorker.Stop();
@@ -583,11 +685,14 @@ public static class Program
                 GetRenderingAllocatedBytes(renderWorker, rollingSource, renderer));
             return true;
         }
-        while (ring.AvailableFrameCount < prefillThreshold
-            && !ring.ProducerCompleted
-            && !ring.ProducerFaulted)
+        long startupDeadline = Environment.TickCount64 + 30_000;
+        while (!ring.ProducerFaulted)
         {
             if (CancelBeforeOutput()) return 0;
+            bool pcmReady = ring.AvailableFrameCount >= prefillThreshold || ring.ProducerCompleted;
+            if (renderer.HasStartupEventPrefix() && pcmReady) break;
+            if (Environment.TickCount64 >= startupDeadline)
+                throw new TimeoutException("Preparing timed out waiting for the initial MIDI event prefix or audio prefill.");
             Thread.Sleep(1);
         }
         if (ring.ProducerFaulted)
@@ -597,10 +702,14 @@ public static class Program
         }
 
         if (CancelBeforeOutput()) return 0;
-        BassWasapiOutputDeviceFactory factory = new(
-            new BassWasapiAudioOutputDeviceSettings(deviceBufferRequestMilliseconds));
-        AudioOutputDeviceInfo device = SelectDevice(factory, requestedDeviceId);
-        using BassWasapiOutputDevice output = (BassWasapiOutputDevice)factory.Open(device, ring);
+        BassWasapiOutputDevice OpenOutput()
+        {
+            if (prepared != null)
+                return prepared.Take(ParseInt64(args[23]), requestedDeviceId, deviceBufferRequestMilliseconds, ring);
+            BassWasapiOutputDeviceFactory factory = new(new BassWasapiAudioOutputDeviceSettings(deviceBufferRequestMilliseconds));
+            return (BassWasapiOutputDevice)factory.Open(SelectDevice(factory, requestedDeviceId), ring);
+        }
+        using BassWasapiOutputDevice output = OpenOutput();
         if (output.Info.AudioFormat.SampleRate != expectedSampleRate)
         {
             throw new MidoraAudioDeviceException(
@@ -610,11 +719,11 @@ public static class Program
         control.PublishPrepared(expectedSampleRate, checked((int)output.ActualBufferFrameCount));
         MidiMonitoringCommand[] monitoringCommandBatch =
             new MidiMonitoringCommand[SharedAudioWorkerControl.CommandCapacity];
-        Func<bool> stopCommandPending = control.HasPendingStopCommand;
         bool requiresMonitoringColdStart = rollingSource is not null
             || plan.EventStreamDescriptor is not null;
         WorkerBufferingRecovery recovery = new(
             control, ring, renderWorker, recoverySource, recoveryStorageFailure, requiresMonitoringColdStart, renderer);
+        owner?.ThrowIfExited(force: true);
         if (CancelBeforeOutput()) return 0;
         output.Start();
         control.PublishRuntimeStatus(
@@ -633,6 +742,7 @@ public static class Program
         long heldPreviewPlanGeneration = 0;
         while (!stopRequested && !completed)
         {
+            owner?.ThrowIfExited();
             if (control.TryDequeuePendingStop(out bool prioritizedStopFlush))
             {
                 stopRequested = true;
@@ -641,6 +751,7 @@ public static class Program
             }
             while (control.TryDequeue(out AudioWorkerControlCommand command))
             {
+                if (command.IsRetiredExchange(exchange)) continue;
                 if (command.Kind == AudioWorkerControlCommandKind.Stop)
                 {
                     stopRequested = true;
@@ -1724,261 +1835,87 @@ public static class Program
         }
     }
 
-    private sealed unsafe class PersistentPitchAudition : IDisposable
+    private sealed class PersistentPitchAudition(PersistentBassMidiSoundFont fonts, PersistentWorkerOwner owner) : IDisposable
     {
-        private readonly PersistentBassMidiSoundFont _soundFont;
-        private uint _streamHandle;
-        private PitchAuditionRenderSource? _source;
+        private PitchAuditionSource? _source;
         private BassWasapiOutputDevice? _output;
-        private string? _deviceId;
-        private int _deviceBufferRequestMilliseconds;
-        private int _currentPitch = -1;
-        private bool _disposed;
+        private bool _followsDefault;
+        public int SampleRate => _output!.Info.AudioFormat.SampleRate;
+        public string EndpointId => _output!.Info.Id;
+        public int BufferFrames => checked((int)_output!.ActualBufferFrameCount);
 
-        public PersistentPitchAudition(PersistentBassMidiSoundFont soundFont) =>
-            _soundFont = soundFont ?? throw new ArgumentNullException(nameof(soundFont));
-
-        public void Begin(
-            string? deviceId,
-            int deviceBufferRequestMilliseconds,
-            int pitch,
-            int velocity)
+        public void Begin(string? selection, int requestMs, int pitch, int velocity,
+            int voices, int renderAheadMs, float volumeDecibels, bool limiter)
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            if (deviceBufferRequestMilliseconds is < 5 or > 200)
-            {
-                throw new ArgumentOutOfRangeException(nameof(deviceBufferRequestMilliseconds));
-            }
-            if (pitch is < 0 or > 127 || velocity is < 1 or > 127)
-            {
-                throw new ArgumentOutOfRangeException(nameof(pitch));
-            }
-            EnsureOutput(deviceId, deviceBufferRequestMilliseconds);
-            Update(pitch, velocity);
-        }
-
-        public void Update(int pitch, int velocity)
-        {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            if (pitch is < 0 or > 127 || velocity is < 1 or > 127)
-            {
-                throw new ArgumentOutOfRangeException(nameof(pitch));
-            }
-            if (_streamHandle == 0 || _output is null)
-            {
-                throw new InvalidOperationException(
-                    "The pitch audition output is not initialized.");
-            }
-            Submit(NativeBassMidi.MIDI_EVENT_SOUNDOFF, 0, "MIDI_EVENT_SOUNDOFF");
-            Submit(
-                NativeBassMidi.MIDI_EVENT_NOTE,
-                checked((uint)(pitch | (velocity << 8))),
-                "MIDI_EVENT_NOTE(NoteOn)");
-            _currentPitch = pitch;
-        }
-
-        public void End()
-        {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_streamHandle == 0)
-            {
-                return;
-            }
-            if (_currentPitch >= 0)
-            {
-                Submit(
-                    NativeBassMidi.MIDI_EVENT_NOTE,
-                    checked((uint)_currentPitch),
-                    "MIDI_EVENT_NOTE(NoteOff)");
-            }
-            Submit(NativeBassMidi.MIDI_EVENT_SOUNDOFF, 0, "MIDI_EVENT_SOUNDOFF");
-            _currentPitch = -1;
-        }
-
-        public void SuspendForFormalPlayback()
-        {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            End();
-            DisposeOutput();
-        }
-
-        private void EnsureOutput(string? deviceId, int deviceBufferRequestMilliseconds)
-        {
-            bool configurationChanged = _streamHandle != 0
-                && (!string.Equals(_deviceId, deviceId, StringComparison.Ordinal)
-                    || _deviceBufferRequestMilliseconds != deviceBufferRequestMilliseconds);
-            if (configurationChanged)
-            {
-                DisposeOutput();
-                FreeStream();
-            }
-
-            BassWasapiOutputDeviceFactory factory = new(
-                new BassWasapiAudioOutputDeviceSettings(deviceBufferRequestMilliseconds));
-            AudioOutputDeviceInfo device = SelectDevice(factory, deviceId);
-            if (_streamHandle == 0)
-            {
-                CreateStream(device.AudioFormat.SampleRate);
-                _deviceId = deviceId;
-                _deviceBufferRequestMilliseconds = deviceBufferRequestMilliseconds;
-            }
-            if (_output is null)
-            {
-                _output = (BassWasapiOutputDevice)factory.Open(device, _source!);
-                _output.Start();
-            }
-        }
-
-        private void CreateStream(int sampleRate)
-        {
-            uint flags = NativeBass.BASS_SAMPLE_FLOAT
-                | NativeBass.BASS_STREAM_DECODE
-                | NativeBassMidi.BASS_MIDI_NOFX
-                | NativeBassMidi.BASS_MIDI_NOTEOFF1;
-            _streamHandle = NativeBassMidi.StreamCreate(1, flags, checked((uint)sampleRate));
-            if (_streamHandle == 0)
-            {
-                ThrowBass("BASS_MIDI_StreamCreate");
-            }
+            Dispose();
+            AudioMasterSettings master = new(volumeDecibels, AudioMasterSettings.LimiterCeilingV2,
+                AudioMasterSettings.LimiterReleaseMillisecondsV2, limiter);
+            var factory = new BassWasapiOutputDeviceFactory(new BassWasapiAudioOutputDeviceSettings(requestMs));
+            var endpoint = SelectDevice(factory, selection);
+            _followsDefault = selection is null;
             try
             {
-                _soundFont.ApplyToStream(_streamHandle);
-                SetAttribute(NativeBassMidi.BASS_ATTRIB_MIDI_SRC, 1f, "BASS_ATTRIB_MIDI_SRC");
-                SetAttribute(NativeBassMidi.BASS_ATTRIB_MIDI_VOICES, 500f, "BASS_ATTRIB_MIDI_VOICES");
-                SetAttribute(NativeBassMidi.BASS_ATTRIB_MIDI_CPU, 0f, "BASS_ATTRIB_MIDI_CPU");
-                Submit(NativeBassMidi.MIDI_EVENT_NOTESOFF, 0, "MIDI_EVENT_NOTESOFF");
-                Submit(NativeBassMidi.MIDI_EVENT_SOUNDOFF, 0, "MIDI_EVENT_SOUNDOFF");
-                Submit(NativeBassMidi.MIDI_EVENT_RESET, 0, "MIDI_EVENT_RESET");
-                Submit(NativeBassMidi.MIDI_EVENT_DEFDRUMS, 0, "MIDI_EVENT_DEFDRUMS");
-                _source = new(_streamHandle, sampleRate);
+                _output = (BassWasapiOutputDevice)factory.Open(endpoint, new SilentSource(endpoint.AudioFormat));
+                _source = new PitchAuditionSource(fonts, _output.Info.AudioFormat.SampleRate,
+                    checked((int)_output.ActualBufferFrameCount), renderAheadMs, voices, master);
+                _source.Update(pitch, velocity);
+                _output.BindPreparedSource(_source, _followsDefault);
+                owner.ThrowIfExited(force: true);
+                _output.Start();
             }
-            catch
+            catch (Exception error)
             {
-                FreeStream();
+                try { Dispose(); }
+                catch (Exception cleanup) { throw new AggregateException(error, cleanup); }
                 throw;
             }
         }
 
-        private void SetAttribute(uint attribute, float value, string name)
+        private void CheckOutput()
         {
-            if (NativeBass.ChannelSetAttribute(_streamHandle, attribute, value) == 0)
-            {
-                ThrowBass($"BASS_ChannelSetAttribute({name})");
-            }
+            if (_output is null || _output.CallbackFaulted || BassWasapiOutputDevice.IsOutputSelectionInvalidated(
+                _followsDefault, _output.DefaultDeviceChanged, _output.DeviceLost))
+                throw new MidoraAudioDeviceException("Pitch audition output is no longer available.");
         }
 
-        private void Submit(uint midiEvent, uint parameter, string name)
+        public void Update(int pitch, int velocity)
         {
-            if (NativeBassMidi.StreamEvent(_streamHandle, 0, midiEvent, parameter) == 0)
-            {
-                ThrowBass($"BASS_MIDI_StreamEvent({name})");
-            }
+            CheckOutput();
+            _output!.ValidateInitializedFormat();
+            _source!.Update(pitch, velocity);
         }
 
-        private void DisposeOutput()
+        public bool Pump()
         {
-            BassWasapiOutputDevice? output = _output;
-            _output = null;
-            if (output is null)
-            {
-                return;
-            }
-            output.Stop(flush: true);
-            output.Dispose();
-            if (output.CleanupFaulted)
-            {
-                throw new MidoraAudioDeviceException(
-                    $"Pitch audition WASAPI cleanup failed with BASS error {output.CleanupErrorCode}.");
-            }
+            if (_source is null) return false;
+            CheckOutput();
+            return _source.Pump();
         }
 
-        private void FreeStream()
-        {
-            _source = null;
-            if (_streamHandle != 0 && NativeBass.StreamFree(_streamHandle) == 0)
-            {
-                int error = NativeBass.ErrorGetCode();
-                _streamHandle = 0;
-                throw new MidoraAudioException(
-                    $"BASS_StreamFree for the pitch audition stream failed with BASS error {error}.");
-            }
-            _streamHandle = 0;
-            _currentPitch = -1;
-        }
+        public void End() => _source?.End();
+        public void SuspendForFormalPlayback() => Dispose();
 
         public void Dispose()
         {
-            if (_disposed)
-            {
-                return;
-            }
-            _disposed = true;
+            var output = _output;
+            var source = _source;
+            _output = null;
+            _source = null;
             Exception? failure = null;
-            try
+            if (output is not null)
             {
-                if (_streamHandle != 0)
+                try
                 {
-                    if (_currentPitch >= 0)
-                    {
-                        Submit(
-                            NativeBassMidi.MIDI_EVENT_NOTE,
-                            checked((uint)_currentPitch),
-                            "MIDI_EVENT_NOTE(NoteOff)");
-                    }
-                    Submit(NativeBassMidi.MIDI_EVENT_SOUNDOFF, 0, "MIDI_EVENT_SOUNDOFF");
+                    output.Dispose(); // flush, stop callbacks and detach before the decoder is released
+                    if (output.CleanupFaulted)
+                        failure = new MidoraAudioDeviceException(
+                            $"Pitch audition WASAPI cleanup failed with BASS error {output.CleanupErrorCode}.");
                 }
-                DisposeOutput();
+                catch (Exception error) { failure = error; }
             }
-            catch (Exception exception)
-            {
-                failure = exception;
-            }
-            try
-            {
-                FreeStream();
-            }
-            catch (Exception exception)
-            {
-                failure = failure is null
-                    ? exception
-                    : new AggregateException(failure, exception);
-            }
-            if (failure is not null)
-            {
-                throw failure;
-            }
-        }
-
-        private static void ThrowBass(string operation) =>
-            throw new MidoraAudioException(
-                $"{operation} failed with BASS error {NativeBass.ErrorGetCode()}.");
-
-        private sealed unsafe class PitchAuditionRenderSource(
-            uint streamHandle,
-            int sampleRate) : IAudioRenderSource
-        {
-            public AudioFormat Format { get; } =
-                new(sampleRate, 2, AudioSampleFormat.Float32);
-
-            public AudioPullResult PullFrames(float* destination, int requestedFrameCount)
-            {
-                uint requestedBytes = checked((uint)(requestedFrameCount * Format.BytesPerFrame));
-                uint receivedBytes = NativeBass.ChannelGetData(
-                    streamHandle,
-                    destination,
-                    requestedBytes);
-                if (receivedBytes == uint.MaxValue || receivedBytes > requestedBytes)
-                {
-                    return AudioPullResult.Fault();
-                }
-                if (receivedBytes < requestedBytes)
-                {
-                    NativeMemory.Clear(
-                        (byte*)destination + receivedBytes,
-                        requestedBytes - receivedBytes);
-                }
-                return AudioPullResult.Continue(requestedFrameCount);
-            }
+            try { source?.Dispose(); }
+            catch (Exception error) { failure = failure is null ? error : new AggregateException(failure, error); }
+            if (failure is not null) throw failure;
         }
     }
 }

@@ -23,10 +23,27 @@ public sealed partial class MemoryStage6ContextCleanupTests
     [InlineData("device-loss")]
     [InlineData("lost-while-seeking")]
     [InlineData("gate")]
+    [InlineData("gate-preparing")]
+    [InlineData("sub-preparing")]
     [InlineData("release")]
     [InlineData("zero-loop")]
     [InlineData("zero-preview")]
-    public async Task DrainDoesNotBlockInputOrReleaseProjectEarly(string entry)
+    public Task DrainDoesNotBlockInputOrReleaseProjectEarly(string entry) => RunOnDispatcher(entry);
+
+    private readonly record struct KeyCase(bool SubVoice, int Rate, int HeldMs, int FrontierMs, bool Buffering);
+
+    [Theory]
+    [InlineData(false, 44100, 50, 10, true)]
+    [InlineData(true, 44100, 50, 250, false)]
+    [InlineData(false, 48000, 50, 250, true)]
+    [InlineData(true, 48000, 50, 10, false)]
+    [InlineData(false, 96000, 500, 250, false)]
+    [InlineData(true, 96000, 500, 250, true)]
+    public Task KeyboardInputSurvivesPreparingBufferingAndRenderAhead(
+        bool subVoice, int rate, int heldMs, int frontierMs, bool buffering) =>
+        RunOnDispatcher("physical-key", new KeyCase(subVoice, rate, heldMs, frontierMs, buffering));
+
+    private static async Task RunOnDispatcher(string entry, KeyCase? keyCase = null)
     {
         // Real WPF synchronization context, no window, input injection or device.
         var complete = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -37,7 +54,7 @@ public sealed partial class MemoryStage6ContextCleanupTests
             {
                 try
                 {
-                    await RunStoppingScenario(entry, dispatcher);
+                    await RunStoppingScenario(entry, dispatcher, keyCase);
                     complete.TrySetResult();
                 }
                 catch (Exception ex) { complete.TrySetException(ex); }
@@ -50,7 +67,7 @@ public sealed partial class MemoryStage6ContextCleanupTests
         await complete.Task.WaitAsync(TimeSpan.FromSeconds(30));
     }
 
-    private static async Task RunStoppingScenario(string entry, Dispatcher dispatcher)
+    private static async Task RunStoppingScenario(string entry, Dispatcher dispatcher, KeyCase? keyCase)
     {
         bool zero = entry.StartsWith("zero-", StringComparison.Ordinal);
         using MidoraProject project = new(zero ? 32_767 : 480);
@@ -89,6 +106,70 @@ public sealed partial class MemoryStage6ContextCleanupTests
                 dispatcher.VerifyAccess();
                 states.Add(playback.State);
             };
+            if (keyCase is { } key)
+            {
+                // Complete the physical gesture while the device is still preparing.
+                // Neither its duration nor the release dispatch may follow the render clock.
+                backend.ActualSampleRate = key.Rate;
+                backend.PositionFrames = key.Buffering ? 0 : key.Rate / 200;
+                backend.RenderPositionFrames = key.Rate / (key.FrontierMs == 250 ? 4 : 100);
+                backend.IsBuffering = key.Buffering;
+                backend.BlockPreparation = true;
+                await desktop.SetPlaybackCursorAsync(40);
+                var gesture = new KeyboardGesture(desktop, new(60, 100)
+                {
+                    Gesture = 1, InputTimeTicks = TimeSpan.TicksPerSecond
+                }, 120m, project.TicksPerQuarterNote);
+                var start = desktop.StartKeyboardPreviewAsync(new(instrument.Id,
+                    key.SubVoice ? voice.Id : null, 60, Tempo: 120m));
+                try
+                {
+                    await backend.Preparing.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    Assert.Equal(PlaybackState.Preparing, playback.State);
+                    gesture.Release(TimeSpan.TicksPerSecond + key.HeldMs * TimeSpan.TicksPerMillisecond);
+                    Assert.False(start.IsCompleted);
+                }
+                finally { release.Set(); }
+                await start;
+                Assert.Equal(key.Buffering ? PlaybackState.Buffering : PlaybackState.Playing, playback.State);
+                Assert.True(playback.IsHeldPreviewGateOpen);
+                await desktop.EndKeyboardPreviewAsync(gesture.Length);
+                var report = Assert.IsType<HeldPreviewGateEndReport>(playback.LastHeldPreviewGateEndReport);
+                Assert.Equal(key.HeldMs == 50 ? 48 : 480, report.FinalGateLengthTicks);
+                Assert.Equal(backend.PositionFrames, report.ConsumedFrameAtGateEnd);
+                Assert.Equal(backend.RenderPositionFrames, report.ProducerFrontierFrame);
+                Assert.Equal(backend.RenderPositionFrames - backend.PositionFrames, report.QueuedLatencyFrameCount);
+                Assert.False(playback.IsHeldPreviewGateOpen);
+                Assert.Equal(1, backend.StartCount);
+                Assert.Equal(backend.RenderPositionFrames, backend.ReplacedAt);
+                Assert.Contains(backend.Replacement!.Ports[0].Events.ToArray(), message =>
+                    message.SampleFrame == backend.RenderPositionFrames && message.Message.MessageType == MidiMessageType.NoteOff);
+                await desktop.EndKeyboardPreviewAsync(gesture.Length);
+                Assert.Equal(1, backend.ReplacementCount);
+                await desktop.StopEventInstrumentKeyboardPreviewForEditingAsync();
+                Assert.Equal(40, desktop.CurrentTick);
+                Assert.True(desktop.CanEditProject);
+                return;
+            }
+            if (entry.EndsWith("-preparing"))
+            {
+                backend.BlockPreparation = true;
+                var start = desktop.StartKeyboardPreviewAsync(new(instrument.Id,
+                    entry == "sub-preparing" ? voice.Id : null, 60, Tempo: 120m));
+                await backend.Preparing.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.True(tasks.IsEventInstrumentKeyboardPreview);
+                Assert.False(desktop.CanEditProject);
+                var abort = desktop.StopEventInstrumentKeyboardPreviewForEditingAsync();
+                Assert.False(abort.IsCompleted);
+                release.Set();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => start);
+                Assert.True(await abort);
+                Assert.False(tasks.IsEventInstrumentKeyboardPreview);
+                Assert.Equal(0, backend.StartCount);
+                Assert.Equal(1, backend.StopCount);
+                Assert.True(desktop.CanEditProject);
+                return;
+            }
             if (zero)
             {
                 bool loop = entry == "zero-loop";
@@ -248,20 +329,38 @@ public sealed partial class MemoryStage6ContextCleanupTests
         public int StartCount { get; private set; }
         public int ResetCount { get; private set; }
         public int DisposeCount { get; private set; }
-        public int ActualSampleRate => 48_000;
-        public long PositionFrames => 2400;
-        public long RenderPositionFrames => 2400;
-        public bool IsBuffering => false;
+        public int ActualSampleRate { get; set; } = 48_000;
+        public long PositionFrames { get; set; } = 2400;
+        public long RenderPositionFrames { get; set; } = 2400;
+        public bool IsBuffering { get; set; }
         public bool IsCompleted { get; set; }
         public bool IsFaulted { get; set; }
         public string? FaultDescription => "Injected failure";
         public bool OutputDeviceSelectionRequired { get; set; }
         public string? OutputDeviceSelectionReason => null;
-        public int Prepare() => ActualSampleRate;
+        public bool BlockPreparation;
+        public TaskCompletionSource Preparing { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int Prepare()
+        {
+            if (BlockPreparation)
+            {
+                Preparing.TrySetResult();
+                if (!release.Wait(TimeSpan.FromSeconds(15))) throw new TimeoutException();
+            }
+            return ActualSampleRate;
+        }
         public void Start(MidiRenderPlan plan, string soundFontPath, PlaybackMasterConfiguration master) => StartCount++;
         public void ApplyMonitoringCommands(ReadOnlySpan<MidiMonitoringCommand> commands) { }
-        public long PauseHeldPreviewAtProducerFrontier(TimeSpan timeout) => PositionFrames;
-        public void ReplaceHeldPreviewFutureAndResume(MidiRenderPlan plan, long producerFrontierFrame, TimeSpan timeout) { }
+        public long PauseHeldPreviewAtProducerFrontier(TimeSpan timeout) => RenderPositionFrames;
+        public long ReplacedAt { get; private set; }
+        public int ReplacementCount { get; private set; }
+        public MidiRenderPlan? Replacement { get; private set; }
+        public void ReplaceHeldPreviewFutureAndResume(MidiRenderPlan plan, long producerFrontierFrame, TimeSpan timeout)
+        {
+            ReplacedAt = producerFrontierFrame;
+            Replacement = plan;
+            ReplacementCount++;
+        }
         public void ResumeHeldPreviewFromProducerFrontier() { }
         public void Stop(bool flush)
         {

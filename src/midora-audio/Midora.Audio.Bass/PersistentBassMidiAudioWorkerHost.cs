@@ -19,11 +19,14 @@ internal sealed class PersistentBassMidiAudioWorkerHost : IDisposable
     private readonly TimeSpan _defaultTimeout;
     private long _nextGeneration;
     private long _activePlaybackGeneration;
+    private long _reserved;
     private bool _drainingPlayback;
     private bool _pitchAuditionConfigured;
     private bool _pitchAuditionActive;
     private string? _pitchAuditionDeviceId;
     private int _pitchAuditionDeviceBufferRequestMilliseconds;
+    private (int Voices, int Ahead, float Volume, bool Limiter) _pitchProtection;
+    private BassMidiAudioWorkerProbeResult _pitchFormat;
     private bool _disposed;
 
     public PersistentBassMidiAudioWorkerHost(
@@ -120,6 +123,9 @@ internal sealed class PersistentBassMidiAudioWorkerHost : IDisposable
             startInfo.ArgumentList.Add(_ownedDirectory);
             startInfo.ArgumentList.Add(soundFontSetPath);
             startInfo.ArgumentList.Add(NativeDirectory);
+            startInfo.ArgumentList.Add(Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
+            using (var owner = Process.GetCurrentProcess())
+                startInfo.ArgumentList.Add(owner.StartTime.ToUniversalTime().Ticks.ToString(CultureInfo.InvariantCulture));
             _process = AudioWorkerProcessGroup.Start(
                 startInfo,
                 "Could not start the persistent Midora audio worker.");
@@ -163,13 +169,15 @@ internal sealed class PersistentBassMidiAudioWorkerHost : IDisposable
 
     public BassMidiAudioWorkerProbeResult Probe(
         string? deviceId,
-        int deviceBufferRequestMilliseconds)
+        int deviceBufferRequestMilliseconds, OutputPurpose purpose = OutputPurpose.Probe)
     {
         lock (_sync)
         {
             RequireIdle();
+            if (_reserved != 0) throw new InvalidOperationException("An output task is already preparing.");
             long generation = BeginRequest(
-                [deviceId ?? string.Empty, deviceBufferRequestMilliseconds.ToString(CultureInfo.InvariantCulture)],
+                [deviceId ?? string.Empty, deviceBufferRequestMilliseconds.ToString(CultureInfo.InvariantCulture),
+                    ((int)purpose).ToString(CultureInfo.InvariantCulture)],
                 _control.TryEnqueuePersistentProbe);
             PersistentAudioWorkerResponse response = WaitForResponse(generation, _defaultTimeout);
             CompleteExchange(generation);
@@ -178,7 +186,25 @@ internal sealed class PersistentBassMidiAudioWorkerHost : IDisposable
             {
                 throw new MidoraAudioDeviceException(response.Error);
             }
-            return new(response.ActualSampleRate, response.ActualDeviceBufferFrameCount);
+            if (string.IsNullOrEmpty(response.EndpointId))
+                throw new InvalidDataException("The persistent probe did not confirm an output endpoint.");
+            if (purpose != OutputPurpose.Probe) _reserved = generation;
+            return new(response.ActualSampleRate, response.ActualDeviceBufferFrameCount) { EndpointId = response.EndpointId };
+        }
+    }
+
+    public void ReleaseOutput()
+    {
+        lock (_sync)
+        {
+            if (_reserved == 0) return;
+            RequireIdle();
+            long generation = BeginRequest(
+                [_reserved.ToString(CultureInfo.InvariantCulture)], _control.TryEnqueuePersistentReleaseOutput);
+            PersistentAudioWorkerResponse response = WaitForResponse(generation, _defaultTimeout);
+            CompleteExchange(generation);
+            if (!response.Succeeded) throw new MidoraAudioDeviceException(response.Error);
+            _reserved = 0;
         }
     }
 
@@ -188,8 +214,9 @@ internal sealed class PersistentBassMidiAudioWorkerHost : IDisposable
         {
             RequireIdle();
             long generation = BeginRequest(
-                arguments,
+                [.. arguments, _reserved.ToString(CultureInfo.InvariantCulture)],
                 _control.TryEnqueuePersistentStartPlayback);
+            _reserved = 0;
             _activePlaybackGeneration = generation;
             try { WaitForPlaybackAcceptance(generation, _defaultTimeout); }
             catch
@@ -244,11 +271,11 @@ internal sealed class PersistentBassMidiAudioWorkerHost : IDisposable
         }
     }
 
-    public void BeginPitchAudition(
+    public BassMidiAudioWorkerProbeResult BeginPitchAudition(
         string? deviceId,
         int deviceBufferRequestMilliseconds,
         int pitch,
-        int velocity)
+        int velocity, int voices, int renderAheadMilliseconds, float volumeDecibels, bool limiter)
     {
         if (pitch is < 0 or > 127 || velocity is < 1 or > 127)
         {
@@ -257,12 +284,14 @@ internal sealed class PersistentBassMidiAudioWorkerHost : IDisposable
         lock (_sync)
         {
             RequireIdle();
+            if (_reserved != 0) throw new InvalidOperationException("A formal output task is preparing.");
             if (_process.HasExited)
             {
                 throw WorkerExitedException();
             }
             if (_pitchAuditionConfigured
                 && string.Equals(_pitchAuditionDeviceId, deviceId, StringComparison.Ordinal)
+                && _pitchProtection == (voices, renderAheadMilliseconds, volumeDecibels, limiter)
                 && _pitchAuditionDeviceBufferRequestMilliseconds
                     == deviceBufferRequestMilliseconds)
             {
@@ -272,7 +301,7 @@ internal sealed class PersistentBassMidiAudioWorkerHost : IDisposable
                         "The persistent audio worker command ring is full while updating pitch audition.");
                 }
                 _pitchAuditionActive = true;
-                return;
+                return _pitchFormat;
             }
 
             long generation = BeginRequest(
@@ -280,7 +309,11 @@ internal sealed class PersistentBassMidiAudioWorkerHost : IDisposable
                     deviceId ?? string.Empty,
                     deviceBufferRequestMilliseconds.ToString(CultureInfo.InvariantCulture),
                     pitch.ToString(CultureInfo.InvariantCulture),
-                    velocity.ToString(CultureInfo.InvariantCulture)
+                    velocity.ToString(CultureInfo.InvariantCulture),
+                voices.ToString(CultureInfo.InvariantCulture),
+                renderAheadMilliseconds.ToString(CultureInfo.InvariantCulture),
+                volumeDecibels.ToString("R", CultureInfo.InvariantCulture),
+                limiter ? "1" : "0"
                 ],
                 _control.TryEnqueuePitchAuditionNoteOn);
             PersistentAudioWorkerResponse response = WaitForResponse(generation, _defaultTimeout);
@@ -289,10 +322,15 @@ internal sealed class PersistentBassMidiAudioWorkerHost : IDisposable
             {
                 throw new MidoraAudioException(response.Error);
             }
+            if (response.ActualSampleRate <= 0 || response.ActualDeviceBufferFrameCount <= 0 || string.IsNullOrEmpty(response.EndpointId))
+                throw new InvalidDataException("The pitch audition worker did not confirm its output format.");
+            _pitchFormat = new(response.ActualSampleRate, response.ActualDeviceBufferFrameCount) { EndpointId = response.EndpointId };
             _pitchAuditionConfigured = true;
             _pitchAuditionActive = true;
             _pitchAuditionDeviceId = deviceId;
             _pitchAuditionDeviceBufferRequestMilliseconds = deviceBufferRequestMilliseconds;
+            _pitchProtection = (voices, renderAheadMilliseconds, volumeDecibels, limiter);
+            return _pitchFormat;
         }
     }
 
@@ -324,6 +362,7 @@ internal sealed class PersistentBassMidiAudioWorkerHost : IDisposable
         _pitchAuditionActive = false;
         _pitchAuditionDeviceId = null;
         _pitchAuditionDeviceBufferRequestMilliseconds = 0;
+        _pitchFormat = default;
     }
 
     private long BeginRequest(IReadOnlyList<string> arguments, Func<long, bool> enqueue)
