@@ -2,7 +2,7 @@
 
 2026-12-23 · [工作台](README.md) · [修订 6 · 11/11](18-Batch-VI-Decisions.md) · [修订 7 · 7/7](20-Batch-VI-Follow-up.md#questions) · [修订 8 · 1/1](20-Batch-VI-Follow-up.md#q-aud20) · [工程复测与人工清单](19-Batch-VI-Verification.md) · [调查](15-Batch-VI-Investigation.md#results) / [原始读数](16-Batch-VI-Observations.md)
 
-**状态：[VI-0 工程基线](21-Batch-VI-Baseline.md)已建立，[VI-a1 停止接收](22-Batch-VI-a1.md)、[VI-a2 异步停止](23-Batch-VI-a2.md)已实施，a3 未触发。[VI-b1 端点排尽](25-Batch-VI-b1.md)、[VI-b2 采样边界](26-Batch-VI-b2.md)已实施，下一步 [VI-c](#tip)。** W8 调查与 W9 实验已交付。修订 6～11 的 30 项决定均已确认，连同前五轮共 87/87。06、07 的原始占位和最终答复分别保留，两处正确性缺陷并入 [b2](#zero)。本表是计划，不登记 UAT-EP-09/10 通过。
+**状态：[VI-0 工程基线](21-Batch-VI-Baseline.md)已建立，[VI-a1 停止接收](22-Batch-VI-a1.md)、[VI-a2 异步停止](23-Batch-VI-a2.md)已实施，a3 未触发。[VI-b1 端点排尽](25-Batch-VI-b1.md)、[VI-b2 采样边界](26-Batch-VI-b2.md)、[VI-c 主窗提示](27-Batch-VI-c.md)已实施；待[① UAT-EP-09.a～c](27-Batch-VI-c.md#uat)验收，下一步 [VI-d0](24-Batch-VI-d0-Startup.md)。** W8 调查与 W9 实验已交付。修订 6～11 的 30 项决定均已确认，连同前五轮共 87/87。06、07 的原始占位和最终答复分别保留，两处正确性缺陷并入 [b2](#zero)。本表是计划，不登记 UAT-EP-09/10 通过。
 
 **2026-12-25 追加 EP-31：** 已确认 VI-c → [VI-d0 起播与试听](24-Batch-VI-d0-Startup.md) → VI-d → VI-e → VI-f。[修订 9 已确认 4/4](24-Batch-VI-d0-Startup.md#questions)，[修订 10 已确认 4/4](24-Batch-VI-d0-Startup.md#follow-up)，[修订 11 已确认 3/3](24-Batch-VI-d0-Startup.md#preview-questions)。[11 项结论及采用条件](24-Batch-VI-d0-Startup.md#decisions)已整理，未实施，人工验收并入②。
 
@@ -145,6 +145,8 @@
 <a id="tip"></a>
 
 ## 5. VI-c｜把主窗普通提示留在窗口内
+
+**[已实施，T1 对照及人工验收入口](27-Batch-VI-c.md)。** 以下保留立项基线与任务边界。
 
 [同外观对照](15-Batch-VI-Investigation.md#tip)：21 次/方式，打开中位 180.84 → 0.03 ms，光标最大间隔中位 218.52 → 49.35 ms，静置对照 49.84 ms。两屏实际同为 96 DPI，未验证混合缩放。
 

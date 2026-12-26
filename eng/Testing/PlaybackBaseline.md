@@ -1,4 +1,4 @@
-# 播放与音频验证包 · VI-0 / VI-a1 / VI-a2 / VI-b1 / VI-b2
+# 播放与音频验证包 · VI-0 / VI-a1 / VI-a2 / VI-b1 / VI-b2 / VI-c
 
 [测试总入口](README.md) · [基线实测和已知失败](../../misc/Midora-Editing-and-Playback-2026-12-21/21-Batch-VI-Baseline.md) · [复测协议](../../misc/Midora-Editing-and-Playback-2026-12-21/19-Batch-VI-Verification.md)
 
@@ -16,7 +16,7 @@
 | 停止·主窗 | `windowend` `windowcontrol` | W+A | 14.5 | 主窗、末次回执至可响应、主动停与安静尾 |
 | 停止·时长 | `end` | A | 86.5 | 固定密度/固定音符数、完整与尾段播放 |
 | 尾帧与循环 | `loops` `simulated` `endpoint` `prototype` `restart` `interrupt` `windowloop` | S、A、W+A | 11.2 | 端点、恢复和现有循环/实验两臂（分组比较） |
-| Tooltip | `screen` `tooltip` | W+A | 3.6 | 先确认实际屏幕和缩放，再看提示与后端位置 |
+| Tooltip | `screen` `tooltip` | W+A | 3.6 | 先确认实际屏幕和缩放，再看提示与后端位置；[VI-c](#window-tips) 另加生命周期，不计入历史耗时 |
 | 冷播 | `projection` `query` `slices` `prefetch` | S、A | 12.9 | 事件、来源、需求查询和预取对照 |
 | 冷热主矩阵 | `matrix` `solo` | A | 36.4 | 控制器 96 次及独立重放 16 次 |
 | 热播 | `cache` `block` | S、A | 6.8 | 真实租约及不替代正式 Worker 的实验副本 |
@@ -665,3 +665,71 @@ $root = 'eng/Testing/Baselines/Playback-VIb2'
 ./eng/Testing/Export-PlaybackBaseline.ps1 -Check $root
 ./eng/Testing/Compare-PlaybackBaseline.ps1 -Baseline "$root/before-solo.json.gz" -Candidate "$root/candidate-solo.json.gz" -SummaryOnly
 ```
+
+<a id="window-tips"></a>
+
+## 10. VI-c：主窗文字提示与原生回退
+
+[T1 定义](../../misc/Midora-Editing-and-Playback-2026-12-21/19-Batch-VI-Verification.md#stop) · [实施与 ① 组验收](../../misc/Midora-Editing-and-Playback-2026-12-21/27-Batch-VI-c.md) · [归档](Baselines/Playback-VIc/index.json)
+
+- S：按仓库静默约定执行桌面 `WindowTip` 与 `EmbeddedFontResourceTests`，核对命中、工作区、边界、完整文字、主题和可访问文本。负坐标及 100/125/150/200% 是几何模拟，不能替代实屏。
+- W+A：每臂单独冻结主端和 Worker；两臂传同一个 `-ProbeReference`。确认能独占测试窗口操作、没有按住鼠标或拖动；不要同时构建、跑另一组测试或改变显示设置。实窗使用低音量合成样本，切换焦点、打开弹窗和菜单，尝试切屏。仅在隔离的测试进程中路由 WPF 事件及调用框架提示服务，不移动系统指针、不注入系统输入、不录音；对照 Popup 不进入产品。
+- `tooltip`：每轮在 45 s 播放中交错五种方式各 7 次，固定 Project Settings。只有 `auto` 是实际产品；`none` 为同轮静置，`inside`、`exact`、`warm` 是归因对照。测试宿主用 [观察器](PlaybackWindowTips.cs) 核对返回时已显示、根布局有效、实际载体唯一、文字和命中、关闭后无残留。仅对 `tooltip` 和普通 `screen` 增加该观察器，不改 VI-0 原始时序及非窗口签名。旧报告缺少载体证据，不能套用 T1 通过判定。
+- `screen -TipLifecycle`：[另一个实窗组](PlaybackTipLifecycle.cs)。用真实 WPF 首显计时以及停止、键盘试听、播放各 6 次重复或跨控件的显示 / 关闭，验证任务归属、位置、分配与释放。新产品另测取消、快速换目标、延迟请求、禁用项、弹窗和键盘等。与普通 `screen`、`-StopCommands`、`-WindowTransport`、`-FrameBoundary`、`-PagedSeek` 分开；不要在实测中混入诊断副本。
+
+```powershell
+# 下组全部命令只在当次明确同时授权 W+A 后执行，串行。$before、$after 见 §1。
+# $before = §1 的 $original，$after = $candidate；均为冻结的 subject 绝对或仓库相对路径。
+$before=$original
+$after=$candidate
+$test='./eng/Testing/Test-PlaybackBaseline.ps1'
+foreach ($subject in $before,$after) {
+    $options=@{Subject=$subject; ProbeReference=$before; Repeat=3; AllowWindow=$true; AllowRealtimeAudio=$true}
+    & $test @options -Suite tooltip
+    & $test @options -Suite screen -TipLifecycle
+    & $test @options -Suite screen
+}
+# 逆序复测；短 screen 组同时覆盖停止交接。
+foreach ($subject in $after,$before) {
+    & $test -Subject $subject -ProbeReference $before -Repeat 3 -AllowWindow -AllowRealtimeAudio -Suite tooltip
+    & $test -Subject $subject -ProbeReference $before -Repeat 3 -AllowWindow -AllowRealtimeAudio -Suite screen
+}
+& $test -Subject $after -Repeat 3 -AllowWindow -AllowRealtimeAudio -Suite screen -FrameBoundary
+& $test -Subject $after -Repeat 3 -AllowWindow -AllowRealtimeAudio -Suite screen -StopCommands
+```
+
+### 10.1 离线复核（无需 W/A）
+
+```powershell
+$archive='eng/Testing/Baselines/Playback-VIc'
+$vi0='eng/Testing/Baselines/Playback-VI0'
+./eng/Testing/Export-PlaybackBaseline.ps1 -Check $archive
+foreach ($i in 1,2) {
+    ./eng/Testing/Read-PlaybackTipPairs.ps1 -Before "$archive/before-tooltip-$i.json.gz" -After "$archive/after-tooltip-$i.json.gz" -RequireTargets
+}
+foreach ($case in 'lifecycle','screen','screen-2') {
+    ./eng/Testing/Compare-PlaybackBaseline.ps1 -Baseline "$archive/before-$case.json.gz" -Candidate "$archive/after-$case.json.gz" -SummaryOnly
+}
+$checks=@{
+    Projection="$vi0/projection.json.gz"
+    Boundary="$vi0/boundary.json.gz"
+    Tooltip="$archive/after-tooltip-1.json.gz"
+    TipLifecycle="$archive/after-lifecycle.json.gz"
+}
+./eng/Testing/Test-PlaybackBaselineComparison.ps1 @checks
+```
+
+`tooltip` 每组至少 3 轮、每轮固定 35 个槽位。窗口测量按 [Timing](../PlaybackProbe/Timing.cs) / [Tips](../PlaybackProbe/Tips.cs)：显示前 −420～−100 ms、显示 −25～同步返回后 135 ms、关闭 −10～120 ms。光标按实际绘制时 Tick 有变化的间隔，不是音频采样精度。输入为单个在途的 Input 优先级派发，不是系统物理键盘延迟。音频为位置采样，不是回录。
+
+[配对读取器](Read-PlaybackTipPairs.ps1)先核对工况、真实载体、轮次、输入次序、进入时根布局、打开期的观察覆盖及关闭期的输入排队。候选的同步打开中位数及加上 Enter 的中位数均须 ≤5 ms；开窗期逐次最大光标间隔的中位数与同组静置之差取绝对值，不超过静置帧间隔 p50 的中位数。不把 250 ms 策略等待算入打开耗时。比较器中的 `Missing` 及 `Investigate` 仍需分别复查；首显、关闭、最坏排队不能只看中位数。只有一块屏时，奇数轮第 2 块屏缺测不等于通过；`-FailOnRegression` 继续严格拒绝缺测，专门的负例自检可读取已明确标出的单屏结果。新旧探针不拼接。验证包中的阴性案例只改临时副本。
+
+<a id="playback-09-samples"></a>
+
+### 10.2 重建 ① 组项目（静默）
+
+```powershell
+# 在仓库根目录，指定一个尚不存在的目录。不会开窗口或音频设备。
+dotnet run --project eng/CoordinationProbe -c Release -- --playback-samples .tmp/uat/EP-09-recheck
+```
+
+[生成器](../CoordinationProbe/PlaybackSamples.cs)只写技术测试脉冲；每个包保存后重开并编译，检查 End Tick 和 5 种采样率的帧数。工程里不带音色库。播放这些文件属于另外的人工操作；重新生成不可指向现有项目。

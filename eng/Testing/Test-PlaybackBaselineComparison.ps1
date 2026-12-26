@@ -6,7 +6,7 @@ param([Parameter(Mandatory)][string]$Projection,[Parameter(Mandatory)][string]$B
     [string]$Interrupt,[string]$IndexReport,[string]$RestoreTrace,[string]$Simulated,[string]$Offline,
     [string]$StopTrace, [string]$SeekTrace, [string]$ReleaseTrace, [string]$MatrixReview,
       [string]$StopCommands, [string]$StopBarriers, [string]$DispatchTrace, [string]$PagedSeek, [string]$FrameBoundary,
-      [string]$StopPairDirectory, [string]$TailTrace, [string]$DrainFaults)
+      [string]$TipLifecycle, [string]$StopPairDirectory, [string]$TailTrace, [string]$DrainFaults)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $compare=Join-Path $PSScriptRoot 'Compare-PlaybackBaseline.ps1'
@@ -345,7 +345,39 @@ if($WindowLoop){
         $a['count']=0; $a.max=0
     } 'window distribution' -Report $WindowLoop
 }
+if($TipLifecycle){
+    # This tests the reader, not the mixed-DPI release gate. The normal
+    # -FailOnRegression path still fails on all missing measurements.
+    $control=(& $compare -Candidate $TipLifecycle -Baseline $TipLifecycle -SummaryOnly) | ConvertFrom-Json
+    if(!$control.Passed -or $control.Investigate.Count -or @($control.Missing | Where-Object { $_ -cne 'Missing monitor 1' }).Count -or
+       !((Read-PlaybackReport $TipLifecycle).Runs[0].Rows.data | Where-Object { $_.test -ceq 'tip-start' -and $_.window })){
+        throw 'Need an intact window-presenter lifecycle run.'
+    }
+    if($control.Missing.Count){ Write-Warning 'Lifecycle controls only: missing monitor 1. Does not validate a display transition.' }
+    Reject 'false display transition' {param($r) ($r.Runs[0].Rows.data | Where-Object { $_.test -cin 'screen','skip-monitor' }).n=15} 'tooltip monitor' -Report $TipLifecycle
+    Reject 'initial delay bypassed' {param($r) ($r.Runs[0].Rows.data | Where-Object test -eq 'tip-start').delay=6} 'tip delay' -Report $TipLifecycle
+    Reject 'tooltip stops audition' {param($r) ($r.Runs[0].Rows.data | Where-Object test -eq 'tip-cycle')[6].owns=$false} 'tip transport' -Report $TipLifecycle
+    Reject 'tooltip callback allocates' {param($r) ($r.Runs[0].Rows.data | Where-Object test -eq 'tip-cycle')[13].CallbackAllocatedBytes=1} 'tip transport' -Report $TipLifecycle
+    Reject 'tooltip preview cursor strays' {param($r) ($r.Runs[0].Rows.data | Where-Object test -eq 'tip-end').cursor=176} 'tip lifecycle terminal' -Report $TipLifecycle
+    Reject 'omitted tooltip fallback' {param($r) ($r.Runs[0].Rows.data | Where-Object test -eq 'tip-end').Fallback=0} 'tip lifecycle terminal' -Report $TipLifecycle
+    Reject 'missed tip check' {param($r) ($r.Runs[0].Rows.data | Where-Object test -eq 'tip-check')[2].name='quick'} 'tip interaction' -Report $TipLifecycle
+}
 if($Tooltip){
+    if((Read-PlaybackReport $Tooltip).Contains('TipMeasurement')){
+        function TipEntry($r) { @($r.Runs[0].Rows.data | Where-Object { $_.test -ceq 'tip' -and $_.k -ceq 'auto' })[0] }
+        Reject 'ghost tip' { param($r) (TipEntry $r).presenter.closed=$false } 'tip display' -Report $Tooltip
+        Reject 'tip remeasures window' { param($r) (TipEntry $r).presenter.layout=$false } 'tip display' -Report $Tooltip
+        Reject 'tip intercepts input' { param($r) (TipEntry $r).presenter.hit=$false } 'tip display' -Report $Tooltip
+        Reject 'tip not ready at return' { param($r) (TipEntry $r).presenter.ready=$false } 'tip display' -Report $Tooltip
+        Reject 'nonboolean tip evidence' { param($r) (TipEntry $r).presenter.ready='false' } 'tip display' -Report $Tooltip
+        Reject 'substituted tooltip carrier' {
+            param($r)
+            $p=(TipEntry $r).presenter
+            $p.carrier=if ($p.carrier -ceq 'native') { 'window' } else { 'native' }
+        } 'tip display' -Report $Tooltip
+        Reject 'tip clipped' { param($r) (TipEntry $r).presenter.complete=$false } 'tip display' -Report $Tooltip
+        Reject 'missing tip metadata' { param($r) $r.Remove('TipMeasurement') } 'tip evidence' -Report $Tooltip
+    }
     Reject 'inverted input percentiles' {
         param($r)
         $d=@($r.Runs[0].Rows | Where-Object { $_.data.test -eq 'tip' })[0].data.around.input

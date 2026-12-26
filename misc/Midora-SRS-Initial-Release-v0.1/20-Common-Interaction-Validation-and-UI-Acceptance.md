@@ -1744,6 +1744,8 @@ Timeline Toolbar 的 Grid / Snap 选择框只显示 `Bar` 或简写分数（例�
 
 应用内 Tooltip 的初次显示延迟统一为 250 ms；该设置只影响提示出现时机，不改变 Hover、焦点、Pressed 或命令触发语义。
 
+主窗口中能完整放下的普通文字提示在窗内显示，停止、播放、试听使用同一规则。不截获命中、焦点、输入或改变编辑区布局。保留快捷键文字、可访问文本、键盘触发、快速切换、显示时长和既有禁用项许可。以可见目标和所在屏幕工作区定位，靠边翻转并约束宽度；只能有一个有效提示。离开、滚动、捕获、拖动、Escape、切页、失焦、卸载、关闭及 DPI / 布局变化时收起或复核，不得恢复已取消的提示。独立窗口、菜单、原生子窗、复杂内容、专用定位或无法完整容纳的内容沿用原生路径。
+
 主菜单置于标题栏时，固定 29-pixel 高的一级菜单容器必须作为整体在 36-pixel 标题栏内纵向居中；标题栏不显示额外 `MIDORA` 文本或 Main Menu 两侧竖向分割线，Application mark、Main Menu 与 Project display name 通过留白分组。Project display name 与 Main Menu 保持 8-pixel 外间距并使用 12-pixel 字号；外框不固定高度且不设置 Padding，按水平居中的文本 `8,2` Margin 与 1-pixel 边框自动测量，整体垂直居中，文本和圆角外框分别使用 `Brush.Text.Tertiary` 与 `Brush.Border`。Hover、键盘高亮和子菜单打开状态使用完整四角圆角背景。菜单和窗口控制按钮必须标记为 WindowChrome 交互区域，点击不得触发窗口 DragMove；标题栏其余空白仍可拖动。
 
 Arrangement Segment 使用较深的低饱和蓝灰色；选中 Segment 使用同色系强调边框和更深背景，Note Preview 使用高亮但低饱和的蓝灰色。Segment Piano Roll 的 active range 保留基础键位底色，界外范围进一步压暗；未选中 Note 使用高亮蓝灰色，选中 Note 的红色填充与红色边框保持不变。Velocity 未选中柱使用相同蓝灰色，选中 Note 对应柱使用红色；每个 Note 只在 start tick 显示固定窄柱，柱顶显示明显更宽的方形 onset marker，柱宽不得随 Note 长度变化。Piano Roll 白键行使用较亮底色、黑键行使用较暗底色；Segment 与 SubVoice Pitch Ruler 使用完整白键和较短黑键的钢琴外观，并且只在每个八度 C 键显示符合 MIDI 60 = C4 的音名。空 Timeline 不显示覆盖画布的 `No timeline content` 卡片。Disabled Ghost Button 不保留背景或边框。Transport 的位置与 BPM 使用亮色并以竖向分割线分隔；Play 图标不得裁切。Parameter / Event Lane 不显示额外白色外框。数值标尺顶部和底部标签不得被视口裁切。

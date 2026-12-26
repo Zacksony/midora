@@ -178,6 +178,21 @@ function Read-Playback([string] $path) {
     $stopCommands=$r.Contains('StopCommands')
     $pagedSeek=$r.Contains('PagedSeek')
     $frameBoundary=$r.Contains('FrameBoundary')
+    $tipMeasurement=$r.Contains('TipMeasurement')
+    $tipLifecycle=$r.Contains('TipLifecycle')
+    $carrier=$null
+    if($tipMeasurement){
+        Assert-True ($suite -cin 'tooltip','screen' -and $r.TipMeasurement -ceq 'window-tips-1' -and
+            !$stopCommands -and !$pagedSeek -and !$frameBoundary -and !$tipLifecycle) 'invalid tip observation'
+        Check 'TipMeasurement' $r.TipMeasurement
+    }
+    if($tipLifecycle) {
+        Assert-True ($suite -ceq 'screen' -and $r.TipLifecycle -ceq 'tip-lifecycle-1' -and
+            !$stopCommands -and !$pagedSeek -and !$frameBoundary -and !$r.Contains('WindowTransport')) 'invalid tip lifecycle'
+        Check 'TipLifecycle' $r.TipLifecycle
+        $tipChecks=@('quick','edge-wrap','escape','wheel','click','capture','drag','inner-tab','scroll-clip','blocked-reentry','pending','pending-leave',
+            'disabled-raw','disabled','duration','unload','tabs','move','complex','offset','overflow','menu','deactivate','dialog','keyboard')
+    }
     if($frameBoundary){
         Assert-True ($suite -ceq 'screen' -and $r.FrameBoundary -ceq 'frame-boundary-1' -and
             !$stopCommands -and !$pagedSeek -and !$r.Contains('WindowTransport') -and
@@ -443,6 +458,9 @@ function Read-Playback([string] $path) {
             else{Assert-True ($run.Compiles.Count -gt 0) 'no monitoring restores'}
         }
         $counts=@{}
+        $inWindow=$false
+        $tipPosition=0
+        $tipFrames=@{}
         $frequency=$first.frequency
         $inputs=@{}
         $seen=@{}
@@ -546,6 +564,40 @@ function Read-Playback([string] $path) {
                 }
                 'skip-monitor' {$gaps.Add("Missing monitor $($d.n)")}
                 'host' {Check 'WPF' $d}
+                'tip-start' {
+                    Assert-True ($tipLifecycle -and $d.initial -eq 250 -and $d.delay -ge ($d.initial-18) -and $d.accessible -and
+                        $d.label -ceq 'Project Settings' -and $d.window -is [bool]) 'tip delay / accessibility'
+                    $inWindow=$d.window
+                    Check 'tip-start' @($d.initial,$d.label)
+                    Metric 'tip/initial' $d.delay
+                }
+                'tip-cycle' {
+                    $phase=@('stopped','preview','playing')[[int][Math]::Floor($tipPosition / 6)]
+                    $identity="$phase/$($d.index)"
+                    $label=@('Project Settings','Undo','Project Settings','Project Settings','Undo','Close')[$tipPosition%6]
+                    Assert-True ($tipLifecycle -and $counts['tip-start'] -eq 1 -and $d.state -ceq $phase -and
+                        $id -ceq "tip-$num-$phase" -and $d.label -ceq $label -and $d.index -eq ($tipPosition%6) -and
+                        $d.owns -and $d.advances -and $d.UnderrunCount -eq 0 -and $d.CallbackAllocatedBytes -eq 0 -and
+                        $d.RenderingAllocatedBytes -eq 0 -and ($phase -eq 'stopped' -or $d.frame -gt $tipFrames[$phase])) "tip transport $identity"
+                    $tipFrames[$phase]=$d.frame
+                    Check "tip/$identity" $label
+                    Metric "tip/$phase/open" $d.ms
+                    Metric "tip/$phase/close" $d.close
+                    Metric "tip/$phase/bytes" $d.bytes
+                    $tipPosition++
+                }
+                'tip-check' {
+                    # Candidate-only assertions follow the common playback cycles. Their
+                    # names and order are mandatory below; they are not transport requests.
+                    $case=$d.name
+                    Assert-True ($tipLifecycle -and $inWindow -and $tipPosition -eq 18 -and $d.unique -and
+                        $case -ceq $tipChecks[$counts['tip-check']-1]) "tip interaction $case"
+                }
+                'tip-end' {
+                    Assert-True ($tipLifecycle -and $tipPosition -eq 18 -and $d.stopped -and $d.cursor -eq 175 -and $d.window -eq $inWindow -and
+                        $(if($inWindow){$d.Fallback -eq 5 -and $d.InWindow -ge 37 -and $counts['tip-check'] -eq $tipChecks.Count}
+                        else{$d.Fallback -eq 37 -and !$d.InWindow})) 'tip lifecycle terminal state'
+                }
                 'frames' {
                     $identity=$d.name
                     Assert-True ($frameBoundary -and $identity -cin 'zero','zero-loop','preview','one','head','normal','warm' -and
@@ -1022,6 +1074,19 @@ function Read-Playback([string] $path) {
                     $pref="tooltip/$($d.k)"
                     Assert-True (($d.k -in 'auto','warm','inside','exact','none') -and
                         $(if($d.k -eq 'none'){!$d.open -and !$d.real}else{$d.open -and $d.real})) $identity
+                    Assert-True ($tipMeasurement -eq $d.Contains('presenter')) "tip evidence/label mismatch $identity"
+                    if($tipMeasurement -and $d.k -ceq 'auto') {
+                        $p=$d.presenter
+                        if(!$carrier){$carrier=$p.carrier}
+                        Assert-True ($carrier -cin 'native','window' -and $p.carrier -ceq $carrier -and
+                            $true.Equals($p.ready) -and $true.Equals($p.layout) -and $true.Equals($p.hit) -and
+                            $true.Equals($p.complete) -and $true.Equals($p.closed) -and
+                            $p.validBefore -is [bool] -and $d.label -ceq 'Project Settings' -and
+                            $(if($carrier -ceq 'window'){ $d.pos -gt 0 -and $d.dx -eq $d.dpi }else{ $null -eq $d.pos })) "tip display, hit or dismissal $identity"
+                        Metric "$pref/enter" $p.enterMs
+                        Metric "$pref/enter-alloc" $p.enterBytes
+                        Metric "$pref/combined" ($d.ms+$p.enterMs)
+                    } elseif($tipMeasurement){Assert-True ($null -eq $d.presenter) "spurious auto tip $identity"}
                     foreach($part in 'before','around','after'){Assert-WindowSample $d[$part] "$identity/$part"}
                     Check $identity @($d.k,$d.label,$d.dpi,$d.dx)
                     Metric "$pref/open" $d.ms
@@ -1386,6 +1451,11 @@ function Read-Playback([string] $path) {
                 elseif($stopCommands){ @{host=1;auditions=1;command=4;retired=2} }
                 elseif($pagedSeek){ @{host=1;pagedseek=1} }
                 elseif($frameBoundary){ @{host=1;frames=7} }
+                elseif($tipLifecycle){
+                    $need=@{host=1;'tip-start'=1;'tip-cycle'=18;'tip-end'=1}
+                    if ($inWindow) { $need['tip-check']=$tipChecks.Count }
+                    $need
+                }
                 else { @{host=1;started=4;tip=5;ui=4} }
             }
             'tooltip' {@{host=1;started=1;tip=35;ui=1}}
@@ -1403,8 +1473,14 @@ function Read-Playback([string] $path) {
         if($r.Window){
             $expected.viewports=1
             $expected.monitors=1
-            if($suite -eq 'tooltip'){
+            if($suite -eq 'tooltip' -or $tipLifecycle){
                 Assert-True (($counts['screen']+$counts['skip-monitor']) -eq 1) 'tooltip screen not checked'
+                if($tipMeasurement -or $tipLifecycle){
+                    $target=$num%2
+                    $monitors=@($run.Rows.data | Where-Object test -ceq 'monitors')[0]
+                    $placement=@($run.Rows.data | Where-Object { $_.test -cin 'skip-monitor','screen' })[0]
+                    Assert-True ($placement.n -eq $target -and ($placement.test -ceq 'screen') -eq ($target -lt $monitors.count)) 'wrong tooltip monitor or unexpected skip'
+                }
             }
         }
         if($suite -eq 'end'){$expected.long=1}

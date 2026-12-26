@@ -60,4 +60,10 @@ Expect-Refusal @{Suite='screen';PagedSeek=$true;AllowRealtimeAudio=$true} 'Missi
 Expect-Refusal @{Suite='projection';FrameBoundary=$true} 'Frame boundary'
 Expect-Refusal @{Suite='screen';FrameBoundary=$true} 'Missing -AllowRealtimeAudio'
 Expect-Refusal @{Suite='screen';FrameBoundary=$true;AllowRealtimeAudio=$true} 'Missing -AllowWindow'
+Expect-Refusal @{Suite='projection';TipLifecycle=$true} 'Tip lifecycle'
+Expect-Refusal @{Suite='screen';TipLifecycle=$true} 'Missing -AllowRealtimeAudio'
+Expect-Refusal @{Suite='screen';TipLifecycle=$true;AllowRealtimeAudio=$true} 'Missing -AllowWindow'
+Expect-Refusal @{Suite='screen';TipLifecycle=$true;AllowWindow=$true} 'Missing -AllowRealtimeAudio'
+Expect-Refusal @{Suite='screen';TipLifecycle=$true;StopCommands=$true;AllowWindow=$true;AllowRealtimeAudio=$true} 'Tip lifecycle'
+Expect-Refusal @{Suite='screen';TipLifecycle=$true;FrameBoundary=$true;AllowWindow=$true;AllowRealtimeAudio=$true} 'Tip lifecycle'
 Write-Host "Rejected $($devices.Count+$windows.Count) live groups without permissions, and $($denials.Count-$devices.Count-$windows.Count) invalid requests; no executable invoked."

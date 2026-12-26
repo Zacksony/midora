@@ -122,6 +122,7 @@ public partial class MainWindow : Window
         var startup = _preferenceStore.Load();
         _session = new(startup.Preferences, ProjectWindowActivation.OfferForeground);
         InitializeComponent();
+        _windowTips = new WindowTips(this);
         Activated += (_, _) => RefreshMusicState();
         DataContext = _session;
         _session.TryLocateProject = TryLocateProject;
@@ -244,6 +245,7 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        _windowTips.Close();
         InvalidateFileDrop();
         ComponentDispatcher.EnterThreadModal -= OnModalStateChanged;
         ComponentDispatcher.LeaveThreadModal -= OnModalStateChanged;
@@ -9027,6 +9029,7 @@ public partial class MainWindow : Window
 
     private async void OnMainMenuSubmenuOpened(object sender, RoutedEventArgs e)
     {
+        _windowTips.Cancel();
         if (!_session.IsInstrumentKeyboardPreview || e.OriginalSource is not MenuItem item) return;
         // Keyboard navigation can open the menu without pointer preflight.
         item.IsSubmenuOpen = false;
@@ -9036,8 +9039,9 @@ public partial class MainWindow : Window
 
     private void OnAnyTabSelectionChangedForPreviewPriority(object sender, SelectionChangedEventArgs e)
     {
-        if (e.OriginalSource is TabControl
-            && _session.ActiveWorkspace is InstrumentWorkspaceViewModel)
+        if (e.OriginalSource is not TabControl) return;
+        _windowTips.Cancel();
+        if (_session.ActiveWorkspace is InstrumentWorkspaceViewModel)
         {
             _ = PrepareForModalSurfaceAsync();
         }
@@ -9543,6 +9547,8 @@ public partial class MainWindow : Window
         if (e.PropertyName == nameof(DesktopSessionController.IsForegroundTaskRunning) && _session.IsForegroundTaskRunning
             || e.PropertyName == nameof(DesktopSessionController.PlaybackState) && _session.PlaybackState == Midora.Playback.PlaybackState.Stopping)
             InvalidateFileDrop();
+        if (e.PropertyName is nameof(DesktopSessionController.ActiveWorkspace) or nameof(DesktopSessionController.IsMainWindowTaskLocked))
+            _windowTips.Cancel();
         if (e.PropertyName == nameof(DesktopSessionController.ActiveWorkspace))
         {
             ClearTimelineCommandTargets();

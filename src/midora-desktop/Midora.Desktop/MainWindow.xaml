@@ -1793,6 +1793,14 @@
         </Grid>
       </Border>
 
+      <Canvas x:Name="WindowTipLayer" Grid.RowSpan="5" Panel.ZIndex="900" ClipToBounds="True"
+              IsHitTestVisible="False" Focusable="False">
+        <ContentControl x:Name="WindowTip" Style="{StaticResource ToolTip.Chrome}" Visibility="Hidden"
+                        Focusable="False" IsTabStop="False" IsHitTestVisible="False">
+          <TextBlock x:Name="WindowTipText" TextWrapping="Wrap" TextTrimming="None"/>
+        </ContentControl>
+      </Canvas>
+
       <Border x:Name="FileDropHint" Grid.Row="1" Grid.RowSpan="4" Panel.ZIndex="1001"
               Visibility="Collapsed" IsHitTestVisible="False" Focusable="False"
               HorizontalAlignment="Center" VerticalAlignment="Top" Margin="16,12,16,0"

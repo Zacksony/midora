@@ -1338,17 +1338,16 @@
     </Setter>
   </Style>
 
-  <Style TargetType="ToolTip">
+  <Style x:Key="ToolTip.Chrome" TargetType="ContentControl">
     <Setter Property="FontFamily" Value="{StaticResource Font.UI}" />
     <Setter Property="Foreground" Value="{StaticResource Brush.Text.Primary}" />
     <Setter Property="Background" Value="{StaticResource Brush.Surface.3}" />
     <Setter Property="BorderBrush" Value="{StaticResource Brush.Border.Strong}" />
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="Padding" Value="9,6" />
-    <Setter Property="HasDropShadow" Value="True" />
     <Setter Property="Template">
       <Setter.Value>
-        <ControlTemplate TargetType="ToolTip">
+        <ControlTemplate TargetType="ContentControl">
           <Border Padding="{TemplateBinding Padding}"
                   Background="{TemplateBinding Background}"
                   BorderBrush="{TemplateBinding BorderBrush}"
@@ -1359,6 +1358,9 @@
         </ControlTemplate>
       </Setter.Value>
     </Setter>
+  </Style>
+  <Style TargetType="ToolTip" BasedOn="{StaticResource ToolTip.Chrome}">
+    <Setter Property="HasDropShadow" Value="True" />
   </Style>
 
   <Style TargetType="ContextMenu">

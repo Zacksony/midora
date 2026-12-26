@@ -22,6 +22,7 @@ param(
     [switch] $DrainFaults,
     [switch] $PagedSeek,
     [switch] $FrameBoundary,
+    [switch] $TipLifecycle,
     [switch] $AllowRealtimeAudio,
     [switch] $AllowWindow
 )
@@ -61,6 +62,10 @@ if ($PagedSeek -and ($Suite -ne 'screen' -or $StopCommands -or $WindowTransport)
 if ($FrameBoundary -and ($Suite -ne 'screen' -or $StopCommands -or $WindowTransport -or $PagedSeek -or $ProbeReference)) {
     throw 'Frame boundary requires the isolated screen suite and its matching reference.'
 }
+if ($TipLifecycle -and ($Suite -ne 'screen' -or $StopCommands -or $WindowTransport -or $PagedSeek -or $FrameBoundary)) {
+    throw 'Tip lifecycle requires an isolated screen suite.'
+}
+$measureTips=$Suite -eq 'tooltip' -or ($Suite -eq 'screen' -and !$StopCommands -and !$PagedSeek -and !$FrameBoundary -and !$TipLifecycle)
 $bank=''
 if($SoundFont){
     if ($Suite -ne 'buffers') { throw 'Extra SF2 allowed only with buffers.' }
@@ -329,6 +334,8 @@ async Task StopFromWindow()
             Copy-Item -LiteralPath "$PSScriptRoot/PlaybackStopCommands.cs" -Destination "$work/WindowCases.cs"
         } elseif ($FrameBoundary) {
             Copy-Item -LiteralPath "$PSScriptRoot/PlaybackFrameBoundary.cs" -Destination "$work/WindowCases.cs"
+        } elseif ($TipLifecycle) {
+            Copy-Item -LiteralPath "$PSScriptRoot/PlaybackTipLifecycle.cs" -Destination "$work/WindowCases.cs"
         } elseif ($PagedSeek) {
             Copy-Item -LiteralPath "$PSScriptRoot/PlaybackPagedSeek.cs" -Destination "$work/WindowCases.cs"
         } else {
@@ -380,6 +387,30 @@ async Task StopFromWindow()
     <Compile Remove="Program.cs;WindowLab.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Program.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)WindowLab.cs" />
+'@
+    }
+    if($measureTips) {
+        # Keep non-window baselines comparable. The original VI-0 popup and
+        # controls stay in Tips.cs; only the observed auto presenter varies.
+        $tips=(Get-Content -Raw -LiteralPath "$repo/eng/PlaybackProbe/Tips.cs").Replace([string][char]13,'')
+        $hooks=[ordered]@{
+            'var button = anchor;'='var button = anchor; var observation = new TipObservation(w, button, k);'
+            'var stamp = proc.TotalProcessorTime;'='observation.Enter(); var stamp = proc.TotalProcessorTime;'
+            'await Task.Delay(270);'='observation.OnReturn(pop); await Task.Delay(270);'
+            'int layouts = timing.LayoutCount - lay;'='observation.View(pop, ref open, ref real, ref dx, ref pos); int layouts = timing.LayoutCount - lay;'
+            'if (k == "auto") dismiss.Invoke(current, []);'='if (k == "auto") { dismiss.Invoke(current, []); observation.Leave(); }'
+            'test = "tip",'='test = "tip", presenter = observation.Finish(pop),'
+        }
+        foreach($hook in $hooks.GetEnumerator()){
+            if ($tips.Split($hook.Key,[StringSplitOptions]::None).Length -ne 2) { throw 'Review the tip adapter.' }
+            $tips=$tips.Replace($hook.Key,$hook.Value)
+        }
+        $tips | Set-Content -LiteralPath "$work/Tips.cs" -Encoding utf8NoBOM
+        Copy-Item -LiteralPath "$PSScriptRoot/PlaybackWindowTips.cs" -Destination "$work/Observation.cs"
+        $dispatchItems+=@'
+    <Compile Remove="Tips.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Tips.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Observation.cs" />
 '@
     }
     $windowTargets=@'
@@ -456,6 +487,8 @@ object[] args = type.GetConstructors().Single().GetParameters().Length switch
     if($DrainFaults){ $report.DrainFaults='drain-faults-2' }
     if($PagedSeek){ $report.PagedSeek='paged-ruler-1' }
     if($FrameBoundary){ $report.FrameBoundary='frame-boundary-1' }
+    if($measureTips){ $report.TipMeasurement='window-tips-1' }
+    if($TipLifecycle){ $report.TipLifecycle='tip-lifecycle-1' }
     function Save-Report {
         $report | ConvertTo-Json -Depth 22 | Set-Content -LiteralPath "$work/results.new" -Encoding utf8NoBOM
         [IO.File]::Move("$work/results.new","$work/results.json",$true)

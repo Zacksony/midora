@@ -2,7 +2,7 @@
 
 2026-12-23 · [工作台](README.md) · [分步实施](17-Batch-VI-Implementation-Plan.md#order) · [已确认取舍](18-Batch-VI-Decisions.md) · [补充决定](20-Batch-VI-Follow-up.md#questions) · [Q-AUD20 已确认 A](20-Batch-VI-Follow-up.md#q-aud20) · [VI-d0 已确认取舍](24-Batch-VI-d0-Startup.md#questions) · [修订 10 原答](24-Batch-VI-d0-Startup.md#follow-up) · [修订 11 原答](24-Batch-VI-d0-Startup.md#preview-questions) · [研究报告](15-Batch-VI-Investigation.md#results) · [历史读数](16-Batch-VI-Observations.md)
 
-**VI-0 实测另见[基线报告](21-Batch-VI-Baseline.md)。** 本文是复测协议，[VI-a1 停止接收](22-Batch-VI-a1.md)、[VI-a2 异步停止](23-Batch-VI-a2.md)、[VI-b1 端点排尽](25-Batch-VI-b1.md)、[VI-b2 采样边界](26-Batch-VI-b2.md)的实测另列，未执行的后续步骤仍为计划，下面的数字是历史基线、确定性预期或明确标注的候选目标。原 [UAT-EP-09/10 研究要求](04-Playback-and-Defaults.md#w8) 保留；[产品人工验收](#uat) 另列子号，届时只验已开通路径。
+**VI-0 实测另见[基线报告](21-Batch-VI-Baseline.md)。** 本文是复测协议，[VI-a1 停止接收](22-Batch-VI-a1.md)、[VI-a2 异步停止](23-Batch-VI-a2.md)、[VI-b1 端点排尽](25-Batch-VI-b1.md)、[VI-b2 采样边界](26-Batch-VI-b2.md)、[VI-c 主窗提示](27-Batch-VI-c.md)的实测另列，未执行的后续步骤仍为计划，下面的数字是历史基线、确定性预期或明确标注的候选目标。原 [UAT-EP-09/10 研究要求](04-Playback-and-Defaults.md#w8) 保留；[产品人工验收](#uat) 另列子号，届时只验已开通路径。
 
 <a id="base"></a>
 
@@ -230,7 +230,9 @@ H4.3 交叉 H2a 的三种终点依据。另对比已备好但未交付、已交�
 
 <a id="uat"></a>
 
-## 6. 交给用户的三批人工验收（均未开始）
+## 6. 交给用户的三批人工验收（① 待验收，②③ 未开始）
+
+**① [候选程序、直接打开的样本与动作](27-Batch-VI-c.md#uat)。** 工程验证与人工验收分开；用户无需手工复刻不足一帧的首段、模拟设备或定位单个 Tick。
 
 每次只交付对应的一组，附可直接打开的样本与建议位置、实际候选程序路径、已通过的自动对照和未验证项。用户不需要造 400 轨、找 0 帧样本、注入故障、录性能数据或逐帧判听；默认不生成自动桌面测试包。可直接回复“本组通过，除编号……”。H4 的交错用例由工程侧验证，不增加人工验收批次。
 

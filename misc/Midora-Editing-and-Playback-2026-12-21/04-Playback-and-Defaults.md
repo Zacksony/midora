@@ -2,7 +2,7 @@
 
 [工作台](README.md) · [首轮答复](05-Decisions.md#play) · [W0 人工验收通过（UAT-EP-01.a）](09-Batch-I-Implementation.md#uat)；下文保留实施前调查。[W8、W9 的复现、对照、归因与可行性报告](15-Batch-VI-Investigation.md#results)已另列；[VI-a1 停止接收](22-Batch-VI-a1.md)、[VI-a2 异步停止](23-Batch-VI-a2.md)已实施，后续步骤未实施。对照 [SRS 13](../Midora-SRS-Initial-Release-v0.1/13-Playback-and-Preview.md) 与 [SRS 18](../Midora-SRS-Initial-Release-v0.1/18-Editing-Workspaces-and-Editors.md)。
 
-**调查后的下一步：** [修订 6 已确认 11/11](18-Batch-VI-Decisions.md) · [修订 7 已确认 7/7](20-Batch-VI-Follow-up.md#questions) · [修订 8 已确认 1/1](20-Batch-VI-Follow-up.md#q-aud20) · [修订 9 已确认 4/4](24-Batch-VI-d0-Startup.md#questions) · [修订 10 已确认 4/4](24-Batch-VI-d0-Startup.md#follow-up) · [修订 11 已确认 3/3](24-Batch-VI-d0-Startup.md#preview-questions) · [实施顺序与退出条件](17-Batch-VI-Implementation-Plan.md#order) · [复测与未来人工验收](19-Batch-VI-Verification.md#uat)。以下 W8、W9 保留调查背景，现行实施取舍以第 17～20、24 篇为准，不是已实现行为。 自然收尾与主动停止的最新实现与证据见[VI-b1 端点排尽](25-Batch-VI-b1.md)。 任务帧数、短片段和分页终结见[VI-b2 采样边界](26-Batch-VI-b2.md)。
+**调查后的下一步：** [修订 6 已确认 11/11](18-Batch-VI-Decisions.md) · [修订 7 已确认 7/7](20-Batch-VI-Follow-up.md#questions) · [修订 8 已确认 1/1](20-Batch-VI-Follow-up.md#q-aud20) · [修订 9 已确认 4/4](24-Batch-VI-d0-Startup.md#questions) · [修订 10 已确认 4/4](24-Batch-VI-d0-Startup.md#follow-up) · [修订 11 已确认 3/3](24-Batch-VI-d0-Startup.md#preview-questions) · [实施顺序与退出条件](17-Batch-VI-Implementation-Plan.md#order) · [复测与未来人工验收](19-Batch-VI-Verification.md#uat)。以下 W8、W9 保留调查背景，现行实施取舍以第 17～20、24 篇为准，不是已实现行为。 自然收尾与主动停止的最新实现与证据见[VI-b1 端点排尽](25-Batch-VI-b1.md)。 任务帧数、短片段和分页终结见[VI-b2 采样边界](26-Batch-VI-b2.md)。[VI-c 主窗提示](27-Batch-VI-c.md)已实施，[① UAT-EP-09.a～c](27-Batch-VI-c.md#uat)待验收。
 
 <a id="w0"></a>
 
@@ -49,6 +49,8 @@
 3. 若是回位触发重建，复用未变视图；若是停止协议，找真实等待依赖；若是资源释放，只把已解除所有权的可延后工作放到有界清理队列。不能仅提前显示 Stopped，不能松开仍由 Worker 使用的数据。检查立即重新播放、打开另一曲、退出、取消和设备异常。
 
 ### EP-21　Tooltip 出现与指针掉帧
+
+**实施与对照：** [VI-c 主窗提示](27-Batch-VI-c.md)。下文保留原调查计划。
 
 同一镜头做首次/已热 Tooltip、静止悬停无 Tooltip、重复打开相同/不同内容、切换 DPI 对照。观察打开前后约一秒 UI 帧、Dispatcher 延迟、Popup 创建/布局、字体图标、绑定与 GC、播放位置读数和设备帧连续性。若仅 UI 卡，优先隔离重布局或昂贵动态内容；若设备也断，转查共同锁、线程竞争/资源。不能改成延后 Tooltip、伪造光标匀速或顺带实现阶段 D 的 FOLLOW。离屏测试无法验证原生 Popup 开销。
 

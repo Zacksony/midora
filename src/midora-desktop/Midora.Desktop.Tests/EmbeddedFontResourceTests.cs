@@ -264,6 +264,15 @@ public sealed class EmbeddedFontResourceTests
         }
 
         string? basedOn = (string?)style.Attribute("BasedOn");
+        if (basedOn == "{StaticResource ToolTip.Chrome}")
+        {
+            XNamespace xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
+            XElement chrome = Assert.Single(style.Document!.Descendants(presentation + "Style"),
+                candidate => (string?)candidate.Attribute(xaml + "Key") == "ToolTip.Chrome");
+            return chrome.Elements(presentation + "Setter").Any(setter =>
+                (string?)setter.Attribute("Property") == "FontFamily"
+                && (string?)setter.Attribute("Value") == "{StaticResource Font.UI}");
+        }
         return basedOn is not null
                && (basedOn.Contains("Button.Base", StringComparison.Ordinal)
                    || basedOn.Contains("Toggle.Segment", StringComparison.Ordinal)

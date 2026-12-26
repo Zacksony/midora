@@ -165,6 +165,7 @@ public partial class MainWindow
 
     private void OnModalStateChanged(object? sender, EventArgs e)
     {
+        _windowTips.Cancel();
         InvalidateFileDrop();
         UpdateOutline();
     }

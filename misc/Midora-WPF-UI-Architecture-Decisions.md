@@ -372,6 +372,13 @@
 - Pin 使用 `Pin16Regular`，左右边界为 `ArrowExportRtl16Regular` / `ArrowExportLtr16Regular`，Move 为 `ArrowMove20Regular` 缩放至 16 DIP。沿用已固定 Fluent revision：新增其已有的十四个原生 16px Geometry；Move、Transpose、Properties、Deselect All 在该 revision 无 16px 版本，缩放既有同款 20px。菜单继续使用原图标尺寸，未全局替换。
 - 不引入 Domain/Compiler/格式/公共业务接口或并发变化；人工只复核图标与三行布局，原 Note Copy 越界修复不回退。
 
+## ADR-UI-046：主窗口普通文字提示（2026-12-26）
+
+- 依据：[Q-AUD04 A、12 A](Midora-Editing-and-Playback-2026-12-21/18-Batch-VI-Decisions.md#q-aud04)、§20.15.4、INV-136。[原始对照](Midora-Editing-and-Playback-2026-12-21/15-Batch-VI-Investigation.md#tip)中，只建文本模板没有复现同量级停顿，保留主题和默认渲染模式。
+- 保留控件的 ToolTip 及其绑定、可访问名称和 WPF 初次触发。只在实际主窗口接管白名单文字，按当前宿主、可见范围和工作区决定是否承接；显示成功才替代原生显示，过期请求直接作废。菜单、独立窗口、非文本及放不下等走原服务。不得靠反射调用内部 WPF 接口实现产品功能。
+- 主窗共用一层，不接收输入，不按按钮创建提示窗口或计时器。当前目标负责收起和内容失效，快速切换与显示时长取既有设置；不改编辑快捷键。变化时只复核当前目标，不在每一帧扫描控件树或重排编辑器。不能常驻透明 Popup、切全局软件渲染或平滑伪造播放位置。
+- 仅 Dispatcher 所属会话状态；不进入正式工程、presentation、Undo、编译、音频链与偏好。回退点是主窗口的接管入口。实窗、设备与人工证据分列于[VI-c](Midora-Editing-and-Playback-2026-12-21/27-Batch-VI-c.md)。
+
 ## 小决定审计
 
 ### ADR-UI-045 空白菜单与定位修订（2026-09-15）
