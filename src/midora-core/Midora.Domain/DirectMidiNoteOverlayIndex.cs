@@ -110,6 +110,49 @@ internal sealed class DirectMidiNoteOverlayIndex
         return result;
     }
 
+    // An endpoint query isn't a sounding-note (intersection) query. In
+    // particular End == startTick must survive, but a million earlier
+    // releases must never be collected just to discard them afterwards.
+    internal IEnumerable<DirectMidiNoteValue> QueryEndpoints(
+        long startTick, long endTick, bool noteOn, IReadOnlySet<MidoraId>? excluding = null,
+        bool snapshot = true)
+    {
+        if (_tickRoot is null || endTick <= startTick) return [];
+        List<DirectMidiNoteValue>? results = null;
+        Visit(_tickRoot);
+        if (results is null) return [];
+        if (results.Count > 1)
+            results.Sort(noteOn ? static (a, b) => Compare(a, b, true) : static (a, b) => Compare(a, b, false));
+        return results;
+
+        void Visit(SpatialNode? node)
+        {
+            if (node is null || node.MinimumStartTick >= endTick
+                || (noteOn ? node.MaximumStartTick : node.MaximumEndTick) < startTick) return;
+            Visit(node.Left);
+            var value = node.Value;
+            // A mutable draft may not have passed validation yet. Its raw
+            // non-positive duration has no finite end; a query snapshot
+            // displays at least one tick and only valid piano lanes.
+            if (snapshot ? value.Key is >= 0 and <= 127 && (noteOn || EndTick(value) > 0)
+                : noteOn || value.LengthTicks > 0)
+            {
+                long tick = noteOn ? value.StartTick : EndTick(value);
+                if (tick >= startTick && tick < endTick && excluding?.Contains(value.Id) != true)
+                    (results ??= []).Add(value);
+            }
+            Visit(node.Right);
+        }
+
+        static int Compare(DirectMidiNoteValue a, DirectMidiNoteValue b, bool on)
+        {
+            int result = on ? a.StartTick.CompareTo(b.StartTick) : EndTick(a).CompareTo(EndTick(b));
+            if (result != 0) return result;
+            result = on ? a.NoteOnOrder.CompareTo(b.NoteOnOrder) : a.NoteOffOrder.CompareTo(b.NoteOffOrder);
+            return result != 0 ? result : a.Id.CompareTo(b.Id);
+        }
+    }
+
     public IEnumerable<DirectMidiNoteValue> EnumerateByStart(CancellationToken token)
     {
         if (_tickRoot is null) yield break;

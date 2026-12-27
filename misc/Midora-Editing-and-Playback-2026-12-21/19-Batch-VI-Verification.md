@@ -2,7 +2,7 @@
 
 2026-12-23 · [工作台](README.md) · [分步实施](17-Batch-VI-Implementation-Plan.md#order) · [已确认取舍](18-Batch-VI-Decisions.md) · [补充决定](20-Batch-VI-Follow-up.md#questions) · [Q-AUD20 已确认 A](20-Batch-VI-Follow-up.md#q-aud20) · [VI-d0 已确认取舍](24-Batch-VI-d0-Startup.md#questions) · [修订 10 原答](24-Batch-VI-d0-Startup.md#follow-up) · [修订 11 原答](24-Batch-VI-d0-Startup.md#preview-questions) · [研究报告](15-Batch-VI-Investigation.md#results) · [历史读数](16-Batch-VI-Observations.md)
 
-**VI-0 实测另见[基线报告](21-Batch-VI-Baseline.md)。** 本文是复测协议，[VI-a1 停止接收](22-Batch-VI-a1.md)、[VI-a2 异步停止](23-Batch-VI-a2.md)、[VI-b1 端点排尽](25-Batch-VI-b1.md)、[VI-b2 采样边界](26-Batch-VI-b2.md)、[VI-c 主窗提示](27-Batch-VI-c.md)的实测另列，未执行的后续步骤仍为计划，下面的数字是历史基线、确定性预期或明确标注的候选目标。原 [UAT-EP-09/10 研究要求](04-Playback-and-Defaults.md#w8) 保留；[产品人工验收](#uat) 另列子号，届时只验已开通路径。
+**VI-0 实测另见[基线报告](21-Batch-VI-Baseline.md)。** 本文是复测协议，[VI-a1 停止接收](22-Batch-VI-a1.md)、[VI-a2 异步停止](23-Batch-VI-a2.md)、[VI-b1 端点排尽](25-Batch-VI-b1.md)、[VI-b2 采样边界](26-Batch-VI-b2.md)、[VI-c 主窗提示](27-Batch-VI-c.md)、[VI-d0 起播与试听](28-Batch-VI-d0.md)、[VI-d 冷播事件供给](29-Batch-VI-d.md)的实测另列，未执行的后续步骤仍为计划，下面的数字是历史基线、确定性预期或明确标注的候选目标。原 [UAT-EP-09/10 研究要求](04-Playback-and-Defaults.md#w8) 保留；[产品人工验收](#uat) 另列子号，届时只验已开通路径。
 
 <a id="base"></a>
 
@@ -172,9 +172,11 @@
 
 **回传判定：** 按[交付要求](24-Batch-VI-d0-Startup.md#gate)复核关键路径、端点、开头 2 s / 后 4 s / 后续、整次欠载及等待是否转移。d0 先留原值，d/e 各自重跑同一入口和受影响的试听路径；M1、M2 原有总量、分配和稳态检查不变。未达候选时间目标列明差距与归属，人工批②前汇总。
 
-**M0 · 合成矩阵。** 按 [15 的造曲与轮序](15-Batch-VI-Investigation.md#tracks) 生成 18 秒 SMF Type 1。1 Port、16 Fixed Melodic（含 Ch10），TPQN 1,000、120 BPM。合计 1,600 / 16,000 NoteOn/s，每通道等分；分别将消息稳定分桶到 16、32、50、100、200、400 轨，另设 16 条有声轨补到 400 条空轨、等长空段两种。两档 × 八种 × 冷/热 × 三轮 = 96 次。48 kHz 预期每次 864,000 帧，冷播 57,616 / 576,016 条（含 16 条 Reset），全命中不再供给。不同轨道布局按 Channel 检查等价性可排除人为变动的来源身份；**同一输入的新旧实现必须保留全部来源、顺序和字段。**
+**M0 · 合成矩阵。** 按 [15 的造曲与轮序](15-Batch-VI-Investigation.md#tracks) 生成 18 秒 SMF Type 1。1 Port、16 Fixed Melodic（含 Ch10），TPQN 1,000、120 BPM。合计 1,600 / 16,000 NoteOn/s，每通道等分；分别将消息稳定分桶到 16、32、50、100、200、400 轨，另设 16 条有声轨补到 400 条空轨、等长空段两种。两档 × 八种 × 冷/热 × 三轮 = 96 次。48 kHz 预期每次 864,000 帧，历史普通窗冷播 57,616 / 576,016 条（含 16 条 Reset）。VI-b2 后协议 5 在终点另交 16 条清理记录（不额外推进一帧），因此本轮两版实际总数固定为 **57,632 / 576,032**；全命中不再供给。不同轨道布局按 Channel 检查等价性可排除人为变动的来源身份；**同一输入的新旧实现必须保留全部来源、顺序和字段。**
 
 **M1 · d1→d2→d3 单独跑。** [投影测试](../../src/midora-core/Midora.Playback.Tests/CanonicalAudioUnitProjectionTests.cs) 与 [流测试](../../src/midora-audio/Midora.Audio.Bass.Tests/MidiRenderEventStreamProtocolTests.cs)。短窗 512/2,400/12,000 帧，3 秒小样复造 1,440 个切片，随机 Seek、取消后读、7 条小页逼出回退，另压 8,192/16,384/262,144 边界前后和同帧超过整个 ring。检查晚到的更早记录被跳过、相等保留、完整前缀前不渲染该帧、不会互锁。混合命中、远端超大未访问区、空消息窗、分页及内存轨、Logical/Auto/Fixed、跨尾关音、状态和模式变更、Tempo 与恢复；逐条检查，不用摘要替代。一并记录真实查询、归并、跨页次数、未命中、抑制、发布水位和启动峰值。 重跑 [Z2～Z5](#zero-cases)，覆盖所有旁路。
+
+[VI-d 分步读数](29-Batch-VI-d.md) · [运行与回读](../../eng/Testing/PlaybackBaseline.md#rolling) · [9KX2 只读查询](../../eng/PureMidiRangeProbe/README.md)。
 
 **M2 · e 单独与 d 合并。** [读桥](../../src/midora-audio/Midora.Audio.Bass.Tests/UnitPcmCacheIoBridgeTests.cs) 覆盖整读、跨块、前后重复切片、乱序、最后不足块、多卷、坏头/内容、读中撤销、同号不同租约、槽满、回收。逐块字节与最终 PCM 独立核对。16/400 轨两档密度、每组冷填再旧/新/新/旧热读。相同分块和无失效时每路 54 块，共 864 块，历史总读取 110,592,512 B 含 entry 头；不能只报 Start 返回后的 101.54 MiB。全命中另断言事件查询/排序/传输与 BASS 合成均为零。单列预读耗时、峰值和读写等待。
 

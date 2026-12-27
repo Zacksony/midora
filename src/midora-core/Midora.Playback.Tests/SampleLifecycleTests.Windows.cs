@@ -7,7 +7,8 @@ namespace Midora.Playback.Tests;
 
 public sealed partial class SampleLifecycleTests
 {
-    internal static PureMidiContentPack Page(MidoraProject p, string path)
+    internal static PureMidiContentPack Page(MidoraProject p, string path,
+        PureMidiContentPackDecodedCache? cache = null)
     {
         using var writer = new PureMidiContentPackWriter(path);
         var segments = p.PureMidiTracks.SelectMany(t => t.Segments).ToArray();
@@ -20,7 +21,7 @@ public sealed partial class SampleLifecycleTests
             foreach (var e in s.OpaqueEvents)
                 writer.AddOpaqueEvent(s.Id, new(e.Id, e.Tick, e.Kind, e.MetaType, e.Payload, e.Order));
         }
-        var pack = writer.Complete();
+        var pack = writer.Complete(cache);
         foreach (var s in segments)
         {
             s.Notes.Clear();
@@ -42,12 +43,19 @@ public sealed partial class SampleLifecycleTests
     private static ScheduledPortMidiMessage[] Slice(MidiRenderPlan p, long[] cuts, MidiRenderEventDemandSnapshot? demand)
     {
         var provider = Assert.IsAssignableFrom<IMidiRenderEventDemandAwarePageProvider>(p.EventPageProvider);
+        var cursor = (provider as IRollingMidiEventSource)?.OpenReader(p.SampleRate / 4);
         List<ScheduledPortMidiMessage> result = [];
         long first = 0;
         foreach (long next in cuts.Append(p.TotalFrameCount).Distinct().Order())
         {
             if (next <= first || next > p.TotalFrameCount) continue;
             var records = demand is null ? provider.Query(first, next) : provider.Query(first, next, demand);
+            if (cursor is not null && demand is not null)
+            {
+                var expected = records.ToArray();
+                records = cursor.Query(first, next, demand, demand.CountDemandedSources(first, next), default).ToArray();
+                Assert.Equal(expected, records);
+            }
             foreach (var item in records)
             {
                 Assert.False(item.IsTerminal);
@@ -199,6 +207,9 @@ public sealed partial class SampleLifecycleTests
             Assert.Equal(sent.Count, capture.EmittedRecordCount);
             Assert.Equal(2, capture.QueriedWindowCount);
             Assert.Equal(bothHot ? 2 : 0, capture.FullySuppressedWindowCount);
+            var stats = producer.ReadStatistics!.Value;
+            Assert.Equal(bothHot ? 0 : 2, stats.QueryWindows);
+            if (bothHot) Assert.Equal(0, stats.EndpointLookups);
         }
         finally { Directory.Delete(dir, recursive: true); }
     }

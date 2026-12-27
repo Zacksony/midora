@@ -15,7 +15,11 @@ internal sealed class BoundedCanonicalMidiRenderEventSorter : IDisposable
     private const int RecordByteCount = 112;
     private readonly int _sortRunRecordCount;
     private readonly int _maximumMergeFanIn;
-    private readonly List<SortRecord> _buffer;
+    private List<SortRecord> _buffer;
+    private long _spilled;
+
+    internal static (long Leases, int PeakCapacity, int PeakRetained) WorkspaceSnapshot =>
+        CanonicalReadBuffer<SortRecord>.Snapshot;
     private readonly List<RunDescriptor> _runs = [];
     private MidoraOwnedTemporaryDirectoryLease? _runDirectoryLease;
     private FileStream? _runFile;
@@ -43,10 +47,7 @@ internal sealed class BoundedCanonicalMidiRenderEventSorter : IDisposable
         _comparer = descending
             ? System.Collections.Generic.Comparer<SortRecord>.Create((x, y) => Comparer.Instance.Compare(y, x))
             : Comparer.Instance;
-        // A full run is bounded at 131,072 records (112 wire bytes each).
-        // Avoid preallocating it on the LOH: most rolling windows are far smaller. Grow on
-        // actual demand and spill at the same fixed run boundary.
-        _buffer = new(Math.Min(sortRunRecordCount, 4_096));
+        _buffer = CanonicalReadBuffer<SortRecord>.Rent();
     }
 
     public void Add(CanonicalMidiEvent value)
@@ -83,35 +84,51 @@ internal sealed class BoundedCanonicalMidiRenderEventSorter : IDisposable
 
     public IEnumerable<CanonicalMidiRenderEventPage> ReadPages(CancellationToken cancellationToken)
     {
-        List<CanonicalMidiRenderEvent> page = new(CanonicalMidiRenderEventPage.MaximumRecordCount);
+        long remaining = CountBeforeRead();
+        CanonicalMidiRenderEvent[]? page = null;
+        int count = 0;
         foreach (SortRecord value in ReadSortedRecords(cancellationToken))
         {
-            page.Add(value.ToRenderEvent());
-            if (page.Count != CanonicalMidiRenderEventPage.MaximumRecordCount) continue;
-            yield return new(page.ToArray());
-            page.Clear();
+            page ??= new CanonicalMidiRenderEvent[Math.Min(remaining, CanonicalMidiRenderEventPage.MaximumRecordCount)];
+            page[count++] = value.ToRenderEvent();
+            if (count != page.Length) continue;
+            yield return new(page);
+            remaining -= count;
+            page = null;
+            count = 0;
         }
-        if (page.Count != 0) yield return new(page.ToArray());
+        if (remaining != 0) throw new InvalidDataException("Incomplete MIDI sort run.");
     }
 
     public IEnumerable<CanonicalMidiEventPage> ReadCanonicalPages(CancellationToken cancellationToken)
     {
-        List<CanonicalMidiEvent> page = new(CanonicalMidiEventPage.MaximumRecordCount);
+        long remaining = CountBeforeRead();
+        CanonicalMidiEvent[]? page = null;
+        int count = 0;
         foreach (SortRecord value in ReadSortedRecords(cancellationToken))
         {
-            page.Add(value.ToCanonicalEvent());
-            if (page.Count != CanonicalMidiEventPage.MaximumRecordCount) continue;
-            yield return new(page.ToArray());
-            page.Clear();
+            page ??= new CanonicalMidiEvent[Math.Min(remaining, CanonicalMidiEventPage.MaximumRecordCount)];
+            page[count++] = value.ToCanonicalEvent();
+            if (count != page.Length) continue;
+            yield return new(page);
+            remaining -= count;
+            page = null;
+            count = 0;
         }
-        if (page.Count != 0) yield return new(page.ToArray());
+        if (remaining != 0) throw new InvalidDataException("Incomplete MIDI sort run.");
     }
 
-    private IEnumerable<SortRecord> ReadSortedRecords(CancellationToken cancellationToken)
+    private long CountBeforeRead()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_reading) throw new InvalidOperationException("The bounded MIDI sorter can only be read once.");
         _reading = true;
+        return checked(_spilled + _buffer.Count);
+    }
+
+    private IEnumerable<SortRecord> ReadSortedRecords(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
         if (_runFile is null)
         {
             _buffer.Sort(_comparer);
@@ -133,6 +150,8 @@ internal sealed class BoundedCanonicalMidiRenderEventSorter : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        CanonicalReadBuffer<SortRecord>.Return(_buffer);
+        _buffer = null!;
         _runFile?.Dispose();
         _runFile = null;
         _runDirectoryLease?.Dispose();
@@ -163,6 +182,7 @@ internal sealed class BoundedCanonicalMidiRenderEventSorter : IDisposable
         {
             ArrayPool<byte>.Shared.Return(bytes);
         }
+        _spilled = checked(_spilled + _buffer.Count);
         _runs.Add(new(offset, _buffer.Count));
         _buffer.Clear();
     }
@@ -420,7 +440,7 @@ internal sealed class BoundedCanonicalMidiRenderEventSorter : IDisposable
         {
             int value = x.Tick.CompareTo(y.Tick);
             if (value != 0) return value;
-            value = x.Role.CompareTo(y.Role);
+            value = ((byte)x.Role).CompareTo((byte)y.Role);
             if (value != 0) return value;
             value = x.ZeroBasedPort.CompareTo(y.ZeroBasedPort);
             if (value != 0) return value;

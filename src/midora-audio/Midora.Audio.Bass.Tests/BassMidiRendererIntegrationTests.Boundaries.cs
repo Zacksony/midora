@@ -34,7 +34,7 @@ public sealed partial class BassMidiRendererIntegrationTests
         return s;
     }
 
-    private static PureMidiContentPack PackFragments(MidoraProject p, string path)
+    private static PureMidiContentPack PackFragments(MidoraProject p, string path, PureMidiContentPackDecodedCache? cache = null)
     {
         using var writer = new PureMidiContentPackWriter(path);
         var segments = p.PureMidiTracks.SelectMany(t => t.Segments).ToArray();
@@ -45,7 +45,7 @@ public sealed partial class BassMidiRendererIntegrationTests
             foreach (var e in s.ChannelEvents)
                 writer.AddChannelEvent(s.Id, new(e.Id, e.Tick, e.Kind, e.Data1, e.Data2, e.Order));
         }
-        var pack = writer.Complete();
+        var pack = writer.Complete(cache);
         foreach (var s in segments)
         {
             s.Notes.Clear();
@@ -157,6 +157,119 @@ public sealed partial class BassMidiRendererIntegrationTests
             var paged = BoundaryPlan(p, second, end);
             using var producer = Assert.IsType<MidiRenderEventStreamProducer>(MidiRenderEventStreamProducer.Create(paged, dir));
             SamePcm(samples, PullToBoundary(CrossWire(paged, dir, producer), 31));
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    [Fact]
+    public void FirstColdEndpointBatchKeepsOffGridPcmAndIgnoresOutOfSegmentPayload()
+    {
+        EnsureEnvironment();
+        const int end = 1501;
+        string dir = Directory.CreateTempSubdirectory("midora-cold-endpoints-").FullName;
+        try
+        {
+            using var project = new MidoraProject(1000);
+            project.Conductor.Tempos[0] = project.Conductor.Tempos[0] with { BeatsPerMinute = 120 };
+            project.Conductor.EndMarker = new(project, end);
+            var segments = Enumerable.Range(0, 12).Select(i => Fragment(project, 0, end, 52 + i, 60 + i)).ToArray();
+            for (int i = 0; i < segments.Length; i++)
+            {
+                segments[i].Notes[0].LengthTicks = 231 + i;
+                segments[i].Notes.Add(new(project)
+                {
+                    StartTick = 498 + i, LengthTicks = 903, Key = 52 + i, NoteOnVelocity = 80,
+                    NoteOffVelocity = 20, NoteOnOrder = 3, NoteOffOrder = 4
+                });
+            }
+            using var referenceCompiler = new MidoraCompiler();
+            var reference = BoundaryPlan(project, referenceCompiler, end);
+            float[] expected = PullToBoundary(CrossWire(reference, dir, null), 256);
+            Assert.Contains(expected, v => v != 0);
+
+            // The first on/off pages now contain far more data than the cache can keep.
+            // The extra endpoints must trigger actual cold work, but none may be heard.
+            foreach (var segment in segments)
+            for (int i = 0; i < 9000; i++)
+                segment.Notes.Add(new(project)
+                {
+                    StartTick = end + 1 + i, LengthTicks = 2, Key = 80, NoteOnVelocity = 90,
+                    NoteOffVelocity = 64, NoteOnOrder = i * 2 + 10, NoteOffOrder = i * 2 + 11
+                });
+            using var pages = new PureMidiContentPackDecodedCache(PureMidiContentPackWriter.MaximumDecodedPageByteCount);
+            using var pack = PackFragments(project, Path.Combine(dir, "content"), pages);
+            using var compiler = new MidoraCompiler();
+            var plan = BoundaryPlan(project, compiler, end);
+            using var producer = Assert.IsType<MidiRenderEventStreamProducer>(MidiRenderEventStreamProducer.Create(plan, dir));
+            SamePcm(expected, PullToBoundary(CrossWire(plan, dir, producer), 31));
+            var stats = Assert.IsType<RollingMidiReadStatistics>(producer.ReadStatistics);
+            Assert.True(stats.QueryWindows > 1);
+            if (Environment.ProcessorCount >= 4)
+            {
+                Assert.InRange(stats.ColdPages, 4, 24);
+                Assert.InRange(stats.ColdLanes, 2, 4);
+            }
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RollingSilenceCannotAdvanceOrDelayTheFirstSound(bool muted)
+    {
+        EnsureEnvironment();
+        string dir = Directory.CreateTempSubdirectory("midora-rolling-silence-").FullName;
+        try
+        {
+            using var project = new MidoraProject(1000);
+            project.Conductor.Tempos[0] = project.Conductor.Tempos[0] with { BeatsPerMinute = 120 };
+            project.Conductor.EndMarker = new(project, 8000);
+            var segment = Fragment(project, 0, 8000, muted ? 64 : 60);
+            segment.Notes[0].StartTick = muted ? 0 : 4000;
+            segment.Notes[0].LengthTicks = 1000;
+            MidiRenderPlan Plan(MidoraCompiler compiler)
+            {
+                var value = BoundaryPlan(project, compiler, 8000, 48000);
+                int track = value.SourceIds.IndexOf(project.PureMidiTracks[0].Id.Value);
+                Assert.True(track >= 0);
+                return muted ? value.WithInitiallyDisabledSourceIndices([track]) : value;
+            }
+
+            using var referenceCompiler = new MidoraCompiler();
+            var expected = PullToBoundary(CrossWire(Plan(referenceCompiler), dir, null), 256);
+            Assert.Equal(192000 * 2, expected.Length);
+            int first = Array.FindIndex(expected, value => value != 0);
+            if (muted) Assert.Equal(-1, first);
+            else Assert.InRange(first / 2, 96000, 119999);
+
+            using var pack = PackFragments(project, Path.Combine(dir, "content"));
+            using var compiler = new MidoraCompiler();
+            var plan = Plan(compiler);
+            using var producer = Assert.IsType<MidiRenderEventStreamProducer>(MidiRenderEventStreamProducer.Create(plan, dir));
+            var result = PullToBoundary(CrossWire(plan, dir, producer), 127);
+            SamePcm(expected, result);
+            Assert.Equal(first, Array.FindIndex(result, value => value != 0));
+            if (muted)
+            {
+                // Muting the member does not mute the Root's lifecycle.
+                // The only allowed records are its initial Reset and terminal CC120.
+                var demand = new MidiRenderEventDemandState(plan).Capture();
+                var normal = Assert.IsAssignableFrom<IMidiRenderEventDemandAwarePageProvider>(plan.EventPageProvider);
+                var ending = Assert.IsAssignableFrom<IMidiRenderTerminalEventProvider>(plan.EventPageProvider);
+                var reset = Assert.Single(normal.Query(0, plan.TotalFrameCount, demand));
+                var cleanup = Assert.Single(ending.QueryTerminal(demand));
+                int root = plan.SourceIds.IndexOf(project.MidiChannelRoots[0].Id.Value);
+                Assert.True(root >= 0);
+                Assert.Equal(root, reset.Scheduled.SourceIndex);
+                Assert.Equal(0, reset.Scheduled.SampleFrame);
+                Assert.Equal(121, reset.Scheduled.Message.Byte1);
+                Assert.Equal(root, cleanup.Scheduled.SourceIndex);
+                Assert.True(cleanup.IsTerminal);
+                Assert.Equal(plan.TotalFrameCount, cleanup.Scheduled.SampleFrame);
+                Assert.Equal(120, cleanup.Scheduled.Message.Byte1);
+                Assert.Equal(2, producer.Snapshot.EmittedRecordCount);
+            }
         }
         finally { Directory.Delete(dir, recursive: true); }
     }

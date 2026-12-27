@@ -1,4 +1,4 @@
-# 播放与音频验证包 · VI-0 / VI-a1 / VI-a2 / VI-b1 / VI-b2 / VI-c
+# 播放与音频验证包 · VI-0 / VI-a1 / VI-a2 / VI-b1 / VI-b2 / VI-c / VI-d0 / VI-d
 
 [测试总入口](README.md) · [基线实测和已知失败](../../misc/Midora-Editing-and-Playback-2026-12-21/21-Batch-VI-Baseline.md) · [复测协议](../../misc/Midora-Editing-and-Playback-2026-12-21/19-Batch-VI-Verification.md)
 
@@ -18,6 +18,7 @@
 | 尾帧与循环 | `loops` `simulated` `endpoint` `prototype` `restart` `interrupt` `windowloop` | S、A、W+A | 11.2 | 端点、恢复和现有循环/实验两臂（分组比较） |
 | Tooltip | `screen` `tooltip` | W+A | 3.6 | 先确认实际屏幕和缩放，再看提示与后端位置；[VI-c](#window-tips) 另加生命周期，不计入历史耗时 |
 | 冷播 | `projection` `query` `slices` `prefetch` | S、A | 12.9 | 事件、来源、需求查询和预取对照 |
+| [VI-d](#12-vi-d冷播滚动读者m0-交错矩阵及首批供给) | `rolling`、`matrix`、`startup` | S、A、W+A | 分开运行 | 查完整事件、首批、全程分配及独立停止时钟 |
 | 冷热主矩阵 | `matrix` `solo` | A | 36.4 | 控制器 96 次及独立重放 16 次 |
 | 热播 | `cache` `block` | S、A | 6.8 | 真实租约及不替代正式 Worker 的实验副本 |
 | 实窗与监听 | `window` `monitor` `restore` | W+A | 24.5 | 主端视图、超限回滚、恢复播放 |
@@ -935,3 +936,458 @@ $base = 'eng/Testing/Baselines/Playback-VId0'
 ```
 
 若重新采集，同轮须明确授权 W 和 A，两边都用通过离线电平检查的同一个 `-StartupExperiment` 构建（D1、合成样本）。两个终端分别运行 §11.2 的 `-StartupCase main` 和 `-StartupCase cancel`，各一轮。在 A 尚未自然结束时启动 B，需留出探针构建及打开的时间；本机命令相隔约 7.5 s。**是否确实交叠只认回读**，不认启动间隔。其他性能对照不并发。
+
+<a id="rolling"></a>
+
+## 12. VI-d：冷播滚动读者、M0 交错矩阵及首批供给
+
+[实施与限制](../../misc/Midora-Editing-and-Playback-2026-12-21/29-Batch-VI-d.md) · [M-start / M0 / M1](../../misc/Midora-Editing-and-Playback-2026-12-21/19-Batch-VI-Verification.md#tracks)
+
+### 12.1 先做逐条复测（S）
+
+按 §1 固定普通 `$before`、`$after`，全部串行，同一版探针均用 `-ProbeReference $before`，旧产品也显式指定自身。探针引用是编译时参照；每次主程序与 Worker 仍从**本次待测目录**校验并复制。避免和其它性能包并跑。
+
+```powershell
+$run = './eng/Testing/Test-PlaybackBaseline.ps1'
+foreach ($case in 'slices','projection','query','boundary') {
+    foreach ($pair in $before,$after) {
+        & $run -Subject $pair -ProbeReference $before -Suite $case -Repeat 3
+    }
+}
+& $run -Subject $after -ProbeReference $before -Suite rolling -Repeat 3
+```
+
+- `query` 仅比较同一直接读取接口。每轮先作一次非筛选宽窗参考，严格逐字段核对需求版本，不拿记录数或校验和代替。窗口依轮序正 / 反。另在 `rolling` 中统一计算有效来源，额外比较同构建的 direct、adaptive（最多四个窗且 ≤250 ms）、fixed（≤250 ms）、seven（强制最多 7 个位置）；四种顺序随轮次反向，不混算两个套件的数字。记录线程累计分配、QPC、JIT、GC、Pack 实际请求及慢窗；工作区租用与峰值为进程累积，不当成单窗驻留。
+- 检查 [样本生命周期与游标](../../src/midora-core/Midora.Playback.Tests/SampleLifecycleTests.Rolling.cs)、[协议](../../src/midora-audio/Midora.Audio.Bass.Tests/MidiRenderEventStreamProtocolTests.cs)、[排序](../../src/midora-core/Midora.Compiler.Tests/CanonicalReadBufferTests.cs)、[内容包](../../src/midora-core/Midora.Application.Tests/PureMidiContentPackTests.cs)、[编辑端点](../../src/midora-core/Midora.Application.Tests/MidiOverlayEndpointWindowTests.cs) 及 §9。运行共享编译、MIDI 导出、文件、桌面回归；9KX2 查询和 PostEdit 使用独立只读输入，不在测时时抓日志/启动其它负载。
+
+### 12.2 同条件播放（A）及回读（S）
+
+先做 §11 离线电平保护检查。只在当轮获许可后运行真实两进程，合成输入、1 Port 16 Channels、Limiter 开、−90 dB、设备实际 48 kHz、请求 50 ms、预渲染 100 ms。先用 `-Suite overhead` 校准；默认 `matrix` 不加 `-MatrixReview`。16 / 32 / 50 / 100 / 200 / 400 活跃和补 384 空轨 / 空段两种控制，每档 1,600 和 16,000 NoteOn/s，各 18 s 冷播再同位全热。每次调用是新进程，按顺 / 逆 / 固定乱序执行三对。保留每次输出路径，以第一次先旧、第二次先新、第三次先旧的方式采样。
+
+```powershell
+# A。每条命令结束后收集 Result，dm00 / dm30 / dm31 / dm01 / dm02 / dm32。
+foreach ($i in 0,1,2) {
+    $pairs = @($before,$after)
+    if ($i -eq 1) { [array]::Reverse($pairs) }
+    foreach ($pair in $pairs) {
+        & $run -Subject $pair -ProbeReference $before -Suite matrix -First $i -AllowRealtimeAudio
+    }
+}
+
+# S。可用上面的 results.json 或归档中的 .json.gz。入参按轮次对应，不按进程启动次序。
+$root = './eng/Testing/Baselines/Playback-VId'
+$a = @(0..2 | ForEach-Object { "$root/dm0$_.json.gz" })
+$b = @(0..2 | ForEach-Object { "$root/dm3$_.json.gz" })
+$r = ./eng/Testing/Compare-PlaybackRolling.ps1 -Baseline $a -Candidate $b -FailOnRegression | ConvertFrom-Json -AsHashtable
+$r.Metrics[$r.Target] | ConvertTo-Json -Depth 6
+$r.Review
+./eng/Testing/Test-PlaybackRolling.ps1 -Archive $root
+```
+
+`TargetMet` 只判断高密冷播的三项指标，`Review` 用于非目标复核，不代替 A/A 及实际量级判断。原始记录按进程分别算 CPU ms/s，相加后再计算中位。每次 Pack 请求均是解码缓存访问，并非磁盘 I/O；`packMisses` 另计。全热不得查询。M0 每个活跃轨有 On / Off 两个端点索引；双页交界按实际访问两页计，最后的终止查询另算，不能拿 `QueriedWindowCount` 代替。M0 先校验输入，不能拿这里的解码命中率推断实际第一次打开工程的起播成本。
+
+### 12.3 首批瓶颈分解（W+A，另需静默准入）
+
+以 §11 的 D1、A、`-StartupCase cross` 为主比较。另编诊断副本，加 `-StartupSupply`，基线和候选必须使用相同的 [注入脚本](New-PlaybackStartupSupply.ps1)，启动实验和供给实验不能混算。每次仍先跑同一配对的 `startlevel`。每个进程内依次 16 稀 / 400 密 / 400 稀 / 16 密，奇数轮逆序，每项冷播再热播。控制首项的进程冷启动。命令示例：
+
+```powershell
+# 对两个独立源码目录分别运行（旧目录也用本版 New-PlaybackBaseline 与供给脚本）。
+$s = ./eng/Testing/New-PlaybackBaseline.ps1 -StartupExperiment -StartupSupply -AllowProductChanges
+# $s0 为旧产品的供给副本。
+& $run -Subject $s -ProbeReference $s0 -Suite startlevel -StartupSupply
+# 获本轮 W+A 且离线检查通过后再执行：
+& $run -Subject $s -ProbeReference $s0 -Suite startup -StartupCase cross -StartupSupply -First 0 -AllowWindow -AllowRealtimeAudio
+# 只读回放，不接设备：
+./eng/Testing/Read-PlaybackSupply.ps1 -Report "$root/sx30.json.gz" | Where-Object Window -eq 0
+```
+
+- 首 96,000 帧逐 12,000 帧窗口：t24 请求，83 进入，84 串行页访问与未命中，85 汇集/排序结束时间和排序条数，86 串行未命中耗时和生产线程自身分配，88 并行请求、未命中及整批墙钟耗时，87 枚举与写入暂存完成，25 发布。页访问时间含等待、读、校验与解码，**已计入汇集**；`PackMs` = 串行耗时 + 并行整批耗时，`SerialMissMs` 是串行耗时的子集；不能把并行多个工作线程的时间相加。`Bytes` 不含协作者的分配，跨线程总量以 M0 进程读数为准。时间差包含线程调度、GC、JIT，未区分 CPU 指令。插桩不进入正式发布，供给副本不作普通起播与逐窗分配的绝对基准。
+- 两端都要保留进程顺序与命令次序，故障轮单列。逐轮的进程及 Worker 绑定、成功回执、设备、来源、首个有效帧与交付仍按 §11 检查；只改变对照对象，不变更原阈值或窗口。
+
+### 12.4 停止分段与反向进程顺序对照
+
+`StopMs` 是最后一次控制器调用至返回，包含设备处理、等待、主端接收等；`ReplyMs`、`PostReplyMs` 分别为进入设备 Stop 到观察回执、观察回执到离开设备 Stop，`ReturnMs` 为此后至返回。它们不能直接解释为纯计算或设备排队长度。`BeforeStopMs` 是就绪到最后一次调用，`ReadyToStopMs` 为就绪至停止完成，**每次**为 `BeforeStopMs + StopMs`，不能直接相加两列中位。普通探针在轮询间隙约等待 15 ms，设备完成落点不同会移动这个分界。先同时看整次、前后分段与 CPU，不在相减后丢弃慢例。`LateSplit=1` 表示轮询后才观察到结束，用设备 Stop 入口采样进程计数；时间仍从最后一次控制器调用起算。只用于 M0 完整观测，不以极简臂代替缺失数据。
+
+对于正常结束的 M0，多看一组独立时钟。`ReadyToCompletionMs` 为就绪至[独立观察器](../PlaybackProbe/Measure.cs)首次读到 Worker Completed；`PollMs` 为[控制器](../PlaybackProbe/Tap.cs)首次读到完成减去观察器读到完成。`CompletionToCallMs / CompletionToReplyMs / CompletionToReturnMs` 同样从观察器读到完成计时，终点分别是最后一次控制器调用起始、观察器读到响应、控制器返回。用同次 `wall - complete` 得到第三项，再分别扣 `stopMs` 或 `postReply + returnMs` 推得前两项；都是观察时间，不是驱动执行时间。两个线程观测先后无保证，保留负差，不取绝对值，不从多个中位数相减。
+
+若需复核，按 §12.2 同样的前置条件和授权，另跑 3～5 轮。轨道布局依旧正、反、固定乱序，先跑的程序与 0～2 相反。**不替换原来的主判据**。
+```powershell
+# A。仍同一组程序、参考与 18 s 工程。
+foreach ($i in 3..5) {
+    $pairs = @($after,$before)
+    if ($i -eq 4) { [array]::Reverse($pairs) }
+    foreach ($pair in $pairs) {
+        & $run -Subject $pair -ProbeReference $before -Suite matrix -First $i -AllowRealtimeAudio
+    }
+}
+
+# S。将原始路径按 3,4,5 分别填入两侧，或从本轮归档回读。
+$a = @(3..5 | ForEach-Object { "$root/dm0$_.json.gz" })
+$b = @(3..5 | ForEach-Object { "$root/dm3$_.json.gz" })
+$check = ./eng/Testing/Compare-PlaybackRolling.ps1 -Baseline $a -Candidate $b -Counterbalance -FailOnRegression | ConvertFrom-Json -AsHashtable
+$check.Metrics['1600-32-active-full-C'] | ConvertTo-Json -Depth 6
+```
+
+### 12.5 本轮数据索引与复验（S）
+
+以下 `$root` 指 [Playback-VId](Baselines/Playback-VId/index.json)。这里只读结果，不运行应用、打开窗口或占用设备。名称中的 0/1/2/3 分别代表改前、d1、d1+d2、d1+d2+d3；两位数字的第一位代表版本，后一位是零基轮次。不是文件格式或运行时选择开关。
+
+| 名称 | 处理方式 |
+|---|---|
+| `dl`、`dn` | 普通版电平与开销校准。0～3 逐步比；不是完整交付测量 |
+| `dq`、`dr`、`dpj` | query、rolling、projection；前缀 d 改 r 为反序再跑，rolling 仅比较 2 和 3 |
+| `ppj`、`tmpj`、`tmrw` | 额外的 `-ProjectionTimings`、关闭分层编译的投影 / 滚动对照；不替代默认发布结果 |
+| `ds`、`dz`、`dsim`、`dloo`、`drcc` | 切片、边界、仿真、离线循环对照、缓存。各自独立；循环组不代表已支持连续播放 |
+| `dm` | 普通矩阵。§12.2 使用 0～2，§12.4 使用 3～5 |
+| `levelq`、`levelsf`、`supply` | 启动、指定音色、额外供给插桩副本的离线检查 |
+| `pmini`、`pquick`、`qx`、`qlo` | 起播极简及完整校准、实窗交付（正反序分开）、长曲 |
+| `sx`、`dzpr` | 供给诊断，默认运行时。sx 取 0/1 轮，dzpr 取另一进程中高密 16 轨作为首项的轮号 3 |
+| `dzpbase`、`dzpcand`、`dzp0`、`dzp3` | 后两项是与 `dzpr` 同轮号、使用前两项电平检查的诊断。这四项、`tmpj*`、`tmrw*`、下面 §12.6 的 `wo*`、`wr*` 在独立进程内用 `DOTNET_TieredCompilation=0`，不更改产品或系统级设置 |
+| `p<场景>` | 旧版后缀 0、d3 后缀 3。seek、edit、fresh、change、logical、auto、combined、quota、invalid、cancel、fault、barrier、preview、gestures、pitch、ui-pitch（文件名去掉连字符）、settings、auditions、main、lead、silent、handoff，见 §11 的同名 `-StartupCase` |
+| `y<场景>` | 对 `p` 组的 seek、edit、fresh、change、logical、auto、combined、quota、pitch、ui-pitch、auditions、main、handoff 交换两版进程先后，`-First 3 -Repeat 3`。这是独立样本，不能把 y 的第 3～5 轮与 p 的第 0～2 轮逐项相减。以相同轮号作新旧配对，再核对两个顺序的方向是否一致 |
+| `qsfquick`、`qsmquick`、`qlgquick` | 独立大音色库（需另获许可并通过离线电平检查）、最小和最大缓冲。不是三种库 |
+| `awarm0q`、`awarm3q`、`amin`、`amax`、`amid` | QPC 构建的静默预热核对与普通构建的三档 buffers |
+| `aintr`、`amon`、`azero`、`apage`、`arest` | 中断、监听、实窗帧边界、实窗分页跳转、恢复 |
+| `umain`、`ucancel` | 同机两个独立进程和设备，按重叠区间重新验明，不拿来测单进程耗时 |
+| `bmin`、`bmid`、`bmax`、`bpage`、`bmon`、`brest` | 与 a 同轮次的另一组对照，调换版本执行顺序。实窗尺寸或设备不一致不得配对，重新收集两侧。没有播放进度变化的采样区间应保留 Missing，不能记作 0 ms |
+| `xsfquick`、`xsmquick`、`xlgquick`、`xmidquick` | `-StartupCase quick -First 3 -Repeat 3`，候选先行，前三组同 q 的配置，mid 是默认缓冲 |
+| `ymidquick`、`zsmquick` | 前者默认缓冲旧版先行，后者只在独立诊断进程关闭分层编译，使用 wolevel，D1、A，`-Ahead 20 -Request 5`，无 WorkProbe；均为 `-StartupCase quick -First 6 -Repeat 3` |
+| `jm`、`om`、`omlevel` | 批次监听额外诊断，见 §12.9；其中 omlevel 为关闭分层编译时另做的电平检查 |
+
+```powershell
+$root = './eng/Testing/Baselines/Playback-VId'
+./eng/Testing/Export-PlaybackBaseline.ps1 -Check $root
+./eng/Testing/Compare-PlaybackBaseline.ps1 -Baseline "$root/dr2.json.gz" -Candidate "$root/dr3.json.gz" -SummaryOnly
+foreach ($rounds in @((0,2,4),(1,3,5))) {
+    $a = @($rounds | ForEach-Object { "$root/qx0$_.json.gz" })
+    $b = @($rounds | ForEach-Object { "$root/qx3$_.json.gz" })
+    ./eng/Testing/Read-PlaybackStartupPairs.ps1 -Before $a -After $b -Measure Submit,OpenToSubmitMs,FirstPublishMs,NextPublishMs,PrefixMs,PrefixToStartMs,TotalCpuRate,DesktopAllocMiB,WorkerReadMiB,PrivateMiB
+}
+$old = @(0..2 | ForEach-Object { "$root/qlo0$_.json.gz" })
+$new = @(0..2 | ForEach-Object { "$root/qlo3$_.json.gz" })
+./eng/Testing/Read-PlaybackStartupPairs.ps1 -Before $old -After $new -Measure Submit,QueryWindows,EmittedRecords,DesktopKiBPerWindow,DesktopAllocMiB,TotalCpuRate
+foreach ($series in @('p','y')) {
+    ./eng/Testing/Read-PlaybackStartupPairs.ps1 -Before "$root/${series}change0.json.gz" -After "$root/${series}change3.json.gz" -Measure Submit,InputMs,TotalCpuRate
+}
+./eng/Testing/Test-PlaybackStartupOverlap.ps1 -Main "$root/umain.json.gz" -Cancel "$root/ucancel.json.gz"
+./eng/Testing/Test-PlaybackRolling.ps1 -Archive $root
+```
+
+### 12.6 短命令 CPU 归因和长曲时钟尖峰（再采集 W+A；回读 S）
+
+`-StartupWork` 只编入隔离的 WPF 客户端，不改正式主程序、Worker 或默认起播探针。参照 §11 和 §12.3 建立普通 D1、A 的一对 QPC 副本，实际设备与两侧的合成音色、电平、配置保持一致。不能和供给、极简、自定义音色及非默认缓冲组合。每个结果都只与同一工作模式、同一轮次、同一探针的另一侧比。
+
+```powershell
+# $q0/$q3 是安装目录（-StartupExperiment，不加 -StartupSupply）。先 S，再有条件 W+A。
+$run = './eng/Testing/Test-PlaybackBaseline.ps1'
+foreach ($subject in $q3,$q0) {
+    & $run -Subject $subject -ProbeReference $q0 -Suite startlevel
+}
+# 仅在两侧均通过电平检查、获本次实窗和实时音频许可后执行。按下列顺序交换先后。
+$i = 0
+foreach ($scene in 'auto','handoff','combined','change','main','ui-pitch','quota','edit') {
+    $order = @($q0,$q3)
+    if ($i++ % 2) { [array]::Reverse($order) }
+    foreach ($subject in $order) {
+        & $run -Subject $subject -ProbeReference $q0 -Suite startup -StartupWork -StartupCase $scene -First 6 -Repeat 3 -AllowWindow -AllowRealtimeAudio
+    }
+}
+```
+
+- `w` 是上面这组。另在**独立的临时 PowerShell 进程内**仅为诊断设 `$env:DOTNET_TieredCompilation='0'`，从电平检查开始复跑前四项，改用 `-First 9 -Repeat 3`，为 `wo` 组。不要写入系统、启动脚本或测试常驻环境。WorkTier 是本轮受控启动环境的标记；不把关闭分层编译当作正式配置或与默认样本合并统计。
+- `wr` 用同样的仅子进程关闭分层编译、重新检查电平，从第 12 轮起另做 3 次配对。依次为 auto（新→旧）、edit（旧→新）、quota（新→旧）、handoff（旧→新）。`wr` 和 `wo` 只在两边均与主测相同的输入、设置和同一测量客户端下对比；不把两个不同组的轮次冒充同一对。
+- `wd` 是 `w` 中两个短热播组的默认运行时交叉复核。同一客户端与已验电平，`-StartupWork -First 15 -Repeat 6`，auto 先新后旧，handoff 先旧后新。保持真实回调，分别核对首交付、完整主播放 CPU 和单条命令的 CPU。
+- `wc` 是相同插桩、默认运行时的 `-StartupCase long-clock -First 6 -Repeat 1`（新→旧）。时钟仍保存前 256 次 >50 ms 的观测；另为五个通道独立保存各自最大值的类型、起止 QPC、当时累计 GC 暂停 ticks、线程池待处理数和线程数。第二通道的第 7 个数是投递前的累计 GC 暂停 ticks，与执行时的第 4 个数作差可检查采样区间有没有暂停，不足以作因果判定。统计区间、计数及最大值均校验。1～5 依次为相邻 Rendering、独立线程投递到 Input、独立线程唤醒间隔、Delay 到线程池续体、续体到 Dispatcher。**不是**物理输入、合成器逐帧实际显示时间或音频回调耗时。
+- 仅对 `startup` 行采样。UntilInput 是命令前至 Input 优先级回执，Pre 至主窗首次观察 Playing/Buffering，Post 从该观察到本次结束采样；前两段可重叠。UI/进程 CPU 为内核和用户累计时间差，Worker 用原有前后快照。JIT 是累计编译耗时，可能并行、等待或与别的计数重叠，不能当作 CPU 相抵或直接相加；Methods 是编译计数，不保证方法唯一。Pause 为主进程 GC 暂停，Tasks 为线程池完成项数。观察本身有成本，计时门仍看无此插桩的结果。
+```powershell
+# S。默认回读一对，不需访问窗口、设备或样本。
+$root = './eng/Testing/Baselines/Playback-VId'
+foreach ($name in 'wauto','woauto','whandoff','wcombined','wchange','wrauto','wredit','wrquota','wrhandoff','wdauto','wdhandoff') {
+    ./eng/Testing/Read-PlaybackStartupPairs.ps1 -Before "$root/${name}0.json.gz" -After "$root/${name}3.json.gz" -Measure Submit,InputMs,PreJit,PostDesktopCpu,PostWorkerCpu,PostUiCpu,PostJit,PostUiJit,PostMethods,PostPause
+}
+# wc 只有一轮/端，不能求三轮统计。按序号 6 配对看原值。
+./eng/Testing/Compare-PlaybackStartup.ps1 -Baseline "$root/wclongclock0.json.gz" -Candidate "$root/wclongclock3.json.gz"
+
+```
+
+### 12.7 下一次输入与恢复编辑的分界（再采集 W+A；回读 S）
+
+仅对 `change / main / edit / quota` 的 D1、A 工作诊断副本追加 `-StartupRelease`；不改正式线程调度。按 §12.6 先检查电平，沿用同一组授权和默认设置。依次 `change` 旧→新、`main` 新→旧、`edit` 旧→新、`quota` 新→旧。用相同冒烟和反例读取，不把不同探针结果凑成三轮。
+
+```powershell
+# W+A，需分别获得本轮许可，仅建临时副本
+$i = 0
+foreach ($scene in 'change','main','edit','quota') {
+    $order = @($q0,$q3)
+    if ($i++ % 2) { [array]::Reverse($order) }
+    foreach ($subject in $order) {
+        & $run -Subject $subject -ProbeReference $q0 -Suite startup -StartupWork -StartupRelease -StartupCase $scene -First 9 -Repeat 3 -AllowWindow -AllowRealtimeAudio
+    }
+}
+# 回读 S
+foreach ($name in 'wschange','wsmain','wsedit','wsquota') {
+    ./eng/Testing/Read-PlaybackStartupPairs.ps1 -Before "$root/${name}0.json.gz" -After "$root/${name}3.json.gz" -Measure Returned,InputMs,DispatchCount,DispatchBusyMs,DispatchRenderMs,DispatchNormalMs,DispatchRestMs,DispatchIdleMs,ToRetireMs,RetireMs,ToReleaseMs,ReleasePollMs,ToReadyMs
+}
+```
+
+- `Returned` 与 `InputMs` 从真实主窗 Play 入口算；Input 是操作返回时排队的同优先级探针，不是外设输入。`DispatchBusyMs` 是这两点之间记录到的已开始且完整执行的 Dispatcher 任务用时，按启动时优先级拆成 Render (7)、Normal (9)、其他。优先级不是方法名，Render 时间不等于显卡耗时。`DispatchIdleMs` 为区间扣去上述任务的残差（含框架、调度、挂起和探针本身），不是 CPU 空闲时间。最多留 512 个任务，不接受嵌套、丢失输入见证、越界或重叠。
+- 自然结束参照点为 Worker 最终记录 t53（不是更早的第一个 Completed 状态），手动停止参照点为调用 Stop 前。控制器 Stopping 通知相对参照点的**有符号偏差**为 `ToRetireMs`，自然结束时可能为负：第一次 Completed 先发布，设备关闭及缓存收尾仍可与主端进入 Stopping 重叠。该通知到已释放编辑锁的 Stopped 通知为 `RetireMs`，参照点至解锁为 `ToReleaseMs`，随后至原有探针发现为 `ReleasePollMs`。自然停止的 `ToReadyMs` 包含最后这个等待，不能拿它直接指代 UI 被锁时长。各列中位不能相加；复核同一次的原始值。默认 `Test-PlaybackStartupComparison.ps1` 参数之外，使用 `-WorkProbe "$root/wclongclock3.json.gz" -ReleaseProbe "$root/wschange3.json.gz"` 可补验工作量、时钟、命令归属与结束顺序损坏。
+
+<a id="repeated-auto"></a>
+
+### 12.8 同一会话反复播放 Auto（再采集 W+A；回读 S）
+
+只在 `-StartupCase auto-repeat -StartupWork` 组合下，由 [New-PlaybackStartupProbe](New-PlaybackStartupProbe.ps1) 在临时工作目录扩展 Auto case。保持原来的 Auto、主程序和 §12.6 客户端不变。先按 §12.6 核对两份 D1、A 的电平和来源，实窗与音频需单独获准。轮号只是试次标签，不是要重播的次数。
+
+```powershell
+# W+A
+foreach ($first in 21,24) {
+    $order = @($q3,$q0)
+    if ($first -eq 24) { [array]::Reverse($order) }
+    foreach ($subject in $order) {
+        & $run -Subject $subject -ProbeReference $q0 -Suite startup -StartupWork -StartupCase auto-repeat -First $first -Repeat 3 -AllowWindow -AllowRealtimeAudio
+    }
+}
+# 回读 S
+foreach ($name in 'wtautorepeat','wpautorepeat') {
+    ./eng/Testing/Read-PlaybackStartupPairs.ps1 -Before "$root/${name}0.json.gz" -After "$root/${name}3.json.gz" -Measure Submit,FirstCpuMs,TotalCpuMs,PostDesktopCpu,PostWorkerCpu,PostUiCpu,PostJit
+}
+```
+
+每一进程一个 16 轨、400 NoteOn/s、4 秒内存 Auto 工程和同一 Worker，按顺序执行一次全程冷播、八次从 0 起的手动短播、一次全程热播。每轮均核对起点、修订、顺序、完整场景、第一遍 0/16、其余 16/16、无分页生产者；八个短播用 400 ms 控制停止，不把它当作固定帧数，最后必须完整到达终点。不要将进程内的八次当成八个独立样本。§12.7 的损坏检查可再加 `-AutoRepeatProbe "$root/wtautorepeat3.json.gz"`。
+
+<a id="monitor-cost"></a>
+
+### 12.9 监听重置耗时分解（再采集 W+A；回读 S）
+
+普通 `-Suite monitor` 中最后一次重置可触发与上一步方向相反的耗时变化。只在测试客户端加 `-MonitorTimings`，另采同一批次每次调用的 `took`（ms）、`jit`（调用线程编译 ms）、`methods`（同线程编译数）、`alloc`（同线程分配 B）和 `gc`（进程暂停增量 ms）。保持原 400 / 1,056 轨、9 次命令、拒绝后继续、计时不含 Verify 的约定。JIT、GC 不是互斥区段，不能从墙钟强行扣掉。使用 `jm` 的默认运行时，另以 `om` 仅诊断分层编译；不要在全局或产品中修改此开关。相同探针、相同分层模式才可配对。两组各自三个独立进程，不与常规 `amon` / `bmon` 混用。
+
+```powershell
+# 先按 §12.2 对两侧普通构建完成 startlevel 检查。以下复采要求当轮 W+A。
+foreach ($subject in $before,$after) {
+    & $run -Subject $subject -ProbeReference $before -Suite monitor -MonitorTimings -Repeat 3 -AllowWindow -AllowRealtimeAudio
+}
+# om 在独立的 PowerShell 进程运行，只给这次测试的进程树设置。交换版本顺序。
+# 重新落实 $run、$before、$after 后：
+$priorTier = $env:DOTNET_TieredCompilation
+try {
+    $env:DOTNET_TieredCompilation='0'
+    foreach ($subject in $after,$before) {
+        & $run -Subject $subject -ProbeReference $before -Suite startlevel
+        & $run -Subject $subject -ProbeReference $before -Suite monitor -MonitorTimings -Repeat 3 -AllowWindow -AllowRealtimeAudio
+    }
+} finally { $env:DOTNET_TieredCompilation = $priorTier }
+
+# 以下回读 S，不启动进程或设备。
+foreach ($name in 'jm','om') {
+    $report = & ./eng/Testing/Compare-PlaybackBaseline.ps1 -Baseline "$root/${name}0.json.gz" -Candidate "$root/${name}3.json.gz" | ConvertFrom-Json -AsHashtable
+    $report.Metrics.GetEnumerator() | Where-Object Key -match '^batch/[478]/' | ForEach-Object {
+        [pscustomobject]@{Group=$name;Key=$_.Key;Before=$_.Value.Baseline.Median;After=$_.Value.Candidate.Median}
+    }
+}
+```
+
+回读 `Test-PlaybackRolling.ps1` 也核对监听标志、计数和缺项的拒绝。对无进度变化的终点观察窗，`end/audio` 是缺测，不改写为零。解读见[复测 §9.4～9.5](../../misc/Midora-Editing-and-Playback-2026-12-21/29-Batch-VI-d.md#monitor-review)。
+
+<a id="postedit-d"></a>
+
+### 12.10 编辑回归与数据口径（S）
+
+- [上述播放档案](Baselines/Playback-VId/index.json)不包含私人 MIDI、SF2、录音、运行时缓存或安装目录。清单用 `Export-PlaybackBaseline.ps1 -Check` 校验。对监听 / 切换样本，终点观察区间内若进度不再变化，`end/audio` 缺测不能代替真实设备排尽，详见[监听项目](../../misc/Midora-Editing-and-Playback-2026-12-21/29-Batch-VI-d.md#monitor-review)。
+- [PostEdit](PostEditPerformance.md) 的 [d0](Baselines/Playback-VId0-PostEdit.json) 和 [d](Baselines/Playback-VId-PostEdit.json) 各为同一外部输入、9 场景 × 3 次的无路径摘要。只读重核不需要原 MIDI。以下只对照摘要的有效性、89 个输出与 236 个三轮中位，不能还原逐轮波动或替代带原始文件的性能门。
+
+```powershell
+$root = './eng/Testing/Baselines'
+$before = Get-Content -LiteralPath "$root/Playback-VId0-PostEdit.json" -Raw | ConvertFrom-Json -AsHashtable
+$after = Get-Content -LiteralPath "$root/Playback-VId-PostEdit.json" -Raw | ConvertFrom-Json -AsHashtable
+foreach ($suite in $before,$after) {
+    if ($suite.Suite -cne 'PostEdit-Median' -or $suite.Schema -ne 1 -or $suite.Repeats -ne 3 -or
+        $suite.Fixture -cne $before.Fixture -or $suite.Cpu -cne $before.Cpu -or
+        $suite.Checks.Count -ne 89 -or $suite.Measures.Count -ne 236) { throw 'Incompatible PostEdit summary' }
+}
+foreach ($q in $before.Checks.Keys) {
+    if (!$after.Checks.Contains($q) -or $before.Checks[$q] -cne $after.Checks[$q]) { throw "Changed: $q" }
+}
+foreach ($q in $before.Measures.Keys) {
+    $v0 = $before.Measures[$q]
+    $v1 = $after.Measures[$q]
+    foreach ($v in $v0,$v1) {
+        if ($null -eq $v -or $v -is [string] -or $v -is [bool] -or
+            ![double]::IsFinite($v) -or $v -lt 0) { throw "Invalid: $q" }
+    }
+    [pscustomobject]@{ Metric=$q; Before=$v0; After=$v1; Delta=$v1-$v0 }
+}
+```
+
+再测时使用自己的完整工作区和当轮获准的该份 MIDI（只读）；各组单独运行，停掉其他性能任务。首条命令只用标准合成样本。最后一条用**新生成的原始** `results.json`，不能把 `*-PostEdit.json` 中位摘要当作 Candidate；参考保留 R1～R5，不重定基线。
+
+同源对照用上面的 VI-d0 摘要。另用 `PostEdit-R1-R5.json` 做历史对照时，已知 32 项旧像素指纹与 VI-a2 至 VI-d 不符，严格检查应给出首个差异。保留这次拒绝，不覆盖原指纹、不更改门槛；如另报时间 / 内存比较，必须说明它不能替代输出一致性门。详见[实测记录](../../misc/Midora-Editing-and-Playback-2026-12-21/29-Batch-VI-d.md#postedit-check)。
+
+```powershell
+./eng/Testing/Test-BulkEditPerformance.ps1 -Suite Quick -Repeat 3 -Baseline eng/Testing/Baselines/BulkEdit-Quick-P3-P5.json -FailOnRegression
+./eng/Testing/Test-BulkEditPerformance.ps1 -Suite PostEdit -Repeat 3 -Midi $midi -Baseline eng/Testing/Baselines/Playback-VId0-PostEdit.json -FailOnRegression
+./eng/Testing/Compare-PostEditPerformance.ps1 -Candidate $raw -Baseline eng/Testing/Baselines/Playback-VId-PostEdit.json -FailOnRegression
+```
+
+<a id="logical-check"></a>
+
+### 12.11 共享编译路径（S）
+
+使用[逻辑编译探针](../LogicalCompiledMemoryProbe/README.md)，不是设备或 UI 测试。将改前、改后普通 Release 的完整托管依赖分别冻结到不同目录，传给 `dotnet build` 的 `-p:MemoryProbeReferenceDirectory=<绝对路径>`，同一版探针分别输出到不同目录。每个运行独立输出，在单一机器上**串行**执行 `guard <结果目录>-guard 8192 2048 <dotnet.exe绝对路径> <探针dll> run <结果目录> <参数>`，再用 [Compare-Results.ps1](../LogicalCompiledMemoryProbe/Compare-Results.ps1) 对每个前后配对检查。每组 3 轮，轮号和组号从 0 算起，两者之和偶数先改前、奇数先改后。再把每一对的顺序反转，另做 3 轮；先后两组数据分别报告，不能事后挑出有利的一组。
+
+| 组 | 参数 | 补充检查 |
+|---|---|---|
+| 0 | `mixed 32` | Logical + Pure、范围、消费者摘要 |
+| 1 | `complex 128` | Loop、Pre-Roll、映射、范围 |
+| 2 / 4 | `shared 10000` / `shared 100000` | 多 Track 共享 Usage |
+| 3 / 5 | `expansion 32 256 8 4` / `expansion 128 256 8 4` | 多声部和循环展开 |
+
+对 4、5 另起进程把 `run` 换成 `cold`，第 4 组先改后、第 5 组先改前，后一轮反向，各 3 轮。该模式仅编译一次，单列正式指纹和计数一致性、进程树私有峰值、清编译缓存前后和关闭后受控回收的读数。它不具备 `run` 的全量摘要，不要向比较器输入 `cold` 的结果或把其低峰值替代完整测试。两种模式都检查守护退出、关闭后存活数为零；对读窗只报墙钟和分配，不报告未采集的 CPU。结果见[§10.3](../../misc/Midora-Editing-and-Playback-2026-12-21/29-Batch-VI-d.md#logical-recheck)。
+
+如小夹具的 CPU 出现跳变，另测第 0 组：固定改前对改前、改后对改后、改前对改后三组，各 6 对。每组首对先跑右侧，逐对交换顺序；对每一对仍检查 `run` 的完整摘要。记录增量阶段两侧中位数及每对右减左的中位数、最小值和最大值。用同版本的差值估计运行波动，不用其代替跨版本原始结果。
+
+<a id="d-controls"></a>
+
+### 12.12 校验反例与原生测试输入（S）
+
+按 §12.5 先核对完整索引并执行 `Test-PlaybackRolling.ps1`（滚动矩阵、第一批、监听的 33 个损坏反例），再用下列同仓库输入分别核对旧、新普通报告。首条只测访问保护，不会开启实窗或音频。各端应拒绝 58 项；不能用捕获任意错误的方式代替脚本自身的正、反向检查。
+
+```powershell
+$root = './eng/Testing/Baselines/Playback-VId'
+./eng/Testing/Test-PlaybackBaselineAccess.ps1
+foreach ($v in 0,3) {
+    ./eng/Testing/Test-PlaybackBaselineComparison.ps1 `
+        -Projection "$root/dpj$v.json.gz" -Boundary "$root/dz$v.json.gz" `
+        -Interrupt "$root/aintr$v.json.gz" -Simulated "$root/dsim$v.json.gz" `
+        -PagedSeek "$root/apage$v.json.gz" -Buffers "$root/amid$v.json.gz" `
+        -FrameBoundary "$root/azero$v.json.gz"
+}
+```
+
+起播的旧版输入沿用 §11.5 最后一段 `Test-PlaybackStartupComparison.ps1` 的完整命令，在 `-LongClock "$base/lt0dv6.json.gz"` 后**同一命令**追加 `-WorkProbe "$root/wclongclock3.json.gz" -ReleaseProbe "$root/wschange3.json.gz" -AutoRepeatProbe "$root/wtautorepeat3.json.gz"`，其中 `$base` 指向 VI-d0，`$root` 指向本节 VI-d。合计验证 133 项拒绝。
+
+完整静默回归另依照[测试分组](README.md)。原生项目需要配对的 `MIDORA_BASS_NATIVE_DIR`、`MIDORA_TEST_NATIVE_AOT_FILE_WORKER`、`MIDORA_TEST_SOUNDFONT_PATH`；多库优先级还要 **`MIDORA_TEST_SECOND_SOUNDFONT_PATH`** 指向不同可辨的第二份 SF2。可用合成测试库；只传第一份时本机运行器会把动态 Skip 计为失败，不是多库比较已通过。不得把不存在的外部 MIDI 输入算入样本覆盖。静默测试仍显式传 `-e MIDORA_INTERACTIVE_TESTS=0 -e MIDORA_REALTIME_AUDIO_TESTS=0`；另外三条只含空播放或控制器的 WASAPI 复测仍是设备测试，须单独获准。
+
+<a id="firstslice"></a>
+
+### 12.13 首窗取消修正的独立对照（S）
+
+`rolling` 直接构造查询读者以切换位置数和复用时间，**不会**启动首次并行解码。要测这条路径，用 [firstslice](PlaybackFirstSlice.cs)；测试脚本只在临时目录为这个套件加入入口，既有套件仍使用原探针。两侧都必须提供 VI-d 正式读者接口。**旧 D1 不可作为被测端**，本次只用它作相同的编译参照 `$before`。例：`$a` 为已有 d1～d3、未补取消的普通冻结目录，`$b` 为补取消后的普通冻结目录。今后的回归可用当前稳定版和新候选替代；新旧探针、运行时、核心数、样本和顺序必须对应。
+
+```powershell
+$run = './eng/Testing/Test-PlaybackBaseline.ps1'
+foreach ($pair in $b,$a,$a,$b) {
+    & $run -Subject $pair -ProbeReference $before -Suite rolling -Repeat 3
+}
+foreach ($arm in @(@($a,0),@($b,0),@($b,3),@($a,3))) {
+    & $run -Subject $arm[0] -ProbeReference $before -Suite firstslice -First $arm[1] -Repeat 3
+}
+```
+
+- 不依赖用户媒体、音频设备或实窗。16/400 轨 × 合计 1,600/16,000 NoteOn/s，固定 16 Channels 和 48 kHz。低密用 6 秒、高密 18 秒的合成工程，分别落在首次批量解码 2 MiB 门槛两侧。两者都只读前 2 秒。每轮反转布局顺序，每种布局分别新建冷、热读者。冷指移除本测试项目已解码的分页，不是清 Windows 缓存或重启机器。
+- 从正式 `OpenReader` 入口连续取 8 个 12,000 帧窗，逐条核对与非滚动宽窗完全相同，额外检查每窗范围、记录数、读页次数、缓存缺页及并行预算。`ms` 是第一个 250 ms 窗，`rest/ms` 是其余七窗合计，`totalMs` 为八窗之和。含计算需求和枚举写入预分配数组，不含构造样本、导入、编译、参考查询、最终比较或 PCM 合成。不是从 Play 到首个有效帧的时间。首个布局可能包含代码热身；每组比较同 `First` 的两端，不混用轮次。
+- 低核数只做分支检查。要复测，**须先在父进程设置再启动全新 PowerShell**，如下面的单独命令；不要只在运行脚本的现存 PowerShell 中设置变量。报告的父进程 `LogicalCores` 与探针 `cores` 必须相同。首次测试正是父侧仍为 12、探针已按 2 核串行，被检查器拒绝；重测未改写原报告。4 / 5 核上限分别是 2 / 3 路；少于 4 核、低密和全热不启用并行。不是双核硬件速度对比。
+
+```powershell
+# 在专用 PowerShell 会话中执行，启动新的子进程，最后还原进程环境。
+$oldCount = $env:DOTNET_PROCESSOR_COUNT
+try {
+    foreach ($n in 2,4,5) {
+        $env:DOTNET_PROCESSOR_COUNT = "$n"
+        pwsh -NoProfile -NonInteractive -File ./eng/Testing/Test-PlaybackBaseline.ps1 `
+            -Subject $b -ProbeReference $before -Suite firstslice -First ($n % 2) -Repeat 1
+        if ($LASTEXITCODE) { throw "firstslice / $n failed" }
+    }
+} finally {
+    $env:DOTNET_PROCESSOR_COUNT = $oldCount
+}
+```
+
+[补充档案](Baselines/Playback-VId-FirstSlice/index.json)与 §12.5 的主矩阵分开。`ra～rd` 为 `rolling`，`fa～fd` 为 `firstslice`；前者依次修正前、修正后、修正前、修正后（实际采集顺序 b→a→c→d），后者依次修正前、修正后、修正后、修正前。`c2/c4/c5` 是修正后的低核数分支，禁止拿它们做性能对照。
+
+```powershell
+$supp = './eng/Testing/Baselines/Playback-VId-FirstSlice'
+./eng/Testing/Export-PlaybackBaseline.ps1 -Check $supp
+./eng/Testing/Test-PlaybackRolling.ps1 -FirstSlice "$supp/fb.json.gz"
+foreach ($ab in 'ra rb','rc rd','fa fb','fd fc') {
+    $left,$right = $ab.Split(' ')
+    $c = ./eng/Testing/Compare-PlaybackBaseline.ps1 `
+        -Baseline "$supp/$left.json.gz" -Candidate "$supp/$right.json.gz" |
+        ConvertFrom-Json -AsHashtable
+    if (!$c.Passed -or !$c.Baseline.Passed -or $c.Missing.Count -or $c.Baseline.Missing.Count) {
+        throw "Invalid control: $ab"
+    }
+    "$ab : $($c.Investigate.Count) timing checks"
+    $c.Investigate
+}
+```
+
+上面是复核入口，不是跳过性能判定：时间或分配超过原筛查线（>10% 且增量 >0.1 个对应单位）逐项列出。对照反向和同版本波动，保留未解释项；自动卡门时继续用 `-FailOnRegression`。常规滚动反例 33 个，追加 `-FirstSlice` 时再查 11 个，含时钟、记录数与冷热标签、读页、并行和父子核数不一致。
+
+<a id="query-pairs"></a>
+
+### 12.14 逐对交错复核（S）
+
+用于甄别 12.13 中同方向的读数，不拿单端偶然的慢轮代替基线。两套普通构建 `$a` 和 `$b`，探针固定参照 `$before`，沿用默认运行时。每次 `-Repeat 1`，先跑完一个进程再开始另一个。8 对的先跑版依次 a b b a a b b a；同一对轮号相同，奇偶布局反向。输入验证请先按 §12.1、§12.13 做，不要将插桩版或关闭分层编译的诊断版混入。
+
+```powershell
+$run = './eng/Testing/Test-PlaybackBaseline.ps1'
+foreach ($group in 'firstslice','rolling') {
+    foreach ($i in 0..7) {
+        $arms = if ($i % 4 -in 0,3) { $a,$b } else { $b,$a }
+        foreach ($arm in $arms) {
+            & $run -Subject $arm -ProbeReference $before -Suite $group -First $i -Repeat 1
+        }
+    }
+}
+```
+
+归档前保留各 `results.json` 的版本、轮号与路径。回读档案时，`h` 是首窗、`e` 是原有的四模式滚动查询，之后是一位轮号和版本 a/b。以下调用也接受逐项传入的原始 JSON 路径。
+
+```powershell
+$supp = './eng/Testing/Baselines/Playback-VId-FirstSlice'
+foreach ($group in 'firstslice','rolling') {
+    $prefix = if ($group -eq 'rolling') { 'e' } else { 'h' }
+    $left  = @(0..7 | ForEach-Object { "$supp/$prefix$($_)a.json.gz" })
+    $right = @(0..7 | ForEach-Object { "$supp/$prefix$($_)b.json.gz" })
+    $pair = ./eng/Testing/Compare-PlaybackQueryPairs.ps1 -Suite $group `
+        -Baseline $left -Candidate $right -RequireSameAccounting | ConvertFrom-Json -AsHashtable
+    "$group : $($pair.Investigate.Count) timing checks"
+    $pair.Investigate
+    $key = if ($group -eq 'rolling') { 'sum/fixed/totalMs' } else { 'firstslice/400/16000/False/ms' }
+    $pair.Metrics[$key]
+}
+```
+
+[交错比较器](Compare-PlaybackQueryPairs.ps1)先验证原始单次报告、顺序、版本、运行条件、布局、摘要、残留和计数。`-RequireSameAccounting` 额外锁住冷热读、页访问和游标统计，本次只修取消边界必须一致；将来有意改了访问方式时不能把计数变化说成相同。每项列两侧原值、各 8 次中位、右减左的中位数差和 8 个配对差的中位数；`BaselineHalfDelta/CandidateHalfDelta` 是同一版本后四次中位减前四次中位。每半组布局与出场位置平衡。它们反映本轮波动，不是可直接扣除的误差，也不是统计置信区间。总耗时、分配与分模式 CPU 沿用 >10% 且 >0.1 原单位的筛查线，`-FailOnRegression` 在复核项非空时返回失败。
+
+交错报告保存构建、探针、OS、处理器数、运行时版本、起止时间和探针参数。没有把每项进程环境变量写进报告，因此仍需采集者确认分层编译、CPU 限制、电源等外部条件一致。上述总 CPU 是各布局查询区间的进程 CPU 相加，不是两进程播放 CPU。以下为这一组归档的离线负例（包含 §12.13 的 44 项，另加 9 项交错条件）：
+
+```powershell
+$supp='./eng/Testing/Baselines/Playback-VId-FirstSlice'
+./eng/Testing/Test-PlaybackRolling.ps1 -FirstSlice "$supp/fb.json.gz" -PairArchive $supp
+```
+
+**分层编译诊断。** 补充档案中的 `g0a～g7b` 只供归因。与上面的 e 使用同一组脚本、二进制和轮序；每次单独在新的测试 PowerShell 进程中设 `$env:DOTNET_TieredCompilation='0'` 后执行一条相应的 rolling 命令。不要更改系统设置或软件启动方式。只取这一组时把上面采集循环的 `$group` 固定为 `rolling`。比如已解析出单端的 `$arm`、相同的 `$before` 以及轮号 `$i`，在专用会话运行一次：
+
+```powershell
+$priorTier = $env:DOTNET_TieredCompilation
+try {
+    $env:DOTNET_TieredCompilation='0'
+    pwsh -NoProfile -NonInteractive -File ./eng/Testing/Test-PlaybackBaseline.ps1 `
+        -Suite rolling -Subject $arm -ProbeReference $before -First $i -Repeat 1
+    if ($LASTEXITCODE) { throw "rolling diagnosis / $i failed" }
+} finally { $env:DOTNET_TieredCompilation = $priorTier }
+```
+
+两组不要混用，不能以诊断结果替代默认条件。离线验算：
+
+```powershell
+$supp = './eng/Testing/Baselines/Playback-VId-FirstSlice'
+$left  = @(0..7 | ForEach-Object { "$supp/g$($_)a.json.gz" })
+$right = @(0..7 | ForEach-Object { "$supp/g$($_)b.json.gz" })
+$diag = ./eng/Testing/Compare-PlaybackQueryPairs.ps1 -Suite rolling `
+    -Baseline $left -Candidate $right -RequireSameAccounting | ConvertFrom-Json -AsHashtable
+$diag.Investigate
+$diag.Metrics['sum/fixed/totalMs']
+```

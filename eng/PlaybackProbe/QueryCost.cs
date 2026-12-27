@@ -8,7 +8,37 @@ using Midora.Compiler;
 static class QueryCost
 {
     public static Func<MidiRenderEventDemandSnapshot> Demand(MidiRenderPlan plan) => Midora.PlaybackChecks.Prefetch.Capture(plan);
-    public static void Run(int round)
+    // A single-owner rolling reader exists only on newer candidates. Bind
+    // once per series, not by reflection in the measurement loop. Compile
+    // the exact same probe against the old paired product for both sides.
+    private delegate IEnumerable<ScheduledPortMidiMessage> Read(long from, long to,
+        MidiRenderEventDemandSnapshot demand, int sources, CancellationToken token);
+
+    private static object? Scratch(Type element)
+    {
+        var pool = element.Assembly.GetType("Midora.Compiler.CanonicalReadBuffer`1")?.MakeGenericType(element);
+        if (pool is null) return null;
+        var (leases, capacity, retained) = ((long, int, int))pool
+            .GetProperty("Snapshot", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+        Require(retained <= 8192, "Oversized idle workspace");
+        return new { leases, capacity, retained };
+    }
+
+    private static (Read Query, Func<object?> Stats) Reader(IMidiRenderEventDemandAwarePageProvider provider,
+        long lifetime, int capacity)
+    {
+        if (lifetime == 0)
+            return ((lo, hi, mask, _, token) => provider.Query(lo, hi, mask, token), () => null);
+
+        var type = provider.GetType().GetNestedType("RollingReader", BindingFlags.NonPublic)
+            ?? throw new NotSupportedException("This product predates the rolling reader. Use -Suite query.");
+        var reader = Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic,
+            null, [provider, lifetime, capacity], null)!;
+        return (type.GetMethod("Query")!.CreateDelegate<Read>(reader),
+            () => type.GetProperty("Statistics")!.GetValue(reader));
+    }
+
+    public static void Run(int round, bool compare = false)
     {
         const int seconds = 3;
         var sorter = typeof(CanonicalCompiledResult).Assembly.GetType("Midora.Compiler.BoundedCanonicalMidiRenderEventSorter")!;
@@ -34,8 +64,20 @@ static class QueryCost
                 var reference = provider.Query(0, plan.TotalFrameCount).ToArray();
                 Require(reference.Length == rate * seconds * 2 + 16, "Incomplete wide query");
                 int[] steps = round % 2 == 0 ? [512, 2400, 12000] : [12000, 2400, 512];
+                var packs = Trial.Packs(p);
+                string[] modes = !compare ? ["direct"] : round % 2 == 0
+                    ? ["direct", "adaptive", "fixed", "seven"] : ["seven", "fixed", "adaptive", "direct"];
                 foreach (int step in steps)
+                foreach (var mode in modes)
                 {
+                    var (query, counters) = Reader(provider, mode switch
+                    {
+                        "direct" => 0,
+                        "adaptive" => Math.Min(12000, step * 4),
+                        _ => 12000
+                    }, mode == "seven" ? 7 : 8192);
+                    long accesses = packs.Sum(p => p.PageCacheHitCount + p.PageCacheMissCount);
+                    long misses = packs.Sum(p => p.PageCacheMissCount);
                     var durations = new double[checked((int)((plan.TotalFrameCount + step - 1) / step))];
                     var one = Snapshot.Of(proc);
                     var gcStart = GC.GetTotalPauseDuration();
@@ -47,7 +89,8 @@ static class QueryCost
                     {
                         long end = Math.Min(i + step, plan.TotalFrameCount);
                         var x = Now;
-                        foreach (var m in provider.Query(i, end, demand()))
+                        var mask = demand();
+                        foreach (var m in query(i, end, mask, compare ? mask.CountDemandedSources(i, end) : 0, default))
                         {
                             if (c == reference.Length || m != reference[c] || m.Scheduled.SampleFrame < i || m.Scheduled.SampleFrame >= end)
                                 throw new InvalidDataException($"Wrong event {c} in [{i},{end})");
@@ -64,7 +107,10 @@ static class QueryCost
                     double jit = (System.Runtime.JitInfo.GetCompilationTime(currentThread: true) - jitStart).TotalMilliseconds;
                     Require(c == reference.Length && q == durations.Length, "Missing events or windows");
                     Array.Sort(durations);
-                    Log(new { test = "query", rate, tracks = n, kind, round, step, c, q, total, peak, alloc, sig.Musical, sig.Exact,
+                    Log(new { test = "query", rate, tracks = n, kind, round, step, mode, c, q, total, peak, alloc, sig.Musical, sig.Exact,
+                        rolling = counters(), sortScratch = Scratch(record), mergeScratch = Scratch(typeof(CanonicalMidiRenderEvent)),
+                        packRequests = packs.Sum(p => p.PageCacheHitCount + p.PageCacheMissCount) - accesses,
+                        packMisses = packs.Sum(p => p.PageCacheMissCount) - misses,
                         io = b.Minus(one), gc, jit, median = (durations[(q - 1) / 2] + durations[q / 2]) * .5, p95 = durations[(q * 95 - 1) / 100],
                         overPeriod = durations.Count(ms => ms * 48 > step) });
                 }

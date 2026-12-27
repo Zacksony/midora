@@ -90,6 +90,7 @@ internal static class Program
                 case "simulated": SimulatedEndpoint.Run(); break;
                 case "range": Ranges.Run(repeat); break;
                 case "query": QueryCost.Run(repeat); break;
+                case "rolling": QueryCost.Run(repeat, compare: true); break;
                 case "loops" or "endpoint" or "prototype" or "restart": Loops.Run(suite); break;
                 case "boundary": BoundaryCases.Run(); break;
                 case "screen" or "window" or "tooltip" or "windowend" or "windowcontrol" or "windowloop" or "monitor" or "restore": WindowLab.Run(suite, repeat); break;

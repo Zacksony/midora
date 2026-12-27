@@ -12,6 +12,10 @@ param(
         'QueryWindows','SuppressedWindows','EmittedRecords','DesktopKiBPerWindow',
         'FirstPublishMs','NextPublishMs','FirstVisibleMs','PrefixMs','PrefixToStartMs',
         'WorkerCpuRate','DesktopCpuRate','TotalCpuRate','WorkerReadMiB','WorkerWriteMiB',
+        'PostUiCpu','PostDesktopCpu','PostWorkerCpu','PostJit','PostUiJit','PostMethods','PostPause','PostTasks',
+        'UntilInputJit','UntilInputUiJit','UntilInputUiCpu','PreJit','PreUiJit','PreUiCpu',
+        'ToRetireMs','RetireMs','ToReleaseMs','ReleasePollMs',
+        'DispatchCount','DispatchBusyMs','DispatchRenderMs','DispatchNormalMs','DispatchRestMs','DispatchIdleMs',
         'PollMaxMs','FrameMaxMs','QueueMaxMs','WakeMaxMs','TimerMaxMs','DispatchMaxMs','PauseMs',
         'DesktopReadMiB','DesktopWriteMiB','PrivateMiB','WorkingSetMiB','InputToGateMs','InputToDeliveryMs')]
     [string[]]$Measure = @('Submit'),
@@ -32,6 +36,24 @@ function Property($row,$name) {
 function Metric($row,$name,$sample) {
     switch ($name) {
         PollMaxMs { if ($sample.main) { $sample.data.gap } }
+        { $sample.main -and $_ -in 'PostUiCpu','PostDesktopCpu','PostWorkerCpu','PostJit','PostUiJit','PostMethods','PostPause','PostTasks','UntilInputJit','UntilInputUiJit','UntilInputUiCpu','PreJit','PreUiJit','PreUiCpu' } {
+            if (!$sample.data.Contains('work')) { throw 'Measure requires -StartupWork.' }
+            $work=$sample.data.work
+            $left=$work.entering
+            $right=$work.observedWork
+            if ($name -like 'UntilInput*') { $right=$work.queued }
+            if ($name -like 'Post*') { $left=$work.observedWork; $right=$work.finished }
+            switch -Wildcard ($name) {
+                '*UiJit' { ($right.UiJit-$left.UiJit)/10000.0; break }
+                '*Jit'   { ($right.AllJit-$left.AllJit)/10000.0 }
+                '*UiCpu' { ($right.UiCpu-$left.UiCpu)/10000.0 }
+                PostDesktopCpu { ($right.AllCpu-$left.AllCpu)/10000.0 }
+                PostWorkerCpu { $sample.data.worker.cpu-$sample.data.preWorker.cpu }
+                PostMethods { $right.Methods-$left.Methods }
+                PostPause { ($right.Pause-$left.Pause)/10000.0 }
+                PostTasks { $right.PoolCompletions-$left.PoolCompletions }
+            }
+        }
         FrameMaxMs { if ($sample.clock) { $sample.clock.renderingMax } }
         QueueMaxMs { if ($sample.clock) { $sample.clock.inputMax } }
         WakeMaxMs { if ($sample.clock) { $sample.clock.timerMax } }
@@ -58,6 +80,40 @@ function Metric($row,$name,$sample) {
             if ($sample.main -and $sample.data.producer -and $sample.data.producer.QueriedWindowCount -gt 0) {
                 $sample.data.ui.alloc/1KB/$sample.data.producer.QueriedWindowCount
             }
+        }
+        { $sample.main -and $_ -in 'DispatchCount','DispatchBusyMs','DispatchRenderMs','DispatchNormalMs','DispatchRestMs','DispatchIdleMs' } {
+            $item=$sample.data
+            if (!$item.Contains('dispatch')) { throw 'Measure requires -StartupRelease.' }
+            $busy=0L; $render=0L; $normal=0L
+            foreach ($op in $item.dispatch) {
+                $time=$op.End-$op.Start
+                $busy+=$time
+                if ($op.Priority -eq 7) { $render+=$time }
+                if ($op.Priority -eq 9) { $normal+=$time }
+            }
+            if ($name -eq 'DispatchCount') { $item.dispatch.Count }
+            else {
+                $duration=switch ($name) {
+                    DispatchBusyMs   { $busy }
+                    DispatchRenderMs { $render }
+                    DispatchNormalMs { $normal }
+                    DispatchRestMs   { $busy-$render-$normal }
+                    DispatchIdleMs   { $item.input-$item.returned-$busy }
+                }
+                $duration*1000.0/$sample.hz
+            }
+        }
+        { $sample.main -and $_ -in 'ToRetireMs','RetireMs','ToReleaseMs','ReleasePollMs' } {
+            $item=$sample.data
+            if (!$item.Contains('retiring')) { throw 'Measure requires -StartupRelease.' }
+            $origin=if ($item.stop) { $item.stop } else { @($item.marks | Where-Object { $_[3] -eq 53 })[0][1] }
+            $delta=switch ($name) {
+                ToRetireMs { $item.retiring-$origin }
+                RetireMs { $item.unlocked-$item.retiring }
+                ToReleaseMs { $item.unlocked-$origin }
+                ReleasePollMs { $item.end-$item.unlocked }
+            }
+            $delta*1000.0/$sample.hz
         }
         TotalCpuMs { if ($sample.main) { $sample.data.ui.cpu+$sample.data.worker.cpu } }
         ToReadyMs {
@@ -151,7 +207,7 @@ for($file=0;$file -lt $Before.Count;$file++) {
         $records[$arm]=$r
         $fingerprint=@($r.Case,$r.Subject.Sdk,$r.Subject.Files['Midora.dll'],
             $r.Subject.Files['audio-worker/Midora.Audio.Bass.Worker.exe'],$r.ProbeSha256,$r.CacheProbeSha256,
-            $r.StartupDevice,$r['Preparation'],$r.Minimal,$r.Ahead,$r.Request) -join '|'
+            $r.Subject['SupplyScript'],$r['WorkPoints'],$r['WorkTier'],$r.StartupDevice,$r['Preparation'],$r.Minimal,$r.Ahead,$r.Request) -join '|'
         if ($identity.Contains($arm) -and $fingerprint -cne $identity[$arm]) {
             throw "Changed build, probe or strategy in $arm"
         }

@@ -43,6 +43,7 @@ function Check-Schedule([string]$scenario, $seen) {
         gestures { 'key-capture key-focus key-modal key-tab key-stop key-swap key-tail after-cancel auto-replace selector-stop selector-close return' }
         settings { 'prefs-cancel prefs-key return' }
         combined { 'initial again before at after monitor' }
+        'auto-repeat' { 'initial again again2 again3 again4 again5 again6 again7 again8 through' }
         {$_ -in 'auto','lead','silent','logical'} { 'initial again' }
         fresh { 'opened replay' }
         quota { 'disabled disabled2 fill partial full undo' }
@@ -96,11 +97,52 @@ function Check-Preparation($report, $run, $seen, $hz) {
     }
 }
 
+# Deliberately separate diagnostic probes from the ordinary startup records.
+function Check-Work($row) {
+    $w=$row.work
+    Need ($w -is [System.Collections.IDictionary] -and $w.Count -eq 5) 'desktop work point count'
+    foreach ($n in 'entering','queued','observedWork','stopping','finished') {
+        Need ($w[$n] -is [System.Collections.IDictionary] -and $w[$n].Count -eq 9) 'desktop work point fields'
+    }
+    $last=$null
+    $points=@('entering','queued','observedWork','finished')
+    if ($row.stop) { $points+='stopping' }
+    else { foreach ($value in $w.stopping.Values) { Need ($value -is [long] -and $value -eq 0) 'unexpected desktop stop sample' } }
+    Need ($w.entering.Stamp -le $row.posted -and $row.input -gt 0 -and
+        $w.queued.Stamp -ge $row.input -and $w.queued.Stamp -le $row.end -and
+        $w.observedWork.Stamp -ge $row.observed -and
+        $w.observedWork.Stamp -le $row.end -and
+        $w.finished.Stamp -ge $row.end -and
+        (!$row.stop -or ($w.stopping.Stamp -ge $row.stop -and $w.stopping.Stamp -le $row.end))) 'desktop stop or input sample'
+    # Input and observing the play state are separate Dispatcher work items.
+    foreach ($p in @($points | ForEach-Object { $w[$_] } | Sort-Object Stamp)) {
+        foreach ($field in 'Stamp','UiCpu','AllCpu','UiJit','AllJit','Methods','Pause','UiBytes','PoolCompletions') {
+            Need ($p[$field] -is [long] -and $p[$field] -ge 0 -and
+                (!$last -or $p[$field] -ge $last[$field])) "desktop work $field"
+        }
+        Need ($p.Stamp -gt 0 -and $p.AllCpu -ge $p.UiCpu -and $p.AllJit -ge $p.UiJit -and $p.Methods -gt 0) 'desktop work totals'
+        $last=$p
+    }
+}
+
 function Read-Startup($path) {
     $r=Read-PlaybackReport $path
     Need ($r.Schema -eq 1 -and $r.Suite -ceq 'startup' -and $r.Startup -ceq 'startup-1' -and $r.Subject.Experiment -ceq 'startup-qpc-1') 'incompatible version'
     Need ($r.Complete -and $r.Runs.Count -eq $r.Repeat -and $r.Repeat -gt 0 -and $r.Window -and $r.Audio) 'incomplete run'
     Need (!$r['EvidenceRejected'] -and $r.Passed -and $r.Violations -eq 0 -and !$r.LegacyPitch -and (!$r.Minimal -or $r.Case -eq 'quick')) 'run had violations'
+    $supply=$r.Subject.Contains('SupplyScript')
+    if ($r.Contains('WorkPoints')) {
+        Need (($r.WorkPoints -ceq 'desktop-jit-1' -or ($r.WorkPoints -ceq 'desktop-release-1' -and $r.Case -cin 'change','main','edit','quota')) -and $r['WorkTier'] -cin 'normal','off' -and
+            !$supply -and !$r.Minimal -and $r.StartupDevice -ceq 'D1' -and $r.Preparation -ceq 'A' -and
+            $r.Ahead -eq 100 -and $r.Request -eq 50 -and
+            $r.Case -cin 'auto','auto-repeat','logical','combined','handoff','main','change','edit','quota','ui-pitch','quick','clock','long-clock') 'desktop diagnostic configuration'
+    } else { Need (!$r.Contains('WorkTier')) 'unexpected diagnostic mode' }
+    if ($r.Case -ceq 'auto-repeat') { Need ($r['WorkPoints'] -ceq 'desktop-jit-1') 'replay measurement missing' }
+    if ($supply) {
+        Need ($r.Subject.SupplyScript -cmatch '^[0-9A-F]{64}$' -and $r.Case -ceq 'cross' -and
+            $r.StartupDevice -ceq 'D1' -and $r.Preparation -ceq 'A' -and !$r.Minimal -and
+            $r.Ahead -eq 100 -and $r.Request -eq 50) 'supply experiment configuration'
+    }
     Need ($r.Subject.Contains('SlotScript') -eq ($r.Case -eq 'slots')) 'slot barrier subject mismatch'
     if($r.Case -eq 'slots'){
         Need ($r.Subject.SlotScript -cmatch '^[0-9A-F]{64}$' -and $r.StartupDevice -eq 'D1' -and !$r.Minimal -and
@@ -173,6 +215,7 @@ function Read-Startup($path) {
                     $e[2] -in $case.pid,$case.worker) 'cross-owner trace'
                 $prev=$e[0]
                 $code=[int]$e[3]
+                if ($code -in 83..88) { Need ($supply -and $e[2] -eq $case.pid) 'unexpected supply trace' }
                 if($code -in 2,20,24,25,65,66,67,72,73,74,75){ Need ($e[2] -eq $case.pid) 'UI pid' }
                 if($code -in 27,29,30,33,34,37,40,42,52,53,56,57,61,62,63,64,77,78,79,80,81,82){ Need ($e[2] -eq $case.worker) 'worker pid' }
                 if($code -eq 29) {
@@ -190,6 +233,13 @@ function Read-Startup($path) {
                 if($marks.Contains($code)){
                     Need ($item.test -eq 'gesture' -or $code -notin 2,20,24,29,30,33,34,35,36,37,40,42,52,53,61,62,77,78,79,80,81,82) "duplicate $code"
                 } else { $marks[$code]=$e }
+            }
+            if ($supply) {
+                $lastMark = if ($r.Subject.SupplyScript -ceq '2C39F90831886D5B7338AFE0ABA7FCC0AF47663FBB2779AE61EE851368F074E9') {87} else {88}
+                if ($lastMark -eq 87) { Need (!$marks.Contains(88)) 'unexpected batch counters' }
+                foreach ($step in 83..$lastMark) {
+                    Need (@($events | Where-Object { $_[3] -eq $step }).Count -eq 8) "supply stage $step"
+                }
             }
             if($r.Case -eq 'slots'){
                 Need ($case.spec.Tracks -eq 16 -and $case.spec.Density -eq 16000 -and $case.spec.Seconds -eq 18 -and
@@ -240,7 +290,9 @@ function Read-Startup($path) {
                 continue
             }
             if($item.test -eq 'pitch') {
-                Need ($marks.Contains(61) -and $marks[61][1] -ge $item.down -and
+                $requestedPitch=if ($item.Contains('pitch')) { $item.pitch } else { 60 }
+                Need ($marks.Contains(61) -and $marks[61][4] -eq $requestedPitch -and $marks[61][5] -eq 80 -and
+                    $marks[61][6] -gt 0 -and $marks[61][1] -ge $item.down -and
                     $marks.Contains(63) -and $marks[63][1] -ge $marks[61][1] -and ($item.quick -or $marks.Contains(62)) -and
                     (!$marks.Contains(60) -or ($marks[60][4] -eq $top.voices -and $marks[60][5] -eq $top.volumeDb)) -and
                     (!$marks.Contains(62) -or $marks[62][1] -ge $item.down)) 'pitch lifetime'
@@ -260,6 +312,32 @@ function Read-Startup($path) {
             }
             $isMain=$item.test -eq 'startup'
             if($isMain) {
+                Need ($item.Contains('work') -eq $r.Contains('WorkPoints')) 'desktop diagnostic witness'
+                if ($item.Contains('work')) { Check-Work $item }
+                $releasePoints=$r['WorkPoints'] -ceq 'desktop-release-1'
+                foreach ($witness in 'retiring','unlocked','inputStart','dispatch') {
+                    Need ($item.Contains($witness) -eq $releasePoints) 'release witness'
+                }
+                if ($releasePoints) {
+                    # The first Completed snapshot precedes device teardown. Stopping can
+                    # race the final t53 receipt; only unlock must wait for that receipt.
+                    Need ($item.retiring -is [long] -and $item.unlocked -is [long] -and
+                        $item.retiring -ge $item.observed -and $item.retiring -ge $marks[40][1] -and
+                        (!$item.stop -or $item.retiring -ge $item.stop) -and
+                        $item.unlocked -ge $marks[53][1] -and
+                        $item.retiring -le $item.unlocked -and $item.unlocked -le $item.end) 'release order'
+                    Need ($item.inputStart -is [long] -and $item.inputStart -ge $item.returned -and
+                        $item.inputStart -le $item.input -and $item.dispatch -is [array] -and
+                        $item.dispatch.Count -le 512) 'input marker order'
+                    $lastDispatch=$item.returned
+                    foreach ($op in $item.dispatch) {
+                        Need ($op -is [System.Collections.IDictionary] -and $op.Count -eq 3 -and
+                            $op['Priority'] -is [long] -and $op.Priority -ge 1 -and $op.Priority -le 10 -and
+                            $op['Start'] -is [long] -and $op['End'] -is [long] -and
+                            $op.Start -ge $lastDispatch -and $op.End -ge $op.Start -and $op.End -le $item.inputStart) 'unpaired Dispatcher interval'
+                        $lastDispatch=$op.End
+                    }
+                }
                 Need ($marks.Contains(2) -and $item.spec.Tracks -eq $case.spec.Tracks -and $item.spec.Density -eq $case.spec.Density -and $item.spec.Seconds -eq $case.spec.Seconds) 'no Play or wrong layout'
                 $t=$marks[2][1]
                 if(!$r.Minimal) {
@@ -268,6 +346,21 @@ function Read-Startup($path) {
                 if(!$item.limitMs){Need ($marks[53][4] -eq $item.total -and $marks[53][6] -eq 5) 'wrong final frame count'}
                 Need ($item.Bound -ge 0 -and $item.Hits -ge 0 -and $item.Hits -le $item.Bound) 'cache count'
                 switch ($r.Case) {
+                    'auto-repeat' {
+                        $whole=$id -in 1,10
+                        $expectedHits=if ($id -eq 1) {0} else {16}
+                        Need ($item.spec.Seconds -eq 4 -and $item.spec.Tracks -eq 16 -and $item.spec.Density -eq 400 -and
+                            $case.input -clike 'in-memory-v1-*' -and $item.from -eq 0 -and $item.revision -eq 0 -and
+                            $item.total -eq 4*$item.hz -and $item.wait -eq 0 -and $marks[53][5] -eq $item.total -and
+                            $item.Hits -eq $expectedHits -and $item.Bound -eq 16 -and $item.Span -eq ($id -gt 1) -and
+                            $null -eq $item.producer) 'wrong Auto replay coverage'
+                        if ($whole) {
+                            Need (!$item.limitMs -and $marks[53][6] -eq 5 -and $marks[53][4] -eq $item.total) 'truncated Auto replay'
+                        } else {
+                            Need ($item.limitMs -eq 400 -and $marks[53][6] -eq 7 -and
+                                $marks[53][4] -ge $item.position -and $marks[53][4] -lt $item.total) 'wrong Auto replay stop'
+                        }
+                    }
                     {$_ -in 'long','long-clock'} {
                         Need (!$item.Span -and $item.Bound -eq 16 -and $marks[53][5] -eq $item.total) 'wrong long coverage'
                         if ($id -eq 1) {
@@ -431,7 +524,8 @@ function Read-Startup($path) {
             }
             $sessions++
             $out=[ordered]@{Case=$r.Case; Round=$run.Index; Serial=$item.serial; Name=$item.name; Tracks=$case.spec.Tracks; Density=$case.spec.Density; From=$from
-                Input=$case.input; Hz=$rate; Buffer=$buffer; Hot=$hot; Device=$devices[0].token; Ahead=$r.Ahead; Request=$r.Request
+                SupplyScript=$r.Subject['SupplyScript']; Input=$case.input; Hz=$rate; Buffer=$buffer; Hot=$hot; Device=$devices[0].token; Ahead=$r.Ahead; Request=$r.Request
+                WorkPoints=$r['WorkPoints']; WorkTier=$r['WorkTier']
                 PlaybackShape=if ($isMain) {
                     @($item.revision,$item.total,$item.limitMs,$item.wait,$item.Span,$item.Hits,$item.Bound) -join ':'
                 }
@@ -449,6 +543,7 @@ function Read-Startup($path) {
             [pscustomobject]$out
         }
         Check-Schedule $r.Case $seen
+        if ($r.Case -eq 'auto-repeat') { Need ($layoutCount -eq 1 -and $sessions -eq 10) 'incomplete Auto replay' }
         if ($r.Case -eq 'slots'){Need ($layoutCount -eq 1 -and $sessions -eq 3) 'incomplete slot run'}
         Check-Preparation $r $run $seen $hz
         Need ($id -gt 0 -and $sessions -gt 0) 'missing sample'
@@ -463,6 +558,22 @@ function Read-Startup($path) {
             Need ($clocks.Count -eq $needed) 'missing clock samples'
             for($i=0;$i -lt $clocks.Count;$i++){
                 $c=$clocks[$i]
+                Need ($c.Contains('peaks') -eq $r.Contains('WorkPoints')) 'clock peak probe mismatch'
+                if ($c.Contains('peaks')) {
+                    $maxima=@($c.renderingMax,$c.inputMax,$c.timerMax,$c.poolMax,$c.postMax)
+                    Need ($c.peaks.Count -eq 5) 'clock peak count'
+                    for ($ch=0; $ch -lt 5; $ch++) {
+                        $peak=$c.peaks[$ch]
+                        foreach ($value in $peak) { Need ($value -is [long]) 'invalid peak record' }
+                        $fields=if ($ch -eq 1) { 7 } else { 6 }
+                        Need ($peak.Count -eq $fields -and $peak[0] -eq $ch+1 -and $peak[1] -ge $c.begin -and
+                            $peak[2] -ge $peak[1] -and $peak[2] -le $c.end -and
+                            $peak[3] -ge $c.pauseOrigin -and $peak[3] -le $c.pauseEnd -and
+                            $peak[4] -ge 0 -and $peak[5] -ge 0 -and
+                            ($ch -ne 1 -or ($peak[6] -ge $c.pauseOrigin -and $peak[6] -le $peak[3])) -and
+                            [Math]::Abs(($peak[2]-$peak[1])/$hzMs-$maxima[$ch]) -lt 0.001) 'clock peak mismatch'
+                    }
+                }
                 if ($r.Case -eq 'long-clock') {
                     $main=@($run.Rows.data | Where-Object { $_.test -eq 'startup' })[$i]
                     Need ($c.begin -ge $main.observed -and $c.begin -lt $main.end -and $c.end -ge $main.end -and
@@ -502,7 +613,7 @@ if($Baseline) {
     $b=@(Read-Startup $Baseline)
     Need ($c.Count -eq $b.Count) 'different sample count'
     for($i=0;$i -lt $c.Count;$i++){
-        foreach ($k in 'Case','Round','Serial','Name','Input','Hz','Buffer','From','PlaybackShape','Hot','Device','Bank','Ahead','Request','Density','Tracks','Seconds','Map','Synth') { Need ($b[$i].$k -ceq $c[$i].$k) "unpaired $k" }
+        foreach ($k in 'Case','Round','Serial','Name','Input','Hz','Buffer','From','PlaybackShape','Hot','Device','Bank','Ahead','Request','Density','Tracks','Seconds','Map','Synth','SupplyScript','WorkPoints','WorkTier') { Need ($b[$i].$k -ceq $c[$i].$k) "unpaired $k" }
         $c[$i] | Add-Member NoteProperty Delta ([math]::Round($c[$i].Submit-$b[$i].Submit,3))
     }
 }

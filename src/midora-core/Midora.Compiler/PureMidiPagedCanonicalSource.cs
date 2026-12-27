@@ -379,9 +379,43 @@ public sealed partial class MidoraCompiler
 
         public IEnumerable<CanonicalMidiRenderEventPage> QueryAudioWindow(
             long startTick, long endTick, bool includeStateAtStart, bool includeTerminal,
-            IReadOnlySet<MidoraId>? demandedSources, CancellationToken cancellationToken) =>
+            IReadOnlySet<MidoraId>? demandedSources, CancellationToken cancellationToken,
+            PureMidiContentPack.EndpointReader? reader) =>
             QueryRenderPagesCore(startTick, endTick, includeStateAtStart, demandedSources,
-                cancellationToken, includeTerminal);
+                cancellationToken, includeTerminal, reader);
+
+        // Preparing: use the same selected sources and segment/local
+        // interval as AppendSegmentRange, but only for the unambiguous
+        // first segment of each track. No predecessor, clip or history.
+        private void DecodeFirstEndpoints(PureMidiContentPack.EndpointReader reader,
+            IReadOnlySet<MidoraId> demanded, long endTick, CancellationToken token)
+        {
+            int remaining = reader.FirstBatchSegmentLimit;
+            foreach (var root in _plan.Roots)
+            {
+                if (!_unitByRoot.ContainsKey(root.Root.Id)) continue;
+                foreach (var track in root.Tracks)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (!demanded.Contains(track.Track.Id) || track.Segments.Length == 0) continue;
+                    // Budget even the earlier short, edited or ambiguous segments:
+                    // their cursors share the directory with staged reads.
+                    foreach (var segment in track.Segments)
+                    {
+                        if (segment.ProjectStartTick >= endTick) break;
+                        if (--remaining < 0)
+                        {
+                            reader.ReleaseBatch();
+                            return;
+                        }
+                    }
+                    var first = track.Segments[0];
+                    if (first.ProjectStartTick != 0 || first.LengthTicks < endTick) continue;
+                    reader.ConsiderFirstNotes(first.Notes, first.ContentOffsetTick, ContentBoundary(first, endTick));
+                }
+            }
+            reader.DecodeFirstNotes(token);
+        }
 
         private IEnumerable<CanonicalMidiRenderEventPage> QueryRenderPagesCore(
             long startTick,
@@ -389,12 +423,18 @@ public sealed partial class MidoraCompiler
             bool includeStateAtStart,
             IReadOnlySet<MidoraId>? demandedMonitoringSourceIds,
             CancellationToken cancellationToken,
-            bool? audioTerminal = null)
+            bool? audioTerminal = null,
+            PureMidiContentPack.EndpointReader? reader = null)
         {
             if (startTick < _compiledStartTick || endTick > _compiledEndTick || endTick < startTick
                 || endTick == startTick && audioTerminal != true)
                 throw new ArgumentOutOfRangeException(nameof(startTick));
 
+            if (startTick == 0 && audioTerminal == false && reader is { CanBatch: true }
+                && demandedMonitoringSourceIds is not null && Environment.ProcessorCount >= 4)
+            {
+                DecodeFirstEndpoints(reader, demandedMonitoringSourceIds, endTick, cancellationToken);
+            }
             using BoundedCanonicalMidiRenderEventSorter sorter = new();
             CanonicalMidiRenderSortSink sink = new(sorter);
             foreach (PureMidiRootPlan rootPlan in _plan.Roots)
@@ -419,21 +459,44 @@ public sealed partial class MidoraCompiler
                     {
                         continue;
                     }
-                    foreach (MidiSegment segment in trackPlan.Track.Segments.Where(IsRepresentableMidiSegment))
+                    // The range plan is ordered, non-overlapping within a track
+                    // (SRS 23). A segment ending on the left edge can still own
+                    // releases. At the compilation origin itself that predecessor
+                    // is outside the plan, so retain the complete boundary path.
+                    if (startTick == _compiledStartTick && startTick != 0)
                     {
-                        AppendSegmentRange(
-                            rootPlan.Root,
-                            trackPlan,
-                            segment,
-                            port,
-                            channel,
-                            startTick,
-                            endTick,
-                            includeStateAtStart,
-                            sink,
-                            cancellationToken,
-                            includeCompiledEnd: audioTerminal ?? true);
+                        foreach (var segment in trackPlan.Track.Segments)
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            if (IsRepresentableMidiSegment(segment)) Append(trackPlan, segment);
+                        }
+                        continue;
                     }
+
+                    var segments = trackPlan.Segments;
+                    int first = 0, last = segments.Length;
+                    while (first < last)
+                    {
+                        int mid = first + ((last - first) >> 1);
+                        if (segments[mid].ProjectStartTick + segments[mid].LengthTicks < startTick)
+                            first = mid + 1;
+                        else last = mid;
+                    }
+                    for (int i = first; i < segments.Length && segments[i].ProjectStartTick < endTick; i++)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        Append(trackPlan, segments[i]);
+                    }
+                }
+
+                void Append(PureMidiTrackPlan track, MidiSegment segment)
+                {
+                    // This branch emits only paired/channel events. State,
+                    // SysEx modes and Root lifecycle are separate consumers.
+                    if (segment.Notes.Count == 0 && segment.ChannelEvents.Count == 0) return;
+                    AppendSegmentRange(rootPlan.Root, track, segment, port, channel, startTick,
+                        endTick, includeStateAtStart, sink, cancellationToken,
+                        includeCompiledEnd: audioTerminal ?? true, reader: reader);
                 }
                 AppendRootRangeState(
                     rootPlan,
@@ -458,6 +521,7 @@ public sealed partial class MidoraCompiler
                         includeCompiledEnd: audioTerminal ?? true);
                 }
             }
+            reader?.ReleaseBatch();
             foreach (CanonicalMidiRenderEventPage page in sorter.ReadPages(cancellationToken))
                 yield return page;
         }
@@ -587,7 +651,8 @@ public sealed partial class MidoraCompiler
             ICollection<CanonicalMidiEvent> output,
             CancellationToken cancellationToken,
             bool includePairedNotes = true,
-            bool includeCompiledEnd = true)
+            bool includeCompiledEnd = true,
+            PureMidiContentPack.EndpointReader? reader = null)
         {
             bool terminal = includeCompiledEnd && endTick == _compiledEndTick;
             long segmentEnd = checked(segment.ProjectStartTick + segment.LengthTicks);
@@ -600,11 +665,10 @@ public sealed partial class MidoraCompiler
             long endpointQueryEnd = Math.Max(queryContentEnd, SaturatingAdd(queryContentStart, 1));
             if (includePairedNotes)
             {
-                foreach (DirectMidiNoteValue note in startTick == endTick
-                    ? Array.Empty<DirectMidiNoteValue>()
-                    : segment.Notes.QueryStartValues(
-                    queryContentStart,
-                    endpointQueryEnd))
+                PureMidiContentPack.EndpointReader.NoteSlice starts = startTick == endTick ? default
+                    : reader?.Notes(segment.Notes, queryContentStart, endpointQueryEnd, true, cancellationToken)
+                        ?? new(segment.Notes.QueryStartValues(queryContentStart, endpointQueryEnd));
+                foreach (DirectMidiNoteValue note in starts)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     if (note.StartTick < contentStart || note.StartTick >= contentEnd) continue;
@@ -640,9 +704,10 @@ public sealed partial class MidoraCompiler
                 }
                 if (segmentEnd < endTick && noteEndQueryEnd <= contentEnd && contentEnd < long.MaxValue)
                     noteEndQueryEnd = contentEnd + 1;
-                foreach (DirectMidiNoteValue note in segment.Notes.QueryEndValues(
-                    queryContentStart,
-                    noteEndQueryEnd))
+                var ends = reader?.Notes(segment.Notes, queryContentStart, noteEndQueryEnd, false, cancellationToken)
+                    ?? new PureMidiContentPack.EndpointReader.NoteSlice(
+                        segment.Notes.QueryEndValues(queryContentStart, noteEndQueryEnd));
+                foreach (DirectMidiNoteValue note in ends)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     if (note.StartTick < contentStart || note.StartTick >= contentEnd) continue;
@@ -721,10 +786,12 @@ public sealed partial class MidoraCompiler
 
             }
 
-            foreach (DirectMidiChannelEventValue value in segment.ChannelEvents.QueryOrderedValues(
-                queryContentStart,
-                terminal && queryContentEnd < contentEnd
-                    ? queryContentEnd + 1 : Math.Max(queryContentEnd, SaturatingAdd(queryContentStart, 1))))
+            long channelEnd = terminal && queryContentEnd < contentEnd
+                ? queryContentEnd + 1 : endpointQueryEnd;
+            var channels = reader?.Channels(segment.ChannelEvents, queryContentStart, channelEnd, cancellationToken)
+                ?? new PureMidiContentPack.EndpointReader.ChannelSlice(
+                    segment.ChannelEvents.QueryOrderedValues(queryContentStart, channelEnd));
+            foreach (DirectMidiChannelEventValue value in channels)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (value.Tick < contentStart || value.Tick >= contentEnd) continue;
@@ -758,10 +825,10 @@ public sealed partial class MidoraCompiler
             if ((segmentEnd >= startTick
                     && (segmentEnd < endTick
                         || terminal && segmentEnd == endTick))
-                && FindAnalysis(root.Id, segment.Id) is RootIntervalAnalysis analysis
-                && analysis.RawBoundaryNotes.TryGetValue(segment.Id, out long[]? rawKeys))
+                && _channelAnalysis.TryGetValue(segment.Id, out var analysis)
+                && analysis.HasRawNotes && analysis.RawBoundaryNoteKeys.AsSpan().ContainsAnyExcept(0L))
             {
-                AppendRemainingNoteOffs(root, [(trackPlan, segment)], rawKeys, segmentEnd,
+                AppendRemainingNoteOffs(root, [(trackPlan, segment)], analysis.RawBoundaryNoteKeys, segmentEnd,
                     port, channel, output, cancellationToken, rawOnly: true);
             }
         }
@@ -790,24 +857,21 @@ public sealed partial class MidoraCompiler
                 // tracks. A contributing Segment belongs to one component only.
                 // Group its analysis as we visit it instead of sorting and
                 // scanning every sibling again for each individual interval.
-                var groups = new (HashSet<long>? Targets, Dictionary<MidoraId, long[]>? Notes)[root.Intervals.Length];
+                var groups = new HashSet<long>?[root.Intervals.Length];
                 foreach (var (_, segment, index) in EnumerateIntervalMembers(root))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     var channel = BuildSegmentChannelAnalysis(segment, cancellationToken);
                     _channelAnalysis.TryAdd(segment.Id, channel);
-                    ref var group = ref groups[index];
                     if (channel.UsedTargets.Length != 0)
-                        (group.Targets ??= []).UnionWith(channel.UsedTargets);
-                    if (channel.RawBoundaryNoteKeys.Any(static count => count != 0))
-                        (group.Notes ??= [])[segment.Id] = channel.RawBoundaryNoteKeys;
+                        (groups[index] ??= []).UnionWith(channel.UsedTargets);
                 }
                 for (int i = 0; i < groups.Length; i++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var (targets, notes) = groups[i];
+                    var targets = groups[i];
                     _analysis.Add((root.Root.Id, root.Intervals[i].GroupId),
-                        new(targets is null ? [] : targets.Order().ToArray(), notes ?? []));
+                        new(targets is null ? [] : targets.Order().ToArray()));
                 }
             }
         }
@@ -955,13 +1019,6 @@ public sealed partial class MidoraCompiler
             }
         }
 
-        private RootIntervalAnalysis? FindAnalysis(MidoraId rootId, MidoraId segmentId) =>
-            _analysis
-                .Where(value => value.Key.RootId == rootId
-                    && value.Value.RawBoundaryNotes.ContainsKey(segmentId))
-                .Select(value => value.Value)
-                .FirstOrDefault();
-
         private static void AddDirect(
             long tick,
             long explicitOrder,
@@ -999,9 +1056,7 @@ public sealed partial class MidoraCompiler
         private static long SaturatingAdd(long left, long right) =>
             right <= 0 || left > long.MaxValue - right ? long.MaxValue : left + right;
 
-        private sealed record RootIntervalAnalysis(
-            long[] UsedTargets,
-            IReadOnlyDictionary<MidoraId, long[]> RawBoundaryNotes);
+        private sealed record RootIntervalAnalysis(long[] UsedTargets);
 
         private readonly record struct RootStateCandidate(
             PureMidiTrackPlan TrackPlan,

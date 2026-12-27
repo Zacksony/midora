@@ -4,7 +4,7 @@ using Midora.Application;
 using Midora.Compiler;
 using Midora.Domain;
 
-if (args.Length is < 2 or > 3) throw new ArgumentException("INPUT.mid OUTPUT-directory [raw|verify] (run under the stage-6 memory guard)");
+if (args.Length is < 2 or > 3) throw new ArgumentException("INPUT.mid OUTPUT-directory [raw|verify|rolling-before|rolling-after] (run under the stage-6 memory guard)");
 string output = Path.GetFullPath(args[1]);
 Directory.CreateDirectory(output);
 using StreamWriter log = new(new FileStream(Path.Combine(output, "phases.jsonl"), FileMode.CreateNew)) { AutoFlush = true };
@@ -22,6 +22,16 @@ T Phase<T>(string phase, Func<T> action)
     return result;
 }
 using MidoraProject project = Phase("import", () => MidiProjectImportService.ImportFile(args[0], "range-perf").Project);
+#if PLAYBACK_WINDOWS
+if (args.Length == 3 && args[2] is "rolling-before" or "rolling-after")
+{
+    RollingWindows.Verify(output, project, args[2] == "rolling-after");
+    return;
+}
+#else
+if (args.Length == 3 && args[2].StartsWith("rolling-", StringComparison.Ordinal))
+    throw new ArgumentException("Build with -p:RollingProbe=true for rolling playback queries.");
+#endif
 if (args.Length == 3 && args[2] == "raw")
 {
     foreach (PureMidiTrack rawTrack in project.PureMidiTracks)

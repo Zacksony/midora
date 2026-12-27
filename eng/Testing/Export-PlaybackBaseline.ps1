@@ -24,7 +24,11 @@ function Describe([string]$file) {
         $desktop=$report.Subject.Files['Midora.dll']
         $worker=$report.Subject.Files['audio-worker/Midora.Audio.Bass.Worker.exe']
         if ($report.Suite -ceq 'startup') {
-            $null=& "$PSScriptRoot/Compare-PlaybackStartup.ps1" -Candidate $file -AsData
+            if ($report.Subject.Contains('SupplyScript')) {
+                $null=& "$PSScriptRoot/Read-PlaybackSupply.ps1" -Report $file
+            } else {
+                $null=& "$PSScriptRoot/Compare-PlaybackStartup.ps1" -Candidate $file -AsData
+            }
         } else {
             $round=$report.First
             foreach($run in $report.Runs) {

@@ -11,12 +11,14 @@ param(
     [switch] $DrainExperiment,
     [switch] $StartupExperiment,
     [switch] $StartupSlots,
+    [switch] $StartupSupply,
     [switch] $AllowProductChanges
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 if ($StartupSlots -and !$StartupExperiment) { throw 'StartupSlots requires -StartupExperiment.' }
+if ($StartupSupply -and (!$StartupExperiment -or $StartupSlots)) { throw 'StartupSupply requires an isolated startup build.' }
 if ($StartupExperiment -and ($DrainExperiment -or $StopExperiment -or $StopBarriers -or $ReleaseTimings -or $BlockExperiment -or $RangeExperiment)) {
     throw 'Startup instrumentation must run by itself.'
 }
@@ -89,6 +91,7 @@ try {
     Write-Host "Building: $pair"
     if($StartupExperiment){ & "$PSScriptRoot/New-PlaybackStartupExperiment.ps1" -Destination $work }
     if($StartupSlots){ & "$PSScriptRoot/New-PlaybackStartupSlotExperiment.ps1" -Destination $work }
+    if($StartupSupply){ & "$PSScriptRoot/New-PlaybackStartupSupply.ps1" -Destination $work }
     if($ReleaseTimings){ & "$PSScriptRoot/New-PlaybackReleaseExperiment.ps1" -Destination $work }
     elseif($StopExperiment){ & "$PSScriptRoot/New-PlaybackStopExperiment.ps1" -Destination $work }
     elseif($StopBarriers){ & "$PSScriptRoot/New-PlaybackBarrierExperiment.ps1" -Destination $work }
@@ -113,6 +116,7 @@ try {
         $manifest.ExperimentScript=(Get-FileHash "$PSScriptRoot/New-PlaybackStartupExperiment.ps1").Hash
         $manifest.StartupSource=(Get-FileHash "$PSScriptRoot/PlaybackStartupTrace.cs").Hash
         if($StartupSlots){ $manifest.SlotScript=(Get-FileHash "$PSScriptRoot/New-PlaybackStartupSlotExperiment.ps1").Hash }
+        if($StartupSupply){ $manifest.SupplyScript=(Get-FileHash "$PSScriptRoot/New-PlaybackStartupSupply.ps1").Hash }
     }
     if($DrainExperiment){
         $manifest.Experiment='endpoint-drain-1'

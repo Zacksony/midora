@@ -1530,14 +1530,7 @@ public sealed class DirectMidiNoteQuerySnapshot
             (filtered || (_sourceExclusions?.Contains(value.Id) != true && excluding?.Contains(value.Id) != true))
             && EndpointTick(value, noteOn) >= startTick
             && EndpointTick(value, noteOn) < endTick);
-        IEnumerable<DirectMidiNoteValue> edited = _overlayIndex
-            .Query(noteOn ? startTick : 0, endTick, 0, 127)
-            .Where(value => EndpointTick(value, noteOn) >= startTick
-                && EndpointTick(value, noteOn) < endTick
-                && excluding?.Contains(value.Id) != true)
-            .OrderBy(value => EndpointTick(value, noteOn))
-            .ThenBy(value => noteOn ? value.NoteOnOrder : value.NoteOffOrder)
-            .ThenBy(value => value.Id);
+        var edited = _overlayIndex.QueryEndpoints(startTick, endTick, noteOn, excluding);
         foreach (DirectMidiNoteValue value in MergeEndpoints(filteredSource, edited, noteOn))
             yield return value;
     }
@@ -2966,14 +2959,18 @@ public sealed class DirectMidiNoteCollection : IList<DirectMidiNote>, IReadOnlyL
             && !_replacements.ContainsKey(value.Id)
             && EndpointTick(value, noteOn) >= startTick
             && EndpointTick(value, noteOn) < endTick);
-        IEnumerable<DirectMidiNoteValue> edited = _replacements.Values
-            .Concat(_added)
-            .Select(ToValue)
-            .Where(value => EndpointTick(value, noteOn) >= startTick
-                && EndpointTick(value, noteOn) < endTick)
-            .OrderBy(value => EndpointTick(value, noteOn))
-            .ThenBy(value => noteOn ? value.NoteOnOrder : value.NoteOffOrder)
-            .ThenBy(value => value.Id);
+        // Clones with a published overlay already have an immutable index.
+        // Do not build or mutate an index as a side effect of a direct read.
+        IEnumerable<DirectMidiNoteValue> edited = _dirtyOverlayIds.Count == 0
+            ? _overlayIndex.QueryEndpoints(startTick, endTick, noteOn, snapshot: false)
+            : _replacements.Values
+                .Concat(_added)
+                .Select(ToValue)
+                .Where(value => EndpointTick(value, noteOn) >= startTick
+                    && EndpointTick(value, noteOn) < endTick)
+                .OrderBy(value => EndpointTick(value, noteOn))
+                .ThenBy(value => noteOn ? value.NoteOnOrder : value.NoteOffOrder)
+                .ThenBy(value => value.Id);
         foreach (DirectMidiNoteValue value in MergeEndpoints(
             filteredSource,
             edited,

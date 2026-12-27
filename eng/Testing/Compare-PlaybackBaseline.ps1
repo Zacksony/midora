@@ -175,6 +175,18 @@ function Read-Playback([string] $path) {
     Check 'CacheProbe' $r.CacheProbeSha256
     $suite=$r.Suite
     $matrixReview=$r.Contains('MatrixReview')
+    $planTimings=$r.Contains('ProjectionTimings')
+    $monitorTimings=$r.Contains('MonitorTimings')
+    if ($monitorTimings) {
+        Assert-True ($suite -ceq 'monitor' -and $r.MonitorTimings -ceq 'monitor-batch-1' -and
+            $r.MonitorTier -cin 'normal','off') 'monitor timing scope'
+        Check 'MonitorTimings' $r.MonitorTimings
+        Check 'MonitorTier' $r.MonitorTier
+    } else { Assert-True (!$r.Contains('MonitorTier')) 'unmarked monitor instrumentation' }
+    if ($planTimings) {
+        Assert-True ($suite -ceq 'projection' -and $r.ProjectionTimings -ceq 'project-view-1') 'projection timing scope'
+        Check 'ProjectionTimings' $r.ProjectionTimings
+    }
     $stopCommands=$r.Contains('StopCommands')
     $pagedSeek=$r.Contains('PagedSeek')
     $frameBoundary=$r.Contains('FrameBoundary')
@@ -238,7 +250,7 @@ function Read-Playback([string] $path) {
         Assert-True ($suite -ceq 'endpoint' -and $r.Drain -ceq 'worker-endpoint-1') 'invalid endpoint adapter'
         Check 'Drain' $r.Drain
     }
-    $silent=$suite -cin 'projection','range','slices','query','simulated','boundary','journal','cache','loops','index'
+    $silent=$suite -cin 'projection','range','slices','query','rolling','firstslice','simulated','boundary','journal','cache','loops','index'
     $window=$suite -cin 'screen','window','tooltip','windowend','windowcontrol','windowloop','monitor','restore'
     Assert-True ($r.Audio -is [bool] -and $r.Window -is [bool] -and $r.Audio -eq !$silent -and
         $r.Window -eq $window -and $r.First -ge 0 -and $r.First -le 99 -and $r.Repeat -le 100 -and
@@ -465,6 +477,24 @@ function Read-Playback([string] $path) {
         $inputs=@{}
         $seen=@{}
         $previousPlayback=@{}
+        # An old query report predating VI-d has no 'mode'. New rolling
+        # ledgers must cover the exact matrix in probe execution order.
+        $queryOrder=$null
+        if ($suite -ceq 'rolling' -or ($suite -ceq 'query' -and
+            @($run.Rows.data | Where-Object { $_.test -ceq 'query' -and $_.Contains('mode') }).Count)) {
+            $steps=512,2400,12000
+            $modes=if ($suite -ceq 'rolling') { 'direct','adaptive','fixed','seven' } else { 'direct' }
+            if ($num%2) { [array]::Reverse($steps); if ($modes -is [array]) { [array]::Reverse($modes) } }
+            $queryOrder=@(foreach ($rate in 1600,16000) {
+                foreach ($layout in '16-active','32-active','50-active','100-active','200-active',
+                    '400-active','400-empty','400-segments') {
+                    foreach ($size in $steps) { foreach ($variant in $modes) {
+                        "query-$num-$rate-$layout/$size/$variant"
+                    }}
+                }
+            })
+            $leaseCounts=@{sortScratch=0; mergeScratch=0}
+        }
         # The request order matters (fresh process vs warmed process). Match
         # musical cases as scheduled. Exclude outcome-dependent diagnostics
         # and recovery calls: a fix can legitimately make those disappear.
@@ -725,6 +755,17 @@ function Read-Playback([string] $path) {
                     Check "music/$($d.rate)" $d.Musical
                     Assert-True ($d.Exact -cmatch '^[A-F0-9]{64}$' -and $d.Musical -cmatch '^[A-F0-9]{64}$' -and
                         $d.input -cmatch '^[A-F0-9]{64}$' -and $d.notes -eq $d.rate*$d.seconds -and $d.frames -eq 48000*$d.seconds -and $d.unit -eq 16 -and $d.segments -eq 16) "source $id"
+                    Assert-True ($planTimings -eq $d.Contains('viewMs')) 'projection timing family'
+                    if ($planTimings) {
+                        foreach ($part in 'viewMs','viewGc','viewJit','viewBytes','makeMs','makeGc','makeJit','makeBytes') {
+                            $n=$d[$part]
+                            Assert-True (($n -is [int] -or $n -is [long] -or $n -is [double]) -and
+                                [double]::IsFinite($n) -and $n -ge 0) "invalid preparation cost $part"
+                            Metric "$base/$part" $n
+                        }
+                        Assert-True ($d.prepare -ge $d.viewMs -and
+                            $d.prepare+0.05 -ge $d.viewMs+$d.makeMs) 'invalid preparation stages'
+                    }
                     Metric "$base/sessionMs" $d.compile
                     if ($d.Contains('prepare')) {
                         Metric "$base/planMs" $d.prepare
@@ -751,11 +792,6 @@ function Read-Playback([string] $path) {
                         Assert-True ($atStop.ProducedThroughFrame -eq $d.total -and $atStop.RequestedThroughFrame -ge $d.total -and
                             $atStop.FullySuppressedWindowCount -le $atStop.QueriedWindowCount -and
                             $atStop.FullySuppressedWindowCount -ge 0) "producer progress $identity"
-                        foreach($stage in $d.initialProducer,$atStop) {
-                            Assert-True (!$stage.IsFaulted -and $stage.ProducedThroughFrame -ge 0 -and
-                                $stage.ProducedThroughFrame -le $d.total -and $stage.RequestedThroughFrame -ge 0 -and
-                                $stage.ProducerLagFrames -eq [Math]::Max(0L,[long]$stage.RequestedThroughFrame-$stage.ProducedThroughFrame)) "producer lag $identity"
-                        }
                         # Only these full-length active fixtures cover every queried
                         # window cold and suppress all of them on warm playback.
                         if ($d.Contains('eventProtocol') -and $d.eventProtocol -eq 5 -and
@@ -764,6 +800,32 @@ function Read-Playback([string] $path) {
                             $expectedSuppressed=if ($d.hot) { $atStop.QueriedWindowCount } else { 0 }
                             Assert-True ($atStop.QueriedWindowCount -gt 0 -and
                                 $atStop.FullySuppressedWindowCount -eq $expectedSuppressed) "wrong full-window suppression $identity"
+                        }
+                        if ($d.Contains('packCount') -and $suite -cin 'matrix','buffers','smoke') {
+                            Assert-True (($d.packCount -is [int] -or $d.packCount -is [long]) -and $d.packCount -gt 0 -and
+                                ($d.packHits -is [int] -or $d.packHits -is [long]) -and
+                                ($d.packMisses -is [int] -or $d.packMisses -is [long]) -and $d.packHits -ge 0 -and $d.packMisses -ge 0 -and
+                                $(if ($d.hot) {$d.packHits+$d.packMisses -eq 0} else {$d.packHits+$d.packMisses -gt 0})) "source access $identity"
+                            if ($null -ne $d.rolling) {
+                                $rd=$d.rolling
+                                foreach ($counter in 'QueryWindows','DemandPages','EndpointLookups','DecodedPageRequests',
+                                    'ReusedSlices','MultiPageFallbacks','CapacityFallbacks','EmptyWindows','PeakPositions','Invalidations') {
+                                    $n=$rd[$counter]
+                                    Assert-True (($n -is [int] -or $n -is [long]) -and $n -ge 0 -and
+                                        (!$d.hot -or $n -eq 0)) "rolling $counter $identity"
+                                }
+                                Assert-True ($rd.PeakPositions -le 8192 -and
+                                    $rd.QueryWindows -eq $atStop.QueriedWindowCount-$atStop.FullySuppressedWindowCount -and
+                                    $rd.DecodedPageRequests -le $d.packHits+$d.packMisses -and
+                                    $rd.DecodedPageRequests+$rd.MultiPageFallbacks -le $rd.EndpointLookups -and
+                                    $rd.EmptyWindows -le $rd.QueryWindows -and $rd.Invalidations -le $rd.DemandPages -and
+                                    $rd.DemandPages -le $rd.QueryWindows) "rolling access $identity"
+                            }
+                        }
+                        foreach($stage in $d.initialProducer,$atStop) {
+                            Assert-True (!$stage.IsFaulted -and $stage.ProducedThroughFrame -ge 0 -and
+                                $stage.ProducedThroughFrame -le $d.total -and $stage.RequestedThroughFrame -ge 0 -and
+                                $stage.ProducerLagFrames -eq [Math]::Max(0L,[long]$stage.RequestedThroughFrame-$stage.ProducedThroughFrame)) "producer lag $identity"
                         }
                         $prefix=$id.Substring($id.IndexOf('-')+1)
                         $arm=$identity.Substring($identity.Length-1)
@@ -817,6 +879,10 @@ function Read-Playback([string] $path) {
                     Metric "$pref/startAllocMiB" ($d.uiStart.alloc/1MB)
                     Assert-PlaybackTotals $d $pref
                     Metric "$pref/totalAllocMiB" ($d.uiTotal.alloc/1MB)
+                    if ($d.Contains('packCount') -and $d.packCount -gt 0) {
+                        Metric "$pref/packRequests" ($d.packHits+$d.packMisses)
+                        Metric "$pref/packMisses" $d.packMisses
+                    }
                     Metric "$pref/startWorkerReadMiB" ($d.wStart.read/1MB)
                     Metric "$pref/totalWorkerReadMiB" ($d.wTotal.read/1MB)
                     Metric "$pref/wallCPU" ((Rate $d.uiTotal)+(Rate $d.wTotal))
@@ -925,8 +991,114 @@ function Read-Playback([string] $path) {
                         $d.submitted -eq $d.callbacks*$d.size -and $d.submitted -eq $d.delivered+$d.pad -and
                         $d.pad -ge 0 -and $d.pad -le $d.size -and $d.UnderrunCount -eq [int]$d.stall) "callback $identity"
                 }
+                'size' {
+                    if ($null -ne $queryOrder) {
+                        Assert-True ($d.pageSize -eq 80 -and $d.sortSize -eq 128 -and
+                            $d.minPageCount -eq 16384 -and $d.legacyFloor -eq 3145728) "query ABI $num"
+                    }
+                }
+                'firstslice' {
+                    $pos=$counts[$test]-1
+                    $group=[int][math]::Floor($pos/2)
+                    if ($num%2) { $group=3-$group }
+                    $tracks=@(16,400,400,16)[$group]
+                    $rate=@(1600,16000,1600,16000)[$group]
+                    $warm=$pos%2 -eq 1
+                    $identity="$tracks/$rate/$warm"
+                    Assert-True ($suite -ceq 'firstslice' -and $pos -lt 8 -and $d.warm -is [bool] -and $warm -eq $d.warm -and
+                        $d.tracks -eq $tracks -and $d.rate -eq $rate -and $d.seconds -eq $(if ($rate -eq 1600) {6} else {18}) -and
+                        $id -ceq "firstslice-$num-$tracks-$rate" -and
+                        $d.records -eq 4*$rate+16 -and $d.Musical -cmatch '^[A-F0-9]{64}$' -and
+                        $d.Exact -cmatch '^[A-F0-9]{64}$') "first slice fixture $num/$pos"
+                    Check "firstslice/$rate" $d.Musical
+                    Check "firstslice/$tracks/$rate" @($d.Exact,$d.records)
+                    Assert-True (($d.cores -is [int] -or $d.cores -is [long]) -and $d.cores -eq $r.LogicalCores) "first slice processor count $identity"
+                    $c=$d.stats
+                    foreach($v in $d.tracks,$d.rate,$d.seconds,$d.records,$d.misses,$d.requests,$c.QueryWindows,$c.DemandPages,
+                        $c.EndpointLookups,$c.DecodedPageRequests,$c.ReusedSlices,$c.MultiPageFallbacks,$c.CapacityFallbacks,
+                        $c.EmptyWindows,$c.PeakPositions,$c.Invalidations,$c.ColdPages,$c.ColdBytes,$c.ColdLanes) {
+                        Assert-True (($v -is [int] -or $v -is [long]) -and $v -ge 0) "first slice counter $identity"
+                    }
+                    $pages=$tracks*2
+                    $active=$rate -eq 16000 -and !$warm -and $r.LogicalCores -ge 4
+                    Assert-True ($d.misses -eq $(if($warm){0}else{$pages}) -and $d.requests -eq 8*$pages -and
+                        $c.QueryWindows -eq 8 -and $c.DemandPages -eq 8 -and $c.EndpointLookups -eq $d.requests -and
+                        $c.DecodedPageRequests -eq $d.requests -and $c.PeakPositions -eq $pages -and
+                        $c.ReusedSlices+$c.MultiPageFallbacks+$c.CapacityFallbacks+$c.EmptyWindows+$c.Invalidations -eq 0
+                    ) "first slice reads $identity"
+                    Assert-True ($(if ($active) {
+                        $c.ColdPages -eq $pages -and $c.ColdLanes -eq [Math]::Min(4,[int]$r.LogicalCores-2) -and
+                        $c.ColdBytes -ge 2MB -and $c.ColdBytes -le 32MB
+                    } else { $c.ColdPages+$c.ColdLanes+$c.ColdBytes -eq 0 })) "first slice scheduling $identity"
+                    Assert-True ($d.durations -is [array] -and $d.durations.Count -eq 8) "first slice length $identity"
+                    foreach($v in $d.durations) {
+                        Assert-True (($v -is [int] -or $v -is [long] -or $v -is [double]) -and
+                            [double]::IsFinite($v) -and $v -gt 0) "first slice clock $identity"
+                    }
+                    Metric "firstslice/$identity/ms" $d.durations[0]
+                    Metric "firstslice/$identity/rest/ms" ($d.durations[1..7] | Measure-Object -Sum).Sum
+                    Metric "firstslice/$identity/totalMs" ($d.durations | Measure-Object -Sum).Sum
+                }
                 'query' {
                     $pref="query/$($d.rate)/$($d.tracks)/$($d.kind)/$($d.step)"
+                    if ($null -ne $queryOrder) {
+                        $n=$counts['query']-1
+                        Assert-True ($d.round -eq $num -and $id -ceq "query-$num-$($d.rate)-$($d.tracks)-$($d.kind)" -and
+                            $n -lt $queryOrder.Count -and "$id/$($d.step)/$($d.mode)" -ceq $queryOrder[$n] -and
+                            $d.Musical -cmatch '^[A-F0-9]{64}$' -and $d.Exact -cmatch '^[A-F0-9]{64}$') "query matrix $num/$n"
+                        Check "queryMusic/$($d.rate)" $d.Musical
+                        foreach ($key in 'packRequests','packMisses') {
+                            $v=$d[$key]
+                            Assert-True (($v -is [int] -or $v -is [long]) -and $v -ge 0) "query access $pref"
+                        }
+                        Assert-True ($d.packRequests -gt 0 -and $d.packMisses -le $d.packRequests) "query access $pref"
+                        # The pre-d1 binary exposes neither pool. Later
+                        # versions expose both (including an unused pool).
+                        $pooled=$null -ne $d.sortScratch
+                        Assert-True ($pooled -eq ($null -ne $d.mergeScratch) -and
+                            ($pooled -or $suite -ceq 'query')) "query scratch $pref"
+                        if ($n -eq 0) { $poolExpected=$pooled }
+                        Assert-True ($poolExpected -eq $pooled) "query scratch missing $pref"
+                        if ($pooled) {
+                            foreach ($key in 'sortScratch','mergeScratch') {
+                                $pool=$d[$key]
+                                foreach ($field in 'leases','capacity','retained') {
+                                    $v=$pool[$field]
+                                    Assert-True (($v -is [int] -or $v -is [long]) -and $v -ge 0) "query scratch $pref/$key"
+                                }
+                                $max=if ($key -ceq 'sortScratch') {131072} else {16384}
+                                Assert-True ($pool.leases -ge $leaseCounts[$key] -and $d.sortScratch.leases -gt 0 -and
+                                    $pool.capacity -le $max -and $pool.retained -le 8192 -and $pool.retained -le $pool.capacity) "query scratch $pref/$key"
+                                $leaseCounts[$key]=$pool.leases
+                            }
+                        }
+                    }
+                    if ($suite -eq 'rolling') {
+                        Assert-True ($d.mode -cin 'direct','adaptive','fixed','seven') 'rolling comparison mode'
+                        $pref += "/$($d.mode)"
+                        Assert-True ($d.packRequests -ge $d.packMisses -and $d.packMisses -ge 0 -and
+                            $d.sortScratch.retained -le 8192 -and $d.mergeScratch.retained -le 8192) "reader budget $pref"
+                        if ($d.mode -eq 'direct') {
+                            Assert-True ($null -eq $d.rolling) "unexpected reader $pref"
+                        } else {
+                            $cap=if ($d.mode -eq 'seven') {7} else {8192}
+                            Assert-True ($d.rolling.QueryWindows -eq $d.q -and
+                                $d.rolling.PeakPositions -le $cap -and $d.rolling.DemandPages -gt 0 -and
+                                $d.rolling.DecodedPageRequests -le $d.packRequests -and
+                                ($d.mode -ne 'seven' -or $d.rolling.CapacityFallbacks -gt 0)) "rolling reader $pref"
+                            $active=if ($d.kind -ceq 'active') {$d.tracks} else {16}
+                            $lifetimeFrames=if ($d.mode -ceq 'adaptive') {[Math]::Min(12000,[int](4*$d.step))} else {12000}
+                            $span=[math]::Floor($lifetimeFrames/$d.step)
+                            $rdr=$d.rolling
+                            Assert-True ($rdr.DemandPages -eq [math]::Ceiling($d.q/$span) -and
+                                $rdr.PeakPositions -eq [math]::Min([long]$cap,[long](2*$active)) -and
+                                $rdr.MultiPageFallbacks -eq 0 -and $rdr.CapacityFallbacks -eq (2*$active-$rdr.PeakPositions)*$d.q -and
+                                $rdr.ReusedSlices+$rdr.EndpointLookups+$rdr.CapacityFallbacks -eq 2L*$active*$d.q -and
+                                $rdr.DecodedPageRequests -le $rdr.EndpointLookups -and
+                                ($d.mode -eq 'seven' -or $rdr.DecodedPageRequests -eq $d.packRequests)) "rolling calls $pref"
+                        }
+                        Metric "$pref/packRequests" $d.packRequests
+                    }
                     $identity=$pref
                     Check "query/$($d.rate)/$($d.tracks)/$($d.kind)" @($d.c,$d.Exact,$d.Musical)
                     Assert-True ($d.c -eq 6*$d.rate+16 -and $d.q -eq [math]::Ceiling(144000/$d.step)) $pref
@@ -1142,6 +1314,13 @@ function Read-Playback([string] $path) {
                     $nextCommand[$id]++
                     Check "batch/$($d.i)/audible" $d.audible
                     Metric "batch/$($d.i)/ms" $d.took
+                    foreach($counter in 'jit','methods','alloc','gc') {
+                        Assert-True ($d.Contains($counter) -eq $monitorTimings) "monitor timing field $counter $identity"
+                        if ($monitorTimings) { Metric "batch/$($d.i)/$counter" $d[$counter] }
+                    }
+                    if ($monitorTimings) {
+                        Assert-True ($d.methods -is [long] -and $d.alloc -is [long]) "monitor counts $identity"
+                    }
                 }
                 'rejected' {
                     $identity="$id/$($d.i)"
@@ -1445,6 +1624,8 @@ function Read-Playback([string] $path) {
             'range' {@{range=18}}
             'simulated' {@{sim=504}}
             'query' {@{query=48;size=1}}
+            'rolling' {@{query=192;size=1}}
+            'firstslice' {@{firstslice=8}}
             'boundary' {@{boundary=44;window=12}}
             'cache' {@{cache=10}}
             'index' {@{index=36;corruption=6}}

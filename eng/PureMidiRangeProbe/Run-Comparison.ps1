@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory)][string]$CandidateReferences,
     [Parameter(Mandatory)][string]$MidiPath,
     [Parameter(Mandatory)][string]$ResultsDirectory,
-    [ValidateRange(1, 10)][int]$Repetitions = 3
+    [ValidateRange(1, 10)][int]$Repetitions = 3,
+    [switch]$RollingOnly
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -27,7 +28,7 @@ New-Item -ItemType Directory -Path $results | Out-Null
 foreach ($variant in $variants) {
     $binary = Join-Path $results ($variant.Name + '-probe')
     & $dotnet build (Join-Path $PSScriptRoot 'PureMidiRangeProbe.csproj') -c Release --no-restore --nologo `
-        -m:1 -nodeReuse:false -p:UseSharedCompilation=false "-p:MemoryProbeReferenceDirectory=$($variant.References)" -o $binary
+        -m:1 -nodeReuse:false -p:UseSharedCompilation=false "-p:MemoryProbeReferenceDirectory=$($variant.References)" "-p:RollingProbe=$RollingOnly" -o $binary
     if ($LASTEXITCODE -ne 0) { throw "Probe build failed: $($variant.Name)." }
 }
 for ($trial = 1; $trial -le $Repetitions; $trial++) {
@@ -37,7 +38,8 @@ for ($trial = 1; $trial -le $Repetitions; $trial++) {
         $guardOutput = Join-Path $results ($name + '-guard')
         $assembly = Join-Path $results ($variant.Name + '-probe/PureMidiRangeProbe.dll')
         $arguments = @($assembly, $source, $output)
-        if ($variant.Name -eq 'after') { $arguments += 'verify' }
+        if ($RollingOnly) { $arguments += 'rolling-' + $variant.Name }
+        elseif ($variant.Name -eq 'after') { $arguments += 'verify' }
         & $dotnet $guard guard $guardOutput 8192 2048 $dotnet @arguments
         if ($LASTEXITCODE -ne 0) { throw "Comparison run failed or hit the safety guard: $name. No further run was started." }
     }

@@ -781,6 +781,51 @@ public sealed class PureMidiContentPackTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ConcurrentEndpointWindowsResumeAfterSharedPagesAreEvictedAndCollected(bool closeCache)
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"rolling-eviction-{Guid.NewGuid():N}.mpk");
+        try
+        {
+            using MidoraProject p = new(1000);
+            MidiSegment segment = new(p);
+            using PureMidiContentPackDecodedCache cache = new();
+            using PureMidiContentPackWriter writer = new(path);
+            var notes = Enumerable.Range(0, 1000)
+                .Select(i => new DirectMidiNoteValue(p.AllocateStableId(), i, 3, 60, 80, 21, i * 3, i * 3 + 1)).ToArray();
+            foreach (var note in notes) writer.AddNote(segment.Id, note);
+            using var pack = writer.Complete(cache);
+            segment.AttachPagedContent(pack.GetSegmentSource(segment.Id));
+            cache.RemoveOwner(pack);
+        long before = pack.PageCacheMissCount;
+        var readers = Enumerable.Range(0, 6).Select(_ => new PureMidiContentPack.EndpointReader()).ToArray();
+            void Read(int index, int offset)
+            {
+                long tick = 50 * index + offset;
+                int n = 0;
+                foreach (var value in readers[index].Notes(segment.Notes, tick, tick + 10, index % 2 == 0, default))
+                    Assert.Equal(notes[tick + n++ - index % 2 * 3], value);
+                Assert.Equal(10, n);
+            }
+            Parallel.For(0, readers.Length, index => Read(index, 0));
+            Assert.Equal(2, pack.PageCacheMissCount - before);
+            cache.RemoveOwner(pack);
+            Assert.Equal(0, cache.ByteCount);
+            GC.Collect(2, GCCollectionMode.Forced, blocking: true);
+            Parallel.For(0, readers.Length, index => Read(index, 10));
+            Assert.Equal(4, pack.PageCacheMissCount - before);
+            Parallel.For(0, readers.Length, index => Read(index, 20));
+            Assert.All(readers, reader => Assert.Equal(1, reader.Reuses));
+            if (closeCache) cache.Dispose();
+            else pack.Dispose();
+            Assert.Throws<ObjectDisposedException>(() => Read(0, 30));
+            Assert.Equal(0, cache.ByteCount);
+        }
+        finally { File.Delete(path); }
+    }
+
     [Fact]
     public void NoteOffPagesChargeTheirRealSizeAndFitRepeatedAlternatingBoundaryReads()
     {

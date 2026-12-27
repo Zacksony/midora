@@ -17,7 +17,10 @@ param(
     [string]$Held,
     [string]$Slots,
     [string]$Auditions,
-    [string]$LongClock
+    [string]$LongClock,
+    [string]$WorkProbe,
+    [string]$ReleaseProbe,
+    [string]$AutoRepeatProbe
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
@@ -86,12 +89,58 @@ try {
             Reject-Offline 'negative pull time' 'Invalid pitch measurement clock' { $values[-2].pullUs[0]=-1 }
         }
     }
-    foreach ($subject in $Quick,$Gesture,$Pitch,$Cancel,$Preview,$Settings,$Edit,$Seek,$Quota,$Previews,$Change,$Slots,$Auditions,$LongClock) {
+    foreach ($subject in $Quick,$Gesture,$Pitch,$Cancel,$Preview,$Settings,$Edit,$Seek,$Quota,$Previews,$Change,$Slots,$Auditions,$LongClock,$WorkProbe,$ReleaseProbe,$AutoRepeatProbe) {
         if (!$subject) { continue }
         $report=Read-PlaybackReport $subject
         $raw=$report | ConvertTo-Json -Depth 32 -Compress
         $reference=@(& $reader -Candidate $subject -Baseline $subject -AsData)
         if (!$reference.Count -or ($reference | Where-Object Delta)) { throw 'Bad positive pair' }
+    if ($subject -eq $AutoRepeatProbe) {
+        if ($report.Case -cne 'auto-repeat') { throw 'Expected repeated Auto commands.' }
+        Reject 'hot plan changed owner' { $items[4].Hits=15 }
+        Reject 'hot partial span' { $items[2].Span=$false }
+        Reject 'unexpected producer' { $items[8].producer=@{EmittedRecordCount=0} }
+        Reject 'extra wait before repeated command' { $items[6].wait=1 }
+        Reject 'skipped final long replay' { $items[-1].name='again9' }
+        Reject 'incorrect short stop' { $items[3].limitMs=300 }
+        continue
+    }
+        if ($subject -eq $ReleaseProbe) {
+            if ($report.WorkPoints -cne 'desktop-release-1') { throw 'Expected transition probe.' }
+            Reject 'no stop entry' { $item.Remove('retiring') }
+            Reject 'no unlock' { $item.Remove('unlocked') }
+            Reject 'retire before playback' { $item.retiring=$item.observed-1 }
+            Reject 'unlock before Worker receipt' { $item.retiring=$item.unlocked=(Mark 53)[1]-1 }
+            Reject 'retire before manual stop' {
+                $limited=@($items | Where-Object stop)[0]
+                $limited.retiring=$limited.stop-1
+            }
+            Reject 'unlock before retire' { $item.unlocked=$item.retiring-1 }
+            Reject 'unlock after test' { $item.unlocked=$item.end+1 }
+            Reject 'late input marker' { $item.inputStart=$item.input+1 }
+            Reject 'missing Dispatcher list' { $item.Remove('dispatch') }
+            Reject 'impossible priority' { $item.dispatch=@(@{Priority=11; Start=$item.returned; End=$item.inputStart}) }
+            Reject 'overlapping slices' { $item.dispatch=@(@{Priority=7; Start=$item.returned; End=$item.inputStart},@{Priority=9; Start=$item.returned; End=$item.inputStart}) }
+            Reject 'wrong transition probe' { $copy.WorkPoints='desktop-jit-1' }
+            continue
+        }
+        if ($subject -eq $WorkProbe) {
+            if ($report.WorkPoints -cne 'desktop-jit-1') { throw 'Expected startup work counters.' }
+            Reject 'missing desktop scope' { $item.Remove('work') }
+            Reject 'work outside lifetime' { $item.work.observedWork.Stamp=1 }
+            Reject 'work sample rewound' { $item.work.finished.AllCpu=0 }
+            Reject 'not a method count' { $item.work.finished.Methods+=.5 }
+            Reject 'unpaired tier' { $copy.WorkTier=if ($copy.WorkTier -eq 'normal') { 'off' } else { 'normal' } }
+            Reject 'missing tier' { $copy.Remove('WorkTier') }
+            Reject 'not observed by end' { $item.work.queued.Stamp=$item.end+1 }
+            Reject 'missing desktop counter' { $item.work.entering.Remove('Pause') }
+            if ($report.Case -in 'clock','long-clock') {
+                Reject 'dropped peak' { ($values | Where-Object test -eq clock)[0].Remove('peaks') }
+                Reject 'peak mismatch' { ($values | Where-Object test -eq clock)[0].peaks[1][2]+=10000 }
+                Reject 'input pause rewind' { ($values | Where-Object test -eq clock)[0].peaks[1][6]=-1 }
+            }
+            continue
+        }
         switch ($report.Case) {
             'quick' {
                 Reject 'incomplete' { $copy.Complete=$false }
@@ -181,6 +230,9 @@ try {
             }
             'pitch' {
                 Reject 'unprotected' { $item=@($items | Where-Object { $_.test -eq 'pitch' })[0]; (Mark 60)[5]=0 }
+                Reject 'wrong pitch handed off' { $item=@($items | Where-Object { $_.test -eq 'pitch' })[0]; (Mark 61)[4]-- }
+                Reject 'wrong velocity handed off' { $item=@($items | Where-Object { $_.test -eq 'pitch' })[0]; (Mark 61)[5]++ }
+                Reject 'empty pitch buffer' { $item=@($items | Where-Object { $_.test -eq 'pitch' })[0]; (Mark 61)[6]=0 }
                 Reject 'release before takeover' { $item=@($items | Where-Object { $_.test -eq 'pitch' })[0]; (Mark 63)[1]=(Mark 61)[1]-1 }
                 Reject 'unreleased' { $item=@($items | Where-Object { $_.test -eq 'pitch' })[0]; (Mark 63)[3]=0 }
             }

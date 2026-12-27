@@ -29,8 +29,10 @@ sealed class Tap(BassWasapiChildPlaybackBackend b) : IRealtimePlaybackBackend, I
         if (Transform != null) plan = Transform(plan);
         Starts++; Completed = 0; Plan = plan; EnterStart = Sample.Now; Device.Start(plan, path, config); LeaveStart = Sample.Now;
     }
+    public Action? BeforeStop { get; set; }
     public void Stop(bool flush)
     {
+        BeforeStop?.Invoke();
         EnterStop = Sample.Now;
         LastFrame = PositionFrames; Rendered = RenderPositionFrames;
         Under = Device.UnderrunCount; Alloc1 = Device.CallbackAllocatedBytes; Alloc2 = Device.ChildRenderingAllocatedBytes;

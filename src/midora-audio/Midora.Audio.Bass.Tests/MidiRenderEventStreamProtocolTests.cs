@@ -311,6 +311,64 @@ public sealed class MidiRenderEventStreamProtocolTests
     }
 
     [Fact]
+    public async Task ConcurrentMonitoringBatchesEachPublishOneDistinctGeneration()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string directory = CreateDirectory();
+        try
+        {
+            // The initial read cannot complete until all callers are ready.
+            // Both batches change demand but end in the same state and at the
+            // same frame, so the order of admission cannot affect the oracle.
+            using BlockingDemandAwareProvider provider = new();
+            using var producer = Assert.IsType<MidiRenderEventStreamProducer>(
+                MidiRenderEventStreamProducer.Create(CreateCachedPlan(provider, cacheHit: true), directory));
+            using var control = MidiRenderEventStreamControl.Open(producer.Descriptor.ControlMapName);
+            using var started = new CountdownEvent(2);
+            var timeout = TimeSpan.FromSeconds(5);
+            Assert.True(provider.FirstSuppressedQuery.Wait(timeout));
+            Assert.Equal(0, control.ReadPublishedState().Generation);
+            control.RequestThrough(10_000);
+
+            void Submit()
+            {
+                started.Signal();
+                producer.ApplyMonitoringCommands(
+                    [MidiMonitoringCommand.DisableSource(0), MidiMonitoringCommand.EnableSource(0)], 3_000);
+            }
+
+            Task first = Task.Factory.StartNew(Submit, CancellationToken.None,
+                TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            Task second = Task.Factory.StartNew(Submit, CancellationToken.None,
+                TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            bool ready = started.Wait(timeout);
+            provider.Release();
+            await Task.WhenAll(first, second).WaitAsync(timeout);
+            Assert.True(ready);
+            Assert.True(SpinWait.SpinUntil(() => control.ReadPublishedState().IsCompleted, timeout));
+            var published = control.ReadPublishedState();
+            Assert.Equal(2, published.Generation);
+            Assert.Equal(10_000, published.ThroughFrame);
+            Assert.Equal(28, published.RecordCount);
+
+            using var reader = new MidiRenderEventStreamReader(producer.Descriptor);
+            Assert.True(SpinWait.SpinUntil(() => reader.IsCompleted || reader.IsFaulted, timeout));
+            Assert.False(reader.IsFaulted);
+            for (long frame = 3_000; frame < 10_000; frame += 250)
+            {
+                Assert.True(reader.TryDequeue(out var item));
+                Assert.Equal(frame, item.Scheduled.SampleFrame);
+                Assert.Equal(0, item.Scheduled.SourceIndex);
+            }
+            Assert.False(reader.TryDequeue(out _));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public void MonitoringAfterSuppressedPrefixRebuildsAReadableGenerationFromTheAudibleFrame()
     {
         if (!OperatingSystem.IsWindows()) return;
@@ -517,11 +575,20 @@ public sealed class MidiRenderEventStreamProtocolTests
         }
     }
 
-    [Fact]
-    public void RollingStreamBackpressuresMoreThanOneRingAtTheSameFrameWithoutLoss()
+    [Theory]
+    [InlineData(8_191)]
+    [InlineData(8_192)]
+    [InlineData(8_193)]
+    [InlineData(16_383)]
+    [InlineData(16_384)]
+    [InlineData(16_385)]
+    [InlineData(262_143)]
+    [InlineData(262_144)]
+    [InlineData(262_145)]
+    [InlineData(300_000)]
+    public void RollingStreamBackpressuresMoreThanOneRingAtTheSameFrameWithoutLoss(int eventCount)
     {
         if (!OperatingSystem.IsWindows()) return;
-        const int eventCount = 300_000;
         string directory = Path.Combine(
             Path.GetTempPath(),
             "midora-midi-event-stream-tests",

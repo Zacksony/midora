@@ -58,6 +58,8 @@ dotnet test src/midora-desktop/midora-desktop.slnx -c Release -e MIDORA_INTERACT
 
 [VI-d0 起播与试听](PlaybackBaseline.md#startup)：合成电平、音色与预备预算先离线检查；真实主窗到设备的起播、设备策略及试听组同时要求当次实窗与实时音频授权。归档回读不打开窗口或音频。
 
+[VI-d 冷播滚动查询与首批供给](PlaybackBaseline.md#rolling)：普通构建、起播计时和供给插桩分开比较。已归档结果可静默验算；复采实窗和实时音频需分别授权。另有 [Pure MIDI 只读跨窗复验](../PureMidiRangeProbe/README.md)、不接设备的[首窗分档](PlaybackBaseline.md#firstslice)与[双版本交错复测](PlaybackBaseline.md#query-pairs)。
+
 ## 仅在用户明确同意后运行
 
 先说明要验证的范围及影响。每次只开所需项目与开关，有更小范围时按测试名继续筛选。实窗测试可能抢焦点、弹菜单和捕获鼠标；实时音频测试会访问真实输出设备，可能发声。它们不互相授权，不授权 computer-use、本地发布、提交或推送。

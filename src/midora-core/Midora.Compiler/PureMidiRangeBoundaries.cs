@@ -104,12 +104,22 @@ public sealed partial class MidoraCompiler
             bool emitTerminalNotes = true, MidoraId requiredExportTrackId = default,
             bool includeCompiledEnd = true)
         {
-            foreach (PureMidiRootInterval interval in root.Intervals)
+            // Connected intervals are sorted and disjoint. Equality belongs
+            // here: a reset at startTick must not disappear at a slice seam.
+            var intervals = root.Intervals;
+            int first = 0, last = intervals.Length;
+            while (first < last)
             {
+                int mid = first + ((last - first) >> 1);
+                if (intervals[mid].EndTick < startTick) first = mid + 1;
+                else last = mid;
+            }
+            for (int i = first; i < intervals.Length && intervals[i].StartTick < endTick; i++)
+            {
+                var interval = intervals[i];
                 cancellationToken.ThrowIfCancellationRequested();
-                if (interval.StartTick >= startTick && interval.StartTick < endTick)
+                if (interval.StartTick >= startTick)
                     AppendNaturalStart(root, interval, port, channel, output);
-                if (interval.EndTick < startTick || interval.StartTick >= endTick) continue;
                 bool terminal = includeCompiledEnd && endTick == _compiledEndTick && interval.EndTick >= endTick;
                 if (!terminal && interval.EndTick >= endTick) continue;
                 long tick = terminal ? endTick : interval.EndTick;

@@ -21,10 +21,8 @@ public sealed partial class MidoraCompiler
             // Domain roots retain their own shared source/cache accounting.
             foreach (RootIntervalAnalysis value in _analysis.Values)
             {
-                collector.Add(value, 40);
+                collector.Add(value, 32);
                 collector.Array(value.UsedTargets);
-                collector.Dictionary(value.RawBoundaryNotes);
-                foreach (long[] keys in value.RawBoundaryNotes.Values) collector.Array(keys);
             }
             foreach (SegmentChannelAnalysis value in _channelAnalysis.Values)
             {

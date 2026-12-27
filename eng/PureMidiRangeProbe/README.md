@@ -32,3 +32,9 @@ pwsh -NoProfile -File eng/PureMidiRangeProbe/Compare-Results.ps1 -ResultsDirecto
 检查每组构建身份、进程保护、完整有序的 21 个阶段、18 项结果、短范围元数据和实际读取计数。跨进程逐行比对原始结果 JSON（不把 ulong 哈希先转为双精度）。没有摘要的全曲、自然终点等只比较声明的边界和计数。各阶段逐项取中位数；时间同时增加超过 30% 和 100 ms，或累计分配同时增加超过 30% 和 96 MiB，标记复查，加 `-FailOnRegression` 时返回失败。不能把单个阶段的累计分配看作峰值。不要选取部分试次；初次信号应复跑并保留两次输出。
 
 `early-end-warm` 必须在完整 `early-end-query-cold` 之后。中间读取会改变共享 64 MiB 解码缓存的内容，单独连续运行两次编译不能验证这一点。先核对 `early-end-query-warm`、`seek-opening-window`，并与 [PostEdit](../Testing/PostEditPerformance.md) 的编辑后视窗、编译并发和预算门交叉检查。
+
+## VI-d：实际播放事件查询（独立的离线扩展）
+
+另选一个新的结果目录，同一套 `Run-Comparison.ps1` 调用额外加 `-RollingOnly`，启用 `-p:RollingProbe=true`。基线需已有 b2 的正式终结查询，候选需有 VI-d 的 `RollingReader`。默认测试和编译不引用该类型，仍可复验以前的版本。以 `Compare-Rolling.ps1 -ResultsDirectory <结果目录> -Repetitions 3 -FailOnRegression` 读回，`-AsData` 输出 JSON；不替代默认的 21 阶段。
+
+只读同一份真实输入，编译开头 0～192、密集段 168960～169056、含 raw 区域 181200～181400 及编辑后的密集段。对 48 kHz 每个短范围，512 / 2,400 / 12,000 帧切片与同版本宽窗逐条比较，含独立终结查询。跨版本核对同一输入的来源表、每条投影消息所有字段、模式、归属、次序和终结标记的流式摘要，以及帧数、事件和末尾数量；二者不能替代全曲独立参考。紧接着单独创建读者计量热查询，不计参考校验、导入及编译、Worker、设备或音频。计时组只枚举计数，保留默认护栏的时间与分配复查条件。

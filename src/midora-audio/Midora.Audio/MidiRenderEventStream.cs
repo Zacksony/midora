@@ -49,6 +49,27 @@ public interface IMidiRenderTerminalEventProvider
         MidiRenderEventDemandSnapshot? demand = null, CancellationToken cancellationToken = default);
 }
 
+// Optional producer-private cursor. Public Query remains independent (exports,
+// inspection, legacy providers); implementations never share a read position.
+internal interface IRollingMidiEventSource
+{
+    IRollingMidiEventReader OpenReader(long maximumWindowFrames);
+}
+
+internal interface IRollingMidiEventReader
+{
+    RollingMidiReadStatistics Statistics { get; }
+    void Reset();
+    IEnumerable<ScheduledPortMidiMessage> Query(
+        long startFrame, long endFrame, MidiRenderEventDemandSnapshot demand,
+        int demandedSources, CancellationToken cancellationToken);
+}
+
+internal readonly record struct RollingMidiReadStatistics(
+    long QueryWindows, long DemandPages, long EndpointLookups, long DecodedPageRequests,
+    long ReusedSlices, long MultiPageFallbacks, long CapacityFallbacks, long EmptyWindows,
+    int PeakPositions, long Invalidations, int ColdPages, long ColdBytes, int ColdLanes);
+
 public sealed class MidiRenderEventDemandSnapshot
 {
     private readonly bool[] _sourceEnabled;
@@ -161,6 +182,28 @@ public sealed class MidiRenderEventDemandSnapshot
         return false;
     }
 
+    // Only consult the immutable plan tables, not the event source. A cold
+    // end is its own one-frame demand even if the next interval is all hot.
+    internal long NextBoundary(long frame, long limit)
+    {
+        for (int owner = 0; owner < _cacheIntervalsByOwner.Length && limit > frame; owner++)
+        {
+            if (_cacheOwnerBypassed[owner]) continue;
+            var intervals = _cacheIntervalsByOwner[owner];
+            int i = FirstEndingAfter(intervals, frame);
+            if (i < intervals.Length)
+            {
+                var item = intervals[i];
+                limit = Math.Min(limit, item.StartFrame > frame ? item.StartFrame : item.EndFrame);
+            }
+            long[] ends = _uncachedEnds[owner];
+            if (ends.Length == 0 || ends[^1] < frame || ends[0] >= limit) continue;
+            int index = Array.BinarySearch(ends, frame);
+            limit = index >= 0 ? frame + 1 : Math.Min(limit, ends[~index]);
+        }
+        return limit;
+    }
+
     private bool HasUncachedEnd(int owner, long firstFrame, long lastFrame)
     {
         long[] ends = _uncachedEnds[owner];
@@ -169,14 +212,8 @@ public sealed class MidiRenderEventDemandSnapshot
         return index >= 0 || ends[~index] <= lastFrame;
     }
 
-    private bool OwnerRequiresSynthesis(int owner, long firstFrame, long lastFrame)
+    private static int FirstEndingAfter(MidiRenderSourceCacheInterval[] intervals, long firstFrame)
     {
-        MidiRenderSourceCacheInterval[] intervals = _cacheIntervalsByOwner[owner];
-        if (intervals.Length == 0)
-        {
-            return true;
-        }
-
         int low = 0;
         int high = intervals.Length;
         while (low < high)
@@ -191,7 +228,14 @@ public sealed class MidiRenderEventDemandSnapshot
                 high = middle;
             }
         }
-        for (int index = low;
+        return low;
+    }
+
+    private bool OwnerRequiresSynthesis(int owner, long firstFrame, long lastFrame)
+    {
+        var intervals = _cacheIntervalsByOwner[owner];
+        if (intervals.Length == 0) return true;
+        for (int index = FirstEndingAfter(intervals, firstFrame);
             index < intervals.Length && intervals[index].StartFrame <= lastFrame;
             index++)
         {
@@ -218,6 +262,7 @@ internal sealed class MidiRenderEventDemandState
     private readonly MidiRenderSourceCacheInterval[][] _cacheIntervalsByOwner;
     private readonly HashSet<(long Track, long Segment)> _hits = [];
     private readonly long[][] _uncachedEnds;
+    private MidiRenderEventDemandSnapshot? _snapshot;
 
     public MidiRenderEventDemandState(MidiRenderPlan plan)
     {
@@ -258,7 +303,7 @@ internal sealed class MidiRenderEventDemandState
     {
         lock (_sync)
         {
-            return new(
+            return _snapshot ??= new(
                 (bool[])_sourceEnabled.Clone(),
                 (bool[])_cacheOwnerBypassed.Clone(),
                 _cacheOwnersBySource,
@@ -296,6 +341,7 @@ internal sealed class MidiRenderEventDemandState
                     continue;
                 }
                 changed = true;
+                _snapshot = null;
                 _sourceEnabled[sourceIndex] = command.SourceEnabled;
                 foreach (int owner in _cacheOwnersBySource[sourceIndex])
                 {

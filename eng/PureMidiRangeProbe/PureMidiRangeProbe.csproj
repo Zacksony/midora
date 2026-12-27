@@ -5,7 +5,11 @@
     <PlatformTarget>x64</PlatformTarget>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <DefineConstants Condition="'$(RollingProbe)' == 'true'">$(DefineConstants);PLAYBACK_WINDOWS</DefineConstants>
   </PropertyGroup>
+  <ItemGroup Condition="'$(RollingProbe)' != 'true'">
+    <Compile Remove="RollingWindows.cs" />
+  </ItemGroup>
   <ItemGroup>
     <Reference Include="$(MemoryProbeReferenceDirectory)\Midora.*.dll" Exclude="$(MemoryProbeReferenceDirectory)\*.Tests.dll;$(MemoryProbeReferenceDirectory)\Midora.Desktop*.dll" />
     <Reference Include="$(MemoryProbeReferenceDirectory)\Google.Protobuf.dll" />

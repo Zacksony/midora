@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string] $Subject,
-    [ValidateSet('startup','startlevel','startwarm','projection','slices','prefetch','block','solo','simulated','range','index','cache','journal','interrupt','screen','window','tooltip','windowend','windowcontrol','windowloop','monitor','restore','boundary','loops','restart','prototype','endpoint','query','smoke','calibrate','matrix','end','buffers','overhead')][string] $Suite='projection',
+    [ValidateSet('startup','startlevel','startwarm','projection','slices','prefetch','block','solo','simulated','range','index','cache','journal','interrupt','screen','window','tooltip','windowend','windowcontrol','windowloop','monitor','restore','boundary','loops','restart','prototype','endpoint','query','rolling','firstslice','smoke','calibrate','matrix','end','buffers','overhead')][string] $Suite='projection',
     [ValidateRange(0,99)][int] $First=0,
     [ValidateRange(1,100)][int] $Repeat=1,
     [ValidateRange(20,2000)][int] $Ahead=100,
@@ -13,6 +13,8 @@ param(
     [switch] $StopExperiment,
     [switch] $InterruptTimings,
     [switch] $MatrixReview,
+    [switch] $ProjectionTimings,
+    [switch] $MonitorTimings,
     [switch] $WindowTransport,
     [switch] $StopCommands,
     [switch] $StopBarriers,
@@ -23,11 +25,14 @@ param(
     [switch] $PagedSeek,
     [switch] $FrameBoundary,
     [switch] $TipLifecycle,
-    [ValidateSet('quick','idle','retention','main','cross','clock','change','seek','edit','cancel','fault','barrier','preview','auditions','pitch','handoff','gestures','settings','delayed','silent','lead','logical','auto','combined','quota','invalid','ui-pitch','interleave','fresh','long','long-clock','slots','landing','previews','compete','primed')]
+    [ValidateSet('quick','idle','retention','main','cross','clock','change','seek','edit','cancel','fault','barrier','preview','auditions','pitch','handoff','gestures','settings','delayed','silent','lead','logical','auto','auto-repeat','combined','quota','invalid','ui-pitch','interleave','fresh','long','long-clock','slots','landing','previews','compete','primed')]
     [string] $StartupCase='quick',
     [ValidateSet('D1','D2','D3','DX2','DX3','DH')][string]$StartupDevice='D1',
     [ValidateSet('Original','A','Landing','Both','PW0','PW1','PW2')][string]$Preparation='A',
     [switch] $MinimalStartup,
+    [switch] $StartupSupply,
+    [switch] $StartupWork,
+    [switch] $StartupRelease,
     [switch] $LegacyPitch,
     [switch] $AllowRealtimeAudio,
     [switch] $AllowWindow
@@ -47,7 +52,21 @@ if($Suite -ne 'startup' -and ($MinimalStartup -or $PSBoundParameters.ContainsKey
 $StartupCase=$StartupCase.ToLowerInvariant()
 if ($MinimalStartup -and $StartupCase -ne 'quick') { throw 'MinimalStartup is only for quick calibration.' }
 $slotProbe=$Suite -eq 'startup' -and $StartupCase -eq 'slots'
+if ($StartupCase -eq 'auto-repeat' -and !$StartupWork) { throw 'auto-repeat requires -StartupWork.' }
 if($slotProbe -and $StartupDevice -ne 'D1'){ throw 'Slot barriers require D1.' }
+if ($StartupRelease -and (!$StartupWork -or $StartupCase -notin 'change','main','edit','quota')) {
+    throw 'StartupRelease requires -StartupWork with -StartupCase change, main, edit or quota.'
+}
+if ($StartupWork -and ($Suite -ne 'startup' -or $StartupSupply -or $MinimalStartup -or $SoundFont -or
+    $StartupDevice -ne 'D1' -or $Preparation -ne 'A' -or $Ahead -ne 100 -or $Request -ne 50 -or
+    $StartupCase -notin 'auto','auto-repeat','logical','combined','handoff','main','change','edit','quota','ui-pitch','quick','clock','long-clock')) {
+    throw 'StartupWork requires the default synthetic D1 startup comparison.'
+}
+if ($StartupSupply -and ($Suite -notin 'startup','startlevel' -or
+    ($Suite -eq 'startup' -and $StartupCase -ne 'cross') -or $StartupDevice -ne 'D1' -or
+    $MinimalStartup -or $SoundFont -or $Ahead -ne 100 -or $Request -ne 50)) {
+    throw 'Supply tracing requires isolated D1 cross or offline startlevel at standard settings.'
+}
 if ($StartupCase -eq 'previews' -and $Preparation -notlike 'PW*' -or $StartupCase -eq 'landing' -and $Preparation -like 'PW*' -or
     $StartupCase -in 'compete','primed' -and $Preparation -notin 'A','Landing','PW2','Both' -or
     $StartupCase -notin 'previews','landing','compete','primed' -and $Preparation -ne 'A') { throw 'Pair preparation with landing or previews/compete.' }
@@ -70,6 +89,8 @@ if ($StopExperiment -and $Suite -notin 'windowend','windowcontrol' -and !($Suite
 }
 if ($InterruptTimings -and $Suite -ne 'interrupt'){throw 'Interrupt timings require interrupt.'}
 if ($MatrixReview -and $Suite -ne 'matrix'){throw 'Matrix review requires matrix.'}
+if ($ProjectionTimings -and $Suite -ne 'projection'){throw 'Projection timings require projection.'}
+if ($MonitorTimings -and $Suite -ne 'monitor'){throw 'Monitor timings require monitor.'}
 if ($WindowTransport -and $Suite -notin 'screen','windowend','windowcontrol','windowloop') { throw 'Window transport requires an interactive stop suite.' }
 if ($StopBarriers -and !$StopCommands) { throw 'Stop barriers require the dedicated Stop commands suite.' }
 if ($StopCommands -and ($Suite -ne 'screen' -or $WindowTransport -or $ProbeReference)) {
@@ -98,6 +119,10 @@ function Assert-Subject([string]$pair) {
     $stamp=Get-Content -Raw -LiteralPath $path | ConvertFrom-Json -AsHashtable
     if ($stamp.Schema -ne 1 -or $stamp.Worker -cne 'NativeAOT/win-x64' -or $stamp.Configuration -cne 'Release') {
         throw 'Unrecognized subject manifest.'
+    }
+    if ($stamp.Contains('SupplyScript') -ne $StartupSupply.IsPresent -or
+        ($StartupSupply -and $stamp.SupplyScript -cne (Get-FileHash "$PSScriptRoot/New-PlaybackStartupSupply.ps1").Hash)) {
+        throw 'Supply probe and subject must be paired.'
     }
     if($stamp.Contains('SlotScript') -ne $slotProbe -or
         ($slotProbe -and $stamp.SlotScript -cne (Get-FileHash "$PSScriptRoot/New-PlaybackStartupSlotExperiment.ps1").Hash)) {
@@ -187,8 +212,31 @@ try {
     Write-Host "Run: $work"
     $bin="$work/probe"
     $probeOptions=@()
+    if ($Suite -eq 'firstslice') {
+        # Preserve the original probe binary for old comparisons. Only the
+        # dedicated offline host uses the VI-d reader factory.
+        $program=Get-Content -Raw -LiteralPath "$repo/eng/PlaybackProbe/Program.cs"
+        $anchor='case "rolling": QueryCost.Run(repeat, compare: true); break;'
+        if (!$program.Contains($anchor)) { throw 'First-slice probe: dispatch anchor changed.' }
+        $program.Replace($anchor,'case "firstslice": FirstSlice.Run(repeat); break;') |
+            Set-Content -LiteralPath "$work/Program.cs" -Encoding utf8NoBOM
+        Copy-Item -LiteralPath "$PSScriptRoot/PlaybackFirstSlice.cs" -Destination "$work/PlaybackFirstSlice.cs"
+        @'
+<Project>
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'PlaybackProbe'">
+    <PathMap>$(MSBuildThisFileDirectory)=/_/probe-first/,$(PathMap)</PathMap>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'PlaybackProbe'">
+    <Compile Remove="Program.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Program.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)PlaybackFirstSlice.cs" />
+  </ItemGroup>
+</Project>
+'@ | Set-Content -LiteralPath "$work/FirstSlice.targets" -Encoding utf8NoBOM
+        $probeOptions+="-p:CustomAfterMicrosoftCommonTargets=$work/FirstSlice.targets"
+    }
     if ($startup) {
-        & "$PSScriptRoot/New-PlaybackStartupProbe.ps1" -Work $work -CompareWarmPcm:($Suite -eq 'startwarm') -Slots:$slotProbe
+        & "$PSScriptRoot/New-PlaybackStartupProbe.ps1" -Work $work -CompareWarmPcm:($Suite -eq 'startwarm') -Slots:$slotProbe -WorkPoints:$StartupWork -ReleasePoints:$StartupRelease -AutoRepeat:($StartupCase -eq 'auto-repeat')
         $probeOptions+="-p:CustomAfterMicrosoftCommonTargets=$work/StartupProbe.targets"
         $instrumentDispatch=$false
     }
@@ -207,20 +255,59 @@ try {
 '@ | Set-Content -LiteralPath "$work/Drain.targets" -Encoding utf8NoBOM
         $probeOptions+="-p:CustomAfterMicrosoftCommonTargets=$work/Drain.targets"
     }
-    if ($MatrixReview) {
-        # Repeat the five configurations queried by the VI-a1 investigation.
-        # Preserve fixture generation, exact duration, cold/hot pairs and sampling.
+    if ($MatrixReview -or $ProjectionTimings) {
         $matrix=Get-Content -LiteralPath "$repo/eng/PlaybackProbe/Matrix.cs" -Raw
-        $anchor='var (tracks, kind) = Layouts[i];'
-        $review=@'
+        if ($MatrixReview) {
+            # Repeat the five configurations queried by the VI-a1 investigation.
+            # Preserve fixture generation, exact duration, cold/hot pairs and sampling.
+            $anchor='var (tracks, kind) = Layouts[i];'
+            $review=@'
 if (!(rate == 1600 && i is 0 or 6 or 7 || rate == 16000 && i is 1 or 7)) continue;
                 var (tracks, kind) = Layouts[i];
 '@
-        if ($matrix.IndexOf($anchor,[StringComparison]::Ordinal) -lt 0 -or
-            $matrix.IndexOf($anchor,[StringComparison]::Ordinal) -ne $matrix.LastIndexOf($anchor,[StringComparison]::Ordinal)) {
-            throw 'Review matrix instrumentation.'
+            if ($matrix.IndexOf($anchor,[StringComparison]::Ordinal) -lt 0 -or
+                $matrix.IndexOf($anchor,[StringComparison]::Ordinal) -ne $matrix.LastIndexOf($anchor,[StringComparison]::Ordinal)) {
+                throw 'Review matrix instrumentation.'
+            }
+            $matrix=$matrix.Replace($anchor,$review)
         }
-        $matrix.Replace($anchor,$review) | Set-Content -LiteralPath "$work/Matrix.cs" -Encoding utf8NoBOM
+        else {
+            # Same inputs as projection. Measure the two calls separately. Do
+            # not edit the ordinary probe or let this contaminate M0 timing.
+            $points = [ordered]@{
+                'double t2 = Now;' = @'
+var planAlloc0 = GC.GetAllocatedBytesForCurrentThread();
+                    var planGc0 = GC.GetTotalPauseDuration();
+                    var planJit0 = System.Runtime.JitInfo.GetCompilationTime(currentThread: true);
+                    double t2 = Now;
+'@
+                'var plan = session.GetOrCreateRealtimeRenderPlan(result,' = @'
+double viewMs = Ms(t2);
+                    var viewBytes = GC.GetAllocatedBytesForCurrentThread() - planAlloc0;
+                    var viewGc = (GC.GetTotalPauseDuration() - planGc0).TotalMilliseconds;
+                    var viewJit = (System.Runtime.JitInfo.GetCompilationTime(currentThread: true) - planJit0).TotalMilliseconds;
+                    var make0 = Now;
+                    var plan = session.GetOrCreateRealtimeRenderPlan(result,
+'@
+                'double prepare = Ms(t2);' = @'
+double prepare = Ms(t2);
+                    var makeMs = Ms(make0);
+                    var makeBytes = GC.GetAllocatedBytesForCurrentThread() - planAlloc0 - viewBytes;
+                    var makeGc = (GC.GetTotalPauseDuration() - planGc0).TotalMilliseconds - viewGc;
+                    var makeJit = (System.Runtime.JitInfo.GetCompilationTime(currentThread: true) - planJit0).TotalMilliseconds - viewJit;
+'@
+                'sessionGc,' = 'sessionGc, viewMs, viewBytes, viewGc, viewJit, makeMs, makeBytes, makeGc, makeJit,'
+            }
+            foreach ($pairItem in $points.GetEnumerator()) {
+                $k=$pairItem.Key
+                if ($matrix.IndexOf($k,[StringComparison]::Ordinal) -lt 0 -or
+                    $matrix.IndexOf($k,[StringComparison]::Ordinal) -ne $matrix.LastIndexOf($k,[StringComparison]::Ordinal)) {
+                    throw "Review projection timing anchor $k."
+                }
+                $matrix=$matrix.Replace($k,$pairItem.Value)
+            }
+        }
+        $matrix | Set-Content -LiteralPath "$work/Matrix.cs" -Encoding utf8NoBOM
         @'
 <Project>
   <PropertyGroup Condition="'$(MSBuildProjectName)' == 'PlaybackProbe'">
@@ -368,6 +455,35 @@ async Task StopFromWindow()
 '@
             if ($cases.Split('int command = 0;',[StringSplitOptions]::None).Length -ne 2) { throw 'Review transport fixture.' }
             $cases=$cases.Replace('int command = 0;',$invoke).Replace($stop,'await StopFromWindow();')
+        }
+        if ($MonitorTimings) {
+            # Diagnostic client only. Ordinary pair and product binaries stay unchanged.
+            $before='double t = Now;'
+            $after='double took = Ms(t); Verify(i);'
+            $batch='Log(new { test = "batch", name, i, took,'
+            $stop=$cases.IndexOf($after,[StringComparison]::Ordinal)
+            if ($stop -lt 0 -or $stop -ne $cases.LastIndexOf($after,[StringComparison]::Ordinal) -or
+                $cases.Split($batch,[StringSplitOptions]::None).Length -ne 2) { throw 'Review monitor timing anchors.' }
+            $start=$cases.LastIndexOf($before,$stop,[StringComparison]::Ordinal)
+            if ($start -lt 0 -or !$cases.Substring($start,$stop-$start).Contains('case 8: s.ResetAllTrackMonitoringStates();')) {
+                throw 'Review monitor batch sequence.'
+            }
+            $begin=@'
+var firstJit = System.Runtime.JitInfo.GetCompilationTime(currentThread: true);
+                        long firstCount = System.Runtime.JitInfo.GetCompiledMethodCount(currentThread: true);
+                        long firstGc = GC.GetTotalPauseDuration().Ticks;
+                        long firstAlloc = GC.GetAllocatedBytesForCurrentThread();
+'@
+            $finish=@'
+double took = Ms(t);
+                        long alloc = GC.GetAllocatedBytesForCurrentThread() - firstAlloc;
+                        double gc = TimeSpan.FromTicks(GC.GetTotalPauseDuration().Ticks - firstGc).TotalMilliseconds;
+                        long methods = System.Runtime.JitInfo.GetCompiledMethodCount(currentThread: true) - firstCount;
+                        double jit = (System.Runtime.JitInfo.GetCompilationTime(currentThread: true) - firstJit).TotalMilliseconds;
+                        Verify(i);
+'@
+            $cases=$cases.Insert($start,$begin.TrimEnd()+"`n                        ").Replace($after,$finish).Replace(
+                $batch, $batch + ' jit, methods, alloc, gc,')
         }
         if ($StopCommands) {
             Copy-Item -LiteralPath "$PSScriptRoot/PlaybackStopCommands.cs" -Destination "$work/WindowCases.cs"
@@ -521,11 +637,20 @@ object[] args = type.GetConstructors().Single().GetParameters().Length switch
         if($Suite -eq 'startwarm'){ $report.EditOnlyProof=1; $report.HeldWaveProof=1; $report.PitchCostProof=1 }
         $report.StartupDevice=$StartupDevice
         $report.Minimal=$MinimalStartup.IsPresent
+        if ($StartupWork) {
+            $report.WorkPoints=if ($StartupRelease) { 'desktop-release-1' } else { 'desktop-jit-1' }
+            $report.WorkTier=if ($env:DOTNET_TieredCompilation -ceq '0') { 'off' } else { 'normal' }
+        }
         $report.LegacyPitch=$LegacyPitch.IsPresent
     }
     if($ProbeReference){ $report.ProbeReferenceSha256=(Get-FileHash -LiteralPath "$reference/subject.json").Hash }
     if($InterruptTimings){ $report.InterruptTimings='restart-2' }
     if($MatrixReview){ $report.MatrixReview='stop-review-1' }
+    if($ProjectionTimings){ $report.ProjectionTimings='project-view-1' }
+    if($MonitorTimings){
+        $report.MonitorTimings='monitor-batch-1'
+        $report.MonitorTier=if ($env:DOTNET_TieredCompilation -ceq '0') { 'off' } else { 'normal' }
+    }
     if($WindowTransport){ $report.WindowTransport='stop-handler-1' }
     if($window -and $instrumentDispatch){ $report.StopDispatch='stopping-ui-2' }
     if($StopCommands){ $report.StopCommands='stop-commands-1' }

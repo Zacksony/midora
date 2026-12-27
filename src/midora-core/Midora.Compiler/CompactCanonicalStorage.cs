@@ -246,8 +246,9 @@ public sealed partial class MidoraCompiler
         {
             using CanonicalSourceTable.Reader sources = sourceTable.OpenReader(token);
             using IDisposable remapLease = budget.ReserveWorking(4096L * 128);
-            Dictionary<long, long> remap = [];
-            long lastSource = -1, lastTarget = -1, currentTick = long.MinValue;
+            Dictionary<long, (long Index, MidoraId Track)> remap = [];
+            long lastSource = -1, currentTick = long.MinValue;
+            (long Index, MidoraId Track) lastTarget = default;
             Dictionary<(byte Port, byte Channel, long Target), long> groups = [];
             foreach (CompactCanonicalEvent value in descending)
             {
@@ -262,14 +263,15 @@ public sealed partial class MidoraCompiler
                 {
                     if (!remap.TryGetValue(value.SourceIndex, out lastTarget))
                     {
-                        lastTarget = result.Sources.Intern(sources.Pattern(value.SourceIndex));
+                        var pattern = sources.Pattern(value.SourceIndex);
+                        lastTarget = (result.Sources.Intern(pattern), pattern.TrackId);
                         if (remap.Count < 4096) remap.Add(value.SourceIndex, lastTarget);
                     }
                     lastSource = value.SourceIndex;
                 }
-                CompactCanonicalEvent output = value with { SourceIndex = lastTarget };
+                CompactCanonicalEvent output = value with { SourceIndex = lastTarget.Index };
                 result.AddCompact(output);
-                pageIndex?.AddCompact(in output);
+                pageIndex?.AddCompact(in output, lastTarget.Track);
             }
             result.Seal(); pageIndex?.SealPage(); return result;
         }

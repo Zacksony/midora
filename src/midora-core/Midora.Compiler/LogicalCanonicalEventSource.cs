@@ -1,5 +1,6 @@
 using System.Collections;
 using Midora.Common;
+using Midora.Domain;
 using Midora.Midi;
 
 namespace Midora.Compiler;
@@ -34,18 +35,20 @@ internal sealed class LogicalCanonicalEventSource : ILogicalCanonicalEventSource
             int pageIndex = _pages.Length - 1;
             long index = 0, first = 0, maximum = 0, minimum = 0, noteOns = 0;
             UnitMask units = default;
+            MidoraId track = default;
             foreach (CanonicalMidiEvent value in values.EnumerateForPublication(cancellationToken))
             {
-                if (index == first) maximum = value.Tick;
+                if (index == first) { maximum = value.Tick; track = value.Source.TrackId; }
+                else if (track != value.Source.TrackId) track = default;
                 minimum = value.Tick;
                 units = units.With(value.ZeroBasedPort * 16 + value.ZeroBasedChannel);
                 if (value.Message.MessageType == MidiMessageType.NoteOn && value.Message.Byte2 != 0) noteOns++;
                 index++;
                 if (index - first != CompilerValueStore<CompactCanonicalEvent>.PageCapacity) continue;
-                _pages[pageIndex--] = new(first, checked((int)(index - first)), minimum, maximum, units);
+                _pages[pageIndex--] = new(first, checked((int)(index - first)), minimum, maximum, units, track);
                 first = index; units = default;
             }
-            if (index != first) _pages[pageIndex--] = new(first, checked((int)(index - first)), minimum, maximum, units);
+            if (index != first) _pages[pageIndex--] = new(first, checked((int)(index - first)), minimum, maximum, units, track);
             if (pageIndex != -1) throw new InvalidOperationException("Logical compiler page index is incomplete.");
             NoteOnEventCount = noteOns;
             values.ReleaseFullyResidentBacking();
@@ -69,9 +72,19 @@ internal sealed class LogicalCanonicalEventSource : ILogicalCanonicalEventSource
         long startTick, long endTick, bool includeEnd, CancellationToken cancellationToken = default) =>
         EnumerateCore(startTick, endTick, includeEnd, zeroBasedPort * 16 + zeroBasedChannel, cancellationToken);
 
+    // A default summary is inconclusive (mixed, or unattributed records
+    // such as the terminal reset). Such pages still require exact filtering.
+    internal IEnumerable<CanonicalMidiEvent> EnumerateCandidatePages(long startTick, long endTick, bool includeEnd,
+        IReadOnlySet<MidoraId> demanded, CancellationToken cancellationToken) =>
+        EnumerateCore(startTick, endTick, includeEnd, -1, cancellationToken, demanded);
+
     private IEnumerable<CanonicalMidiEvent> EnumerateCore(long startTick, long endTick, bool includeEnd,
-        int unit, CancellationToken cancellationToken)
+        int unit, CancellationToken cancellationToken, IReadOnlySet<MidoraId>? demanded = null)
     {
+        bool Candidate(in Page page) =>
+            (unit < 0 || page.Units.Contains(unit))
+            && (page.SingleTrack == default || demanded is null || demanded.Contains(page.SingleTrack));
+
         int left = 0, right = _pages.Length;
         while (left < right)
         {
@@ -84,21 +97,30 @@ internal sealed class LogicalCanonicalEventSource : ILogicalCanonicalEventSource
             cancellationToken.ThrowIfCancellationRequested();
             Page page = _pages[pageIndex];
             if (page.MinimumTick > endTick || !includeEnd && page.MinimumTick == endTick) yield break;
-            if (unit >= 0 && !page.Units.Contains(unit)) { pageIndex++; continue; }
+            if (!Candidate(page)) { pageIndex++; continue; }
             int runEnd = pageIndex + 1;
-            while (runEnd < _pages.Length && (unit < 0 || _pages[runEnd].Units.Contains(unit))
+            while (runEnd < _pages.Length && Candidate(_pages[runEnd])
                 && (_pages[runEnd].MinimumTick < endTick || includeEnd && _pages[runEnd].MinimumTick == endTick))
                 runEnd++;
             long runStart = _pages[runEnd - 1].Start;
             long runCount = page.Start + page.Count - runStart;
             pageIndex = runEnd;
-            foreach (CanonicalMidiEvent value in _values.EnumerateRange(runStart, runCount,
-                reverse: true, cancellationToken))
+            // Test compact keys before opening source records. A short audio
+            // slice can start several thousand entries into its first page.
+            CanonicalSourceTable.Reader? sources = null;
+            try
             {
-                if (value.Tick < startTick) continue;
-                if (value.Tick > endTick || !includeEnd && value.Tick == endTick) yield break;
-                if (unit < 0 || value.ZeroBasedPort * 16 + value.ZeroBasedChannel == unit) yield return value;
+                foreach (var value in _values.Values.EnumerateRange(runStart, runCount,
+                    reverse: true, cancellationToken))
+                {
+                    if (value.Tick < startTick) continue;
+                    if (value.Tick > endTick || !includeEnd && value.Tick == endTick) yield break;
+                    if (unit >= 0 && value.ZeroBasedPort * 16 + value.ZeroBasedChannel != unit) continue;
+                    sources ??= _values.Sources.OpenReader(cancellationToken);
+                    yield return sources.Restore(in value);
+                }
             }
+            finally { sources?.Dispose(); }
         }
     }
 
@@ -109,7 +131,7 @@ internal sealed class LogicalCanonicalEventSource : ILogicalCanonicalEventSource
         _values.CollectRetainedStorage(collector);
     }
 
-    internal readonly record struct Page(long Start, int Count, long MinimumTick, long MaximumTick, UnitMask Units);
+    internal readonly record struct Page(long Start, int Count, long MinimumTick, long MaximumTick, UnitMask Units, MidoraId SingleTrack);
     internal readonly record struct UnitMask(ulong A, ulong B, ulong C, ulong D)
     {
         public UnitMask With(int unit) => (unit >> 6) switch
@@ -132,13 +154,15 @@ internal sealed class LogicalCanonicalPageIndex(CompilerStorageBudget budget) : 
     public long NoteOnEventCount { get; private set; }
     private long _first, _minimum, _maximum;
     private LogicalCanonicalEventSource.UnitMask _units;
+    private MidoraId _singleTrack;
     public void Add(in CanonicalMidiEvent value)
-        => AddCore(value.Tick, value.ZeroBasedPort, value.ZeroBasedChannel, value.Message);
-    public void AddCompact(in CompactCanonicalEvent value)
-        => AddCore(value.Tick, value.ZeroBasedPort, value.ZeroBasedChannel, value.Message);
-    private void AddCore(long tick, byte port, byte channel, MidiMessage message)
+        => AddCore(value.Tick, value.ZeroBasedPort, value.ZeroBasedChannel, value.Message, value.Source.TrackId);
+    public void AddCompact(in CompactCanonicalEvent value, MidoraId track)
+        => AddCore(value.Tick, value.ZeroBasedPort, value.ZeroBasedChannel, value.Message, track);
+    private void AddCore(long tick, byte port, byte channel, MidiMessage message, MidoraId track)
     {
-        if (EventCount == _first) _maximum = tick;
+        if (EventCount == _first) { _maximum = tick; _singleTrack = track; }
+        else if (_singleTrack != track) _singleTrack = default;
         _minimum = tick;
         _units = _units.With(port * 16 + channel);
         if (message.MessageType == MidiMessageType.NoteOn && message.Byte2 != 0) NoteOnEventCount++;
@@ -148,7 +172,7 @@ internal sealed class LogicalCanonicalPageIndex(CompilerStorageBudget budget) : 
     public void SealPage()
     {
         if (EventCount == _first) return;
-        Pages.Add(new(_first, checked((int)(EventCount - _first)), _minimum, _maximum, _units));
+        Pages.Add(new(_first, checked((int)(EventCount - _first)), _minimum, _maximum, _units, _singleTrack));
         _first = EventCount; _units = default;
     }
     public void Dispose() => Pages.Dispose();

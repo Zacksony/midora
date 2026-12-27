@@ -1387,7 +1387,22 @@ public sealed class PureMidiContentPackDecodedCache : IDisposable
     private readonly Dictionary<CacheKey, TaskCompletionSource<object>> _decodes = [];
     private readonly LinkedList<CacheKey> _lru = [];
     private long _byteCount;
-    private bool _disposed;
+    private volatile bool _disposed;
+
+    // Cursor hits need the same lifetime check as GetOrAdd even
+    // when the underlying array is still reachable by another reader.
+    internal void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed, this);
+
+    // An admission hint only. The actual read goes through GetOrAdd, which
+    // owns concurrency, lifetime checks and validation even if this races.
+    internal bool IsCold(PureMidiContentPack owner, int pageIndex)
+    {
+        lock (_gate)
+        {
+            CacheKey key = new(owner, pageIndex);
+            return !_disposed && !owner.IsClosed && !_entries.ContainsKey(key) && !_decodes.ContainsKey(key);
+        }
+    }
 
     public PureMidiContentPackDecodedCache(
         long byteLimit = PureMidiContentPack.DefaultDecodedCacheByteLimit)
@@ -1589,7 +1604,7 @@ public sealed class PureMidiContentPackDecodedCache : IDisposable
         LinkedListNode<CacheKey> Node);
 }
 
-public sealed class PureMidiContentPack : IDisposable
+public sealed partial class PureMidiContentPack : IDisposable
 {
     public const long DefaultDecodedCacheByteLimit = 64L * 1024 * 1024;
 
@@ -2175,7 +2190,7 @@ public sealed class PureMidiContentPack : IDisposable
         return result;
     }
 
-    private sealed class SegmentSource :
+    private sealed partial class SegmentSource :
         IPureMidiSegmentContentSource,
         IPureMidiPlaybackEndpointSource,
         IPureMidiNoteEndpointExclusionSource,
@@ -3310,9 +3325,9 @@ public sealed class PureMidiContentPack : IDisposable
         private static int LowerBoundNote(
             PureMidiNotePage values,
             long tick,
-            bool noteOn)
+            bool noteOn,
+            int low = 0)
         {
-            int low = 0;
             int high = values.Length;
             while (low < high)
             {
@@ -3325,9 +3340,9 @@ public sealed class PureMidiContentPack : IDisposable
 
         private static int LowerBoundChannel(
             DirectMidiChannelEventValue[] values,
-            long tick)
+            long tick,
+            int low = 0)
         {
-            int low = 0;
             int high = values.Length;
             while (low < high)
             {
@@ -3462,7 +3477,7 @@ public sealed class PureMidiContentPack : IDisposable
         /// without decoding a page.  This path is used by UI tile fingerprints
         /// as well as background range enumeration.
         /// </summary>
-        private sealed class PageRangeIndex
+        internal sealed partial class PageRangeIndex
         {
             private readonly PageDescriptor[] _pages;
             private readonly long[] _maximumPrefix;

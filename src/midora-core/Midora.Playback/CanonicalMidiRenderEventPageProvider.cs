@@ -6,8 +6,8 @@ using Midora.Midi;
 
 namespace Midora.Playback;
 
-internal sealed class CanonicalMidiRenderEventPageProvider :
-    IMidiRenderEventDemandAwarePageProvider, IMidiRenderTerminalEventProvider, IRetainedStorageSource
+internal sealed partial class CanonicalMidiRenderEventPageProvider :
+    IMidiRenderEventDemandAwarePageProvider, IMidiRenderTerminalEventProvider, IRetainedStorageSource, IRollingMidiEventSource
 {
     private readonly CanonicalCompiledResult _compiled;
     private readonly TempoSampleMap _map;
@@ -77,7 +77,8 @@ internal sealed class CanonicalMidiRenderEventPageProvider :
         long endFrame,
         MidiRenderEventDemandSnapshot? demand,
         CancellationToken cancellationToken,
-        bool terminal = false)
+        bool terminal = false,
+        RollingReader? reader = null)
     {
         if (!terminal && (startFrame < 0 || endFrame <= startFrame))
             throw new ArgumentOutOfRangeException(nameof(startFrame));
@@ -89,8 +90,8 @@ internal sealed class CanonicalMidiRenderEventPageProvider :
             _map.LowerBoundTick(endFrame, _compiled.StartTick, _sampleRate, _compiled.EndTick);
         if (!terminal && startTick == endTick) yield break;
 
-        IReadOnlySet<MidoraId>? demandedSourceIds = null;
-        if (demand is not null)
+        IReadOnlySet<MidoraId>? demandedSourceIds = reader?.Selected;
+        if (demandedSourceIds is null && demand is not null)
         {
             HashSet<MidoraId> selected = [];
             foreach ((MidoraId sourceId, int sourceIndex) in _sourceIndices)
@@ -108,7 +109,7 @@ internal sealed class CanonicalMidiRenderEventPageProvider :
             demandedSourceIds = selected;
         }
 
-        var pages = _compiled.QueryAudioEventPages(startTick, endTick, terminal, demandedSourceIds, cancellationToken);
+        var pages = _compiled.QueryAudioEventPages(startTick, endTick, terminal, demandedSourceIds, cancellationToken, reader?.Endpoints);
         foreach (CanonicalMidiRenderEvent value in Merge(Enumerate(pages), _modes,
             FirstModeAt(startTick), FirstModeAt(endTick)))
         {
@@ -215,7 +216,7 @@ internal sealed class CanonicalMidiRenderEventPageProvider :
         {
             int value = x.Tick.CompareTo(y.Tick);
             if (value != 0) return value;
-            value = x.Role.CompareTo(y.Role);
+            value = ((byte)x.Role).CompareTo((byte)y.Role);
             if (value != 0) return value;
             value = x.ZeroBasedPort.CompareTo(y.ZeroBasedPort);
             if (value != 0) return value;

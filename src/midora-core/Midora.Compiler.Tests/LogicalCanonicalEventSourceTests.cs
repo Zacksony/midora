@@ -5,6 +5,39 @@ namespace Midora.Compiler.Tests;
 
 public sealed class LogicalCanonicalEventSourceTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TrackPagePruningRequiresProofAndKeepsMixedAndUnattributedContent(bool prepared)
+    {
+        // Force spill. A query of the second (unused) track at high ticks
+        // must never even open the value reader for the first track's page.
+        CompilerStorageBudget budget = new(0);
+        using CompactCanonicalStore values = new(budget);
+        using LogicalCanonicalPageIndex index = new(budget);
+        var a = MidoraId.FromSequence(1);
+        var b = MidoraId.FromSequence(2);
+        for (int i = 8191; i >= 0; i--)
+        {
+            var owner = i >= 4096 || i == 4020 ? a : i == 4050 ? default : b;
+            var record = new CanonicalMidiEvent(i, 0, 0, MidiMessage.NoteOn(0, 66, 100),
+                CanonicalEventRole.NoteOn, i, long.MinValue, i, new(TrackId: owner, Tick: i));
+            values.Add(record);
+            index.Add(in record);
+        }
+        index.SealPage();
+        values.Seal();
+        LogicalCanonicalEventSource source = new(values, default, prepared ? index : null);
+        var requested = new HashSet<MidoraId> { b };
+        Assert.Empty(source.EnumerateCandidatePages(4096, 8192, false, requested, default));
+        var candidates = source.EnumerateCandidatePages(4019, 8192, false, requested, default).ToArray();
+        Assert.Equal(Enumerable.Range(4019, 4096 - 4019).Select(i => (long)i), candidates.Select(e => e.Tick));
+        Assert.Contains(candidates, e => e.Source.TrackId == default);
+        Assert.Contains(candidates, e => e.Source.TrackId == a);
+        Assert.Contains(candidates, e => e.Source.TrackId == b);
+        Assert.Equal(8192, source.Enumerate(0, 8192, false).Count());
+    }
+
     [Fact]
     public void PublicationMetadataExhaustionDoesNotInvalidateTheOldResultOrLeakReservations()
     {

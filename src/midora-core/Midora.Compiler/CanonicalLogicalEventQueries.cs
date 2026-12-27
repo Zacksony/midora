@@ -10,7 +10,8 @@ internal interface ICanonicalAudioWindowSource
 
     IEnumerable<CanonicalMidiRenderEventPage> QueryAudioWindow(
         long startTick, long endTick, bool includeStateAtStart, bool includeTerminal,
-        IReadOnlySet<MidoraId>? demandedSources, CancellationToken cancellationToken);
+        IReadOnlySet<MidoraId>? demandedSources, CancellationToken cancellationToken,
+        PureMidiContentPack.EndpointReader? reader);
 }
 
 public sealed partial class CanonicalCompiledResult
@@ -73,7 +74,12 @@ public sealed partial class CanonicalCompiledResult
     // their inclusive end-of-task convention.
     public IEnumerable<CanonicalMidiRenderEventPage> QueryAudioEventPages(
         long startTick, long endTick, bool terminal, IReadOnlySet<MidoraId>? demandedSources,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        QueryAudioEventPages(startTick, endTick, terminal, demandedSources, cancellationToken, null);
+
+    internal IEnumerable<CanonicalMidiRenderEventPage> QueryAudioEventPages(
+        long startTick, long endTick, bool terminal, IReadOnlySet<MidoraId>? demandedSources,
+        CancellationToken cancellationToken, PureMidiContentPack.EndpointReader? reader)
     {
         if (startTick < StartTick || endTick > EndTick || endTick < startTick
             || (terminal ? endTick != EndTick : startTick == endTick))
@@ -83,43 +89,55 @@ public sealed partial class CanonicalCompiledResult
         // there is no second (logical) cursor to merge.
         if (_logicalEventSource is null && _pagedRenderSource is ICanonicalAudioWindowSource window)
             return window.QueryAudioWindow(startTick, endTick, !terminal && startTick == StartTick,
-                terminal, demandedSources, cancellationToken);
+                terminal, demandedSources, cancellationToken, reader);
         return MergePagedRenderEvents(startTick, endTick, !terminal && startTick == StartTick,
-            demandedSources, cancellationToken, terminal);
+            demandedSources, cancellationToken, terminal, reader);
     }
 
     private IEnumerable<CanonicalMidiRenderEventPage> MergePagedRenderEvents(
         long startTick, long endTick, bool includeStateAtStart,
-        IReadOnlySet<MidoraId>? demandedSources, CancellationToken cancellationToken, bool? audioTerminal = null)
+        IReadOnlySet<MidoraId>? demandedSources, CancellationToken cancellationToken, bool? audioTerminal = null,
+        PureMidiContentPack.EndpointReader? reader = null)
     {
         bool includeEnd = audioTerminal ?? endTick == EndTick;
         IEnumerable<CanonicalMidiRenderEventPage> pure = audioTerminal.HasValue && _pagedRenderSource is ICanonicalAudioWindowSource window
-            ? window.QueryAudioWindow(startTick, endTick, includeStateAtStart, includeEnd, demandedSources, cancellationToken)
+            ? window.QueryAudioWindow(startTick, endTick, includeStateAtStart, includeEnd, demandedSources, cancellationToken, reader)
             : demandedSources is not null && _pagedRenderSource is ICanonicalDemandFilteredMidiRenderPageSource filtered
                 ? filtered.QueryRenderPages(startTick, endTick, includeStateAtStart, demandedSources, cancellationToken)
                 : _pagedRenderSource?.QueryRenderPages(startTick, endTick, includeStateAtStart, cancellationToken) ?? [];
-        IEnumerable<CanonicalMidiRenderEvent> logical =
-            (_logicalEventSource?.Enumerate(startTick, endTick, includeEnd, cancellationToken) ?? [])
+        IEnumerable<CanonicalMidiEvent> records = _logicalEventSource is LogicalCanonicalEventSource indexed
+            && demandedSources is not null
+            ? indexed.EnumerateCandidatePages(startTick, endTick, includeEnd, demandedSources, cancellationToken)
+            : _logicalEventSource?.Enumerate(startTick, endTick, includeEnd, cancellationToken) ?? [];
+        IEnumerable<CanonicalMidiRenderEvent> logical = records
             .Where(value => demandedSources is null || audioTerminal.HasValue && value.Source.TrackId == default
                 || demandedSources.Contains(value.Source.TrackId))
             .Select(value => new CanonicalMidiRenderEvent(value.Tick, value.ZeroBasedPort, value.Message,
                 value.Source.TrackId, value.Source.TrackId, value.Role, value.StableOrder,
                 value.SmfTrackOrder, value.SmfEventOrder, value.Source.DirectMidiObjectId));
-        List<CanonicalMidiRenderEvent> page = new(CanonicalMidiRenderEventPage.MaximumRecordCount);
-        foreach (CanonicalMidiRenderEvent value in Merge(logical, pure.SelectMany(p => p.Items), CompareRender))
+        List<CanonicalMidiRenderEvent> page = CanonicalReadBuffer<CanonicalMidiRenderEvent>.Rent();
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            page.Add(value);
-            if (page.Count != CanonicalMidiRenderEventPage.MaximumRecordCount) continue;
-            yield return new(page.ToArray()); page.Clear();
+            foreach (CanonicalMidiRenderEvent value in Merge(logical, pure.SelectMany(p => p.Items), CompareRender))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                page.Add(value);
+                if (page.Count != CanonicalMidiRenderEventPage.MaximumRecordCount) continue;
+                yield return new(page.ToArray());
+                page.Clear();
+            }
+            if (page.Count != 0) yield return new(page.ToArray());
         }
-        if (page.Count != 0) yield return new(page.ToArray());
+        finally
+        {
+            CanonicalReadBuffer<CanonicalMidiRenderEvent>.Return(page);
+        }
     }
 
     private static int CompareRender(CanonicalMidiRenderEvent x, CanonicalMidiRenderEvent y)
     {
         int c = x.Tick.CompareTo(y.Tick); if (c != 0) return c;
-        c = x.Role.CompareTo(y.Role); if (c != 0) return c;
+        c = ((byte)x.Role).CompareTo((byte)y.Role); if (c != 0) return c;
         c = x.ZeroBasedPort.CompareTo(y.ZeroBasedPort); if (c != 0) return c;
         c = x.Message.ChannelNumber.CompareTo(y.Message.ChannelNumber); if (c != 0) return c;
         c = x.SmfTrackOrder.CompareTo(y.SmfTrackOrder); if (c != 0) return c;

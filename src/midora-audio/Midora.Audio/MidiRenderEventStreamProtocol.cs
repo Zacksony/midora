@@ -10,6 +10,8 @@ public sealed class MidiRenderEventStreamProducer : IDisposable
     private const int WriteBatchRecordCount = 16_384;
     private readonly IMidiRenderEventPageProvider _provider;
     private readonly MidiRenderEventDemandState _demand;
+    private readonly IRollingMidiEventReader? _reader;
+    private MidiRenderEventDemandSnapshot _activeDemand;
     private readonly MidiRenderEventStreamControl _control;
     private readonly FileStream _data;
     private readonly CancellationTokenSource _cancellation = new();
@@ -38,8 +40,10 @@ public sealed class MidiRenderEventStreamProducer : IDisposable
     {
         _provider = provider;
         _demand = demand;
+        _activeDemand = demand.Capture();
         _totalFrameCount = totalFrameCount;
         _querySliceFrames = Math.Max(1, checked((long)sampleRate * QuerySliceMilliseconds / 1_000));
+        _reader = (provider as IRollingMidiEventSource)?.OpenReader(_querySliceFrames);
         Directory.CreateDirectory(directory);
         string identity = Guid.NewGuid().ToString("N");
         string dataPath = Path.Combine(directory, $"midi-events-{identity}.mres");
@@ -67,6 +71,8 @@ public sealed class MidiRenderEventStreamProducer : IDisposable
     }
 
     public MidiRenderEventStreamDescriptor Descriptor { get; }
+
+    internal RollingMidiReadStatistics? ReadStatistics => _reader?.Statistics;
 
     public MidiRenderEventProducerSnapshot Snapshot => new(
         Interlocked.Read(ref _queriedWindowCount),
@@ -148,6 +154,7 @@ public sealed class MidiRenderEventStreamProducer : IDisposable
                     ref baseRecordOffset,
                     ref previousFrame))
                 {
+                    _reader?.Reset();
                     completionPublished = false;
                     continue;
                 }
@@ -163,10 +170,11 @@ public sealed class MidiRenderEventStreamProducer : IDisposable
                 int bufferedRecords = 0;
                 long emittedThisSlice = 0;
                 bool interruptedForRewind = false;
-                MidiRenderEventDemandSnapshot demand = _demand.Capture();
+                MidiRenderEventDemandSnapshot demand = _activeDemand;
                 IEnumerable<ScheduledPortMidiMessage> values;
                 if (terminal)
                 {
+                    _reader?.Reset();
                     values = _provider is IMidiRenderTerminalEventProvider endings
                         ? endings.QueryTerminal(demand, _cancellation.Token) : [];
                 }
@@ -175,9 +183,11 @@ public sealed class MidiRenderEventStreamProducer : IDisposable
                     int demandedSources = demand.CountDemandedSources(producedThrough, sliceEnd);
                     Interlocked.Add(ref _suppressedSourceWindowCount, demand.SourceCount - demandedSources);
                     if (demandedSources == 0) Interlocked.Increment(ref _fullySuppressedWindowCount);
-                    values = _provider is IMidiRenderEventDemandAwarePageProvider demandAware
-                        ? demandAware.Query(producedThrough, sliceEnd, demand, _cancellation.Token)
-                        : _provider.Query(producedThrough, sliceEnd, _cancellation.Token);
+                    values = _reader is not null
+                        ? _reader.Query(producedThrough, sliceEnd, demand, demandedSources, _cancellation.Token)
+                        : _provider is IMidiRenderEventDemandAwarePageProvider demandAware
+                            ? demandAware.Query(producedThrough, sliceEnd, demand, _cancellation.Token)
+                            : _provider.Query(producedThrough, sliceEnd, _cancellation.Token);
                     Interlocked.Increment(ref _queriedWindowCount);
                 }
                 foreach (ScheduledPortMidiMessage value in values)
@@ -246,6 +256,10 @@ public sealed class MidiRenderEventStreamProducer : IDisposable
             _control.PublishFault();
             _rewindApplied.Set();
         }
+        finally
+        {
+            _reader?.Reset();
+        }
     }
 
     private bool TryApplyPendingRewind(
@@ -259,6 +273,9 @@ public sealed class MidiRenderEventStreamProducer : IDisposable
         {
             long rewindFrame = Volatile.Read(ref _pendingRewindFrame);
             if (rewindFrame < 0) return false;
+            // The monitor serializes updates until _rewindApplied. Never apply
+            // a new mask to an unpublished slice of the previous generation.
+            _activeDemand = _demand.Capture();
             producedThrough = rewindFrame;
             Volatile.Write(ref _pendingRewindFrame, -1);
             recordCount = 0;
