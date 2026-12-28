@@ -132,6 +132,76 @@ function Assert-OfflineSeams($sample,[string]$name){
     }
     Assert-True ($sample.requests -eq $calls -and $sample.split -eq $split) "offline seam coverage $name"
 }
+# Cross-check the extra Worker counters, not just the totals printed by
+# the test host. v1 records remain readable; v2 requires this complete trace.
+function Assert-BlockRun($run, $first, $num) {
+    $plays=@($run.Rows.data | Where-Object test -ceq play)
+    $samples=@($run.Rows.data | Where-Object test -ceq block)
+    Assert-True ($run.BlockTrace.Count -eq 20 -and $plays.Count -eq 20 -and $samples.Count -eq 20) 'incomplete block trace'
+    for ($i=0; $i -lt 20; $i++) {
+        $v=$run.BlockTrace[$i]
+        $d=$samples[$i]
+        $p=$plays[$i]
+        $j=$i%5
+        $hold=$j -in 2,3
+        $rate=if ($i -lt 10) {1600} else {16000}
+        $tracks=if ($i%10 -lt 5) {16} else {400}
+        $arm='CHXYK'[$j]
+        $key="$num-$rate-$tracks-active-full-$arm"
+        Assert-True ($v.Count -eq 23 -and $v[0] -eq ($j+1) -and $v[1] -eq [int]$hold -and
+            $p.name -ceq $key -and $d.j -eq $j -and $d.rate -eq $rate -and $d.tracks -eq $tracks -and
+            $p.eventProtocol -eq 5 -and !$p.Span -and $p.Bound -eq 16 -and $p.total -eq 864000 -and
+            $p.hot -eq ($j -ne 0) -and $p.hz -eq 48000) "block/host pairing $key"
+        foreach ($n in $v) {
+            Assert-True (($n -is [long] -or $n -is [int]) -and $n -ge 0) "bad block counters $key"
+        }
+        Assert-True ($v[2] -eq $first.frequency -and $v[3] -gt 0 -and $v[5] -gt $v[3] -and
+            $p.start -le 1000.0*$v[3]/$v[2] -and 1000.0*$v[5]/$v[2] -le $p.ready -and
+            1000.0*$v[6]/$v[2] -lt $p.stop -and
+            $v[13] -eq 0 -and $d.requests -eq $d.blocks+$v[15]) "block lifetime $key"
+        $pref="block/$rate/$tracks/$arm"
+        Metric "$pref/acceptedToStart" (1000.0*($v[5]-$v[3])/$v[2])
+        Metric "$pref/readWaits" $v[20]
+        Metric "$pref/writeWaits" $v[21]
+        Metric "$pref/nativeFrames" $v[19]
+        if (!$j) {
+            Assert-True ($v[19] -eq $p.total*$p.Bound -and !$d.blocks -and !$d.bytes -and !$d.requests -and
+                !($v[4]+$v[6]+$v[7]+$v[8]+$v[9]+$v[10]+$v[11]+$v[12]+$v[14]+$v[16]+$v[17]+$v[18]+$v[22])) "cold cache read $key"
+            continue
+        }
+        # All source windows must be suppressed before the page provider
+        # can query or sort. This is independent of the final emitted count.
+        Assert-True ($p.Hits -eq 16 -and $p.ProducerAtStop.QueriedWindowCount -gt 0 -and
+            $p.ProducerAtStop.FullySuppressedWindowCount -eq $p.ProducerAtStop.QueriedWindowCount -and
+            $p.packHits -eq 0 -and $p.packMisses -eq 0 -and $p.rolling.QueryWindows -eq 0 -and
+            $p.rolling.EndpointLookups -eq 0 -and $p.rolling.DecodedPageRequests -eq 0 -and
+            $v[19] -eq 0 -and $v[21] -eq 0 -and $v[22] -eq 1) "unexpected synthesis, write, or event work $key"
+        foreach ($field in 'DemandPages','ReusedSlices','MultiPageFallbacks','CapacityFallbacks',
+                'EmptyWindows','PeakPositions','Invalidations','ColdPages','ColdBytes','ColdLanes') {
+            Assert-True ($p.rolling[$field] -eq 0) "unexpected event work $key/$field"
+        }
+        Assert-True ($v[3] -le $v[4] -and $v[4] -lt $v[5] -and $v[5] -lt $v[6] -and
+            $v[7] -ge 32 -and $v[7] -lt $d.blocks -and $v[8] -eq 512+($v[7]-16)*131072 -and
+            $v[9] -gt 0 -and $v[9] -le $v[5]-$v[4] -and $v[9] -lt $v[10] -and $v[10] -le $v[6]-$v[4] -and
+            $v[17] -eq 16 -and $v[18] -eq 16 -and $p.wTotal.read -ge $d.bytes+96*$d.blocks) "block coverage/bytes $key"
+        if ($hold) {
+            Assert-True ($v[11] -eq 16 -and $v[12] -in (1..16) -and $v[14] -ge 32 -and $v[14] -lt $d.blocks -and
+                $v[15] -gt 0 -and $v[16] -eq 0) "slot counts $key"
+        } else {
+            Assert-True ($v[11] -eq 1 -and $v[12] -eq 0 -and $v[14] -eq 0 -and $v[15] -eq 0 -and
+                $v[16] -eq $d.blocks -and $d.bytes -ge 110592512 -and $d.bytes -le 512+($d.blocks-16)*131072) "reference counts $key"
+        }
+        Metric "$pref/frontBlocks" $v[7]
+        Metric "$pref/frontBytes" $v[8]
+        Metric "$pref/liveBytes" ($d.bytes-$v[8])
+        Metric "$pref/fileBytes" ($d.bytes+96*$d.blocks)
+        Metric "$pref/frontIoMs" (1000.0*$v[9]/$v[2])
+        Metric "$pref/allIoMs" (1000.0*$v[10]/$v[2])
+        Metric "$pref/peakHeld" $v[12]
+        Metric "$pref/direct" $v[14]
+        Metric "$pref/reused" $v[15]
+    }
+}
 function Read-Playback([string] $path) {
     $r=Read-PlaybackReport $path
     Assert-True ($r.Schema -eq 1 -and $r.Complete -is [bool] -and $r.Complete -and
@@ -177,6 +247,18 @@ function Read-Playback([string] $path) {
     $matrixReview=$r.Contains('MatrixReview')
     $planTimings=$r.Contains('ProjectionTimings')
     $monitorTimings=$r.Contains('MonitorTimings')
+    $workerCost=$r.Contains('WorkerCost')
+    if ($workerCost) {
+        Assert-True ($suite -ceq 'buffers' -and $r.WorkerCost -ceq 'process-threads-1' -and
+            $r.First -in 0..7 -and $r.Repeat -eq 1 -and $r.Ahead -eq 100 -and $r.Request -eq 50 -and
+            $r.ProbeReferenceSha256 -cmatch '^[0-9A-F]{64}$') 'Worker cost scope'
+        Check 'WorkerCost' $r.WorkerCost
+    }
+    if ($r.Contains('QueryTier')) {
+        Assert-True ($suite -cin 'query','rolling' -and $r.QueryTier -cin 'normal','off' -and
+            $r.First -in 0..7 -and $r.Repeat -eq 1 -and $r.ProbeReferenceSha256 -cmatch '^[0-9A-F]{64}$') 'query timing scope'
+        Check 'QueryTier' $r.QueryTier
+    }
     if ($monitorTimings) {
         Assert-True ($suite -ceq 'monitor' -and $r.MonitorTimings -ceq 'monitor-batch-1' -and
             $r.MonitorTier -cin 'normal','off') 'monitor timing scope'
@@ -226,7 +308,17 @@ function Read-Playback([string] $path) {
         Check 'WindowTransport' $r.WindowTransport
     }
     if ($matrixReview) {
-        Assert-True ($suite -ceq 'matrix' -and $r.MatrixReview -ceq 'stop-review-1') 'matrix review scope'
+        Assert-True ($suite -ceq 'matrix' -and $r.MatrixReview -cin 'stop-review-1','block-stop-review-1','supply-review-1','final-stop-review-1') 'matrix review scope'
+        if ($r.MatrixReview -ceq 'final-stop-review-1') {
+            Assert-True ($r.First -in (0..5) -and $r.Repeat -eq 1 -and $r.Ahead -eq 100 -and $r.Request -eq 50 -and
+                $r.ProbeReferenceSha256 -cmatch '^[A-F0-9]{64}$') 'final stop review setup'
+            Check 'final stop reference' $r.ProbeReferenceSha256
+        }
+        if ($r.MatrixReview -ceq 'supply-review-1') {
+            Assert-True ($r.First -eq 0 -and $r.Repeat -eq 3 -and $r.Ahead -eq 100 -and $r.Request -eq 50 -and
+                $r.ProbeReferenceSha256 -cmatch '^[A-F0-9]{64}$') 'supply review setup'
+            Check 'supply reference' $r.ProbeReferenceSha256
+        }
         Check 'MatrixReview' $r.MatrixReview
     }
     $shutdownTimes=$r.Contains('InterruptTimings')
@@ -296,7 +388,7 @@ function Read-Playback([string] $path) {
         Check Experiment @($r.Subject.Experiment,$r.Subject.ExperimentScript)
     }
     if($suite -eq 'block'){
-        Assert-True ($r.Subject.Experiment -ceq 'readblocks-1' -and $r.Subject.ExperimentScript -cmatch '^[0-9A-F]{64}$') 'invalid block experiment'
+        Assert-True ($r.Subject.Experiment -cin 'readblocks-1','readblocks-2' -and $r.Subject.ExperimentScript -cmatch '^[0-9A-F]{64}$') 'invalid block experiment'
         Check Experiment @($r.Subject.Experiment,$r.Subject.ExperimentScript)
     }
     foreach($key in 'Suite','First','Repeat','Ahead','Request','Audio','Window','Processor','LogicalCores','OS'){Check $key $r[$key]}
@@ -436,6 +528,9 @@ function Read-Playback([string] $path) {
         Metric guard.workingMiB ($g.peakTreeWorkingSetBytes/1MB)
         $first=$run.Rows[0].data
         $last=$run.Rows[-1].data
+        $blockTrace=$suite -ceq 'block' -and $r.Subject.Experiment -ceq 'readblocks-2'
+        Assert-True ($run.Contains('BlockTrace') -eq $blockTrace) 'missing or unexpected block trace'
+        if ($blockTrace) { Assert-BlockRun $run $first $num }
         Assert-True ($first.test -ceq 'start' -and $last.test -ceq 'complete' -and $first.suite -ceq $suite -and $first.repeat -eq $num -and
             $last.suite -ceq $suite -and $last.repeat -eq $num -and $first.audio -eq $r.Audio -and $first.Ahead -eq $r.Ahead -and $first.Request -eq $r.Request) "envelope $num"
         Assert-True ($run.Rows[0].session -ceq "$suite-$num" -and $run.Rows[1].data.test -ceq 'subject' -and
@@ -517,11 +612,17 @@ function Read-Playback([string] $path) {
         # Establish the focused workload before interpreting row clocks or
         # individual cold/hot receipts. Both checks are required independently.
         if ($matrixReview) {
-            $wanted=switch ($num%3) {
+            $wanted=@(if ($r.MatrixReview -ceq 'final-stop-review-1') {
+                '1600-32-active','1600-50-active','16000-400-active'
+            } elseif ($r.MatrixReview -ceq 'supply-review-1') {
+                '1600-50-active','16000-400-segments'
+            } elseif ($r.MatrixReview -ceq 'block-stop-review-1') {
+                '1600-400-empty','16000-100-active'
+            } else { switch ($num%3) {
                 0 { '1600-16-active','1600-400-empty','1600-400-segments','16000-32-active','16000-400-segments' }
                 1 { '1600-400-segments','1600-400-empty','1600-16-active','16000-400-segments','16000-32-active' }
                 2 { '1600-400-segments','1600-400-empty','1600-16-active','16000-400-segments','16000-32-active' }
-            }
+            } })
             $pairs=@($wanted | ForEach-Object { "$num-$_-full-C"; "$num-$_-full-H" })
             $reviewPlays=@($run.Rows.data | Where-Object test -CEQ 'play')
             Assert-True (($reviewPlays.name -join ',') -ceq ($pairs -join ',') -and
@@ -776,6 +877,56 @@ function Read-Playback([string] $path) {
                 }
                 'play' {
                     $identity=$d.name
+                    $supplyReview=$matrixReview -and $r.MatrixReview -ceq 'supply-review-1'
+                    Assert-True ($d.Contains('supply') -eq $supplyReview) 'supply observer marker'
+                    if ($supplyReview) {
+                        $obs=$d.supply
+                        Assert-True ($obs.samples -ge 2 -and $obs.first.At -ge $d.ready -and
+                            $obs.last.At -gt $obs.first.At -and $obs.last.At -le $row.timestamp*1000.0/$frequency -and
+                            $obs.first.Under -ge 0 -and $obs.first.Under -le $obs.last.Under -and
+                            $obs.last.Under -le $d.Under -and ($null -ne $obs.firstUnder) -eq ($obs.last.Under -gt 0)) 'supply clock'
+                        foreach ($edge in $obs.first,$obs.last) {
+                            Assert-True ($edge.State -in 3,4,5 -and $edge.Position -ge 0 -and $edge.Position -le $d.total -and
+                                $edge.Rendered -ge 0 -and $edge.Rendered -le $d.total) 'supply endpoint'
+                        }
+                        foreach ($key in 'observer','play','render','firstUnder') {
+                            $gap=$obs[$key]
+                            if ($key -ceq 'firstUnder' -and !$gap) { continue }
+                            Assert-True ($gap.Before.At -ge $obs.first.At -and $gap.After.At -le $obs.last.At -and
+                                $gap.Before.At -le $gap.After.At) "supply interval $key"
+                            foreach ($edge in $gap.Before,$gap.After) {
+                                Assert-True ($edge.State -in 3,4,5 -and $edge.Position -ge 0 -and $edge.Position -le $d.total -and
+                                    $edge.Rendered -ge 0 -and $edge.Rendered -le $d.total -and
+                                    $edge.Under -ge 0 -and $edge.Under -le $d.Under) "supply position $key"
+                            }
+                            if ($key -ceq 'play') { Assert-True ($gap.Before.Position -ne $gap.After.Position) 'static play interval' }
+                            if ($key -ceq 'render') { Assert-True ($gap.Before.Rendered -ne $gap.After.Rendered) 'static render interval' }
+                            if ($key -ceq 'firstUnder') { Assert-True ($gap.After.Under -gt 0) 'empty supply underrun' }
+                        }
+                    }
+                    Assert-True ($d.Contains('workerCost') -eq $workerCost) 'Worker cost marker'
+                    if ($workerCost) {
+                        $wc=$d.workerCost
+                        Assert-True ($wc.begin -ge 300 -and $wc.begin -lt 500 -and $wc.end -ge 3500 -and
+                            $wc.end -lt 3700 -and $wc.end + $wc.lastMs -lt $d.wall -and
+                            $wc.firstMs -gt 0 -and $wc.lastMs -gt 0) 'Worker cost window'
+                        foreach ($k in 'read','write','entered','exited') {
+                            Assert-True (($wc[$k] -is [long] -or $wc[$k] -is [int]) -and $wc[$k] -ge 0) "Worker cost $k"
+                        }
+                        $seen=@{}
+                        foreach ($role in $wc.roles) {
+                            Assert-True ($role.group -cin 'cache','render','decode','other' -and
+                                !$seen.Contains($role.group) -and ($role.count -is [long] -or $role.count -is [int]) -and $role.count -gt 0) 'Worker role'
+                            $seen[$role.group]=$true
+                        }
+                        Assert-True ($seen.Count -gt 0 -and $wc.total.Cycles -gt 0) 'Worker cost empty'
+                        foreach ($counter in @($wc.total)+@($wc.roles.sums)) {
+                            foreach ($k in 'Kernel','User','Cycles') {
+                                Assert-True (($counter[$k] -is [long] -or $counter[$k] -is [int]) -and
+                                    $counter[$k] -ge 0) "Worker counter $k"
+                            }
+                        }
+                    }
                     if($suite -ne 'end'){
                         $sample=$inputs[$id]
                         # Old archives predate the protocol 5 event-only suffix.
@@ -855,6 +1006,7 @@ function Read-Playback([string] $path) {
                     Assert-True ($(if(!$d.stay){$d.CurrentTick -eq $d.from*2000L}
                         elseif(!$d.manualMs){$d.CurrentTick -eq $d.seconds*2000L}
                         else{$d.CurrentTick -ge $d.from*2000L -and $d.CurrentTick -lt $d.seconds*2000L})) "stop cursor $pref"
+                    Assert-True ($d.deviceMs -gt 0 -and $d.deviceMs -le $d.startMs+0.001) "backend startup timing $pref"
                     Assert-True ($d.start -gt 0 -and $d.ready -ge $d.start -and $d.stop -ge $d.ready -and
                         $d.stop -le ($row.timestamp*1000.0/$frequency)+0.001 -and $d.stopMs+0.001 -ge $d.deviceStop -and
                         [Math]::Abs(($d.ready-$d.start)-$d.startMs) -lt 0.001 -and
@@ -1614,7 +1766,7 @@ function Read-Playback([string] $path) {
             'slices' {@{experiment=8;pre=8}}
             'prefetch' {@{experiment=8;pre=8;play=8}}
             'matrix' {
-                if ($matrixReview) { @{input=5;play=10} } else { @{input=16;play=32} }
+                if ($matrixReview) { @{input=$wanted.Count;play=2*$wanted.Count} } else { @{input=16;play=32} }
             }
             'smoke' {@{input=2;play=4}}
             'buffers' {@{input=1;play=2}}

@@ -60,6 +60,8 @@ dotnet test src/midora-desktop/midora-desktop.slnx -c Release -e MIDORA_INTERACT
 
 [VI-d 冷播滚动查询与首批供给](PlaybackBaseline.md#rolling)：普通构建、起播计时和供给插桩分开比较。已归档结果可静默验算；复采实窗和实时音频需分别授权。另有 [Pure MIDI 只读跨窗复验](../PureMidiRangeProbe/README.md)、不接设备的[首窗分档](PlaybackBaseline.md#firstslice)与[双版本交错复测](PlaybackBaseline.md#query-pairs)。
 
+[VI-e 热播 PCM 读块、试听交接和首次补环](PlaybackBaseline.md#verified-blocks)：[一条命令离线复核](Test-PlaybackHotArchive.ps1)普通版热播、同场读验、实窗交接、唤醒、冷热查询和失败档案。重采需要分别取得音频、实窗及外部样本授权，不能用插桩版计时替代普通版，也不能把松键或唤醒修复算作缓存收益。 [编辑回归](PlaybackBaseline.md#hot-external)另用同机冻结产品对照，保留原历史画面检查结论。
+
 ## 仅在用户明确同意后运行
 
 先说明要验证的范围及影响。每次只开所需项目与开关，有更小范围时按测试名继续筛选。实窗测试可能抢焦点、弹菜单和捕获鼠标；实时音频测试会访问真实输出设备，可能发声。它们不互相授权，不授权 computer-use、本地发布、提交或推送。

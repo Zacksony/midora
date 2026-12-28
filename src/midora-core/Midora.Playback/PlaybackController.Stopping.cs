@@ -22,6 +22,7 @@ public sealed partial class PlaybackController
     private readonly object _transition = new();
     private long _generation;
     private volatile StopRequest? _stopping;
+    private volatile HeldCommand? _heldCommand;
     private long _lastTaskTick;
     private volatile bool _closing;
 
@@ -48,6 +49,58 @@ public sealed partial class PlaybackController
     public Task CancelHeldPreviewAsync() => IsHeldPreviewGateOpen
         ? StopCore(StopReason.Preview, asynchronous: true) : Task.CompletedTask;
 
+    // An owner-side wait for a Worker acknowledgement may re-enter WPF. A
+    // Stop may reserve the session immediately, but must not touch the backend
+    // or release the plan while the accepted frontier command is using it.
+    private sealed class HeldCommand(bool renewing, long generation)
+    {
+        public bool Renewing { get; } = renewing;
+        public long Generation { get; } = generation;
+        public TaskCompletionSource<Exception?> Released { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    internal sealed class HeldPreviewInterruptedException() :
+        OperationCanceledException("Playback stopped before the held preview could be released.");
+
+    internal bool HasHeldCommand => _heldCommand is not null;
+
+    private HeldCommand BeginHeldCommand(bool renewing, HeldCommand? afterRenewal = null)
+    {
+        lock (_transition)
+        {
+            if (afterRenewal is not null && afterRenewal.Generation != _generation)
+                throw new HeldPreviewInterruptedException();
+            if (_stopping is not null || _closing || _disposed || !_heldPreviewGateOpen
+                || State is not (PlaybackState.Playing or PlaybackState.Buffering))
+                throw new InvalidOperationException("No held-preview Gate is active.");
+            if (_heldCommand is not null)
+                throw new InvalidOperationException("A held-preview command is already in progress.");
+            return _heldCommand = new HeldCommand(renewing, _generation);
+        }
+    }
+
+    private Task? ReleaseHeldCommand(HeldCommand command, Exception? failure, bool asynchronous)
+    {
+        lock (_transition)
+        {
+            _heldCommand = null;
+            // Reserve a fault drain before releasing a pending key-up. Do
+            // not give another continuation a gap to claim this backend.
+            try
+            {
+                if (_stopping is { } stop)
+                {
+                    if (asynchronous && (failure is not null || command.Renewing))
+                        return ObserveStopAsync(stop);
+                    return failure is null ? Task.CompletedTask : Task.FromException(failure);
+                }
+                return failure is null ? null : StopCore(StopReason.CommandFault, asynchronous, failure: failure);
+            }
+            finally { command.Released.SetResult(failure); }
+        }
+    }
+
     // Synchronous callers take the inline branch at every step. Never block
     // waiting for a posted continuation (including during re-entrant callbacks).
     private static void FinishInline(Task task)
@@ -69,13 +122,14 @@ public sealed partial class PlaybackController
     {
         StopRequest request;
         Preparation? preparation;
+        HeldCommand? command;
         bool stopBackend;
         lock (_transition)
         {
             ObjectDisposedException.ThrowIf(_disposed || _closing && reason != StopReason.Dispose, this);
             if (_stopping is { } pending)
             {
-                if (reason == StopReason.User && asynchronous)
+                if (reason is StopReason.User or StopReason.Preview && asynchronous)
                     return ObserveStopAsync(pending);
                 throw new InvalidOperationException("Playback is already stopping.");
             }
@@ -83,11 +137,14 @@ public sealed partial class PlaybackController
                 || State == PlaybackState.Error && reason == StopReason.User)
                 return Task.CompletedTask;
             preparation = _preparing;
+            command = _heldCommand;
+            if (!asynchronous && command is not null)
+                throw new InvalidOperationException("Use StopAsync during a held-preview command.");
             if (!asynchronous && preparation is not null)
                 throw new InvalidOperationException("Use StopAsync during asynchronous preparation.");
             stopBackend = State != PlaybackState.Stopped && State != PlaybackState.Error;
             long tick;
-            try { tick = CurrentTaskTick; }
+            try { tick = command is null ? CurrentTaskTick : _lastTaskTick; }
             catch (Exception positionFailure)
             {
                 tick = _lastTaskTick;
@@ -100,7 +157,7 @@ public sealed partial class PlaybackController
                 _taskStartTick, _stopCursorBehavior, restart);
             _stopping = request;
         }
-        return CompleteStopAsync(request, preparation, stopBackend, asynchronous, failure);
+        return CompleteStopAsync(request, preparation, command, stopBackend, asynchronous, failure);
     }
 
     private static async Task ObserveStopAsync(StopRequest pending)
@@ -158,7 +215,7 @@ public sealed partial class PlaybackController
         return new(error, deviceLoss);
     }
 
-    private async Task CompleteStopAsync(StopRequest request, Preparation? preparation,
+    private async Task CompleteStopAsync(StopRequest request, Preparation? preparation, HeldCommand? command,
         bool stopBackend, bool asynchronous, Exception? failure)
     {
         StopReason reason = request.Reason;
@@ -175,6 +232,8 @@ public sealed partial class PlaybackController
                 if (await preparation.Released.Task is { } prepareError)
                     error = CombineStopErrors(error, prepareError);
             }
+            if (command is not null && await command.Released.Task is { } commandError)
+                error = CombineStopErrors(error, commandError);
             DrainResult drain = asynchronous
                 ? await Task.Run(() => DrainBackend(stopBackend, reason))
                 : DrainBackend(stopBackend, reason);

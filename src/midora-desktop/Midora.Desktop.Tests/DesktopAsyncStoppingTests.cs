@@ -26,6 +26,8 @@ public sealed partial class MemoryStage6ContextCleanupTests
     [InlineData("gate-preparing")]
     [InlineData("sub-preparing")]
     [InlineData("release")]
+    [InlineData("release-interrupt")]
+    [InlineData("renew-interrupt")]
     [InlineData("zero-loop")]
     [InlineData("zero-preview")]
     public Task DrainDoesNotBlockInputOrReleaseProjectEarly(string entry) => RunOnDispatcher(entry);
@@ -205,7 +207,7 @@ public sealed partial class MemoryStage6ContextCleanupTests
                 Assert.Equal(0, backend.StartCount);
                 return;
             }
-            bool keyboard = entry is "gate" or "release";
+            bool keyboard = entry is "gate" or "release" or "release-interrupt" or "renew-interrupt";
             if (keyboard)
             {
                 await desktop.SetPlaybackCursorAsync(40);
@@ -225,7 +227,30 @@ public sealed partial class MemoryStage6ContextCleanupTests
             backend.IsCompleted = entry == "timer";
             backend.IsFaulted = entry == "worker-fault";
             backend.OutputDeviceSelectionRequired = entry == "device-loss";
-            Task stop = entry switch
+            Task? interrupted = null;
+            Task? transition = null;
+            if (entry is "release-interrupt" or "renew-interrupt")
+            {
+                bool renew = entry == "renew-interrupt";
+                Task? held = null;
+                if (renew) backend.RenderPositionFrames = 5 * backend.ActualSampleRate;
+                backend.AtReplacement = () =>
+                {
+                    backend.AtReplacement = null;
+                    if (renew) held = desktop.EndKeyboardPreviewAsync(4800);
+                    Assert.Throws<InvalidOperationException>(tasks.StopPlayback);
+                    Assert.Throws<InvalidOperationException>(tasks.Dispose);
+                    interrupted = desktop.StopEventInstrumentKeyboardPreviewForEditingAsync();
+                    Assert.False(interrupted.IsCompleted);
+                    Assert.Equal(PlaybackState.Stopping, desktop.PlaybackState);
+                    Assert.False(tasks.CanReplaceReleasedHeldEventInstrumentKeyboardPreview);
+                    Assert.True(compilation.EditsLocked);
+                };
+                transition = renew ? desktop.UpdatePlaybackAsync() : desktop.EndKeyboardPreviewAsync(1000);
+                Assert.NotNull(interrupted);
+                if (renew) transition = Task.WhenAll(transition, held!);
+            }
+            Task stop = interrupted ?? entry switch
             {
                 "stop" => desktop.StopPlaybackAsync(),
                 "gate" or "release" => desktop.StopEventInstrumentKeyboardPreviewForEditingAsync(),
@@ -272,6 +297,7 @@ public sealed partial class MemoryStage6ContextCleanupTests
                 if (entry == "lost-while-seeking") backend.OutputDeviceSelectionRequired = true;
                 release.Set();
                 await stop;
+                if (transition is not null) await transition;
             }
             dispatcher.VerifyAccess();
             Assert.Equal(1, backend.StopCount);
@@ -280,6 +306,14 @@ public sealed partial class MemoryStage6ContextCleanupTests
                 Assert.True(await Assert.IsAssignableFrom<Task<bool>>(stop));
                 Assert.Equal(40, desktop.CurrentTick);
                 Assert.False(desktop.IsInstrumentKeyboardPreview);
+                if (transition is not null)
+                {
+                    Assert.Equal(1, backend.ReplacementCount);
+                    Assert.Null(desktop.PlaybackFailure);
+                    Assert.Null(playback.LastError);
+                    Assert.Equal(entry == "release-interrupt" ? 1000L : null,
+                        playback.LastHeldPreviewGateEndReport?.FinalGateLengthTicks);
+                }
             }
             Assert.Equal(entry == "reset" ? 1 : 0, backend.ResetCount);
             if (entry == "seek")
@@ -354,12 +388,14 @@ public sealed partial class MemoryStage6ContextCleanupTests
         public long PauseHeldPreviewAtProducerFrontier(TimeSpan timeout) => RenderPositionFrames;
         public long ReplacedAt { get; private set; }
         public int ReplacementCount { get; private set; }
+        public Action? AtReplacement { get; set; }
         public MidiRenderPlan? Replacement { get; private set; }
         public void ReplaceHeldPreviewFutureAndResume(MidiRenderPlan plan, long producerFrontierFrame, TimeSpan timeout)
         {
             ReplacedAt = producerFrontierFrame;
             Replacement = plan;
             ReplacementCount++;
+            AtReplacement?.Invoke();
         }
         public void ResumeHeldPreviewFromProducerFrontier() { }
         public void Stop(bool flush)

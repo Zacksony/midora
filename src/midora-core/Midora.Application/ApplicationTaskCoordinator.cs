@@ -369,8 +369,19 @@ public sealed class ApplicationTaskCoordinator : IDisposable, IAsyncDisposable
     public Task<HeldPreviewGateEndReport> EndHeldPreviewGateAsync(long? finalGateLengthTicks = null) =>
         EndHeldPreviewCore(finalGateLengthTicks, asynchronous: true);
 
+    internal async Task ReleaseKeyboardGateAsync(long? inputLengthTicks)
+    {
+        try { await EndHeldPreviewGateAsync(inputLengthTicks); }
+        catch (PlaybackController.HeldPreviewInterruptedException)
+        {
+            // Stop took ownership of this keyboard during renewal. It owns
+            // cleanup too; do not cancel the key now under the pointer.
+        }
+    }
+
     private async Task<HeldPreviewGateEndReport> EndHeldPreviewCore(long? finalGateLengthTicks, bool asynchronous)
     {
+        long generation;
         bool eventInstrumentKeyboardPreview;
         lock (_sync)
         {
@@ -380,6 +391,7 @@ public sealed class ApplicationTaskCoordinator : IDisposable, IAsyncDisposable
             {
                 throw new InvalidOperationException("No held-preview task is active.");
             }
+            generation = _generation;
             eventInstrumentKeyboardPreview = _activeHeldEventInstrumentKeyboardPreview;
         }
         HeldPreviewGateEndReport report = asynchronous
@@ -389,7 +401,8 @@ public sealed class ApplicationTaskCoordinator : IDisposable, IAsyncDisposable
         {
             lock (_sync)
             {
-                if (_activeHeldEventInstrumentKeyboardPreview
+                if (generation == _generation && _activeHeldEventInstrumentKeyboardPreview
+                    && _playback.State is PlaybackState.Playing or PlaybackState.Buffering
                     && _activeTaskKind is ApplicationTaskKind.EventInstrumentPreview
                         or ApplicationTaskKind.SubVoicePreview)
                 {
@@ -471,8 +484,8 @@ public sealed class ApplicationTaskCoordinator : IDisposable, IAsyncDisposable
                 throw new InvalidOperationException("Another global application task is already active.");
             // A synchronous caller cannot wait for a preparation continuation
             // on its own dispatcher. Reject before changing phase or generation.
-            if (synchronous && _playback.State == PlaybackState.Preparing)
-                throw new InvalidOperationException("Use the asynchronous stop or reset during preparation.");
+            if (synchronous && (_playback.State == PlaybackState.Preparing || _playback.HasHeldCommand))
+                throw new InvalidOperationException("Use the asynchronous stop or reset during a playback transition.");
             if (!reset && _activeTaskKind == ApplicationTaskKind.None
                 && _playback.State is PlaybackState.Stopped or PlaybackState.Error) return false;
             if (reset) _generation++;
@@ -760,7 +773,8 @@ public sealed class ApplicationTaskCoordinator : IDisposable, IAsyncDisposable
             {
                 return;
             }
-            if (!asynchronous && _playback.State is PlaybackState.Preparing or PlaybackState.Stopping)
+            if (!asynchronous && (_playback.State is PlaybackState.Preparing or PlaybackState.Stopping
+                || _playback.HasHeldCommand))
                 throw new InvalidOperationException("Use DisposeAsync to retire a pending playback transition.");
             _disposed = true;
             _playback.StateChanged -= PlaybackStateChanged;

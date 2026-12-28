@@ -795,7 +795,7 @@ internal sealed partial class AudioCachePackStore : IDisposable
         }
     }
 
-    private static int ComputeExpectedBlockPayloadLength(long payloadLength, int blockIndex)
+    internal static int ComputeExpectedBlockPayloadLength(long payloadLength, int blockIndex)
     {
         if (blockIndex == 0)
         {

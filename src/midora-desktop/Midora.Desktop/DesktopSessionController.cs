@@ -1088,7 +1088,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         var context = _context;
         if (context?.Playback?.IsHeldPreviewGateOpen != true || !IsInstrumentKeyboardPreview || InTransportTransition)
             return;
-        try { await context.Tasks!.EndHeldPreviewGateAsync(inputLengthTicks); }
+        try { await context.Tasks!.ReleaseKeyboardGateAsync(inputLengthTicks); }
         finally { if (ReferenceEquals(context, _context)) RefreshTransportProperties(); }
     }
 

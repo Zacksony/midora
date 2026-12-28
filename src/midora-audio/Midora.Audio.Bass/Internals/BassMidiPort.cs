@@ -928,7 +928,7 @@ public sealed unsafe class BassMidiRenderer
                 "The Segment PCM cache staging file length does not match the render plan.");
         }
 
-        _cacheIo = new SegmentPcmCacheIoBridge(path, cacheReadManifestPath, _plan);
+        _cacheIo = new SegmentPcmCacheIoBridge(path, cacheReadManifestPath, _plan, _sourceCacheBypassed);
     }
 
     private void CreateSoundFonts(IReadOnlyList<SoundFontConfiguration> soundFonts)
@@ -1511,6 +1511,7 @@ public sealed unsafe class BassMidiRenderer
                     }
 
                     _sourceCacheBypassed[cacheOwnerIndex] = true;
+                    _cacheIo?.BypassReader(cacheOwnerIndex);
                     _cacheCaptureInvalidated |= HasPcmCacheBindings();
                     ResetCachedHitStreamsForSource(cacheOwnerIndex);
                 }

@@ -2,7 +2,7 @@
 
 2026-12-23 · [工作台](README.md) · [修订 6 · 11/11](18-Batch-VI-Decisions.md) · [修订 7 · 7/7](20-Batch-VI-Follow-up.md#questions) · [修订 8 · 1/1](20-Batch-VI-Follow-up.md#q-aud20) · [工程复测与人工清单](19-Batch-VI-Verification.md) · [调查](15-Batch-VI-Investigation.md#results) / [原始读数](16-Batch-VI-Observations.md)
 
-**状态：[VI-0 工程基线](21-Batch-VI-Baseline.md)已建立，[VI-a1 停止接收](22-Batch-VI-a1.md)、[VI-a2 异步停止](23-Batch-VI-a2.md)已实施，a3 未触发。[VI-b1 端点排尽](25-Batch-VI-b1.md)、[VI-b2 采样边界](26-Batch-VI-b2.md)、[VI-c 主窗提示](27-Batch-VI-c.md)已实施；待[① UAT-EP-09.a～c](27-Batch-VI-c.md#uat)验收，[VI-d0](28-Batch-VI-d0.md)已实施，[VI-d 冷播事件供给](29-Batch-VI-d.md)已实施，主线下一项是 [VI-e 热读](#hot)。** W8 调查与 W9 实验已交付。修订 6～11 的 30 项决定均已确认，连同前五轮共 87/87。06、07 的原始占位和最终答复分别保留，两处正确性缺陷并入 [b2](#zero)。本表是计划，不登记 UAT-EP-09/10 通过。
+**状态：[VI-0 工程基线](21-Batch-VI-Baseline.md)已建立，[VI-a1 停止接收](22-Batch-VI-a1.md)、[VI-a2 异步停止](23-Batch-VI-a2.md)已实施，a3 未触发。[VI-b1 端点排尽](25-Batch-VI-b1.md)、[VI-b2 采样边界](26-Batch-VI-b2.md)、[VI-c 主窗提示](27-Batch-VI-c.md)已实施；待[① UAT-EP-09.a～c](27-Batch-VI-c.md#uat)验收，[VI-d0](28-Batch-VI-d0.md)已实施，[VI-d 冷播事件供给](29-Batch-VI-d.md)已实施；[VI-e 热播读块](30-Batch-VI-e.md)已实施（[中断和拒绝单列](30-Batch-VI-e.md#reboot)）；其后是 [VI-f1 监听操作](#monitor)。** W8 调查与 W9 实验已交付。修订 6～11 的 30 项决定均已确认，连同前五轮共 87/87。06、07 的原始占位和最终答复分别保留，两处正确性缺陷并入 [b2](#zero)。本表是计划，不登记 UAT-EP-09/10 通过。
 
 **2026-12-25 追加 EP-31：** 已确认 VI-c → [VI-d0 起播与试听](24-Batch-VI-d0-Startup.md) → VI-d → VI-e → VI-f。[修订 9 已确认 4/4](24-Batch-VI-d0-Startup.md#questions)，[修订 10 已确认 4/4](24-Batch-VI-d0-Startup.md#follow-up)，[修订 11 已确认 3/3](24-Batch-VI-d0-Startup.md#preview-questions)。[11 项结论及采用条件](24-Batch-VI-d0-Startup.md#decisions)已整理；[实施、实验和复测](28-Batch-VI-d0.md)独立保留，人工验收并入②。
 
@@ -20,7 +20,7 @@
 | [VI-c](#tip) W8·EP-21 | 常用文字提示不新开弹出窗 | 独立于音频；[04](18-Batch-VI-Decisions.md#q-aud04) | 中 / 中 | ① |
 | [VI-d0](#startup) W8·EP-31 · [已实施](28-Batch-VI-d0.md) | 主播放首帧与试听分别提速；验证供给、设备交接、落点和事件乐器预备 | b1、b2、c 后重建对照；[21～24 已确认](24-Batch-VI-d0-Startup.md#questions)，[25～28 已确认](24-Batch-VI-d0-Startup.md#follow-up)，[29～31 已确认](24-Batch-VI-d0-Startup.md#preview-questions) | 高 / 大 | ② |
 | [VI-d](#cold) W8·EP-23 · [已实施](29-Batch-VI-d.md) | 减少冷播小窗口分配和重复遍历 | 0、b2.2～3 与 d0 移交；先复用工作区，再测页和目录 | 中高 / 大 | ② |
-| [VI-e](#hot) W8·EP-23 | 热播按流复用已校验的整块 | 复跑 d0 起播；与 d 分开测；与 a1 的 Pack 读写互验 | 中 / 中 | ② |
+| [VI-e](#hot) W8·EP-23 | [已实施](30-Batch-VI-e.md)：热播按流复用已校验的整块 | 复跑 d0 起播；与 d 分开测；与 a1 的 Pack 读写互验 | 中 / 中 | ② |
 | [VI-f](#monitor) W8·EP-23 | 监听状态求值不拖主窗；输出切换另过验证 | d/e 后；f2 取决于 [05](18-Batch-VI-Decisions.md#q-aud05) | 高 / 大 | ② |
 | [VI-g](#loop) W9·EP-15 | 单圈参考、时间坐标、配对协议与离线状态机 | b、[手动交接设计](20-Batch-VI-Follow-up.md#switch)；[08](18-Batch-VI-Decisions.md#q-aud08)、[09](18-Batch-VI-Decisions.md#q-aud09)、[20 A](20-Batch-VI-Follow-up.md#q-aud20) | 高 / 大 | 无 |
 | [VI-h](#engine) W9·EP-15 | Worker 短圈和长圈两条可独立否决的供帧路径 | g、d/e；[10](18-Batch-VI-Decisions.md#q-aud10)、[11](18-Batch-VI-Decisions.md#q-aud11) | 最高 / 很大 | 无 |
@@ -205,6 +205,10 @@
 - 键含租约、文件身份与代次、entry、块号、有效长度与校验。首次完整读并按原规则校验后才可命中；同块切片只复制有效范围，读端空间足够时优先整块直达、不多一次拷贝；空间不足时才保留未用完的部分供后续切片。跨块、短尾、错序定位、换代、监听绕过、租约释放或读失败不得串内容；读失败不能让部分块变热。不可变租约外不复用，绝不在 callback 里读盘。
 
 - 单独验证直接 Pack、混合 hit/miss、冷写、换读流、回卷、坏页、同根并发清理，再与 d 联跑。对照全任务实际字节，区分 Start 前预读和播放期，验证不是把 I/O 移到 Start。若尾延迟或小工程回退，减槽或撤回本步，不影响 d。
+
+**实施记录：** [VI-e 热播读块](30-Batch-VI-e.md) · [复测入口](../../eng/Testing/PlaybackBaseline.md#verified-blocks)。只改读桥，普通版同机主样本与换序重测：400 活跃轨高密度热播 Worker CPU 中位分别下降 90.65%、89.86%；独立计数版同一次冷填后，每次新读法完整读取 864 条（含 PCM 头），较对照下降 96.87%。按流借用，超过 256 路时总共 255 槽 + 1 个串行备用块。与首次起播、实际端点、主进程 CPU 和停播尾延迟分列，不能解释为软件整体快了 90%。
+
+[最终普通版](30-Batch-VI-e.md#z-main)另合并了[试听松键和停止交接](30-Batch-VI-e.md#gate-handoff)与[最小缓冲首次补环](30-Batch-VI-e.md#opening-wake)。同样负载下两组换序，Worker CPU 下降 89.32% / 91.09%，独立计数版完整读验次数下降 96.93%。[完整复核](30-Batch-VI-e.md#completion)与[非正常重启、拒绝和中断](30-Batch-VI-e.md#reboot)分开。保留冷启、尾延迟和负载波动记录；监听命令的首轮停顿交 VI-f1，不把它计入读块收益。
 
 <a id="monitor"></a>
 

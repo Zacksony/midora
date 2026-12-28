@@ -106,14 +106,28 @@ try {
         continue
     }
         if ($subject -eq $ReleaseProbe) {
-            if ($report.WorkPoints -cne 'desktop-release-1') { throw 'Expected transition probe.' }
+            if ($report.WorkPoints -cnotin 'desktop-release-1','desktop-release-max-1') { throw 'Expected transition probe.' }
             Reject 'no stop entry' { $item.Remove('retiring') }
             Reject 'no unlock' { $item.Remove('unlocked') }
             Reject 'retire before playback' { $item.retiring=$item.observed-1 }
             Reject 'unlock before Worker receipt' { $item.retiring=$item.unlocked=(Mark 53)[1]-1 }
-            Reject 'retire before manual stop' {
-                $limited=@($items | Where-Object stop)[0]
-                $limited.retiring=$limited.stop-1
+            if ($report.WorkPoints -ceq 'desktop-release-max-1') {
+                Reject 'wrong max release ahead' { $copy.Ahead=100 }
+                Reject 'wrong max release request' { $copy.Request=50 }
+                Reject 'unmarked max release' { $copy.WorkPoints='desktop-release-1' }
+                Reject 'wrong max release bank' { $values[0].bank=@{Length=1234} }
+                Reject 'wrong max release scope' { $items[1].Hits=$items[1].Bound=15 }
+                Reject 'wrong max release span' { $items[1].Span=$true }
+                Reject 'missing handoff marker' { (Mark 21)[3]=0 }
+            } elseif ($report.Case -ceq 'cross') {
+                Reject 'unlocked before actual end' { $items[5].unlocked=$items[5].observed-1 }
+                Reject 'reversed fixture order' { $copy.First++; $run.Index++; $values[0].repeat++; $values[-1].repeat++ }
+                Reject 'different number of hit owners' { $items[5].Bound=$items[5].Hits=15 }
+            } else {
+                Reject 'retire before manual stop' {
+                    $limited=@($items | Where-Object stop)[0]
+                    $limited.retiring=$limited.stop-1
+                }
             }
             Reject 'unlock before retire' { $item.unlocked=$item.retiring-1 }
             Reject 'unlock after test' { $item.unlocked=$item.end+1 }
@@ -138,6 +152,12 @@ try {
                 Reject 'dropped peak' { ($values | Where-Object test -eq clock)[0].Remove('peaks') }
                 Reject 'peak mismatch' { ($values | Where-Object test -eq clock)[0].peaks[1][2]+=10000 }
                 Reject 'input pause rewind' { ($values | Where-Object test -eq clock)[0].peaks[1][6]=-1 }
+                Reject 'incorrect number of outliers' { ($values | Where-Object test -eq clock)[0].longCounts[0]=-1 }
+                Reject 'fractional clock outlier count' { ($values | Where-Object test -eq clock)[0].longCounts[0]+=.25 }
+                Reject 'clock observation crossed into next command' {
+                    $windows=@($values | Where-Object test -eq clock)
+                    $windows[-2].end=$windows[-1].begin
+                }
             }
             continue
         }
@@ -157,6 +177,16 @@ try {
                 Reject 'duplicate submission' { $item.marks+=,@(16000,(Mark 40)[1],$item.workerPid,40,1,1,1,1) }
                 Reject 'overrun' { (Mark 52)[6]++ }
                 Reject 'allocation' { (Mark 52)[4]++ }
+                Reject 'missing CPU witness' { $item.Remove('preWorker') }
+                Reject 'invalid Worker time' { $item.worker.ms=0 }
+                Reject 'non-numeric CPU' { $item.ui.cpu='0' }
+                Reject 'Worker CPU rewound' { $item.preWorker.cpu=$item.worker.cpu+1 }
+                Reject 'UI snapshot rewound' { $item.preUi.ms=$item.ui.ms+1 }
+                Reject 'Worker read rewound' { $item.preWorker.read=$item.worker.read+1 }
+                Reject 'missing UI write' { $item.ui.Remove('write') }
+                Reject 'fractional read count' { $item.ui.reads=1.25 }
+                Reject 'negative early write count' { $item.preWorker.writes=-1 }
+                Reject 'UI allocation rewound' { $item.preUi.alloc=$item.ui.alloc+1 }
                 Reject 'terminal' { (Mark 53)[4]-- }
                 Reject 'wrong input' { $values[4].input='different' }
                 Reject 'wrong rate' { (Mark 30)[4]++ }
@@ -233,6 +263,16 @@ try {
                 Reject 'wrong pitch handed off' { $item=@($items | Where-Object { $_.test -eq 'pitch' })[0]; (Mark 61)[4]-- }
                 Reject 'wrong velocity handed off' { $item=@($items | Where-Object { $_.test -eq 'pitch' })[0]; (Mark 61)[5]++ }
                 Reject 'empty pitch buffer' { $item=@($items | Where-Object { $_.test -eq 'pitch' })[0]; (Mark 61)[6]=0 }
+                Reject 'empty pitch copy' { $item=@($items | Where-Object { $_.test -eq 'pitch' })[0]; (Mark 62)[4]=0 }
+                Reject 'pitch copied before takeover' { $item=@($items | Where-Object { $_.test -eq 'pitch' })[0]; (Mark 62)[1]=(Mark 61)[1]-1 }
+                Reject 'pitch key and witness both changed' {
+                    $item=@($items | Where-Object { $_.test -eq 'pitch' })[0]
+                    $item.pitch=65
+                    (Mark 61)[4]=65
+                }
+                Reject 'normal key relabeled short' { @($items | Where-Object { $_.test -eq 'pitch' })[0].quick=$true }
+                Reject 'missing pitch release time' { @($items | Where-Object { $_.test -eq 'pitch' })[0].Remove('release') }
+                Reject 'pitch released before input' { $item=@($items | Where-Object { $_.test -eq 'pitch' })[0]; $item.release=$item.down-1 }
                 Reject 'release before takeover' { $item=@($items | Where-Object { $_.test -eq 'pitch' })[0]; (Mark 63)[1]=(Mark 61)[1]-1 }
                 Reject 'unreleased' { $item=@($items | Where-Object { $_.test -eq 'pitch' })[0]; (Mark 63)[3]=0 }
             }
@@ -263,6 +303,10 @@ try {
             }
             'seek' {
                 Reject 'wrong start tick' { $items[2].from++ }
+                Reject 'missing plan handoff' { (Mark 14)[3]=99 }
+                Reject 'duplicate plan handoff' { $item.marks+=,@(16000,(Mark 14)[1],$item.uiPid,14,0,0,0,1) }
+                Reject 'wrong plan handoff process' { (Mark 14)[2]=$item.workerPid }
+                Reject 'cache before plan' { (Mark 21)[1]=(Mark 14)[1]-1 }
             }
             'quota' {
                 Reject 'quota still bound' { $items[1].Bound++ }

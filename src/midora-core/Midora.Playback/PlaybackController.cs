@@ -613,6 +613,15 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
     private async Task<HeldPreviewGateEndReport> EndHeldGateCore(long? finalGateLengthTicks, bool asynchronous)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        // Key-up can arrive inside the renewal's acknowledgement wait. Retain
+        // the original input length, not the dispatcher resumption time.
+        HeldCommand? renewal = asynchronous && _heldCommand is { Renewing: true } pending ? pending : null;
+        if (renewal is not null)
+        {
+            if (await renewal.Released.Task is { } error)
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error);
+            if (renewal.Generation != _generation) throw new HeldPreviewInterruptedException();
+        }
         if (!_heldPreviewGateOpen
             || _heldPreviewEndCompiler is null
             || _activeResult is null
@@ -628,7 +637,21 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
             throw new ArgumentOutOfRangeException(nameof(finalGateLengthTicks));
         }
 
+        HeldCommand command = BeginHeldCommand(renewing: false, renewal);
+        HeldPreviewGateEndReport result;
         try
+        {
+            result = ApplyGateEnd();
+        }
+        catch (Exception exception)
+        {
+            if (ReleaseHeldCommand(command, exception, asynchronous) is { } cleanup) await cleanup;
+            throw;
+        }
+        _ = ReleaseHeldCommand(command, null, asynchronous);
+        return result;
+
+        HeldPreviewGateEndReport ApplyGateEnd()
         {
             long consumedFrame = _backend.PositionFrames;
             long producerFrontier = heldBackend.PauseHeldPreviewAtProducerFrontier(
@@ -677,7 +700,7 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
             _heldPreviewEndCompiler = null;
             _heldPreviewTempo = 0;
             _heldPreviewWindowEndTick = 0;
-            if (_releaseEditLockAtHeldGateEnd)
+            if (_releaseEditLockAtHeldGateEnd && _stopping is null)
             {
                 ReleaseEditLock();
             }
@@ -691,11 +714,6 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
                 latencyFrames * 1_000d / _backend.ActualSampleRate);
             LastHeldPreviewGateEndReport = report;
             return report;
-        }
-        catch (Exception exception)
-        {
-            await StopCore(StopReason.CommandFault, asynchronous, failure: exception);
-            throw;
         }
     }
 
@@ -802,7 +820,8 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
     private Task UpdateCore(bool asynchronous)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (State is not PlaybackState.Playing and not PlaybackState.Buffering || _stopping is not null)
+        if (State is not PlaybackState.Playing and not PlaybackState.Buffering
+            || _stopping is not null || _heldCommand is not null)
             return Task.CompletedTask;
         try
         {
@@ -827,7 +846,10 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
                     "The selected realtime backend cannot prepare a complete natural recovery interval.");
             if (_heldPreviewGateOpen)
             {
-                try { ExtendHeldPreviewWindowIfNeeded(); }
+                try
+                {
+                    if (ExtendHeldPreviewWindowIfNeeded(asynchronous) is { } stop) return stop;
+                }
                 catch (Exception ex) { return StopCore(StopReason.CommandFault, asynchronous, failure: ex); }
             }
             SetState(PlaybackState.Playing);
@@ -953,7 +975,7 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
         {
             if (_disposed) return Task.CompletedTask;
             if (_disposeTask is { } prior) return prior;
-            if (!asynchronous && (_stopping is not null || _preparing is not null))
+            if (!asynchronous && (_stopping is not null || _preparing is not null || _heldCommand is not null))
                 throw new InvalidOperationException("Use DisposeAsync to drain a pending playback transition.");
             _closing = true;
             return _disposeTask = DisposeOwnedAsync(asynchronous);
@@ -1128,22 +1150,31 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
         }
     }
 
-    private void ExtendHeldPreviewWindowIfNeeded()
+    private Task? ExtendHeldPreviewWindowIfNeeded(bool asynchronous)
     {
         if (!_heldPreviewGateOpen
             || _heldPreviewOpenCompiler is null
             || _activePlan is null
             || _backend is not IHeldPreviewRealtimePlaybackBackend heldBackend)
         {
-            return;
+            return null;
         }
         long thresholdFrames = checked(
             (long)_backend.ActualSampleRate * HeldPreviewRenewalThresholdSeconds);
         if (_activePlan.TotalFrameCount - _backend.RenderPositionFrames > thresholdFrames)
         {
-            return;
+            return null;
         }
 
+        HeldCommand command = BeginHeldCommand(renewing: true);
+        Exception? error = null;
+        try { ExtendHeldPreviewWindow(heldBackend); }
+        catch (Exception ex) { error = ex; }
+        return ReleaseHeldCommand(command, error, asynchronous);
+    }
+
+    private void ExtendHeldPreviewWindow(IHeldPreviewRealtimePlaybackBackend heldBackend)
+    {
         long producerFrontier = heldBackend.PauseHeldPreviewAtProducerFrontier(
             HeldPreviewBackendTimeout);
         long extensionTicks = CalculateHeldPreviewWindowTicks(
@@ -1158,14 +1189,14 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
             heldBackend.ResumeHeldPreviewFromProducerFrontier();
             return;
         }
-        CanonicalCompiledResult expanded = _heldPreviewOpenCompiler(
+        CanonicalCompiledResult expanded = _heldPreviewOpenCompiler!(
             replacementWindowEndTick);
         RequireConsumablePreview(expanded);
         MidiRenderPlan expandedPlan = MidiRenderPlanAdapter.CreateRealtime(
             expanded,
             _backend.ActualSampleRate);
         MidiRenderPlan replacement = MidiRenderPlanSplicer.SpliceAtProducerFrontier(
-            _activePlan,
+            _activePlan!,
             expandedPlan,
             producerFrontier);
         using IDisposable replacementResultStorage = _session.RetainPreparationStorage(expanded);

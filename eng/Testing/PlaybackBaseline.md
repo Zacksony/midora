@@ -1,4 +1,4 @@
-# 播放与音频验证包 · VI-0 / VI-a1 / VI-a2 / VI-b1 / VI-b2 / VI-c / VI-d0 / VI-d
+# 播放与音频验证包 · VI-0 / VI-a1 / VI-a2 / VI-b1 / VI-b2 / VI-c / VI-d0 / VI-d / VI-e
 
 [测试总入口](README.md) · [基线实测和已知失败](../../misc/Midora-Editing-and-Playback-2026-12-21/21-Batch-VI-Baseline.md) · [复测协议](../../misc/Midora-Editing-and-Playback-2026-12-21/19-Batch-VI-Verification.md)
 
@@ -20,7 +20,7 @@
 | 冷播 | `projection` `query` `slices` `prefetch` | S、A | 12.9 | 事件、来源、需求查询和预取对照 |
 | [VI-d](#12-vi-d冷播滚动读者m0-交错矩阵及首批供给) | `rolling`、`matrix`、`startup` | S、A、W+A | 分开运行 | 查完整事件、首批、全程分配及独立停止时钟 |
 | 冷热主矩阵 | `matrix` `solo` | A | 36.4 | 控制器 96 次及独立重放 16 次 |
-| 热播 | `cache` `block` | S、A | 6.8 | 真实租约及不替代正式 Worker 的实验副本 |
+| [VI-e](#verified-blocks) 热播 | `cache` `block` `matrix` | S、A | 分开运行 | 真实租约、完整块与读取字节、启动前后、普通版交错和反向复核 |
 | 实窗与监听 | `window` `monitor` `restore` | W+A | 24.5 | 主端视图、超限回滚、恢复播放 |
 | 编译定因 | `range` `range-jit` `restore-jit` | S、W+A | 6.2 | 正式范围与独立 JIT/编译计时 |
 | 配置 | `buffers-min` `buffers-ahead-min` `buffers-request-min` `buffers-default` `buffers-max` `buffers-sf2` | A | 3.8 | 预渲染和设备请求单因素对照，大库需另行确认 |
@@ -127,7 +127,7 @@ $lab = & ./eng/Testing/New-PlaybackBaseline.ps1 -BlockExperiment
 - `simulated`：6 种采样率（8,000、44,100、48,000、48,001、96,000、192,000 Hz）× 7 种帧序列 × 6 个块长（1、257、480、960、2,400、4,096）× 正常/尾块前强制欠载。通过生产环形缓冲验证有效样本不重不漏、末端补零、Buffering 时钟、保护区与拉取分配。实际 BASS 离线生成三种序列，另四种是人工样本；不是设备驱动验证。
 - `range`：16/400 轨、10 s、每秒 16,000 NoteOn，背景不读或按 512/12,000 帧读取；3 种顺序，每组先 3 次预热，后 40 对新范围和同范围。只计正式 `CompileForPlayback` 调用外墙钟与当前线程分配/JIT、进程 GC 暂停时间。与早期在编译器内部插入的计时不同，JIT 和 GC 不叠加到总耗时上。
 - `solo` 对部分矩阵另起控制器复验，不是 Solo 独奏；`slices` 是静默预取负例，覆盖 60 段跳读/监听变更、容量仅 7 条时回退、取消后续读。`prefetch` 只在测试宿主包装已完成的计划，比较直读、12,000 帧、8,192 条上限两臂，真实传输另对比计数和有序摘要。**不**对任意大样本或其他语义作等价承诺。
-- `block` 临时在工作目录生成两份源码实验副本，编译性替换限定在该副本的 Worker；匹配点消失、脚本或版本不符时中止。仅在同一实验副本内比较冷写 C → 原样 H → 保留每路一个块 X/Y → 原样 K。不把实验计数器、内存和时间混为主矩阵。严禁用实验副本替换真实安装。
+- `block` 临时在工作目录生成两份源码实验副本，替换限定在该副本的 Worker。匹配点消失、脚本或版本不符时中止。VI-0 的 `readblocks-1` 为旧产品与原型；[VI-e 的 `readblocks-2`](#verified-blocks) 为冷写 C → 每片重读 H → 产品读桥 X/Y → 每片重读 K。上面的单轮可检查采集，正式对照需 `-Repeat 3`。不把实验计数器、内存和时间混为主矩阵。严禁用实验副本替换真实安装。
 - `windowend` 10 分钟同窗跟随至自然结束，再从最后 10 秒冷/热与主动停；`windowcontrol` 长短、主动停和安静尾部。`window` 实窗 8 种顺序项 × 2 轨数 × 2 密度；`restore` 400 轨每进程 1 次冷播再各听 6 次的 M/S 操作；`monitor` 批次 V 正常切换和超出命令容量被拒后检查回滚及下一次有效请求。`tooltip` 每轮 5 组各 7 个；`screen` 同时检查实际显示环境；`windowloop` 按应用现有机制观察 UI 自动重播，勿与离线循环比较吞吐。
 
 ### 增量编译的补充计时
@@ -1391,3 +1391,717 @@ $diag = ./eng/Testing/Compare-PlaybackQueryPairs.ps1 -Suite rolling `
 $diag.Investigate
 $diag.Metrics['sum/fixed/totalMs']
 ```
+
+
+<a id="verified-blocks"></a>
+
+## 13. VI-e：复用已验证 PCM 块（M0 / M2）
+
+[需求、实现与验证记录](../../misc/Midora-Editing-and-Playback-2026-12-21/30-Batch-VI-e.md) · [读桥回归](../../src/midora-audio/Midora.Audio.Bass.Tests/VerifiedPackReadTests.cs) · [原生混音与旁路](../../src/midora-audio/Midora.Audio.Bass.Tests/BassMidiRendererIntegrationTests.VerifiedPack.cs)。
+
+### 13.1 版本与执行（构建及离线 S，真实输出 A）
+
+1. 按 §1 分别冻结改前和候选普通 Release 配对为 `$before`、`$after`。两侧都必须包含 VI-d 的滚动读者、协议 5 和相同探针入口。不要对普通版加入实验标记。正在开发时只在确认差异后传 `-AllowProductChanges`。**在同一候选输入上**额外构建 `-BlockExperiment`，记录打印的独立 subject 路径为 `$counted`，不得混用其 Worker 或替代普通版。实验脚本的源码锚点不匹配会明确失败。
+2. 先执行静默门；任何真实输出都要有当前任务明确许可并先复核 §11.1 电平，实窗另行许可。下列示例不包括实窗。保持默认真实端点、48 kHz、50 / 100 ms 请求与预渲染、500 voices、Limiter 开、−90 dB、同一合成测试样本。测量期间不要并发编译或另播同组任务。每条命令保存输出的 Result 路径；任何异常先查明，禁止摘除坏轮或把强制缺帧算成成功。
+
+```powershell
+$run = './eng/Testing/Test-PlaybackBaseline.ps1'
+# S。编译和常规静默测试见 README。原生混音需 §12.12 的 BASS 及测试音色环境。
+foreach ($subject in $before,$after) {
+    & $run -Subject $subject -Suite startlevel
+    & $run -Subject $subject -ProbeReference $before -Suite cache -Repeat 3
+}
+# A。保留两侧的 overhead 校准。可将实验放在任意两次普通采集之间。
+foreach ($subject in $before,$after) {
+    & $run -Subject $subject -ProbeReference $before -Suite overhead -Repeat 3 -AllowRealtimeAudio
+}
+foreach ($i in 0..2) {
+    $order = @($before,$after)
+    if ($i -eq 1) { [array]::Reverse($order) }
+    foreach ($subject in $order) {
+        & $run -Subject $subject -ProbeReference $before -Suite matrix -First $i -AllowRealtimeAudio
+    }
+}
+& $run -Subject $counted -Suite block -Repeat 3 -AllowRealtimeAudio
+```
+
+- `cache` 是保留历史条件的切片对照：读者适配器每次释放临时槽，是否手工保留整块由原来的基准代码控制。它不是产品的命中率或播放耗时。
+- 主判据取 **普通版** M0，三轮顺序 A0 B0 B1 A1 A2 B2。CPU 按每个任务首尾的 Worker 累计 CPU ms 除以自身观察秒数，包含准备和停止；主进程与两端合计另列。文件 API 读取含非 PCM，不等于物理磁盘 I/O。复查第二组时按 §12.4 互换先后，起始轮次 3～5，比较器再加 `-Counterbalance`，不要把两组混为一轮。
+- 独立 `readblocks-2` 版本只在临时生成的 Worker 改变读取策略并观测。每轮 1,600 / 16,000 NoteOn/s × 16 / 400 活跃轨，每组同一进程冷填 C，再 H/X/Y/K。H、K 每片重新读验到单一 scratch；X、Y 走实际读桥。不是在普通版切换开关。M2 的 `blocks` 计实际完成校验的完整 Pack 记录，`requests` 计拆到记录内的片段（含复用），不是系统调用数。旧 `readblocks-1` 报告仍可按原规则单读，不能充当当前证据。
+- `BlockTrace` 行以同次播放顺序关联，23 列依次为：组内序号（1～5）、复用开关、QPC 频率、Worker 接受 / 首次开始读 / 启动设备前 / 最后完成读的 QPC、启动前已完成的记录数与载荷字节、启动前 / 全任务实际读验累计 QPC ticks、槽数、峰值借用、结束占用、整块直达、切片复用、旧读 / 回退次数、不同 entry 数、完整命中 0～53 的 entry 数、合成帧数、读 / 写等待次数、读者释放统计份数。按读验完成时刻分段，跨越启动点的读取计入后段。该计数在独立线程，累计读取时间不是启动延迟或首个有效帧的交付时间。
+- C 无命中，H/X/Y/K 无事件查询、合成、写入，每路都必须覆盖 32 B PCM 头、52 × 131,072 B、尾 96,256 B。X、Y 各为 864 条、110,592,512 B，另加每条记录 96 B 的真实 Pack 头。记录数不能只看开始播放以后的部分。对照关闭与并发清理后无占用、不串代。
+
+### 13.2 使用归档复核（S）
+
+```powershell
+$root = './eng/Testing/Baselines/Playback-VIe'
+./eng/Testing/Export-PlaybackBaseline.ps1 -Check $root
+$a = @(0..2 | ForEach-Object { "$root/em0$_.json.gz" })
+$b = @(0..2 | ForEach-Object { "$root/em3$_.json.gz" })
+$r = ./eng/Testing/Compare-PlaybackRolling.ps1 -Baseline $a -Candidate $b -BlockReport "$root/eb.json.gz" -FailOnRegression | ConvertFrom-Json -AsHashtable
+$r.Metrics[$r.Target].WorkerMS
+$r.Blocks['16000/400']
+$r.Review
+./eng/Testing/Test-PlaybackBlockRead.ps1 -Archive $root
+# 复核额外六次进程采集后运行。两组三轮分别检验，禁止合并后抵消异常。
+$t = ./eng/Testing/Read-PlaybackBlockPairs.ps1 -Archive $root -AsData
+$t.Passes
+$t.Checks | Where-Object Both
+# 复核读桥、松键和首次补环三项合并后的普通版，两组各自过门；不借用前一版的停止复查臂。
+$z = ./eng/Testing/Read-PlaybackBlockPairs.ps1 -Archive $root -Cumulative -IncludeStopReview -AsData
+$z.Passes
+$z.Checks | Where-Object Both
+$z.StopReview | Select-Object Diagnostic,Review
+# 分别保留两组三轮原阈值。Pairs 只用于诊断：同布局同次序 0↔3、1↔4、2↔5 各版之差的绝对值中位；
+# Delta 为六对候选减参考的中位，ReferenceFirst / CandidateFirst 分别取各自三次差值中位。
+$z.Checks | Where-Object Both | ForEach-Object { [pscustomobject](@{Case=$_.Case;Metric=$_.Metric} + $_.Pairs) }
+```
+
+- 回读 M0 旧、新各三份与 M2 一份（含三轮）。同一轮的两侧比较必须保留来源、样本、频率、设备和测量客户端；M2 候选须与 M0 候选同一产品输入、SDK 及原生三库，但计数 Worker 不能冒充普通版。归档中不含本机素材、私人路径或录音。
+- 两个独立门：高密度 400 轨全热 Worker CPU 三轮中位新/旧 ≤0.30，完整读取次数的 `(median(X)+median(Y))/(median(H)+median(K))` ≤0.10。需要逐项复核 Review，不把少量接近零的毫秒读数直接解释为性能退化。无 `-BlockReport` 仍走 §12 的 VI-d 冷播判据。
+
+<a id="block-review"></a>
+
+### 13.3 专项复查结束时间（重采 A，回读 S）
+
+本次两组都需要复核的布局：1,600 事件密度（NoteOn/s）补空轨至 400、16,000 NoteOn/s × 100 实轨。保留每组冷播和热播。仍须按 §13.1 单独完成实机授权与电平检查，先后顺序与对应两组 M0 一致。只在隔离测试程序里缩小循环范围，**不改变产品**。和 VI-d 的 `-MatrixReview` 不同。以交错顺序在整矩阵之后复测，再发起任何后续压力测试。
+
+```powershell
+# A。先完成 §13.1、§13.2 全部六对 M0。每份命名 ebr<版><轮>，0 改前，3 改后。
+foreach ($i in 0..5) {
+    $order=@($before,$after)
+    if ($i % 2) { [array]::Reverse($order) }
+    foreach ($subject in $order) {
+        & $run -Subject $subject -ProbeReference $before -Suite matrix -First $i -BlockReview -AllowRealtimeAudio
+    }
+}
+# S。回读前须按 §5 的归档规则分开保留新旧结果和专项报告。
+$t = ./eng/Testing/Read-PlaybackBlockPairs.ps1 -Archive $root -IncludeStopReview -AsData
+$t.Repeated
+$t.StopReview | ForEach-Object { $_.Metrics['16000-100-active-full-H'].CompletionToReturnMs }
+```
+
+- 单组可用 `Compare-PlaybackRolling.ps1 -BlockReview`；第二组加 `-Counterbalance`，不用 `-BlockReport`、`-FailOnRegression`，不产生 TargetMet 字段。按 §12 中的独立观察时钟核对最后一次调用、回执与返回差值、ReadyToStopMs 和最慢样本；时间分布与 CPU 分列。不可替代正常 M0/M2。
+- `Test-PlaybackBlockRead.ps1` 的正反例回归需要完整第一组和专项第一组。仅在自建临时目录改坏副本，原始报告不变。
+
+<a id="block-realwindow"></a>
+
+### 13.4 单独复查四种轨道布局的实窗起播和解除编辑锁（重新采集 W+A，回读 S）
+
+保留 §11 的启动见证和 §12.7 的桌面停止通知。两套采集均用相同的 **−90 dB 标准合成输入**，不加入 Supply、设备变种、外部库、额外窗口、输入注入或新的轮询任务。先按 §11.1 核对同一构建电平。启动见证版不能代替 §13.2 的普通产品，解锁见证也不能代替不带该诊断的启动时间。以下命令只在拿到**当前实窗及实时音频两项许可**时执行，分别保存每份结果。
+
+```powershell
+# $q0/$q3：-StartupExperiment 的改前、候选 subject。护栏与 §11.1 相同。
+$run = './eng/Testing/Test-PlaybackBaseline.ps1'
+foreach ($diagnose in $false,$true) {
+    foreach ($i in 0..5) {
+        $order = @($q0,$q3)
+        if ($i % 2) { [array]::Reverse($order) }
+        foreach ($subject in $order) {
+            & $run -Subject $subject -ProbeReference $q0 -Suite startup -StartupCase cross -First $i `
+                -StartupWork:$diagnose -StartupRelease:$diagnose -AllowWindow -AllowRealtimeAudio
+        }
+    }
+}
+```
+
+- 两套分别归档为 `xcross<版><轮>`（无工作量诊断）、`uxcross<版><轮>`（含解锁时刻），每套 12 进程 × 8 次完整播放。只在 `cross` 同时要求两个桌面开关，旧的仅工作量、混入 Supply 或错误参数仍拒绝。每个进程的四份工程按布局成对，先冷后热，共 8 条。0/2/4 顺序为低 16、高 400、低 400、高 16；1/3/5 相反。每个布局 18 秒、16 Channel，所有 16 路都要验证，不能把空轨、首启与后一项拼在一起。
+- 仍采用 §12.7 的时钟，`ToReadyMs` 是从 Worker 记录终态（t53）到探针发现，不等于用户必须等待的时间；`ToReleaseMs` 是到实际解锁通知，`ReleasePollMs` 是之后的观察差。先对照原值与最慢样本再看中位；`Test-PlaybackStartupComparison.ps1` 可另传 `-ReleaseProbe "$root/uxcross30.json.gz"` 验证缺时钟、错布局、错命中数等反例。
+
+```powershell
+$root = './eng/Testing/Baselines/Playback-VIe'
+foreach ($first in 0,1) {
+    $rounds = @($first,($first+2),($first+4))
+    foreach ($tag in 'xcross','uxcross') {
+        $a = @($rounds | ForEach-Object { "$root/${tag}0$_.json.gz" })
+        $b = @($rounds | ForEach-Object { "$root/${tag}3$_.json.gz" })
+        $m = @('Submit','PlanToStageMs','PrefixMs','DeviceMs','FirstProducerMs','WorkerReadMiB','WorkerCpuRate','TotalCpuRate','ToReadyMs')
+        if ($tag -eq 'uxcross') { $m += 'ToRetireMs','RetireMs','ToReleaseMs','ReleasePollMs' }
+        $rows = ./eng/Testing/Read-PlaybackStartupPairs.ps1 -Before $a -After $b -Measure $m -AsData
+        $rows | Where-Object Test -eq 'cross/400/1600/hot' | Select-Object Test,Metric,Before,After
+    }
+}
+```
+
+**固定布局，只交换改前 / 候选先后。** 如果反向布局的停播或输入异常，额外跑 7、9、11；每次都旧版先、候选后，始终启用同一组解锁见证。即上面采集脚本将 `$diagnose` 固定为 `$true`，轮次改为 `7,9,11`，删除随奇数翻转版本顺序的那一行。回放脚本令 `$first = 7`、`$tag = 'uxcross'`。此组不归入普通版，也不混算原来 1/3/5 的中位数。
+
+- `PlanToStageMs` 只对主播放取同一请求标记的 t21 − t14：从计划准备好至缓存准备开始，包括发起、交接和排队，不是读盘耗时。t21～22 用 `CacheStageMs`；设备准备另看 `DeviceMs`。等待可能发生在不同线程，不能把相邻阶段的中位数相加来解释整段中位数。
+- 核对反序条件时必须同时记录首项、非首项、冷填和整段热播。以 `Test`、`Rounds` 和单次 `Raw` 对齐；实际解锁与探针观察时间分别判读。首个窗口的设备启动波动、UI 等待、已热的 PCM 读取和收尾不是一个阶段。
+
+<a id="block-more"></a>
+
+### 13.5 短播、切换与硬件扩展的独立样本
+
+[VI-e 留档](Baselines/Playback-VIe/index.json)。**下列回读均离线**。启动报告沿用 §11 的校验、同一设备与 D1。版本 0 是 VI-d 完成后的参考，不是 VI-0 初版；版本 3 是 VI-e 候选。Window 证据均来自含时钟的隔离程序，时长不能替代无插桩版本。缺项、未交付、故障、取消不能算作 0 ms。
+
+| 组 | 命名与回读方式 |
+|---|---|
+| x | `x<标签>0`、`x<标签>3`，每侧 3 独立进程。标签默认同 `-StartupCase`。mini 为 quick 的 `-MinimalStartup`；ui 为 ui-pitch；qmin、qmax、qs 分别是 quick 的 20/5 ms、2,000/200 ms 和授权大音色库。 |
+| y | 同一条件交换版本先后，另取第 3～5 轮。与第 0～2 轮分开报告。不要用相邻但轮号不同的输入凑成一对。 |
+| v | 复核短命令的独立进程。seek、edit、fresh 各 6 对，轮号 6～11，每次只跑 1 轮；偶数轮 seek、fresh 先 0，edit 先 3，奇数轮反之。使用同配对、同探针配置，不引入额外 CPU 观察线程。 |
+| xlng | 普通 600 s 全程冷播＋原位热 2 s 手停。0、1、2 轮各一对。xlongclock 独立加长时钟采集，不并入此组。 |
+
+回放短命令。先按轮次核对原值，再比较不同顺序；`$t` 保留每个操作的 `Before/After/Delta.Raw`、中位、最坏与不可用轮次。注意 `Measure` 不能用于混合未启用的仪器，例如普通探针没有 `-StartupRelease` 对应的字段。
+
+```powershell
+$root = './eng/Testing/Baselines/Playback-VIe'
+$m = 'Submit','InputMs','PlanToStageMs','CacheStageMs','WorkerReadMiB','WorkerCpuRate',
+     'WorkerCpuMs','FirstWorkerCpuMs','RemainingWorkerCpuMs','DesktopCpuMs','TotalCpuMs','Stop','ToReadyMs'
+foreach ($tag in 'seek','edit','fresh') {
+    foreach ($p in 'x','y','v') {
+        $a = @("$root/$p${tag}0.json.gz")
+        $b = @("$root/$p${tag}3.json.gz")
+        if ($p -eq 'v') {
+            $a = @(6..11 | ForEach-Object { "$root/v${tag}0$_.json.gz" })
+            $b = @(6..11 | ForEach-Object { "$root/v${tag}3$_.json.gz" })
+        }
+        $t = ./eng/Testing/Read-PlaybackStartupPairs.ps1 -Before $a -After $b -Measure $m -AsData
+        $t | Where-Object Metric -in 'Submit','WorkerCpuMs' | Select-Object Test,Metric,Rounds,Before,After,Delta
+    }
+}
+```
+
+- 主播放 `WorkerCpuMs` 是本次动作内的 Worker 进程 CPU，`DesktopCpuMs` 含主端和测量代码。首次观察到 Playing / Buffering 后读取进程快照；`FirstWorkerCpuMs` 是到该快照为止，`RemainingWorkerCpuMs` 是在**同轮**用总数减去快照。前者不等于设备首次接到数据，后者也不只包括合成。用同一进程各命令的 CPU 毫秒求和，再跨轮取中位。不要把 ms/s、各自中位数或重叠时间段相加。
+- 进程时间来自 [ProcessSnapshot](../PlaybackProbe/ProcessSnapshot.cs)，在本机能看到约 15.625 ms 的读数粒度。校验要求可用的非负数、有效的正观察时长，两个进程的阶段快照都不能超出本次总量。命令缺证据时须查到原记录，不能用另一轮的分段数据补全。 同时校验两个进程的读取、写入字节数和操作次数、桌面托管累计分配的整数、非负和阶段顺序。可用 `-Measure FirstWorkerReadMiB,RemainingWorkerReadMiB,WorkerReadMiB` 取同一次动作首次观察到 Playing / Buffering 后立即取样的 Worker 累计 API 读量、此后至操作结束差量及全量；两段每轮相加等于同轮全量（输出分别四舍五入）。不是设备 Start 时刻或专属 PCM 读数，勿将两个中位数相加。
+
+### 13.6 复核极端缓冲的实际解锁与观察延迟
+
+仅实窗和实时音频都获当次授权时，使用 §13.4 同一组见证版和相同的探针引用。按轮号 6～11 各跑一对，偶数轮先旧后新、奇数轮反过来；另做相反顺序、不传 `-StartupWork -StartupRelease` 的对照。两套对照单独分析。
+
+```powershell
+# W+A，举例：旧版第 6 轮。其余轮、候选显式替换 Subject 和 First。
+./eng/Testing/Test-PlaybackBaseline.ps1 -Subject $q0 -ProbeReference $q0 -Suite startup `
+    -StartupCase quick -First 6 -Ahead 2000 -Request 200 -StartupWork -StartupRelease `
+    -AllowWindow -AllowRealtimeAudio
+
+# S，已归档的原始结果，不启动设备
+$root = './eng/Testing/Baselines/Playback-VIe'
+foreach ($tag in 'uqmax','vqmax') {
+    $m = @('Submit','ToReadyMs','WorkerCpuRate','PlanToStageMs','CacheStageMs','WorkerReadMiB')
+    if ($tag -eq 'uqmax') { $m += 'ToRetireMs','RetireMs','ToReleaseMs','ReleasePollMs' }
+    ./eng/Testing/Read-PlaybackStartupPairs.ps1 `
+        -Before @(6..11 | ForEach-Object { "$root/${tag}0$_.json.gz" }) `
+        -After  @(6..11 | ForEach-Object { "$root/${tag}3$_.json.gz" }) -Measure $m
+}
+```
+
+- `uqmax` 的 `desktop-release-max-1` 只允许合成 16 轨、1,600 音符/秒、4 s、quick、全范围、2,000/200 ms、标准顺序、全冷→全热，两项开关缺一不可。这个例外不把其他 `desktop-release-1` 或普通 quick 改为最大缓冲。对照 `vqmax` 使用正常采集；不要直接用 `uqmax` 的主窗总延时代替它。
+- t53 到 Stopping 是有符号值（通知次序可能相反）。以 `ToReleaseMs` 复核主窗何时真正恢复编辑，再核对 `ReleasePollMs`，不要误将采集间隔算到应用里。损坏验证可将 §11 的 `Test-PlaybackStartupComparison.ps1` 命令中的 `-ReleaseProbe` 换为 `"$root/uqmax36.json.gz"`。
+
+追加 12～29 轮（仅 `uqmax`，12～17 和 24～29 对调先跑版本），合计 24 对；将上例两处范围都改为 `6..29`，只跑 `uqmax`。输出在 ≥20 对时附 p95，≥100 对才列 p99。可再选 `CopyToReleaseMs`（t40 首次复制→解锁）和 `CommandToReleaseMs`（t2 命令→解锁），**均含实际播放，不是终态后的等待**；使用同样长度与停止条件配对。两者和 `ToReleaseMs` 对照，识别终态发生相位的变化。 `CopyToTerminalMs`（t40→t53，含播放）用于分离播放区间，`TerminalAndRetireToReleaseMs` 从 t53 和主窗开始退役两者较晚的一刻计至解锁，用于区分退役开始的早晚和两个条件都具备后的余量。后者需记录主窗两个时点。
+
+### 13.7 试听、换键和取消的单独复核（S）
+
+```powershell
+$root = './eng/Testing/Baselines/Playback-VIe'
+foreach ($tag in 'ui','pitch','handoff','auditions','gestures','settings') {
+    $sets = 'x','y'
+    if ($tag -in 'ui','auditions','gestures') { $sets += 'v' }
+    foreach ($p in $sets) {
+        $a = @("$root/$p${tag}0.json.gz")
+        $b = @("$root/$p${tag}3.json.gz")
+        if ($p -eq 'v') {
+            $a = @(6..11 | ForEach-Object { "$root/v${tag}0$_.json.gz" })
+            $b = @(6..11 | ForEach-Object { "$root/v${tag}3$_.json.gz" })
+        }
+        $pitch = $tag -in 'ui','pitch','handoff'
+        $m = 'Submit','InputMs','FirstProducerMs','InputToGateMs','InputToDeliveryMs','TotalCpuMs','WorkerCpuMs'
+        $data = ./eng/Testing/Read-PlaybackStartupPairs.ps1 -Before $a -After $b -Measure $m -IncludePitch:$pitch -AsData
+        $data | Where-Object Metric -in 'Delivered','CopyMs','Submit','InputToDeliveryMs' |
+            Select-Object Test,Metric,N,Rounds,Unavailable,Before,After,Delta
+    }
+}
+```
+
+- `-IncludePitch` 额外读取纯音高（P1），按操作序号区分连续同键。与正式试听（t40）分开。准备 `ReadyMs` 为按下→t61，`CopyMs` 为按下→t62，`EndMs` 为松手→t63。若刻意短按一侧没有复制，配对的 `CopyMs` 在 `Unavailable` 列出轮号；**看同一行程 `Delivered` 的两侧 Raw（0 / 1）**，不能把缺测当成零毫秒，也不能把两边均已交付的子集当作全部按键。未启用此开关仍只输出主播放与正式试听。纯音高不是正式预览。
+- `vui`、`vgestures` 偶数轮先新、奇数先旧，`vauditions` 相反，每进程一轮。相应 `-StartupCase` 为 `ui-pitch`、`gestures`、`auditions`。手势/设置中的取消和换键用 `Compare-PlaybackStartup.ps1` 逐次核对，不以最后一次成功接回主播放来代表之前的操作。
+
+### 13.8 取消、跨实例、长曲及恢复
+
+- `x/y` 的 `main`、`fault`、`cancel`、`barrier`、`lead`、`silent` 都跑 0～2 和换序的 3～5 轮。分开记录首帧、实际停止及后续任务。故障和取消没有首帧，使用原始 `interruption` 行核对，不能拿下次成功的 t40 往前补。另开 §11 的专用 StartupSlots 构建，做 3 轮 `slots`。探针刻意延迟首个热读槽，并验证解除阻塞和重试均只播前 2 s 后手停，检验退出和再播，不向用户实际缓存注入错误。这里的阻塞与 Pack 验证槽溢出是不同路径。
+- 双实例须同时取得实窗与真实音频许可，并在本机离线核对电平。A、B 分开启动匹配的启动计时版；均为 `-Suite startup -First 0 -Repeat 1 -AllowWindow -AllowRealtimeAudio`，A 加 `-StartupCase main`，B 加 `-StartupCase cancel`。两条命令约隔 6.5 s，另外再隔约 25 s 重做一组，**最终以 QPC 覆盖检查为准**。脚本必须能找到覆盖 B 从取消到重试结束的 A 的完整播放，且是期望的冷或热，不能以并存两个 PID 代替。
+- `long` 每轮 600 s 实播至自然结束，再从同一起点热播 2 s 后提前停止。每轮每版重新启动进程，`-First` 依次 0、1、2；第 1 轮调换先后。另做 `long-clock` 各一次，不并入普通样本，不用单次最大间隔推断百分位。额外时钟的意义见 §11。第一次普通版保留前 256 例。按 §12.6 加跑诊断 `wclongclock3`、`wclongclock0`（新→旧）各一次，`-StartupCase long-clock -StartupWork -First 6 -Repeat 1`，其余与本节条件相同。独立保存每个最大值的 QPC，核对 Input 间累计 GC 暂停差。`Compare-PlaybackStartup.ps1 -Baseline "$root/wclongclock0.json.gz" -Candidate "$root/wclongclock3.json.gz"`。
+
+```powershell
+$root = './eng/Testing/Baselines/Playback-VIe'
+foreach ($suffix in '','hot') {
+    ./eng/Testing/Test-PlaybackStartupOverlap.ps1 -Main "$root/eumain$suffix.json.gz" -Cancel "$root/eucancel$suffix.json.gz"
+}
+$a = @(0..2 | ForEach-Object { "$root/xlng0$_.json.gz" })
+$b = @(0..2 | ForEach-Object { "$root/xlng3$_.json.gz" })
+./eng/Testing/Read-PlaybackStartupPairs.ps1 -Before $a -After $b -Measure Submit,OpenToSubmitMs,CacheStageMs,FirstProducerMs,WorkerCpuRate,WorkerReadMiB,TotalCpuRate,ToReadyMs,Stop
+foreach ($name in 'xslots3','xlongclock0','xlongclock3') {
+    ./eng/Testing/Compare-PlaybackStartup.ps1 -Candidate "$root/$name.json.gz"
+}
+```
+
+### 13.9 实窗多组复核、复测安排与缺样检查（回读 S）
+
+[Read-PlaybackHotStartup.ps1](Read-PlaybackHotStartup.ps1) 是本轮**配对组**的执行清单和入口，不打开程序或设备。沿用 [Compare-PlaybackStartup](Compare-PlaybackStartup.ps1) 的逐次交付、进程计数、故障与重试核对，[Read-PlaybackStartupPairs](Read-PlaybackStartupPairs.ps1) 的同一行程独立进程测量。另核对跨组探针与程序身份、各轮序号、前后文件起止时间、重复的 PID + 启动时钟、设备设置及样本条件。先跑完整归档的 `-Check`；单独指定 `-Group` 只能验证所选范围。不是签名校验。未配对的专项（两实例重叠、首槽、附加时钟）用 §13.8。
+
+```powershell
+$root = './eng/Testing/Baselines/Playback-VIe'
+./eng/Testing/Test-PlaybackHotStartup.ps1 -Archive $root
+# 仅回读常用布局。去掉 -Group 可回读全套，含额外的历史比较。
+$t = ./eng/Testing/Read-PlaybackHotStartup.ps1 -Archive $root -AsData `
+    -Group xquick,xcross-even,xcross-odd,xlng `
+    -Measure Submit,InputMs,WorkerReadMiB,FirstWorkerReadMiB,RemainingWorkerReadMiB,WorkerCpuRate,TotalCpuRate,Stop
+$t | Select-Object Group,Test,Metric,N,@{n='Old';e={$_.Before.Median}},@{n='New';e={$_.After.Median}}
+```
+
+- 组名和报告名：`x` 常规，`y` 重新取样、交换前版与候选先后，`v` 独立进程换序复核，`u` 主窗解锁诊断。组名后接 0（旧）或 3（新）。一次运行三个进程的组不加轮号，每个进程独立执行；单进程组再加 `-First` 整数。例：`xquick0` 对 `xquick3`；`vseek06` 对 `vseek36`。四布局的报告文件名不含 `-even/-odd/-repeat`。读数脚本的 `Register` 指明每组的每一对谁先跑；全组照此顺序，**不同轮号、不同探针的时间不可混合**。
+- 除已列的复查，`vseek/vfresh/vquota/vlead/vbarrier/vcancel/vsilent/vfault` 逐场景做第 6～11 轮，偶数轮前版先跑，奇数轮候选先跑。`vedit` 反过来。都用原始 `-StartupCase`，不传 `-StartupWork`。对有主任务的行，`FirstWorkerReadMiB` 截至主窗第一次观察到 Playing/Buffering，`RemainingWorkerReadMiB` 为后续，按同一进程原始字节相减，不是磁盘设备计数，也不是 §13.2 的 PCM 精确预读边界。
+- 另做 `d0x`：用冻结的 d0 启动见证版替代旧版，先在该版单独通过 `startlevel`，新旧均以与 x 组相同的 VI-d 启动版作 `-ProbeReference`。按 §13.4 重做六轮四布局；另按 mini、quick、seek、edit、quota、combined、handoff、ui、preview、gestures 的顺序每项一对，各 0～2 轮，首项旧版先、次项新版先，以此交替。不能把 d0→e 的变化全归给 e。
+
+**前段、后 4 s 与终点。** 四布局配对自动加入 `Publish2To6Ms`（2 s 事件前缀发布到 6 s 的间隔）、`Publish6AfterCopyMs`（6 s 水位发布相对 t40）、`PublishEndAfterCopyMs`（终点发布相对 t40）。追加 `CopyToTerminalMs` 查看 t53 确认，不是末次发布。先发后复制返回负数。仅完整 cross 固定样本使用；前段最多记录至第 400,000 帧，另有终点。48 kHz 可核对两个前缀水位和期望事件数。更高采样率落在记录范围外的水位缺测，不冒充 0 或据终点插值。热播需所有查询窗都已抑制、总数和终点正确。反例脚本用 `xquick` 和 `xcross-even`，只改临时副本。
+
+### 13.10 短命令的同版波动（重采 W+A，回读 S）
+
+`jbarrier`、`jcancel`、`jsilent`。按 §13.4 准备、各自离线核准电平后，仍用同一参考和相同的 D1 见证版。按场景依次执行，每个场景 12～19 轮，**每次一个独立进程**。原 `-StartupCase` 去掉 j，`-First` 指定轮次、`-Repeat 1`，两项交互许可与 §13.4 相同。每轮按顺序各跑 4 次：
+
+- 偶数轮：a0、a3、b3、b0。
+- 奇数轮：a3、a0、b0、b3。
+- a、b 各自是新旧对照，另比较同轮同一构建的 a 与 b，不把两次测量当成两个独立的版本。用相同轮号、相同程序身份、不同 PID + QPC 的两个样本估计短时间内的同版波动。不能将其当作置信区间或从跨版中位差简单扣减。
+
+```powershell
+$root = './eng/Testing/Baselines/Playback-VIe'
+foreach ($tag in 'barrier','cancel','silent') {
+    $g = "j${tag}a","j${tag}b"
+    $r = ./eng/Testing/Read-PlaybackHotStartup.ps1 -Archive $root -Group $g -AsData
+    foreach ($v in 0,3) {
+        $a = @(12..19 | ForEach-Object { "$root/j${tag}a$v$_.json.gz" })
+        $b = @(12..19 | ForEach-Object { "$root/j${tag}b$v$_.json.gz" })
+        ./eng/Testing/Read-PlaybackStartupPairs.ps1 -Before $a -After $b -Measure Submit,InputMs,WorkerCpuMs,RemainingWorkerCpuMs,TotalCpuMs,NextPublishMs,Stop
+    }
+}
+```
+
+### 13.11 轮询、输入与 WPF 重绘（重采 W+A，回读 S）
+
+沿用 §13.4 的四份 18 s 工程和电平检查，改为 `-StartupCase clock -StartupWork`，**不**传 `-StartupRelease`，其余保持 D1、A、默认缓冲、独立进程。6～11 轮各一对，参考和候选首发交替，偶数轮旧版先跑。每一轮只传一个 `-First` 和 `-Repeat 1`。`wcclock` + 版本（0/3）+ 轮号。五路时钟计数和最大值见 §12.6。两版都用同一个工作量探针；独立时钟在观察到播放后启动，不能反推首帧前的间隔。
+
+```powershell
+$root = './eng/Testing/Baselines/Playback-VIe'
+./eng/Testing/Read-PlaybackHotStartup.ps1 -Archive $root -Group wcclock-even,wcclock-odd `
+    -Measure Submit,InputMs,PollMaxMs,FrameMaxMs,QueueMaxMs,WakeMaxMs,TimerMaxMs,DispatchMaxMs,PauseMs,WorkerCpuRate,TotalCpuRate,ToReadyMs,WorkerReadMiB,PreJit,PostJit,PostUiJit,PostPause
+```
+
+另可只读每个观察窗口的五路峰值，不必在多次采集之间手动匹配序号。仍先通过同组同源、独立进程和完整起停校验，不会因切换输出形式跳过比较。仅限上述带工作量计数的两组：
+
+```powershell
+$clocks = @(./eng/Testing/Read-PlaybackHotStartup.ps1 -Archive $root -ClockDetail -AsData)
+if ($clocks.Count -ne 96) { throw 'Expected 2 builds x 6 rounds x 8 commands.' }
+$clocks | Where-Object Test -eq '16/1600/hot' | ForEach-Object {
+    $command = $_
+    $_.Peaks | Select-Object @{n='Round';e={$command.Round}}, @{n='Arm';e={$command.Arm}},
+        Source,TotalOver50,Milliseconds,StartFromFirstMs,EndFromRetiredMs,InputPauseMs
+}
+```
+
+`Arm=0` 是 VI-d 对照；`3` 为本阶段。每个命令的 PollMaxMs 是探针轮询最大间隔，不是某次重绘时长。`Peaks` 五项互相独立：WPF Rendering、独立线程投递至 Input、该线程的唤醒间隔、17 ms 延时至线程池续体、续体返回 Dispatcher。TotalOver50 是该通道全部超过 50 ms 的次数，不是只数最多保留 256 条的慢样本明细。峰值间隔起点相对 t40，终点相对 t53（正值表示晚于 Worker 收尾标记）。InputPauseMs 只对 Input 峰值给出首尾 GC 总暂停计数之差；这不是该延迟的原因分类。
+
+### 13.12 镜像时钟与拒绝组（重采 W+A、回读 S）
+
+- 沿用 §13.11；第 12～17 轮每轮四个独立进程。偶数轮顺序 `jclocka0 / jclocka3 / jclockb3 / jclockb0`，奇数轮交换 0、3；每个文件名再追加轮号。版次随轮换序、工程顺序随轮反转。`-ClockDetail` 不指定组仍只读 §13.11 的 96 条，镜像单独读。将每个布局同轮的 b−a（同版）和按先后互换的两次 3−0（跨版）分开；不能合并成 12 对独立环境。工作量见证探针与普通计时分开。
+- 回读遇到真实欠载时仍拒绝计时。VI-e 的 `Playback-VIe-Rejected` 另存一次 VI-d 冷播欠载，保存成功恢复和播放到末帧的事实；不能混在通过样本里。导出到新目录使用 `Export-PlaybackStartupRejections.ps1 -Destination <新目录> -Reports @{'rejected-clock-before-10'='<原始运行目录>'}`，需匹配冷播的失败记录、同一 Worker 的回调短读、之前已可见的事件范围、最终计数和退休位置。不是任意失败都当作这一反例。
+
+```powershell
+$base = './eng/Testing/Baselines/Playback-VIe'
+$rows = @(./eng/Testing/Read-PlaybackHotStartup.ps1 -Archive $base -Group jclocka,jclockb -ClockDetail -AsData)
+if ($rows.Count -ne 192) { throw 'Expected 6 rounds x 4 arms x 8 commands.' }
+./eng/Testing/Export-PlaybackStartupRejections.ps1 -Check "$base-Rejected"
+./eng/Testing/Test-PlaybackHotStartup.ps1 -Archive $base -UnderrunArchive "$base-Rejected"
+```
+
+### 13.13 VI-e 试听停止重入｜仅正确性
+
+原始拒绝包在 `Playback-VIe-Handoff-Rejected`。它来自关闭 PCM 缓存的事件乐器按键测试，不能从原日志判定停止来源。仅支持保留同一失效见证的未完成序列，取其第一个未完成轮，不把之前完成轮计为成功，也不要求重新出现偶发错误。
+
+```powershell
+$base = './eng/Testing/Baselines/Playback-VIe'
+./eng/Testing/Export-PlaybackStartupRejections.ps1 -Check "$base-Handoff-Rejected"
+./eng/Testing/Test-PlaybackHotStartup.ps1 -Archive $base -UnderrunArchive "$base-Rejected" -HandoffArchive "$base-Handoff-Rejected" -ForcedHandoff "$base/holdstop.json.gz"
+```
+
+- 受控复现只在隔离副本打点。与普通见证版使用相同合成样本及按键计划；**不**使用 `-ProbeReference`，不进计时配对，不能和预加载实验合用。仅当本轮显式获准实窗和实时音频，且通过离线信号保护后才执行最后一条。固定节奏输入不等同于实测按住墙钟时长。下例需工作树干净，主动检查产品变更后才可显式指定 `-AllowProductChanges`。
+
+```powershell
+$p = ./eng/Testing/New-PlaybackBaseline.ps1 -StartupExperiment -HeldHandoff
+./eng/Testing/Test-PlaybackBaseline.ps1 -Subject $p -Suite startlevel -HeldHandoff
+# 先用 Export-PlaybackBaseline.ps1 -Inspect <上一步 results.json> 检查完整性与电平。
+./eng/Testing/Test-PlaybackBaseline.ps1 -Subject $p -Suite startup -StartupCase preview -HeldHandoff -Repeat 3 -AllowWindow -AllowRealtimeAudio
+```
+
+- 在主程序向真实 Worker 成功入队后、调用确认等待前，从当前 STA 直接进入本窗口的失焦处理。t91 记录这次手势冻结值，t92 记录当场状态与可编辑标志；主程序不得在 t71 之前被清理。Stop 进入时间与 Worker 看到请求的先后不固定，不可要求 t47 与 t91 前后顺序。短按、常规、指定声部均应提前停止；`P2-again` 不中断、走到末帧，后续 P3、P4、返回主播放也要通过。无系统输入、无录音。只有受控测量构建附加测试委托，普通版无此钩子。
+
+### 13.14 试听修复普通对照与历史复测（重采 W+A、回读 S）
+
+- **不共用归因。** §13.13 是正确性见证；下列 g 组不含强制中断。0 表示**已使用新读桥、尚未修复松键**，即原 x 组的 3；3 表示**同一新读桥、已修复松键**。计时版沿用 `x` 的启动见证 `-ProbeReference`、D1、A、100/50 ms；不带 Supply、Work、Release 或 HeldHandoff。无见证的普通版、计时版分别先做 `startlevel`（glr、glw）与离线峰值检查，不能用正例替代。测试版本的产品源码、探针、SDK、Worker 与设备参数要逐一核对，独立重建的二进制不要求与前一个构建有相同哈希。
+- 先 `gx`，再 `gy`；都按 handoff、ui、preview、gestures、auditions、renew、quick 顺序，每项一个进程组 `-Repeat 3`。ui 对应 `-StartupCase ui-pitch`，renew 对应 `-StartupCase previews -Preparation PW0`，其余直接用标签。gx 从 `-First 0` 起，首对 0→3，第二对 3→0，依次交替。gy 改为 `-First 3`，每对先后对调。文件为前缀+标签+版本，例 `gyrenew0`。不把短按的尾部时长、整键门限、未提交的旧请求当作实际首帧。
+- `gcross`：§13.4 无工作量见证的 0～3 四轮四种布局，版本顺序依次 03、30、03、30。四轮共 64 次完整播放，用于检查改动后冷、热供给，不是主矩阵的替代样本。普通最终构建另跑 `gmid3`（普通 `-ProbeReference`、`-Suite buffers -Repeat 3`）。
+- `d0y` **与 g 无关**：§13.9 的 d0x 历史复测中，seek、quota、combined 追加换序（各 `-First 3 -Repeat 3`，依次 30、30、03）。仍用冻结的 d0 与修复松键前的 e，对照累计影响，不能把两组的时间合并后直接归因于读块。
+
+```powershell
+$base = './eng/Testing/Baselines/Playback-VIe'
+$groups = foreach ($tag in 'handoff','ui','preview','gestures','auditions','renew','quick') {
+    "gx$tag"; "gy$tag"
+}
+./eng/Testing/Read-PlaybackHotStartup.ps1 -Archive $base -Group ($groups+'gcross') -Measure Submit,InputToGateMs,InputToDeliveryMs,ToReadyMs,WorkerReadMiB
+./eng/Testing/Read-PlaybackHotStartup.ps1 -Archive $base -Group d0yseek,d0yquota,d0ycombined -Measure Submit,PlanToStageMs,CacheStageMs,WorkerCpuMs
+```
+
+### 13.15 单列松键替换阶段（不与强制中断混用）
+
+先按 §13.13 用当前源码制作独立 `-StartupExperiment -HeldStages` 构建（不能同时传 `-HeldHandoff`）。`New-PlaybackHeldStages.ps1` 只向临时副本加记号，没有强制 Stop、延时、额外音频、放宽异常检查或修改 Flush 方式。只给此副本传 `-HeldStages`：
+
+```powershell
+$subject = './.tmp/VI-Pair-<new>/subject'
+./eng/Testing/Test-PlaybackBaseline.ps1 -Subject $subject -Suite startlevel -HeldStages
+# 先离线查峰值；以下仅在获得实窗、实时音频许可后
+foreach ($n in 6,9) {
+    ./eng/Testing/Test-PlaybackBaseline.ps1 -Subject $subject -Suite startup -StartupCase preview -First $n -Repeat 3 -HeldStages -AllowWindow -AllowRealtimeAudio
+    if ($LASTEXITCODE) { throw 'Do not merge a failed round' }
+}
+```
+
+保留为 `hslv`、`hs6`、`hs9`，阶段时长取同机计数器差值。t70＝生产已暂停并确定 Gate；t93 编译返回，t94 准备写文件，t95 序列化后开始打开，t96 开始写入，t97 开始 Flush，t98 Flush 返回，t99 退出文件准备入队，t100 Worker 取件，t101 替换前，t47 实际替换后，t71 主进程收到确认。t99/100 要是同一代，t101/47 前沿必须匹配。t48 是设备回调取到越过前沿的音频，不表示实际声学时延。输入至 t70 可能包含等起播，不是缺供时长。以下仅离线读取：
+
+```powershell
+$base = './eng/Testing/Baselines/Playback-VIe'
+./eng/Testing/Read-PlaybackHeldStages.ps1 -Reports "$base/hs6.json.gz","$base/hs9.json.gz"
+./eng/Testing/Test-PlaybackHotStartup.ps1 -Archive $base -UnderrunArchive "$base-Rejected" -HandoffArchive "$base-Handoff-Rejected" -ForcedHandoff "$base/holdstop.json.gz" -HeldStages "$base/hs6.json.gz" -GateUnderrunArchive "$base-Gate-Underrun"
+```
+
+欠载反例必须是普通计时版 `preview` 结束、只有一轮违规的独立结果，不能用分段诊断代替。用 `Export-PlaybackStartupRejections.ps1 -Reports @{'rejected-gate-shortfall'='<failed directory>'} -Destination <new>`，另以 `-Check <new>` 校对第一个缺帧回调发生在替换窗口内、终态完整、分配与错误不混入。失败不入正例。
+
+### 13.16 短操作换序后的同版重复对照
+
+用 §13.14 的版本、参数和启动见证，不用分段或强制中断版本。按 6～11 逐轮，每轮依次 handoff、ui、auditions、renew、preview。每项用 4 个独立进程、各 `-First <轮号> -Repeat 1`。轮号加场景序号（从 0 计）为偶数则 0330，否则 3003；前两次为 a 对，后两次为 b 对，文件命名 `gj<场景><a或b><版本><轮号>`，例 `gjhandoffa06`。四个时间窗不重叠；a/b 只在同场景同轮号内配对。用同版的 a 与 b 的绝对差评估测量波动，两次异版差分别保留符号，须同时报告两组中位与每次动作的实际差值。某次对照失败保留失败、重新采整个四进程组，不能用另一构建临时补齐缺失的一臂。未用这批数字换算 VI-e 的读量与 CPU 收益。
+
+```powershell
+$groups = foreach ($tag in 'handoff','ui','auditions','renew','preview') {
+    "gj${tag}a"; "gj${tag}b"
+}
+./eng/Testing/Read-PlaybackHotStartup.ps1 -Archive ./eng/Testing/Baselines/Playback-VIe -Group $groups -Measure Submit,InputMs,Returned,InputToGateMs,InputToDeliveryMs,ToReadyMs,DeviceMs,WorkerCpuMs,TotalCpuMs,PlanToStageMs
+```
+
+### 13.17 主播放交接分段与 VI-d0 的镜像复查
+
+- `-StartupExperiment -PreparationStages` 单独构建。只在复制出的源文件中记时，`Midora.Common` 由本线程创建工作目录时临时接入记录器；不改变持久化、刷新、音频缓冲、读取线程或本机系统参数。先用 `-Suite startlevel -PreparationStages` 离线合成样本查峰值，报告 `prlv`。实窗、音频各获当次允许后，才用该目录按 seek、combined、quota 各跑 `Test-PlaybackBaseline.ps1 -Subject <dir> -Suite startup -StartupCase <tag> -PreparationStages -First 0 -Repeat 3 -AllowWindow -AllowRealtimeAudio`，分别为 `prseek0 / prcombined0 / prquota0`。不使用旧构建的 ProbeReference，不用这一组替代两版性能对照。
+- t14 计划返回；102 回到 UI，103 工作线程开始准备恢复存储，104 完成，105 准备申请任务临时目录。106 包含根目录检查，107 获得子路径所有权，108 取得目录身份，109 打开 active 文件，110 打开 manifest，111 写调用已返回，112 Flush(true) 返回；t21 已取得工作目录，开始整段缓存准备。113 即将进入 Segment 缓存准备，114 完成键计算，115 注册完成，116 获得租约，117 暂存文件准备结束，118～119 刷新该文件，120 构建计划完毕，121 读清单准备结束（同时记录 direct 命中总数）。t22 缓存准备返回，t23 计划写入后，t20 发送命令。配额禁用时没有 t114～121，不记成零耗时。差分包含其间控制代码与可能的调度暂停，不等于底层设备时间。
+- `d0j` 在 §13.9 的 VI-d0、VI-e（未改松键）两固定镜像，按 §13.16 相同规则跑 seek、quota、combined，`-First 6` 起逐轮至 11；前缀用 d0j 而非 gj。每臂一个新进程，不用分段版。例：第 6 轮 seek 首两次为 d0jseeka06、d0jseeka36；接着 d0jseekb36、d0jseekb06。
+
+```powershell
+$base = './eng/Testing/Baselines/Playback-VIe'
+./eng/Testing/Read-PlaybackPreparationStages.ps1 -Reports "$base/prseek0.json.gz","$base/prcombined0.json.gz","$base/prquota0.json.gz"
+$groups = foreach ($tag in 'seek','quota','combined') { "d0j${tag}a"; "d0j${tag}b" }
+./eng/Testing/Read-PlaybackHotStartup.ps1 -Archive $base -Group $groups -Measure Submit,InputMs,PlanToStageMs,CacheStageMs,Stop,ToReadyMs,WorkerCpuMs,TotalCpuMs
+# §13.15 的离线反例命令可再加 -PreparationStages "$base/prquota0.json.gz"
+```
+
+### 13.18 整段缓存与交接的进一步分解
+
+- 在 §13.17 的准备分段构建上可补跑 `cross`，使用相同的实窗和设备权限，保持 D1、A、100/50、18 秒，分别读 16/400 轨、1,600/16,000 NoteOn/s。输出增加 Tracks、Density，不能混合密度。重跑前仍须复核同构建离线样本电平，且不能与 §13.9 的正式时间对照混配。
+- 再拆整段时需用**另一份**临时构建：`New-PlaybackBaseline.ps1 -StartupExperiment -PreparationStages -SpanStages`（有在途产品修改时按前文显式允许，指定已校验的 BASS 目录）。先 `Test-PlaybackBaseline.ps1 -Subject <dir> -Suite startlevel -PreparationStages -SpanStages` 核对电平（`splv`）。只在本次获实窗与设备许可后才跑 `-Suite startup -StartupCase combined -PreparationStages -SpanStages -First 3 -Repeat 3 -AllowWindow -AllowRealtimeAudio`（`spcombined3`），不加其他探针。用相同的 Read-PlaybackPreparationStages **单独回读**，不能把两类构建的文件拼作同一来源。
+- 122 已通过启用条件检查，123 开始计算整段键，124 开始注册，125 准备暂存，126 取得暂存流，127 尝试复制整段，128 若命中则校验载荷，129 开始落盘，130 刷新返回并记录命中。t123→124 包含求值、分配与调度，不是单独的摘要算法计时。t130 是否命中必须与 Worker 使用的整段选项一致。用 `./eng/Testing/Read-PlaybackPreparationStages.ps1 -Reports "$base/spcombined3.json.gz" -AsData | Format-Table Name,Round,Hits,Handover,Dispatch,Span,SpanKey,SpanCopy,SpanFlush` 检查。§13.15 离线反例再加 `-PreparationStages "$base/prquota0.json.gz" -SpanStages "$base/spcombined3.json.gz"`。
+
+### 13.19 同版波动离线回读（S）
+
+[Read-PlaybackHotMirrors.ps1](Read-PlaybackHotMirrors.ps1) 调用 §13 的逐文件比较和 [Read-PlaybackHotStartup.ps1](Read-PlaybackHotStartup.ps1) 排程检查，不运行被测软件。只用于同一轮有两个独立配对的场景，并核对进程执行的先后时间。输出保留 0、3 两版在 a、b 的逐次读数。以原配对表的小数点后三位为输入：
+
+- 同轮先算 a、b 两次带符号的 **3−0**，并把各自版本 **|b−a|** 当作同版典型波动的观测；`Summary.Delta` 和 `Summary.SameAbs` 分别对这些值取中位，`Positive` 计差值大于零的次数，`N` 是四项都齐全的轮数。相同轮的两个差值并非独立试验。这里没有显著性检验，也不会据此自动判为性能通过。
+- 若某一命令客观上没有该指标（如换键抢在首次交付之前），`Missing` 列出对应轮，不能以 0 代替。完整序列与合法缺测的区别仍由原命令协议验证。原始两侧数据见 HotStartup 输出。参数取决于场景，不把毫秒、帧数、次数、容量混在一起。
+
+```powershell
+$base = './eng/Testing/Baselines/Playback-VIe'
+$rows = ./eng/Testing/Read-PlaybackHotMirrors.ps1 -Archive $base -Block jclock -Measure PollMaxMs,QueueMaxMs,FrameMaxMs,PlanToStageMs,Submit -AsData
+$rows | Where-Object { $_.Metric -eq 'PollMaxMs' -and $_.Test -eq 'clock/16/1600/hot' } | ConvertTo-Json -Depth 5
+./eng/Testing/Read-PlaybackHotMirrors.ps1 -Archive $base -Block jbarrier,jcancel,jsilent -Measure WorkerCpuMs,TotalCpuMs
+./eng/Testing/Read-PlaybackHotMirrors.ps1 -Archive $base -Block gjhandoff,gjui,gjauditions,gjrenew,gjpreview -Measure Submit,InputMs,InputToGateMs,InputToDeliveryMs,Stop,ToReadyMs,WorkerCpuMs,InputToFreezeMs,FrozenToAppliedMs,AppliedToAckMs,AppliedToDeliveryMs
+./eng/Testing/Read-PlaybackHotMirrors.ps1 -Archive $base -Block d0jseek,d0jquota,d0jcombined -Measure Submit,InputMs,ToReadyMs,PlanToStageMs,CacheStageMs,Stop,CompileCallMs,BuildMapMs,GetPlanMs,PrepareToSubmitMs,RequestToStartMs,PrefixMs,PrefixToStartMs
+```
+
+- 上述主播放五个细分值从同一次请求和原计数频率计算，先验证主端 t11～14 和 Worker t37、40 唯一、有序、进程归属正确。有滚动事件生产者时还必须有唯一的主端 t24，位于 t14 与 t37 之间；无生产者时不得包含 t24。`CompileCallMs` = t11→12（包含已有结果的取用，不一定重新编译）；`BuildMapMs` = t12→13（含范围和零帧检查）；`GetPlanMs` = t13→14（取或建计划）；`PrepareToSubmitMs` = t11→40；`RequestToStartMs` = t24→37（首批请求到启动，用于复核 `PrefixMs` 变短但 `PrefixToStartMs` 变长的情况）。只对有主播放标记的已交付命令使用，非主播放不填 0。没有滚动请求的直接计划同样保留前四段，但 `RequestToStartMs` 为不适用，不能当作 0 或用 t14 代替 t24。中位数不可拆加。
+
+### 13.20 分辨 UI 续体与起点先后（离线检查＋W+A）
+
+只在基线临时副本上观察。必须按 §13.17、§13.18 先做离线电平核对；需要本轮实窗与实时设备两项许可，均不得用于默认测试。原标准探针、程序的优先级和缓存方式不改。**分段测试不是版本对比。**
+
+- UI：在 §13.17 构建、startlevel 和实窗命令上都带 `-PreparationStages -UiStages`。与 SpanStages、Held 系列互斥。t3 开始临时观察本窗口 Dispatcher；t14 是后台计划返回，t102 在所属 Dispatcher 上继续之前，t103 已转去后端准备。只保存相对时间所需的时标、优先级、计数、线程号和累计 GC 暂停读数；不序列化操作对象、委托、窗口文本或调用栈。
+- t131 是 t3～t102 间已完成的最外层操作，t132 是观察到续体时尚在执行的栈顶操作（没有则三项为 0）；t133 为完成数、深度、线程。回读 `Busy` 仅合计已完成的最外层操作与 [t14,t102) 的交集，`Longest / Priority` 只挑其中的最长一项。它是经过时间，不保证整段消耗 CPU，也看不到未经过 Dispatcher 操作钩子的原生消息。未观测到的时间不可补成 UI 排队或磁盘 I/O。
+- `PostGap` 为 t132 对应操作的投递回调与 t14 的差，可负。投递可能发生在另一个线程，若未观测到这次投递，则 `PostGap` 和 `Queued` 均缺测。后者为从投递回调到开始执行的间隔。不要用两者的和直接代替 `Dispatch`，也不要与 `Busy` 叠加。`GcPause` 为该交接窗口内的进程累计暂停之差。
+- 起点轮换：使用 §13.18 的 SpanStages 母本，只在 `-Suite startup -StartupCase combined` 测试参数加 `-RotateStarts`。每次保留 initial、again 和最后的 monitor，把中间三次 2249/2250/2251 Tick 依次写作 0/1/2。轮号取模 6 为 0～5 时依次 012、201、120、210、021、102。每个点在三个序位各两次。按 `Round,Serial,From` 核对，不能按原序位推断起点。轮换只能观察**路径与顺序的关联**，不能独立证明 JIT 或 GC 的因果。`StartRotation=ticks-1` 和不同探针指纹与原版分开读，不进成对起播表。
+
+```powershell
+$base = './eng/Testing/Baselines/Playback-VIe'
+$ui = ./eng/Testing/Read-PlaybackPreparationStages.ps1 -Reports "$base/ttcombined6.json.gz","$base/ttcross0.json.gz" -AsData
+$ui | Sort-Object Dispatch -Descending | Select-Object -First 12 Case,Name,Tracks,Density,Round,Dispatch,PostGap,Queued,Busy,Longest,Priority,GcPause
+$rot = ./eng/Testing/Read-PlaybackPreparationStages.ps1 -Reports "$base/rotcombined6.json.gz" -AsData
+$rot | Where-Object Serial -in 3,4,5 | Format-Table Round,Serial,Name,From,SpanKey,Span,Stage
+```
+
+**同步求键的独立观测。** 在临时 SpanStages 的构建、离线 startlevel、六轮轮换实窗三个入口都再加 `-SpanWork`，仍只在测试部署中变化，另存 `keylv`、`keycombined6`。t123 / 124 各记录执行线程 JIT 总时长及方法数、进程累计 GC 暂停。在同一个同步调用两端读差，`KeyJit`、`KeyPause` 为毫秒，`KeyMethods` 为方法数。它们不是采样线程 CPU，也不要与 `SpanKey` 相加。方法数不是方法身份，不能仅据此指认某个具体方法或推断是否为 OSR。用相同分段读者另读 `keycombined6`。§13.15 追加参数：`-UiStages "$base/ttcombined6.json.gz" -Rotated "$base/rotcombined6.json.gz" -SpanWork "$base/keycombined6.json.gz"`
+
+<a id="short-gesture"></a>
+
+### 13.21 首次短按的接收、松开和交付（独立诊断，W+A）
+
+- [观察器](New-PlaybackGestureWatch.ps1)只修改临时实验程序的副本，不在产品里记录用户输入。按 §13.14 使用两个带起播测量点的构建，各自先通过离线电平门。仅实窗、实时输出均获本轮许可时，对每个被测构建分别运行；不传 `-ProbeReference`，不做热读或时延配对。这里测试的是对实验主窗内指定控件处理器的合成输入，不注入 Windows 键鼠操作。
+- `shortInput` 只观察 `handoff` 中主播放停止后的第 3 个任务（P2-short）。在分发前、按下处理器返回、松开处理器返回、首帧交付观察完成四处记录；最后一步若等待失败则输出 `timeout` 并沿用原有失败判据。若运行中断，不要依赖 `results.json` 里存在半轮记录：只在该轮隔离目录读 `child.stdout.log`。已通过的记录必须含四个按序步骤及原有按键、交付和终态证据。时间取该进程的单调时钟，不与其他进程直接相减。
+- `losses / lastLoss` 从本轮打开乐器前开始统计窗口失活；`active` 只反映采样当下，不能据其为假就判定手势期间失焦。`owned` 是该测试主窗暂存的按键；`keyboard` 是协调器登记的键盘任务；`stages` 是取样看到的部分阶段编号，不代表调用顺序。观察不改变超时、失焦处理或投递规则，额外的反射和输出会影响耗时，禁止混进计时组。
+
+```powershell
+# 重采（本轮授权 W+A 必需，$subject 是当次构建或保留的启动见证母本）
+./eng/Testing/Test-PlaybackBaseline.ps1 -Subject $subject -Suite startup -StartupCase handoff -ObserveGesture -First 6 -Repeat 3 -AllowWindow -AllowRealtimeAudio
+# 离线（S）：查两份正常观测和一份独立的失败证据
+$base = './eng/Testing/Baselines/Playback-VIe'
+. ./eng/Testing/PlaybackReport.ps1
+foreach ($v in 0,3) {
+    $path = "$base/watch$v.json.gz"
+    $null = ./eng/Testing/Compare-PlaybackStartup.ps1 -Candidate $path -AsData
+    (Read-PlaybackReport $path).Runs.Rows.data | Where-Object test -eq shortInput |
+        Format-Table step,losses,active,workspace,owned,keyboard,state,gateOpen,fault,stages
+}
+./eng/Testing/Export-PlaybackStartupRejections.ps1 -Check "$base-Short-Rejected"
+```
+
+- 原始失败记录属于**未加观察器**的交接测试，只能证明上一轮正确停止、下一次短按首帧等待失败。不能据它推断发生了窗口失活、后端欠载或松键争用。完整反例命令见下。
+- 同时复核普通试听、交接和失焦中止的逐帧位置。只取松键后与 Gate 报告相同的发布位置；若实际交付越过它，第一次交付新内容的回调必须包含该位置，即它必须落在 `[contentBefore, contentAfter)` 内，且不能越过最终交付帧。主端和 Worker 身份、排队帧差、回调和发布次数也须吻合。若已在抵达边界前停止，不应有假交付。故意用晚一个 frame、晚于终帧、错误进程和错一帧的排队量测试拒绝。这里验证的是内容帧，不包括设备填充的静音。 分开观察**手动松键**。 `InputToFreezeMs` 为松键至暂停生产并冻结 Gate（t70，有时包括等起播）；`FrozenToAppliedMs` 是 t70→47、`AppliedToAckMs` 是 t47→71、`AppliedToDeliveryMs` 是 t47→48。后两者起点相同，不保证观测确认一定早于音频回调，不相加。用 `InputToGateMs`、`InputToDeliveryMs` 看松键到发布和实际交付。没有对应标记的历史记录保持缺测；t70、71 须成对、同一次释放、当前所属进程。
+
+```powershell
+$base = './eng/Testing/Baselines/Playback-VIe'
+./eng/Testing/Test-PlaybackHotStartup.ps1 `
+    -Archive "$base" `
+    -UnderrunArchive "$base-Rejected" `
+    -HandoffArchive "$base-Handoff-Rejected" `
+    -ForcedHandoff "$base/holdstop.json.gz" `
+    -GateUnderrunArchive "$base-Gate-Underrun" `
+    -HeldStages "$base/hs6.json.gz" `
+    -PreparationStages "$base/prquota0.json.gz" `
+    -SpanStages "$base/spcombined3.json.gz" `
+    -UiStages "$base/ttcombined6.json.gz" `
+    -Rotated "$base/rotcombined6.json.gz" `
+    -SpanWork "$base/keycombined6.json.gz" `
+    -ShortArchive "$base-Short-Rejected" `
+    -GestureWatch "$base/watch3.json.gz"
+```
+
+<a id="hot-archive"></a>
+
+### 13.22 一次回读 VI-e 档案（S）
+
+```powershell
+# 仓库根目录，PowerShell 7.2+。无需编译、窗口、设备、BASS DLL、外部 MIDI 或音色库。
+$r = ./eng/Testing/Test-PlaybackHotArchive.ps1 -IncludeControls
+$r | Select-Object Files,Runs,Rows,StartupGroups,PairedMetrics,PairedSubmit,BlockControls,StartupControls
+$r.Matrix
+$r.Cumulative
+$r.Overlap
+$r.Buffers
+$r.Queries
+$r.OpeningExcluded
+$r.CalibrationExcluded
+$r.InterruptedExcluded
+$r.MatrixExcluded
+$r.IndependentCheck
+$r.GuardWindows
+$r.LongStops
+$r.CombinedReview
+$r.Missing
+$r.MissingByReason
+$r.FailuresExcluded
+$r.MatrixReview
+$r.OtherReview
+```
+
+- [入口](Test-PlaybackHotArchive.ps1)针对本节固定档案而非任意输入。可传 `-Archive <目录>`，拒绝组也须按同名目录加相应后缀放在其旁。默认复算主索引、四份独立起播失败、七份首次补环失败、一次旧版三轮校准中的精简热播欠载、重启前的残缺记录及重启后的整轮失败（§13.27）、两组 M0 / M2、停止交叉检查、各组起播配对、双实例覆盖、日志探针对应最终版的程序集摘要与长短样本身份及可比较的附加组。加 `-IncludeControls` 会运行读块、起播、缓冲与线程取样、守护间隔、日志的损坏反例，只在内存或隔离的临时路径改副本，不用原设备。不能以该命令代替外部输入复测、逐帧测试或完整的旧版兼容性复查。
+- 固定档案至少要跑到 44 项读块反例和 121 项起播及交接检查。两种 t24 错配（滚动计划漏标、直接计划多标）和同组镜像重叠各须出现一次；同时读取不同实验的同号 UI 轮次应成功。只看汇总非空或总数不能证明这些检查执行过。
+- 若要用既有母本**重新采集**，`Test-PlaybackBaseline.ps1` 会比对实验输入的原始文件摘要，换行也参与。VI-e 涉及的起播脚本和 `PlaybackStartupTrace.cs` 由 [.gitattributes](../../.gitattributes) 固定 LF。`oplevel`、`opml` 是诊断迭代中两个较早版本的电平检查，不可用现行探针复用这两个旧母本；应重新构建并先查电平。离线回读归档不要求本机留有这些母本。
+- 这次固定档案中的 73 份报告共有 464 个缺测字段：停止窗口内未观察到音频位置再次变化 456 个、Stay 下光标未再变化 5 个、一次停止回执观察未命中关联的 3 个字段。脚本逐报告按轮次和位置比对字段名；不同的缺项即使总数相同也拒绝。此清单只用于复核这批历史档案，不是新性能实验普遍允许缺测的规则。
+- `WorkerRatio / BlockRatio` 是候选/旧版，越小越好，**不是**下降率；只对应 400 轨高密度热播。每一组分别执行原阈值检查。`Cumulative` 单列最终版的 M0/M2 与复查信号。`Missing` 是主档案的未观察到项；`FailuresExcluded`、`OpeningExcluded` 和 `CalibrationExcluded` 是必须另行保留的失败，不是通过计数。`PairedMetrics` 包含缺样的指标，不能解读为独立播放次数。`MatrixReview` 是两顺序都超线的分项，`OtherReview` 是其他成对样本的初筛，`CombinedReview` 核对最终版和改前 / 只改读桥的可比较组（包括最终校准组；零帧、停止命令、20/5 ms 等另验）；自动检查不替代同版本波动与归因。读详细数值使用 §13.2、§13.3、§13.9、§13.19。
+
+### 13.23 仅针对最小缓冲的首次补环（W + A；回读 S）
+
+本组来自与读块无关的独立故障。普通版用 `-Suite buffers -Ahead 20 -Request 5 -Repeat 9 -AllowRealtimeAudio`，另测 100/50、2000/200。常规启动见证版 `quick` 另跑 6 对冷/热。测前按 §11 做对应合成 / 显式获准的 SF2 短测电平检查。首次生产等待的**专用**构建只测合成输入，不能充当普通版的绝对耗时。
+
+```powershell
+$run = './eng/Testing/Test-PlaybackBaseline.ps1'
+# S。按 §1 传入已经核验的原生目录；产品源码有改动且已复核时才允许额外传 -AllowProductChanges。
+./eng/Testing/New-PlaybackBaseline.ps1 -BassNativeDirectory $native -StartupExperiment -OpeningStages
+# 使用上条输出的母本目录作为 $open。先完成本段电平校验。
+& $run -Subject $open -Suite startlevel -OpeningStages
+# W + A，只有本次明确授权后才执行。用生成的 results.json 路径作为 $sample。
+& $run -Subject $open -Suite startup -StartupCase quick -OpeningStages -Ahead 20 -Request 5 `
+  -Repeat 12 -AllowWindow -AllowRealtimeAudio
+# S。也可直接使用 $sample = "$root/opfinal.json.gz"
+$null = ./eng/Testing/Compare-PlaybackStartup.ps1 -Candidate $sample -AsData
+. ./eng/Testing/PlaybackReport.ps1
+. ./eng/Testing/PlaybackOpeningTrace.ps1
+foreach ($trial in (Read-PlaybackReport $sample).Runs) {
+    foreach ($row in ($trial.Rows.data | Where-Object test -eq 'startup')) {
+        Read-OpeningTrace $row $trial.Rows[0].data.frequency
+    }
+}
+./eng/Testing/Export-PlaybackOpeningFailures.ps1 -Check "$root-Opening"
+```
+
+- 专用构建：[生成](New-PlaybackOpeningStages.ps1) · [阶段检查](PlaybackOpeningTrace.ps1)。在前 4096 帧观察等待前后 141/142、拉取前后 143/144、写完 145、消费快照 146 与通知 147，每个任务的等待对最多记 64 次。取第一次读取快照为相对零点。`FreeSignalMs` 是等到空间后返回的相对时间，不是信号 API 本身耗时；未在解码前看到等待返回则缺测，不能按 0。首次成功发布 / 下次读取为 `FirstRefillMs` / `PullMs`；不得以设备报告容量替代单次请求。单独检查回调与生产端分配、终点、窗口及协议。
+- 早先 7 份失败见相邻 `-Opening`，不是正向性能样本；`opfirst/opstress` 先于故障看门，`opfinal` 为最终诊断。将 §13.21 的反例命令再加 `-OpeningStages "$base/opfinal.json.gz"` 或用 §13.22。普通和带阶段标记的启动不允许互相当对照。
+- 最终构建仍采用 §13.1 的原轮序与反序（0～2 和 3～5 各测三对，分别检查），参考 VI-d。将 `em` 文件名前缀换为 `zm`，`eb` 换为 `zb`，原阈值不变；这是**累积**检查。仅比较生产唤醒对常规实窗体验的影响时使用 `zhandoff,zui,zpreview,zgestures,zauditions,zrenew,zquick,zcross`（每组首轮号 0，连续三轮，隔组变换先后），两端都已有读桥和松键保护。低缓冲旧版存在失败，不用它算相对性能。
+- 在首组中有分项超过初筛线的 6 组另做反序 `z2handoff,z2ui,z2preview,z2renew,z2quick,z2cross`，用 `-First 3 -Repeat 3`，每组颠倒上述两端顺序。其余条件不变，包括 `renew` 的 `-StartupCase previews -Preparation PW0`。按同名任务和指标对齐，单列两轮结果以及每版重测差；`cross` 内部由奇偶轮改变布局顺序，不能按“第几次按播放”对齐。
+- `zjui` 只复核反序后仍有信号的音高提示输入。使用同两套起播构建、`-StartupCase ui-pitch`，参照 §13.16 的 6～11 轮，一次一进程，偶数轮 0330，奇数轮 3003。前两次标为 a，后两次 b；按 `zjui<a|b><0|3><轮>` 归档。回读 `./eng/Testing/Read-PlaybackHotMirrors.ps1 -Block zjui -AsData`。P1 交付取输入至 t62，结束取释放至 t63。不要将它们与正式任务的 t40 首帧合并。
+
+<a id="hot-extra-pairs"></a>
+
+### 13.24 把非目标信号和计时噪声分开（回读 S）
+
+§13.1 的 `$before`、`$after` 对应普通 VI-d 和**只改读桥**的普通版。下列重采均用同一个 `-ProbeReference $before`，不复用同一轮的进程。先跑 3 轮的正反顺序比较；若同一项连续触线，再用独立交错进程。用第二次同版测量作波动对照，不合并不同机器、设备、程序集、JIT 设置、诊断插桩或温度。多轮中位和**每对先相减再取中位**不同；两项都看，不能只摘最快一轮。
+
+| 组名 | 重采的 Suite 和额外参数 | 许可 |
+|---|---|---|
+| `xomon` | `monitor -MonitorTimings -AllowWindow -AllowRealtimeAudio`；400 轨整批成功，1,056 轨整批拒绝后单轨仍工作 | W + A |
+| `xomax` | `buffers -Ahead 2000 -Request 200 -AllowRealtimeAudio` | A |
+| `xosf` | `buffers -SoundFont <获准的本地 SF2 路径> -AllowRealtimeAudio`；先独立离线校验该库的电平 | A + 本轮样本许可 |
+| `xozsf` | 同 `xosf`，候选换为最后的普通版，轮内顺序反过来，以复查冷 Worker CPU 与热停尾部 | A + 本轮样本许可 |
+| `xozmid`、`xozmax` | 同 `xomax`，分别用 `-Ahead 100 -Request 50`、`-Ahead 2000 -Request 200`。候选为最后的普通版，检查主端和 Worker 分时段分配及 CPU、启动、停止回执和返回 | A |
+| `xowake` | 合成 100/50、同 `xozmid`；按 03、30、30、03、03、30、30、03。此处 0 **为已有读桥与松键保护的普通版**，3 为最终版。单独看首次补环通知；两边都保留缓存，不拿它算读桥收益 | A |
+| `xozintr` | VI-d 对最终版，`-Suite interrupt -InterruptTimings`；各轮核对 64 / 16 轨的 8 次起停、活动关闭的消费帧及 Stop 内外计时，不混用自然结束 | A |
+| `xozmon` | VI-d 对最终版，同 `xomon`。除播放中 UI 的最大输入排队（`input`），另计 Stopping 至 Stopped、回执、回执至 Input 和 Stopping 至 Input（`stopToInput`）。各段中位不相加，保留有符号差。`afterBoth` 从主窗进入 Stopping 与独立观察者看到回执中**较晚**的时刻算至 Input；`afterStopped` 从 Stopped 算。原始分项仍须报告，避免更换起点掩盖长等候。`batch` 分列解除组静音、重置、二者合计和九步合计（每进程先求和，再取八进程中位）。末 30 ms 没有帧变化的窗单列缺测 | W + A |
+| `xozrest` | VI-d 对最终版，`-Suite restore`，检查 400 活跃轨、总 16,000/s、首次无命中和 6 趟命中后再监听的停止、输入和上层命令。每趟 `listen` 有 8 行 `switch`，仅下标 1 / 2 / 4 / 5 是静音 / 取消静音 / 独奏 / 取消独奏，另外 4 行是空对照；每进程合计 24 次命令，`listen/commands` 按这 24 次先求和，`mute / unmute / solo / unsolo` 各累计 6 次，`peak` 是同一进程最慢一次调用以及该次 JIT、GC（非各取最大），`unsolo4` 只看第 4 趟取消独奏；JIT 与耗时分列不相加。`listen/median/起点/终点` 取每进程后六趟监听各自时间差的中位，比较仍按 8 对进程。观察线程先后读到末帧、完成、回执；主窗 Stopping 时点可前后移动，不宜只看 Stopping→Stopped | W + A |
+| `xozrs` | VI-d 对最终版，`-Suite restart`，先核对 42 次换圈 / 2 个零帧，再按 Tag 与轮询周期分别取每个进程内 2 或 5 圈中位（每轮 9 种）。同一进程内各圈并非独立抽样 | A |
+| `vqrn`、`vroln` | `query -QueryTiming`、`rolling -QueryTiming`；未关闭分层编译 | S |
+| `vrolx` | 仅用诊断进程在同一命令内临时传入 `DOTNET_TieredCompilation=0`，其余同 `vroln`；不改产品或机器配置 | S |
+
+每组单独执行。按 `-First` 取 0 到 7，每个版本、每轮各运行一次 `-Repeat 1`。按版本顺序 **03、30、30、03、03、30、30、03**，其中 0 为参考、3 为读桥。`xozsf`、`xozmid`、`xozmax`、`xozintr`、`xozmon`、`xozrest` 和 `xozrs` 候选为**三项累计版**，使用 30、03、03、30、30、03、03、30；这七组不用于估算 PCM 单步收益。保存原始结果，导出名称为组名 + 版本 + 轮号，例如 `xomon31`。回读示例：
+
+```powershell
+$base = './eng/Testing/Baselines/Playback-VIe'
+foreach ($group in 'mon','max','sf','zsf','zmid','zmax','wake','zintr','zrest','zrs','zmon') {
+    ./eng/Testing/Read-PlaybackBufferPairs.ps1 -Archive $base -Group $group -AsData |
+        Format-Table Metric,Baseline,Candidate,MedianOfDifferences
+}
+foreach ($group in 'vqrn','vroln','vrolx') {
+    $suite = if ($group -eq 'vqrn') { 'query' } else { 'rolling' }
+    $a = @(0..7 | ForEach-Object { "$base/${group}0$_.json.gz" })
+    $b = @(0..7 | ForEach-Object { "$base/${group}3$_.json.gz" })
+    $q = ./eng/Testing/Compare-PlaybackQueryPairs.ps1 -Baseline $a -Candidate $b -Suite $suite -RequireSameAccounting |
+        ConvertFrom-Json -AsHashtable
+    $q.Investigate
+    $q.Metrics['sum/direct/totalMs']
+}
+```
+
+- `BaselineRuns / CandidateRuns` 按轮号排列；同一版本同一顺序的 0～3 与 4～7 对位求绝对差，合起来取中位，可用作同版噪声参考。跨版本差保留方向。独立查询还校验摘要、请求数与未命中数。`-RequireSameAccounting` 适用于这里的读桥改动，不应用于有意改变查询策略的优化。
+- 另做普通三轮 `restore`（W + A，正序 `erest`，反序 `e2rest`），`monitor`、`buffers`、`query`、`rolling`、`projection` 的反序名亦在 e 后加 2（例如 `e2mid`）；普通 `monitor` 两个顺序均加 `-MonitorTimings`；`-First 0 -Repeat 3`。反序与首组逐项核对，不以 `end/audio` 没有帧变化的窗口表示延时为 0。WPF 终点输入仅在确实测到时比较；监控命令和 JIT 分开读。长曲与现有重启沿用 §3 的 `windowend`、`windowcontrol`（额外传 `-WindowTransport`）、`end`（首轮号 0，二者长曲和 `end` 各单轮）与 `restart`（三轮）。
+
+### 13.25 长曲、读取和短样本的交叉复核
+
+- `ewe0 / ewe3`、`e2we3 / e2we0` 分别同轮号 0 按正、反序重测（W + A）。每侧都启动独立进程；两对分别交给 [Read-PlaybackStopPairs](Read-PlaybackStopPairs.ps1)。`zwe3` 是加入两项修复后的复测，不能和 `ewe3` 当作同一产品。另按 `ui` 样本核对整曲帧数、回执后首次输入、最大排队、主进程和 Worker 的私有提交量及 CPU；`run.Guard` 是**全进程树的整场峰值**，包含末尾的 3 次回放。窗口 `end/audio` 在最后一次观测到帧变化早于 Stopping 30 ms 时可能无样本；`end/cursor` 只统计 WPF 实际显示的不同 tick。在没有值时不得当作零或删除整次播放。
+- `ewc / e2wc / e3wc / e4wc` 使用 `windowcontrol`（W + A，`-WindowTransport`，每份从首轮号 0 运行一轮），各对顺序 03、30、30、03。对照时分别保留 60 秒全程、距曲尾约 350 ms 主动停与 3 秒提前停；10 / 30 分钟 quiet 工程都只放最后 10 秒。不要将三种时长的工程相加当作实际播放总时长。`eend / e2end` 先 30 后 03，使用非实窗 `end` 组首轮号 0。
+- 停止回执由独立线程观察。非实窗 `reply / postReply` 分别是相对进入、离开设备 Stop 的两个有符号时差，可有一个为负；两者之和应与非负的设备停止间隔相符。缺少回执观测时，三项 `ack / reply / postReply` 同时留空。不得用负数或 0 代替缺测；也不得把缺测当作 Worker 丢回执，后者由正式响应代次和退出结果另外检查。
+- [短播放负例](Test-PlaybackBufferPairs.ps1)只改临时副本。`xomax / xomon` 各 6 项：顺序、观察端、设备，以及完成时钟和分配分解或监听回执、欠载和出口缺测。`costsf` 6 项独立计数；`xozintr` 3 项起停和供给；`xozrs` 3 项重复零帧场景、换代不连续和时差错误；`xozrest` 3 项：停止后仍锁定编辑、动作序号错误和同一观察线程在末帧前即报告完成。`-IncludeControls` 要求 27 项都因所改事实被拒绝。
+
+```powershell
+$base='eng/Testing/Baselines/Playback-VIe'
+foreach ($group in 'ewe','e2we') {
+    ./eng/Testing/Read-PlaybackStopPairs.ps1 -Before "$base/${group}0.json.gz" -After "$base/${group}3.json.gz" -RequireTargets
+}
+./eng/Testing/Read-PlaybackStopPairs.ps1 -Before "$base/ewe0.json.gz" -After "$base/zwe3.json.gz" -RequireTargets
+./eng/Testing/Test-PlaybackBufferPairs.ps1 -Archive $base
+```
+
+#### 13.26 指定音色库冷播的独立复查
+
+- 真实设备授权、低电平检查和冻结版本规则同短播。先观察正常版，再另用 `-Suite buffers -WorkerCost -First 0 -Repeat 1`（轮号可为 0～7，指定同一音色库及 `-ProbeReference`）。仅在 [Trial](../PlaybackProbe/Trial.cs) 的隔离副本中加入[计数器](PlaybackWorkerCost.cs)，不注入 Worker，不改进程亲和性，不读取其他进程。仅新探针结果可互比；其主进程时间、分配、一次性加载和调度不得混作普通版基线。
+- 在 ready 后约 300 和 3500 ms 各做一次快照：读取当前子进程 CPU 时间、周期、I/O，并以线程号与创建时刻在本趟内交集。只输出固定角色的累计计数差及未配对个数，不写入线程名、编号、路径或声音。线程内核/用户时间单位 100 ns，周期不换算为实际秒数或频率。进程与线程读取非原子，分别保留耗时；不强求各线程周期之和严格等于进程周期。未知角色不按 CPU 高低猜测是否解码。没有观察到线程、计数失败和窗口不完整均不得补零。
+- 轮 0～5 别名顺序 `03z / 3z0 / z03 / z30 / 0z3 / 30z`，分别是原普通版、只换读桥、三项最终普通版；每个位置每个版本各两次。标签为 `costsf` 加版本、轮号。同一主线程测量计划各轮使用新进程，各有一次冷写和一次热读。运行 [Read-PlaybackWorkerCost](Read-PlaybackWorkerCost.ps1) 可取每次角色分项，另有 [Test-PlaybackBufferPairs -Group cost](Test-PlaybackBufferPairs.ps1) 以临时副本反证交错次序、参考版本、探针标记、采样起点、角色和周期缺失。这里的 6 项与 §13.25 的 10 项分开计。
+
+#### 13.27 重启、失败记录与两类布局的独立复查
+
+1. 进程正常完成但出现欠载：对原始报告运行 [Export-PlaybackBaseline](Export-PlaybackBaseline.ps1) 单列归档，以 `-Check` 核对失败账，不把重跑覆盖到原目录。没有退出码或完成行的记录不进入该工具。此次[中断轮专用读取器](Export-PlaybackInterruptedMatrix.ps1)固定中断前 stdout 原始摘要和守护采样摘要，只接受既定种类的失败，另对同一 Worker、桌面和普通探针核验。保留完整行和采样 UTC，排除命令、路径、PID。只作旁证，不补造退出码。
+2. 按 §13 的设备和电平条件，用相同 `-ProbeReference`，分别对最终 Z 和参考版运行 `-Suite matrix -First 0 -Repeat 3 -SupplyReview -AllowRealtimeAudio`。每个新进程仅复查 1,600/s 的 50 活跃轨及 16,000/s 的 16 有声轨补至 400 空段，18 s 冷后热。3 次 × 4 趟/版。不得替代正式 192 次。保留普通版和独立复核的输入摘要、完整尾帧、热抑制、页访问、欠载与分配断言。只在测试临时副本接入 [PlaybackSupplyWatch](PlaybackSupplyWatch.cs)，观察主端现有轮询前后的位置、渲染位置、首次检测到欠载及最长采样间隔；不是逐次设备回调或准确的环空闲量。
+3. [Export-PlaybackGuardSeries](Export-PlaybackGuardSeries.ps1) 用 `-Reports @{zm00=…; …}` 和新 `-Destination …json.gz` 提取 UTC 时间戳，别名与主归档一致。只保存测试守护进程的计时，不采集整机进程清单；利用计数和每次单调时间戳锚定。每个窗口从主端 ready 到最终 Update 起点，只取两端都在窗口内的相邻样本。开头与每个播放结束的单调时钟和 UTC 相对差超过 10 ms 时拒绝跨时钟推算。未纳入的故障窗口单列，不能把其他线程的采样间隔当成卡顿原因。[反例](Test-PlaybackGuardIntervals.ps1)检查缺行、逆序、错时段、双时钟偏离和错配版本。 [观察器反例](Test-PlaybackSupplyWatch.ps1)用脱敏副本验证缺标记、时间倒退、越界位置、伪推进或错误欠载记录会被拒绝。
+
+```powershell
+$base = 'eng/Testing/Baselines/Playback-VIe'
+./eng/Testing/Export-PlaybackInterruptedMatrix.ps1 -Witness "$base/zm30.json.gz" -Check "$base-Matrix-Interrupted.json.gz" | Where-Object Under
+./eng/Testing/Export-PlaybackGuardSeries.ps1 -Archive "$base-Matrix-Rejected" -Check "$base-Matrix-Rejected-Guard.json.gz" | Where-Object Under
+./eng/Testing/Export-PlaybackGuardSeries.ps1 -Archive $base -Check "$base-GuardSeries.json.gz" | Group-Object Sample
+./eng/Testing/Test-PlaybackGuardIntervals.ps1 -Archive $base
+```
+
+<a id="final-stop-review"></a>
+
+#### 13.28 最终版停止复核（采集 A，回读 S）
+
+与第一次 PCM 单步的停止布局分开。先按常规及反序各跑完整 M0，记录为 `zm00…05` 与 `zm30…35`（轮号为最后一位）；读数专版单列 `zb`。再对两边同一对**普通**构建加 `-Suite matrix -FinalStopReview -ProbeReference $ref -First <轮号> -Repeat 1`，逐次用合成样本和 100/50，获得许可后才加 `-AllowRealtimeAudio`。每进程做 1,600/s 32 轨、1,600/s 50 轨与 16,000/s 400 活跃轨，均 18 秒冷、热各一次。只替换探针临时副本的播放顺序，避免 50 轨承担进程首次。
+
+- 进程次序：`zbr00 zbr30 zbr31 zbr01 zbr02 zbr32`，再 `zbr33 zbr03 zbr04 zbr34 zbr35 zbr05`；倒数第二位为 0（VI-d）、3（最终版）。各进程串行，报告独立。与 `-BlockReview`、`-SupplyReview` 互斥。
+- [读取器](Read-PlaybackBlockPairs.ps1)核对相同产品、声卡、编译与输入、轮号和冷/热顺序，聚焦组只输出 `Diagnostic`、`Metrics` 和 `Review`。不得混入完整 M0，不能接受 `-FailOnRegression` 或替代读数实验。解读时区分 `StopMs`、`CompletionToReturnMs` 和 `ReadyToStopMs`，配对差、同版差及顺序分组分别保留。
+
+```powershell
+$m = ./eng/Testing/Read-PlaybackBlockPairs.ps1 -Cumulative -IncludeStopReview -AsData
+$m.Passes
+$m.Checks | Where-Object Both
+$m.StopReview | Select-Object Diagnostic,Review
+$m.StopReview | ForEach-Object { $_.Metrics['1600-50-active-full-C'].StopMs }
+```
+
+<a id="gate-readback"></a>
+
+#### 13.29 按键长度和试听交接（回读 S）
+
+- [实窗配对读取器](Read-PlaybackHotStartup.ps1)回读 `handoff / preview / auditions / renew` 四类普通对照时，还需检查实际松键的最终长度。否定测试包含把报告副本中的 P2 短按、P2 常规、P4 短按和 P4 常规各改错 1 Tick。另查前沿、排队、替代代次及回调的证据；不能拿两端同时出错的相等数值当正确。旧失败、强制交接与插桩诊断继续单列。 另以 8,000、44,100、48,000、48,001、96,000、192,000 Hz 计算每组首末帧，以整数比例构造包含恰好半帧、不足一 Tick 和续窗长度的 360 个正确 / ±1 Tick 组合。这是[离线验证](Test-PlaybackHotStartup.ps1)，不代表在 6 种物理设备上实播。
+- P2 由探针提交已知的 Tick 长度：短按 100，续期 10,800，其他该组手动松键 1,000。P4 预设键不传指定长度。以该次已消费的设备帧 `c`、实际采样率 `r` 以及预设任务 120 BPM、TPQN 1,000 求值；令 `F(t) = roundAway(t × r / 2000)`。返回时长 `t` 必须为正整数，满足 `F(t) ≤ c < F(t+1)`，不足一 Tick 按控制器最小 1 Tick。两个进程不要求刚好落在同一次回调。自动时长 P4 和 P3 无实际松键，不套用本规则。
+
+```powershell
+$p = ./eng/Testing/Read-PlaybackHotStartup.ps1 -Group zhandoff,zui,zpreview,zgestures,zauditions,zrenew,zquick,zcross -AsData
+$p | Where-Object { $_.Metric -eq 'Submit' } | Select-Object Group,Test,N,Before,After,Delta
+./eng/Testing/Test-PlaybackHotStartup.ps1 | Where-Object { $_ -like 'wrong gate *' }
+```
+
+<a id="hot-external"></a>
+
+#### 13.30 离线音频、外部样本和编辑回归
+
+[本次复测](../../misc/Midora-Editing-and-Playback-2026-12-21/30-Batch-VI-e.md#journal-final)。§13.22 的命令覆盖档案与故障反例。只复核历史数据不需要 SF2 或 MIDI。以下是**重测**：使用两个已冻结、无插桩的 Release 配对目录，`$d` 为 VI-d、`$z` 为合并三项改动的 VI-e；不要把计数版用于普通对照。外部输入须逐次获准，`$sf2` 只交给 BASS 原地读取，`$midi` 仅用于离线查询、编辑和渲染，不发声、不回写。串行执行，给守护进程预留余量；任何超限或失败即停，保留现场与原报告。
+
+```powershell
+# 离线两路输出逐字节比对。首条合成 SFZ，第二条单独指定本地 SF2。
+./eng/Testing/Test-PlaybackStem.ps1 -Subject $z
+./eng/Testing/Test-PlaybackStem.ps1 -Subject $z -SoundFont $sf2
+./eng/Testing/Test-PlaybackJournal.ps1 -Subject $z
+./eng/Testing/Test-PlaybackJournal.ps1 -Subject $z -Coordination
+./eng/Testing/Test-PlaybackJournal.ps1 -Subject $z -VolumeFault
+./eng/Testing/Test-PlaybackBaseline.ps1 -Subject $z -ProbeReference $d -Suite journal -Repeat 3
+```
+
+在仓库根目录用绝对的冻结目录构建守护程序。`$work` 必须是仓库内全新的临时目录；不要复用先前结果目录。查询包在每次独立进程内按完整流核对分片及终点，超限立即停。若改前也有 RollingReader，两侧都是滚动读取，不是“旧版全扫”和“新版滚动”的对比。
+
+```powershell
+$d = (Resolve-Path -LiteralPath $d).Path
+$z = (Resolve-Path -LiteralPath $z).Path
+$work = Join-Path .tmp ("VI-e-" + [guid]::NewGuid().ToString('N'))
+dotnet build eng/MemoryStage6Probe -c Release -m:1 "-p:MemoryProbeReferenceDirectory=$d" -o "$work/guard"
+if ($LASTEXITCODE) { throw "Guard build failed." }
+./eng/PureMidiRangeProbe/Run-Comparison.ps1 -GuardAssembly "$work/guard/MemoryStage6Probe.dll" `
+    -BaselineReferences $d -CandidateReferences $z -MidiPath $midi -ResultsDirectory "$work/rolling" `
+    -Repetitions 3 -RollingOnly
+./eng/PureMidiRangeProbe/Compare-Rolling.ps1 -ResultsDirectory "$work/rolling" -Repetitions 3 -FailOnRegression
+```
+
+[编辑后回归包](PostEditPerformance.md)默认使用当前工作区自己的 Release 主程序及匹配探针。先保留原历史对照判定，包括正确性检查拒绝；另把本机同时期的 VI-d 冻结构建传入专用脚本，校验 subject.json 和 DLL 后重测。只接受受信任的本地普通母本，不接受插桩版。与 §12.10 同样，`$raw` 和 `$control` 各自取控制台 `Report:` 给出的**完整** results.json；摘要不能当作原始轮次。比较器在画面差异处抛错并不删除已完成的 27 份原始结果。以下为分步命令，遇到失败须查明原因，不能自动改用另一份参考计作通过。
+
+```powershell
+$old = 'eng/Testing/Baselines/Playback-VId-PostEdit.json'
+./eng/Testing/Test-BulkEditPerformance.ps1 -Suite PostEdit -Repeat 3 -Midi $midi -Baseline $old -FailOnRegression
+# 以上历史画面对照的原判单列。下两步另起同环境对照，不修改历史文件。
+./eng/Testing/Test-PostEditPerformance.ps1 -ReferenceDirectory $d -Repeat 3 -Midi $midi
+./eng/Testing/Compare-PostEditPerformance.ps1 -Candidate $raw -Baseline $control -FailOnRegression
+./eng/Testing/Compare-PostEditPerformance.ps1 -Candidate $control -Baseline $old -FailOnRegression
+./eng/Testing/Compare-PostEditPerformance.ps1 -Candidate $raw -Baseline eng/Testing/Baselines/PostEdit-R1-R5.json -FailOnRegression
+./eng/Testing/Test-PostEditPerformanceComparison.ps1 -Report $raw
+./eng/Testing/Test-BulkEditPerformance.ps1 -Suite Quick -Repeat 3 -Baseline eng/Testing/Baselines/BulkEdit-Quick-P3-P5.json -FailOnRegression
+```
+
+只复查本轮编辑摘要时，按 [§12.10](#postedit-d) 把 `$before` 文件替换成 [Playback-VIe-PostEdit-Control.json](Baselines/Playback-VIe-PostEdit-Control.json)（同期重跑的 VI-d），`$after` 替换成 [Playback-VIe-PostEdit.json](Baselines/Playback-VIe-PostEdit.json)。两边均为 9 个场景、3 轮，核对 89 个输出和 236 项中位数。这不是精确还原原始轮次。本轮两份报告对历史 VI-d 均有 32 个成对画面指纹不符，同期 d 与 Z 则 89 项全相同；[实验与差异](../../misc/Midora-Editing-and-Playback-2026-12-21/30-Batch-VI-e.md#postedit-control)另列。原 R1～R5、VI-d 参考均不改。

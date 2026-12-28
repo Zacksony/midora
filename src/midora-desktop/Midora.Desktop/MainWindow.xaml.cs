@@ -3473,12 +3473,18 @@ public partial class MainWindow : Window
     {
         if (!ReferenceEquals(_keyboardGesture, gesture)) return;
         ForgetKeyboardGesture();
-        try { await _session.EndKeyboardPreviewAsync(gesture.Length); }
+        long inputLength;
+        try { inputLength = gesture.Length; }
         catch (Exception ex)
         {
             await _session.StopEventInstrumentKeyboardPreviewForEditingAsync();
             ShowError("End Held Preview", ex.Message);
+            return;
         }
+        // Once submitted, the transport owns the failed command's exact
+        // generation. A second untargeted Stop here can cut off a later key.
+        try { await _session.EndKeyboardPreviewAsync(inputLength); }
+        catch (Exception ex) { ShowError("End Held Preview", ex.Message); }
     }
 
     private async void OnAddLogicalParameterClick(object sender, RoutedEventArgs e)

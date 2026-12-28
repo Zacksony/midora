@@ -1,0 +1,34 @@
+{
+  "Schema": 1,
+  "Suite": "opening-negative",
+  "Reports": {
+    "raw-d": {
+      "Reason": "first-refill-underrun-3",
+      "Sha256": "388A18FE515BEDF9F9A35C30960B638DCF9D2F2B97908839F29A8161C6EAC3EF"
+    },
+    "raw-e": {
+      "Reason": "first-refill-underrun-1",
+      "Sha256": "9BFEBAB3886611E4FD6F38C8C79998E502208DB6BF221E369CF5482A5D3C6805"
+    },
+    "wpf-e": {
+      "Reason": "first-refill-underrun-1",
+      "Sha256": "27BB8E670509A3742C4CD59F5387A4877A09DB5E9EC0AAF1231B49E325C81AB4"
+    },
+    "stages": {
+      "Reason": "first-refill-underrun-2",
+      "Sha256": "675BFD828478E3EC745AC935D6E8AC86610C34FD86B246AB64ADFB23013DCFDA"
+    },
+    "managed": {
+      "Reason": "first-notification-allocation",
+      "Sha256": "C999D1A98547479894E086A57A5B5C9D91E4A1D15E102EF87B643398E015F6C3"
+    },
+    "managed-trace": {
+      "Reason": "first-notification-allocation",
+      "Sha256": "07AA3E3CC01C4D8B44C0786E77B4705338AD29E59C7DA566C9293484358159C5"
+    },
+    "native-trace": {
+      "Reason": "first-notification-allocation",
+      "Sha256": "035A4FCDA108E3084FF9948AD96E3F213ED7D5396CF00FC0251741F6FACCE0BF"
+    }
+  }
+}

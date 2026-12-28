@@ -3,7 +3,7 @@
 # identical layout order inside a pair. Never resample or trim slow runs.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('rolling','firstslice')][string]$Suite,
+    [Parameter(Mandatory)][ValidateSet('rolling','query','firstslice')][string]$Suite,
     [Parameter(Mandatory)][ValidateCount(8,8)][string[]]$Baseline,
     [Parameter(Mandatory)][ValidateCount(8,8)][string[]]$Candidate,
     [switch]$RequireSameAccounting,
@@ -49,6 +49,7 @@ for ($i=0; $i -lt 8; $i++){
         $last=[datetimeoffset]$doc.Finished
         Require ($doc.Contains('ProbeReferenceSha256') -and $doc.ProbeReferenceSha256 -cmatch '^[A-F0-9]{64}$') "missing reference $arm/$i"
         Pin 'SDK' $doc.Subject.Sdk
+        Pin 'Tier' $doc['QueryTier']
         Pin "subject/$arm" $doc.Subject
         foreach($key in 'OS','LogicalCores','Processor','ProbeSha256','CacheProbeSha256','ProbeReferenceSha256'){
             Pin $key $doc[$key]
@@ -63,9 +64,10 @@ for ($i=0; $i -lt 8; $i++){
             if ($key -cne 'repeat') { Pin "header/$key" $header[$key] }
         }
         $rows=$run.Rows.data
-        if($Suite -eq 'rolling'){
+        if($Suite -in 'rolling','query'){
             $samples=@($rows | Where-Object test -ceq 'query')
-            Require ($samples.Count -eq 192) 'rolling matrix'
+            $modes=if ($Suite -eq 'rolling') { 'direct','adaptive','fixed','seven' } else { 'direct' }
+            Require ($samples.Count -eq (48 * @($modes).Count)) 'query matrix'
             foreach($d in $samples){
                 $key="query/$($d.rate)/$($d.tracks)/$($d.kind)/$($d.step)/$($d.mode)"
                 Pin $key @($d.c,$d.q,$d.Exact,$d.Musical)
@@ -80,7 +82,7 @@ for ($i=0; $i -lt 8; $i++){
                 Add "$key/totalMs" $d.total
                 Add "$key/allocMiB" ($d.alloc/1MB)
             }
-            foreach ($mode in 'direct','adaptive','fixed','seven'){
+            foreach ($mode in $modes){
                 $part=@($samples | Where-Object mode -ceq $mode)
                 Add "sum/$mode/totalMs" ($part.total | Measure-Object -Sum).Sum
                 Add "sum/$mode/allocMiB" (($part.alloc | Measure-Object -Sum).Sum / 1MB)

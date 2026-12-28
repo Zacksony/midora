@@ -1,0 +1,12 @@
+{
+  "Schema": 1,
+  "Suite": "startup-rejected",
+  "Reports": {
+    "rejected-clock-before-10": {
+      "Reason": "clock-cold-underrun",
+      "Index": 10,
+      "Rows": 27,
+      "Sha256": "B672457F4B79BD4955F15C81334FAE4AC83832FB8E8F3EFB9596AB313796BE84"
+    }
+  }
+}

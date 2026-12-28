@@ -2,7 +2,7 @@
 
 2026-12-23 · [工作台](README.md) · [分步实施](17-Batch-VI-Implementation-Plan.md#order) · [已确认取舍](18-Batch-VI-Decisions.md) · [补充决定](20-Batch-VI-Follow-up.md#questions) · [Q-AUD20 已确认 A](20-Batch-VI-Follow-up.md#q-aud20) · [VI-d0 已确认取舍](24-Batch-VI-d0-Startup.md#questions) · [修订 10 原答](24-Batch-VI-d0-Startup.md#follow-up) · [修订 11 原答](24-Batch-VI-d0-Startup.md#preview-questions) · [研究报告](15-Batch-VI-Investigation.md#results) · [历史读数](16-Batch-VI-Observations.md)
 
-**VI-0 实测另见[基线报告](21-Batch-VI-Baseline.md)。** 本文是复测协议，[VI-a1 停止接收](22-Batch-VI-a1.md)、[VI-a2 异步停止](23-Batch-VI-a2.md)、[VI-b1 端点排尽](25-Batch-VI-b1.md)、[VI-b2 采样边界](26-Batch-VI-b2.md)、[VI-c 主窗提示](27-Batch-VI-c.md)、[VI-d0 起播与试听](28-Batch-VI-d0.md)、[VI-d 冷播事件供给](29-Batch-VI-d.md)的实测另列，未执行的后续步骤仍为计划，下面的数字是历史基线、确定性预期或明确标注的候选目标。原 [UAT-EP-09/10 研究要求](04-Playback-and-Defaults.md#w8) 保留；[产品人工验收](#uat) 另列子号，届时只验已开通路径。
+**VI-0 实测另见[基线报告](21-Batch-VI-Baseline.md)。** 本文是复测协议，[VI-a1 停止接收](22-Batch-VI-a1.md)、[VI-a2 异步停止](23-Batch-VI-a2.md)、[VI-b1 端点排尽](25-Batch-VI-b1.md)、[VI-b2 采样边界](26-Batch-VI-b2.md)、[VI-c 主窗提示](27-Batch-VI-c.md)、[VI-d0 起播与试听](28-Batch-VI-d0.md)、[VI-d 冷播事件供给](29-Batch-VI-d.md)、[VI-e 热播读块](30-Batch-VI-e.md)的实测另列，未执行的后续步骤仍为计划，下面的数字是历史基线、确定性预期或明确标注的候选目标。原 [UAT-EP-09/10 研究要求](04-Playback-and-Defaults.md#w8) 保留；[产品人工验收](#uat) 另列子号，届时只验已开通路径。
 
 <a id="base"></a>
 
@@ -179,6 +179,14 @@
 [VI-d 分步读数](29-Batch-VI-d.md) · [运行与回读](../../eng/Testing/PlaybackBaseline.md#rolling) · [9KX2 只读查询](../../eng/PureMidiRangeProbe/README.md)。
 
 **M2 · e 单独与 d 合并。** [读桥](../../src/midora-audio/Midora.Audio.Bass.Tests/UnitPcmCacheIoBridgeTests.cs) 覆盖整读、跨块、前后重复切片、乱序、最后不足块、多卷、坏头/内容、读中撤销、同号不同租约、槽满、回收。逐块字节与最终 PCM 独立核对。16/400 轨两档密度、每组冷填再旧/新/新/旧热读。相同分块和无失效时每路 54 块，共 864 块，历史总读取 110,592,512 B 含 entry 头；不能只报 Start 返回后的 101.54 MiB。全命中另断言事件查询/排序/传输与 BASS 合成均为零。单列预读耗时、峰值和读写等待。
+
+[VI-e 热播读块](30-Batch-VI-e.md) · [逐块与故障对照](../../src/midora-audio/Midora.Audio.Bass.Tests/VerifiedPackReadTests.cs) · [BASS 冷写、混合、旁路](../../src/midora-audio/Midora.Audio.Bass.Tests/BassMidiRendererIntegrationTests.VerifiedPack.cs) · [复测入口](../../eng/Testing/PlaybackBaseline.md#verified-blocks)。第二组完整换序与两组停止复查分开读；后者只验证异常布局，不替代 32 个布局/温度组合与真实读块检查。
+
+累计版也执行两组各 3 对完整换序，初筛信号按同一布局位置的正反轮分别记录。另对 50 轨低密和 400 轨高密做[固定顺序的停止复核](../../eng/Testing/PlaybackBaseline.md#final-stop-review)，在 50 轨前先跑一对 32 轨。8 对 4 秒小工程比较分别覆盖默认、最大缓冲与只差首次补环的普通版；区分停止调用、首次观察到完成至返回、就绪至返回和设备回执前后两个有符号时间差。信号不作为清除原始失败或放宽正确性门的依据。
+
+实窗回归分成缓存本身、松键保护、首次补环三个比较。除生产前沿、已消费位置和换代交付外，独立核对[按键最终 Tick 长度](../../eng/Testing/PlaybackBaseline.md#gate-readback)。预设试听使用该任务的实际帧数，不能假定两个独立进程刚好在同一帧松键。交接失败和最小缓冲欠载现场必须单列，不可作为成功的配对计时样本。
+
+[VI-e 的编辑后复测](30-Batch-VI-e.md#postedit-control)沿用原画面、编译和资源判定。保留历史 VI-d 像素指纹拒绝，另以同环境冻结 VI-d 重测，比较全部原始记录；不以新样本覆盖旧参考。见[重测步骤](../../eng/Testing/PlaybackBaseline.md#hot-external)。
 
 **M3 · f1 与 f2 分离。** [表 5、6、9](16-Batch-VI-Observations.md) 主窗总览、单段、窄视口、滚动、Follow、最小化和监听分开。每个监听场景执行 Mute→Unmute→Solo→Unsolo；交错冷进程第一次、热进程新起点、同起点、稳定 20 趟 80 次命令。复做 64 / 400 轨成功和 1,056 轨整批超容量拒绝后继续单轨操作。追加共享成员跨轨 CC/Program/SysEx、持续音、同音重叠及多来源组合，批次 V 两栏与保存视图一致。录同次输入、JIT/编译、锁等待、GC、提交、Worker 合并、重置、回退帧、重新预填、首次正确生效与再推进。保留 1,086.76 ms 历史离群，没再复现不能算已解释。
 

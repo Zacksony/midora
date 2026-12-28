@@ -106,7 +106,7 @@ internal sealed unsafe class UnitPcmCacheIoBridge : IDisposable
 
 internal sealed unsafe class SegmentPcmCacheIoBridge : IDisposable
 {
-    private const int ReaderCapacityFrames = 16_384;
+    private const int ReaderCapacityFrames = RollingAudioPreparationPolicy.SegmentBlockFrameCount;
     private const int MinimumWriterCapacityFrames = 16_384;
     private const int WriterFlushThresholdFrames = 16_384;
     private readonly FileStream _file;
@@ -127,10 +127,13 @@ internal sealed unsafe class SegmentPcmCacheIoBridge : IDisposable
     public SegmentPcmCacheIoBridge(
         string path,
         string? readManifestPath,
-        MidiRenderPlan plan)
+        MidiRenderPlan plan,
+        ReadOnlySpan<bool> initiallyBypassed = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(plan);
+        if (!initiallyBypassed.IsEmpty && initiallyBypassed.Length != plan.SourceIds.Length)
+            throw new ArgumentException("The cache bypass map does not match the source count.", nameof(initiallyBypassed));
         string fullPath = Path.GetFullPath(path);
         _format = new(plan.SampleRate, 2, AudioSampleFormat.Float32);
         _readers = new ReaderSlot?[plan.SourceIds.Length];
@@ -147,26 +150,44 @@ internal sealed unsafe class SegmentPcmCacheIoBridge : IDisposable
                 string.IsNullOrWhiteSpace(readManifestPath)
                     ? null
                     : ReusableAudioReadManifest.Read(readManifestPath);
-            if (directEntries is not null)
-            {
-                directReader = new ReusableAudioPackReader(directEntries, readManifestPath!);
-                _directReader = directReader;
-            }
             List<MidiSegmentRenderPlan>?[] hitFragments =
                 new List<MidiSegmentRenderPlan>?[plan.SourceIds.Length];
             List<MidiSegmentRenderPlan>?[] missFragments =
                 new List<MidiSegmentRenderPlan>?[plan.SourceIds.Length];
+            int packStreams = 0;
+            bool[]? hasPack = directEntries is null ? null : new bool[plan.SourceIds.Length];
             foreach (MidiSegmentRenderPlan fragment in plan.Segments)
             {
                 if (fragment.PcmCacheKey is null)
                 {
                     continue;
                 }
+                if (fragment.PcmCacheHit && !initiallyBypassed.IsEmpty && initiallyBypassed[fragment.SourceIndex])
+                {
+                    continue;
+                }
+                if (fragment.PcmCacheHit && fragment.PcmCachePayloadOffset < 0)
+                {
+                    if (directEntries is null
+                        || !directEntries.TryGetValue(fragment.PcmCacheKey, out var entry)
+                        || entry.PayloadLength != fragment.PcmPayloadByteCount)
+                        throw new InvalidDataException("A direct PCM binding does not match its read manifest.");
+                    if (!hasPack![fragment.SourceIndex] && entry.Extents[0].Kind == ReusableAudioReadExtentKind.PackBlock)
+                    {
+                        hasPack[fragment.SourceIndex] = true;
+                        packStreams++;
+                    }
+                }
                 List<MidiSegmentRenderPlan>?[] destination = fragment.PcmCacheHit
                     ? hitFragments
                     : missFragments;
                 destination[fragment.SourceIndex] ??= [];
                 destination[fragment.SourceIndex]!.Add(fragment);
+            }
+            if (directEntries is not null)
+            {
+                directReader = new ReusableAudioPackReader(directEntries, readManifestPath!, _format, packStreams);
+                _directReader = directReader;
             }
             int writerCount = missFragments.Count(value => value is { Count: > 0 });
             long poolBytes =
@@ -271,6 +292,23 @@ internal sealed unsafe class SegmentPcmCacheIoBridge : IDisposable
     public bool WriteFaulted => Volatile.Read(ref _writeFault) is not null;
     internal bool UsesJournal { get; }
 
+    // I/O-thread counters. Read only after CompleteWritesAndWait or Dispose.
+    internal PackReadCounts CompletedReads => Volatile.Read(ref _threadFinished) != 0
+        ? _directReader?.Counts ?? default
+        : throw new InvalidOperationException("The cache reader is still active.");
+
+    internal readonly record struct PackReadCounts(
+        int SlotCount, int Held, int PeakHeld, long Blocks, long PayloadBytes,
+        long Direct, long Reused, long Fallback);
+
+    // Monitoring bypass is monotonic within a playback generation. Only the
+    // I/O thread touches the rented block, even when a seek/read is in flight.
+    internal void BypassReader(int sourceIndex)
+    {
+        if (_readers[sourceIndex] is { } slot)
+            Volatile.Write(ref slot.Bypassed, true);
+    }
+
     public bool TryReadFrames(
         MidiSegmentRenderPlan fragment,
         long globalStartFrame,
@@ -315,7 +353,7 @@ internal sealed unsafe class SegmentPcmCacheIoBridge : IDisposable
         // SPSC. While seeking, both cursors belong to the I/O thread. A
         // pending seek must never race a successful multi-source readiness
         // check or rewind one input after another has already been consumed.
-        if (Volatile.Read(ref slot.RequestedStreamPosition) >= 0) return false;
+        if (Volatile.Read(ref slot.Bypassed) || Volatile.Read(ref slot.RequestedStreamPosition) >= 0) return false;
         if (Volatile.Read(ref slot.ConsumerPosition) != streamStart)
         {
             Volatile.Write(ref slot.RequestedStreamPosition, streamStart);
@@ -471,6 +509,11 @@ internal sealed unsafe class SegmentPcmCacheIoBridge : IDisposable
         }
         finally
         {
+            if (_directReader is not null)
+            {
+                foreach (var slot in _readers)
+                    if (slot is not null) _directReader.ReturnBlock(ref slot.Partial);
+            }
             Volatile.Write(ref _threadFinished, 1);
         }
     }
@@ -548,9 +591,15 @@ internal sealed unsafe class SegmentPcmCacheIoBridge : IDisposable
         {
             return false;
         }
+        if (Volatile.Read(ref slot.Bypassed))
+        {
+            _directReader?.ReturnBlock(ref slot.Partial);
+            return false;
+        }
         long requestedPosition = Volatile.Read(ref slot.RequestedStreamPosition);
         if (requestedPosition >= 0)
         {
+            _directReader?.ReturnBlock(ref slot.Partial);
             slot.ConsumerPosition = requestedPosition;
             slot.ProducerPosition = requestedPosition;
             Volatile.Write(ref slot.RequestedStreamPosition, -1);
@@ -582,19 +631,24 @@ internal sealed unsafe class SegmentPcmCacheIoBridge : IDisposable
             long payloadRelativeOffset = checked(
                 AudioPcmCachePayload.HeaderByteCount
                 + ((produced - fragment.StreamStartFrame) * _format.BytesPerFrame));
-            if (fragment.CacheKey is not null
-                && _directReader?.Contains(fragment.CacheKey) == true)
+            if (fragment.PayloadOffset < 0)
             {
-                _directReader.ReadExactly(
-                    fragment.CacheKey,
+                _directReader!.ReadExactly(
+                    fragment.CacheKey!,
                     payloadRelativeOffset,
-                    destination);
+                    destination,
+                    ref slot.Partial);
             }
             else
             {
                 ReadExactly(
                     destination,
                     checked(fragment.PayloadOffset + payloadRelativeOffset));
+            }
+            if (Volatile.Read(ref slot.Bypassed))
+            {
+                _directReader?.ReturnBlock(ref slot.Partial);
+                return false;
             }
             Volatile.Write(ref slot.ProducerPosition, produced + frames);
             return true;
@@ -907,27 +961,53 @@ internal sealed unsafe class SegmentPcmCacheIoBridge : IDisposable
         public long StreamEndFrame => checked(StreamStartFrame + FrameCount);
     }
 
-    private sealed class ReusableAudioPackReader : IDisposable
+    internal sealed class ReusableAudioPackReader : IDisposable
     {
-        private const uint EntryMagic = 0x4541434d; // MCAE
-        private const int EntryVersion = 2;
-        private const int EntryHeaderSize = 96;
-        private const int MaximumBlockPayloadBytes =
-            RollingAudioPreparationPolicy.SegmentBlockFrameCount * 2 * sizeof(float);
+        internal const int MaximumBlockSlots = 256;
+        private const int EntryHeaderSize = AudioCachePackStore.EntryHeaderSize;
+        private const int MaximumBlockPayloadBytes = AudioCachePackStore.BlockPayloadBytes;
         private readonly IReadOnlyDictionary<string, ReusableAudioReadEntry> _entries;
         private readonly Dictionary<string, SafeFileHandle> _handles =
             new(StringComparer.OrdinalIgnoreCase);
-        private readonly byte[] _blockBuffer = new byte[MaximumBlockPayloadBytes];
+        private readonly Stack<VerifiedBlock> _free;
+        private byte[]? _fallback;
         private readonly byte[] _headerBuffer = new byte[EntryHeaderSize];
         private readonly byte[] _digestBuffer = new byte[32];
         private readonly string _manifestPath;
         private bool _disposed;
+        private readonly int _slotCount;
+        private int _held, _peakHeld;
+        private long _blocks, _payloadBytes, _direct, _reused, _fallbackReads;
+
+        internal PackReadCounts Counts => new(_slotCount, _held, _peakHeld, _blocks,
+            _payloadBytes, _direct, _reused, _fallbackReads);
+
+        // Owned exclusively by one reader, which has a frozen manifest and one
+        // handle per file for the lifetime of the lease. Never pooled across tasks.
+        internal sealed class VerifiedBlock(ReusableAudioPackReader owner)
+        {
+            internal readonly ReusableAudioPackReader Owner = owner;
+            public readonly byte[] Bytes = GC.AllocateUninitializedArray<byte>(MaximumBlockPayloadBytes);
+            public ReusableAudioReadEntry? Entry;
+            public ReusableAudioReadExtent Extent;
+        }
 
         public ReusableAudioPackReader(
-            IReadOnlyDictionary<string, ReusableAudioReadEntry> entries, string manifestPath)
+            IReadOnlyDictionary<string, ReusableAudioReadEntry> entries, string manifestPath,
+            AudioFormat format, int packStreams)
         {
             _entries = entries;
             _manifestPath = manifestPath;
+            ArgumentOutOfRangeException.ThrowIfNegative(packStreams);
+            _slotCount = Math.Min(packStreams, MaximumBlockSlots);
+            int count = packStreams > MaximumBlockSlots ? MaximumBlockSlots - 1 : packStreams;
+            _free = new(count);
+            for (int i = 0; i < count; ++i)
+                _free.Push(new(this));
+            // With >256 concurrent streams reserve the last buffer for the
+            // serial fallback. The sum including scratch stays <= 32 MiB.
+            if (packStreams > MaximumBlockSlots)
+                _fallback = GC.AllocateUninitializedArray<byte>(MaximumBlockPayloadBytes);
             byte[] pcmHeader = new byte[AudioPcmCachePayload.HeaderByteCount];
             string? checking = null;
             try
@@ -935,34 +1015,32 @@ internal sealed unsafe class SegmentPcmCacheIoBridge : IDisposable
                 foreach (ReusableAudioReadEntry entry in entries.Values)
                 {
                     checking = entry.Key;
+                    ReusableAudioReadExtentKind kind = entry.Extents[0].Kind;
                     foreach (ReusableAudioReadExtent extent in entry.Extents)
                     {
-                        string fullPath = Path.GetFullPath(extent.Path);
-                        if (_handles.ContainsKey(fullPath))
+                        if (extent.Kind != kind || (kind == ReusableAudioReadExtentKind.PackBlock
+                            && extent.PayloadLength != AudioCachePackStore.ComputeExpectedBlockPayloadLength(
+                                entry.PayloadLength, extent.BlockIndex)))
+                            throw new InvalidDataException("A reusable PCM entry has an invalid Pack block layout.");
+                        if (_handles.ContainsKey(extent.Path))
                         {
                             continue;
                         }
                         _handles.Add(
-                            fullPath,
+                            extent.Path,
                             File.OpenHandle(
-                                fullPath,
+                                Path.GetFullPath(extent.Path),
                                 FileMode.Open,
                                 FileAccess.Read,
                                 FileShare.ReadWrite | FileShare.Delete,
                                 FileOptions.RandomAccess));
                     }
                     Span<byte> header = pcmHeader;
-                    ReadExactly(entry.Key, 0, header);
-                    long frameCount = AudioPcmCachePayload.ValidateHeader(
-                        header,
-                        new AudioFormat(
-                            BinaryPrimitives.ReadInt32LittleEndian(header[8..]),
-                            BinaryPrimitives.ReadInt32LittleEndian(header[12..]),
-                            (AudioSampleFormat)BinaryPrimitives.ReadInt32LittleEndian(header[16..])));
-                    long expectedLength = checked(
-                        AudioPcmCachePayload.HeaderByteCount
-                        + (frameCount * 2 * sizeof(float)));
-                    if (expectedLength != entry.PayloadLength)
+                    VerifiedBlock? unused = null;
+                    ReadExactly(entry.Key, 0, header, ref unused);
+                    long frameCount = AudioPcmCachePayload.ValidateHeader(header, format);
+                    long pcmBytes = entry.PayloadLength - AudioPcmCachePayload.HeaderByteCount;
+                    if (pcmBytes % format.BytesPerFrame != 0 || pcmBytes / format.BytesPerFrame != frameCount)
                     {
                         throw new InvalidDataException(
                             "A reusable Segment PCM payload length does not match its header.");
@@ -971,7 +1049,7 @@ internal sealed unsafe class SegmentPcmCacheIoBridge : IDisposable
             }
             catch (Exception ex)
             {
-                if (checking is not null && ex is FileNotFoundException)
+                if (checking is not null && ex is FileNotFoundException or InvalidDataException or EndOfStreamException)
                     ReportCorruption(checking);
                 Dispose();
                 throw;
@@ -991,11 +1069,23 @@ internal sealed unsafe class SegmentPcmCacheIoBridge : IDisposable
             catch (Exception ex) when (AudioCacheJournalDirectory.IsFailure(ex)) { }
         }
 
-        public bool Contains(string key) => _entries.ContainsKey(key);
+        public void ReturnBlock(ref VerifiedBlock? block)
+        {
+            if (block is null) return;
+            if (!ReferenceEquals(block.Owner, this))
+                throw new InvalidOperationException("A verified block cannot change read leases.");
+            block.Entry = null;
+            block.Extent = default;
+            _free.Push(block);
+            _held--;
+            block = null;
+        }
 
-        public void ReadExactly(string key, long payloadOffset, Span<byte> destination)
+        public void ReadExactly(string key, long payloadOffset, Span<byte> destination, ref VerifiedBlock? block)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            if (block is not null && !ReferenceEquals(block.Owner, this))
+                throw new InvalidOperationException("A verified block cannot change read leases.");
             if (!_entries.TryGetValue(key, out ReusableAudioReadEntry? entry)
                 || payloadOffset < 0
                 || payloadOffset > entry.PayloadLength - destination.Length)
@@ -1009,13 +1099,14 @@ internal sealed unsafe class SegmentPcmCacheIoBridge : IDisposable
             while (completed < destination.Length)
             {
                 ReusableAudioReadExtent extent = FindExtent(entry.Extents, position);
-                int relative = checked((int)(position - extent.LogicalOffset));
+                long relative = position - extent.LogicalOffset;
                 int copied = Math.Min(
                     destination.Length - completed,
-                    checked((int)(extent.PayloadLength - relative)));
+                    (int)Math.Min(int.MaxValue, extent.PayloadLength - relative));
                 if (extent.Kind == ReusableAudioReadExtentKind.RawPayload)
                 {
-                    SafeFileHandle rawHandle = _handles[Path.GetFullPath(extent.Path)];
+                    ReturnBlock(ref block);
+                    SafeFileHandle rawHandle = _handles[extent.Path];
                     ReadExactly(
                         rawHandle,
                         destination.Slice(completed, copied),
@@ -1023,17 +1114,71 @@ internal sealed unsafe class SegmentPcmCacheIoBridge : IDisposable
                 }
                 else
                 {
-                    try { ReadAndValidatePackExtent(key, entry.PayloadLength, extent); }
+                    try
+                    {
+                        ReadSlice(entry, extent, checked((int)relative),
+                            destination.Slice(completed, copied), ref block);
+                    }
                     catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException)
                     {
                         ReportCorruption(key);
                         throw;
                     }
-                    _blockBuffer.AsSpan(relative, copied).CopyTo(destination[completed..]);
                 }
                 completed += copied;
                 position += copied;
             }
+        }
+
+        private void ReadSlice(ReusableAudioReadEntry entry, ReusableAudioReadExtent extent,
+            int offset, Span<byte> destination, ref VerifiedBlock? block)
+        {
+            // Only the uncommitted part of the ring is writable. Its producer
+            // cursor is advanced by the caller after all pieces validate.
+            if (extent.PayloadLength > MaximumBlockPayloadBytes)
+                throw new InvalidDataException("A reusable-audio Pack block exceeds the block limit.");
+            int length = (int)extent.PayloadLength;
+            if (block is not null
+                && (!ReferenceEquals(block.Entry, entry) || block.Extent != extent))
+                ReturnBlock(ref block);
+
+            if (block is null)
+            {
+                if (destination.Length == length)
+                {
+                    ReadAndValidatePackExtent(entry.Key, entry.PayloadLength, extent, destination);
+                    _direct++;
+                    return;
+                }
+                if (!_free.TryPop(out var rented))
+                {
+                    if (_fallback is null)
+                        throw new InvalidOperationException("The planned PCM stream count was exceeded.");
+                    Span<byte> scratch = _fallback.AsSpan(0, length);
+                    ReadAndValidatePackExtent(entry.Key, entry.PayloadLength, extent, scratch);
+                    _fallbackReads++;
+                    scratch.Slice(offset, destination.Length).CopyTo(destination);
+                    return;
+                }
+                try
+                {
+                    ReadAndValidatePackExtent(entry.Key, entry.PayloadLength, extent, rented.Bytes.AsSpan(0, length));
+                }
+                catch
+                {
+                    _free.Push(rented);
+                    throw;
+                }
+                rented.Entry = entry;
+                rented.Extent = extent;
+                block = rented;
+                _peakHeld = Math.Max(_peakHeld, ++_held);
+            }
+            else _reused++;
+
+            block.Bytes.AsSpan(offset, destination.Length).CopyTo(destination);
+            if (offset + destination.Length == length)
+                ReturnBlock(ref block);
         }
 
         public void Dispose()
@@ -1043,6 +1188,8 @@ internal sealed unsafe class SegmentPcmCacheIoBridge : IDisposable
                 return;
             }
             _disposed = true;
+            _free.Clear();
+            _fallback = null;
             foreach (SafeFileHandle handle in _handles.Values)
             {
                 handle.Dispose();
@@ -1053,19 +1200,21 @@ internal sealed unsafe class SegmentPcmCacheIoBridge : IDisposable
         private void ReadAndValidatePackExtent(
             string key,
             long totalPayloadLength,
-            ReusableAudioReadExtent extent)
+            ReusableAudioReadExtent extent,
+            Span<byte> payload)
         {
-            SafeFileHandle handle = _handles[Path.GetFullPath(extent.Path)];
-            int payloadLength = checked((int)extent.PayloadLength);
+            SafeFileHandle handle = _handles[extent.Path];
             Span<byte> header = _headerBuffer;
             ReadExactly(handle, header, extent.FileOffset);
-            byte[] keyBytes = Convert.FromHexString(key);
-            if (BinaryPrimitives.ReadUInt32LittleEndian(header) != EntryMagic
-                || BinaryPrimitives.ReadInt32LittleEndian(header[4..]) != EntryVersion
+            Span<byte> keyBytes = stackalloc byte[32];
+            if (Convert.FromHexString(key, keyBytes, out _, out int written) != System.Buffers.OperationStatus.Done
+                || written != keyBytes.Length
+                || BinaryPrimitives.ReadUInt32LittleEndian(header) != AudioCachePackStore.EntryMagic
+                || BinaryPrimitives.ReadInt32LittleEndian(header[4..]) != AudioCachePackStore.Version
                 || BinaryPrimitives.ReadInt32LittleEndian(header[8..]) != extent.BlockIndex
                 || BinaryPrimitives.ReadInt32LittleEndian(header[12..]) != extent.BlockCount
                 || BinaryPrimitives.ReadInt64LittleEndian(header[16..]) != totalPayloadLength
-                || BinaryPrimitives.ReadInt32LittleEndian(header[24..]) != payloadLength
+                || BinaryPrimitives.ReadInt32LittleEndian(header[24..]) != payload.Length
                 || BinaryPrimitives.ReadInt32LittleEndian(header[28..]) != 0
                 || !CryptographicOperations.FixedTimeEquals(header[32..64], keyBytes)
                 || AudioBlockDigest.From(header[64..96]) != extent.Checksum)
@@ -1073,18 +1222,15 @@ internal sealed unsafe class SegmentPcmCacheIoBridge : IDisposable
                 throw new InvalidDataException(
                     "A reusable-audio Pack block header is invalid.");
             }
-            ReadExactly(
-                handle,
-                _blockBuffer.AsSpan(0, payloadLength),
-                checked(extent.FileOffset + EntryHeaderSize));
-            SHA256.HashData(
-                _blockBuffer.AsSpan(0, payloadLength),
-                _digestBuffer);
+            ReadExactly(handle, payload, checked(extent.FileOffset + EntryHeaderSize));
+            SHA256.HashData(payload, _digestBuffer);
             if (!CryptographicOperations.FixedTimeEquals(_digestBuffer, header[64..96]))
             {
                 throw new InvalidDataException(
                     "A reusable-audio Pack block checksum is invalid.");
             }
+            _blocks++;
+            _payloadBytes += payload.Length;
         }
 
         private static ReusableAudioReadExtent FindExtent(
@@ -1155,6 +1301,8 @@ internal sealed unsafe class SegmentPcmCacheIoBridge : IDisposable
         public CacheFragment[] FragmentsByPayloadOffset { get; }
         public long TotalStreamFrameCount { get; }
         public long RequestedStreamPosition = -1;
+        public bool Bypassed;
+        public ReusableAudioPackReader.VerifiedBlock? Partial;
         public long ConsumerPosition;
         public long ProducerPosition;
 

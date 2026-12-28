@@ -143,6 +143,7 @@ try {
         RejectPair 'missing reference b/0' { $r.Remove('ProbeReferenceSha256') }
         RejectPair 'changed ProbeSha256' { $r.ProbeSha256='F'*64 }
         RejectPair 'changed LogicalCores' { $r.LogicalCores++ }
+        RejectPair 'changed Tier' { $r.QueryTier='off' } -Rolling
         RejectPair 'changed counts/firstslice/' {
             $high=$r.Runs[0].Rows.data | Where-Object { $_.test -ceq 'firstslice' -and $_.rate -eq 16000 -and !$_.warm } | Select-Object -First 1
             $high.stats.ColdBytes++

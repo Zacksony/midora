@@ -80,6 +80,134 @@ public sealed class AudioFrameRingBufferTests
     }
 
     [Theory]
+    [InlineData(960, 1056)]
+    [InlineData(882, 970)]
+    [InlineData(160, 176)]
+    [InlineData(961, 961)]
+    public unsafe void FullRingReaderSignalsEveryRefillWithoutAllocating(int capacity, int firstRequest)
+    {
+        var source = new CountingSource(1_000_000);
+        using var ring = new AudioFrameRingBuffer(source.Format, capacity, firstRequest);
+        using var worker = new AudioRenderAheadWorker(source, ring, Math.Min(256, capacity));
+        float* samples = stackalloc float[capacity * 2];
+        worker.Start();
+        long read = 0;
+        for (int i = 0; i < 128; i++)
+        {
+            Assert.True(SpinWait.SpinUntil(
+                () => ring.AvailableFrameCount == capacity && ring.WaitingForSpace, TimeSpan.FromSeconds(3)));
+            int take = (i % 4) switch
+            {
+                0 => capacity, 1 => Math.Min(capacity, 576), 2 => 1, _ => capacity / 2
+            };
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            AudioPullResult result = ring.PullFrames(samples, take);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.Equal(0, allocated);
+            Assert.Equal(AudioPullStatus.Continue, result.Status);
+            Assert.Equal(take, result.FrameCount);
+            for (int j = 0; j < take; j++)
+            {
+                Assert.Equal(read + j, samples[j * 2]);
+                Assert.Equal(-(read + j), samples[j * 2 + 1]);
+            }
+            read += take;
+        }
+        Assert.True(SpinWait.SpinUntil(() => ring.WaitingForSpace, TimeSpan.FromSeconds(3)));
+        worker.Stop();
+        Assert.True(worker.IsFinished);
+        Assert.False(ring.WaitingForSpace);
+        Assert.Equal(0, worker.RenderingThreadAllocatedBytes);
+        Assert.Equal(0, ring.UnderrunCount);
+        Assert.Equal(read, ring.ReadPositionFrame);
+        Assert.Equal(capacity, ring.CapacityFrameCount);
+    }
+
+    [Fact]
+    public unsafe void PartialBlockWaitRechecksOnUnderrunPauseAndStop()
+    {
+        var source = new CountingSource(10_000);
+        using var ring = new AudioFrameRingBuffer(source.Format, 960);
+        using var worker = new AudioRenderAheadWorker(source, ring, 256);
+        float* samples = stackalloc float[960 * 2];
+        worker.Start();
+        Assert.True(SpinWait.SpinUntil(() => ring.WaitingForSpace, TimeSpan.FromSeconds(3)));
+        Assert.Equal(768, ring.AvailableFrameCount);
+        Assert.Equal(AudioPullStatus.Buffering, ring.PullFrames(samples, 960).Status);
+        Assert.True(SpinWait.SpinUntil(
+            () => ring.WaitingForSpace && ring.AvailableFrameCount == 960, TimeSpan.FromSeconds(3)));
+        Assert.Equal(0, ring.ReadPositionFrame);
+        Assert.Equal(1, ring.UnderrunCount);
+        Assert.Equal(960, ring.UnderrunRequestFrames);
+        Assert.True(ring.IsBuffering);
+        Assert.False(worker.TryPauseAtProducerFrontier(TimeSpan.FromSeconds(3), () => true));
+        worker.PauseAtProducerFrontier(TimeSpan.FromSeconds(3));
+        ring.ReleaseBuffering();
+        Assert.Equal(960, ring.PullFrames(samples, 960).FrameCount);
+        Assert.Equal(0, ring.AvailableFrameCount);
+        for (int i = 0; i < 960; i++) Assert.Equal(i, samples[2 * i]);
+        worker.ResumeFromProducerFrontier();
+        Assert.True(SpinWait.SpinUntil(() => ring.WaitingForSpace, TimeSpan.FromSeconds(3)));
+        worker.Stop();
+        Assert.Equal(768, ring.AvailableFrameCount);
+        Assert.Equal(0, worker.RenderingThreadAllocatedBytes);
+        Assert.False(ring.ProducerFaulted);
+    }
+
+    [Fact]
+    public void AProducerAlreadyAsleepCanObserveAFaultWithoutFurtherReaderNotifications()
+    {
+        var source = new CountingSource(50_000);
+        using var ring = new AudioFrameRingBuffer(source.Format, 960, 1056);
+        using var worker = new AudioRenderAheadWorker(source, ring, 256);
+        worker.Start();
+        Assert.True(SpinWait.SpinUntil(() => ring.WaitingForSpace, TimeSpan.FromSeconds(3)));
+        ring.FaultProducer();
+        Assert.True(SpinWait.SpinUntil(() => worker.IsFinished, TimeSpan.FromSeconds(3)));
+        Assert.False(ring.WaitingForSpace);
+        Assert.NotNull(worker.FaultDescription);
+        Assert.Equal(960, ring.WritePositionFrame);
+        Assert.Equal(0, worker.RenderingThreadAllocatedBytes);
+    }
+
+    [Fact]
+    public unsafe void ReaderRacesFullRingRegistrationWithoutLosingFramesOrWakes()
+    {
+        const int blocks = 4096;
+        const int size = 64;
+        var source = new CountingSource(blocks * size);
+        using var ring = new AudioFrameRingBuffer(source.Format, size, size);
+        using var worker = new AudioRenderAheadWorker(source, ring, size);
+        float* samples = stackalloc float[size * 2];
+        worker.Start();
+        var deadline = Environment.TickCount64 + 20_000;
+        long allocated = 0;
+        for (int i = 0; i < blocks; i++)
+        {
+            // Deliberately consume as soon as the cursor moves, including
+            // before registration or before the OS wait has actually begun.
+            while (ring.AvailableFrameCount != size)
+            {
+                if (Environment.TickCount64 > deadline || ring.ProducerFaulted) Assert.Fail("Refill stalled.");
+                Thread.Yield();
+            }
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            AudioPullResult result = ring.PullFrames(samples, size);
+            allocated += GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.Equal(size, result.FrameCount);
+            Assert.Equal(i * size, samples[0]);
+            Assert.Equal(-((i + 1) * size - 1), samples[size * 2 - 1]);
+        }
+        Assert.True(SpinWait.SpinUntil(() => worker.IsFinished, TimeSpan.FromSeconds(3)));
+        Assert.True(ring.ProducerCompleted);
+        Assert.False(ring.ProducerFaulted);
+        Assert.Equal(0, ring.UnderrunCount);
+        Assert.Equal(0, worker.RenderingThreadAllocatedBytes);
+        Assert.Equal(0, allocated);
+        Assert.Equal(blocks * size, ring.ReadPositionFrame);
+    }
+
+    [Theory]
     [InlineData(960, 1056, 960)]
     [InlineData(960, 2400, 960)]
     [InlineData(882, 970, 882)]

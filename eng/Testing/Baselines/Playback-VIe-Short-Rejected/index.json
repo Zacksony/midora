@@ -1,0 +1,12 @@
+{
+  "Schema": 1,
+  "Suite": "startup-rejected",
+  "Reports": {
+    "rejected-handoff-short": {
+      "Reason": "held-short-wait-timeout",
+      "Index": 6,
+      "Rows": 8,
+      "Sha256": "DCD913A307165E3C9A43772A55696531E588446D7D411974889A97DAE51994BD"
+    }
+  }
+}

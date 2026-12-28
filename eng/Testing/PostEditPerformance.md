@@ -13,6 +13,8 @@ pwsh -NoProfile -File eng/Testing/Test-PostEditPerformanceComparison.ps1 -Report
 ```
 
 - `-Suite PostEdit` 对应 [运行器](Test-PostEditPerformance.ps1) 和 [专用探针](../PostEditProbe/Program.cs)。要求与 9KX2 一致的 SHA-256 和长度，不接收自定义 Count。默认先构建 Desktop、再编译探针并核对复制的产品 DLL 哈希；`-NoBuild` 仅用于显式复用已知探针。静默离屏使用产品的控件与 Dispatcher，不启动主程序。探针只借测试程序集的内部访问权限，产品无需依赖测试代码。
+- 可对**本地可信**的普通 Release 冻结构建做同机对照：单独运行 `./eng/Testing/Test-PostEditPerformance.ps1 -Midi $midi -Repeat 3 -ReferenceDirectory $subject`，其中 `$subject` 是 [New-PlaybackBaseline](PlaybackBaseline.md) 生成且含 subject.json 的目录。不能与 `-NoBuild` 混用。先核对构建种类、SDK 和根目录全部 DLL 清单，再用当前探针源码生成独立的中间文件与输出，复核探针旁复制的每个 DLL。此校验防止混用产物，不是验证第三方包可信度。原始报告区分产品和探针的提交、改动、身份；摘要仍沿用现有 6 个产品哈希及探针哈希。
+- 冻结对照也运行全部 9 个模式、原守护和同一比较器。先保留对历史基线的原判，再比较同机同环境下两份完整报告。若两版本同向偏离历史画面指纹，只能说明当前对照不能把差异归因于本次改动，不能据此覆盖原基线或宣称历史检查通过。
 - 每个模式重开独立子进程，Windows Job 6 GiB 私有提交上限；约 100 ms 检查进程树私有字节、工作集和系统可用内存（至少 3 GiB）。这不是逐瞬间峰值。输出在 `.tmp/BulkEditPerformance/PostEdit-<随机值>`：每次保留 guard 和子进程 stdout/stderr；总表 `results.json` 每个模式后更新，有缺失时不可比较。原始日志含本地路径，不要提交；进程被强杀后可保留现场，不清理其他会话。
 
 ## 场景口径

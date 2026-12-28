@@ -1,10 +1,15 @@
 using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 
 namespace Midora.AudioDevice;
 
-public sealed unsafe class AudioFrameRingBuffer : IAudioRenderSource, IDisposable
+public sealed unsafe partial class AudioFrameRingBuffer : IAudioRenderSource, IDisposable
 {
+    private const int WakeWatchdogMilliseconds = 100;
+    private const uint WaitTimeout = 258;
     private readonly int _capacityFrameCount;
+    private readonly AutoResetEvent _producerWake;
+    private int _waitingForSpace;
     private float* _buffer;
     private long _readPosition;
     private long _writePosition;
@@ -39,7 +44,25 @@ public sealed unsafe class AudioFrameRingBuffer : IAudioRenderSource, IDisposabl
         Format = format;
         _capacityFrameCount = capacityFrameCount;
         nuint byteCount = checked((nuint)capacityFrameCount * (nuint)format.BytesPerFrame);
-        _buffer = (float*)NativeMemory.Alloc(byteCount);
+        _producerWake = new AutoResetEvent(initialState: false);
+        try
+        {
+            // Resolve and exercise the actual signal/wait path in Preparing.
+            // The zero-time wait consumes this signal before either thread starts.
+            if (OperatingSystem.IsWindows())
+            {
+                if (!TrySetProducerWake() || WaitForSingleObject(_producerWake.SafeWaitHandle, 0) != 0)
+                {
+                    throw new InvalidOperationException("Unable to initialize the producer wake event.");
+                }
+            }
+            _buffer = (float*)NativeMemory.Alloc(byteCount);
+        }
+        catch
+        {
+            _producerWake.Dispose();
+            throw;
+        }
     }
 
     public AudioFormat Format { get; }
@@ -59,6 +82,79 @@ public sealed unsafe class AudioFrameRingBuffer : IAudioRenderSource, IDisposabl
     }
 
     public int FreeFrameCount => _capacityFrameCount - AvailableFrameCount;
+
+    internal bool WaitingForSpace => Volatile.Read(ref _waitingForSpace) != 0;
+
+    // The only writer waits for whole blocks except when a partial block is
+    // necessary to reach prefill, or to refill a latched ring.
+    internal bool NeedsSpace(int free, int blockFrames) =>
+        free == 0 || (free < blockFrames && !IsBuffering
+            && _capacityFrameCount - free >= PrefillFrameCount);
+
+    internal void WaitForSpace(int blockFrames, ref int stopRequested, ref int pauseRequested)
+    {
+        // Pair with SignalProducer's exchange *after* publishing the new read
+        // cursor / latch / control request. A change before registration is
+        // visible to the recheck; one after it leaves a persistent signal.
+        Interlocked.Exchange(ref _waitingForSpace, 1);
+        try
+        {
+            if (Volatile.Read(ref stopRequested) == 0 && Volatile.Read(ref pauseRequested) == 0 && !ProducerFaulted
+                && NeedsSpace(FreeFrameCount, blockFrames))
+            {
+                // WaitHandle.WaitOne can allocate on the first blocking wait
+                // of a managed thread. Only the producer ever waits here.
+                if (OperatingSystem.IsWindows())
+                {
+                    // A failed OS signal must not hang Stop/Join. Expiration
+                    // simply rechecks state; it never clocks audio or retries
+                    // a failed notification.
+                    uint result = WaitForSingleObject(_producerWake.SafeWaitHandle, WakeWatchdogMilliseconds);
+                    if (result != 0 && result != WaitTimeout)
+                    {
+                        throw new System.ComponentModel.Win32Exception(Marshal.GetLastPInvokeError());
+                    }
+                }
+                else
+                {
+                    _producerWake.WaitOne(WakeWatchdogMilliseconds);
+                }
+            }
+        }
+        finally
+        {
+            // A delayed signal is harmless: the worker always rechecks state.
+            Interlocked.Exchange(ref _waitingForSpace, 0);
+        }
+    }
+
+    internal void SignalProducer()
+    {
+        // Never wait on the reader. Do not guard the exchange with a relaxed
+        // read: both sides must order their publication before the recheck.
+        if (Interlocked.Exchange(ref _waitingForSpace, 0) != 0 && !TrySetProducerWake())
+        {
+            // Fail closed without constructing an exception on the reader.
+            FaultProducer();
+        }
+    }
+
+    private bool TrySetProducerWake()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            // Do not mirror native last-error into managed thread state on
+            // each successful notification from the native device thread.
+            return SetEvent(_producerWake.SafeWaitHandle) != 0;
+        }
+        return _producerWake.Set();
+    }
+
+    [LibraryImport("kernel32.dll")]
+    private static partial int SetEvent(SafeWaitHandle handle);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    private static partial uint WaitForSingleObject(SafeWaitHandle handle, uint milliseconds);
 
     public long UnderrunCount => Volatile.Read(ref _underrunCount);
 
@@ -131,6 +227,7 @@ public sealed unsafe class AudioFrameRingBuffer : IAudioRenderSource, IDisposabl
             Volatile.Write(ref _underrunRequestFrames, requestedFrameCount);
             Interlocked.Increment(ref _underrunCount);
             Volatile.Write(ref _buffering, 1);
+            SignalProducer();
             return AudioPullResult.Buffering();
         }
 
@@ -144,6 +241,7 @@ public sealed unsafe class AudioFrameRingBuffer : IAudioRenderSource, IDisposabl
         }
 
         Volatile.Write(ref _readPosition, read + copiedFrames);
+        SignalProducer();
         if (ProducerFaulted)
         {
             return AudioPullResult.Fault(copiedFrames);
@@ -226,6 +324,7 @@ public sealed unsafe class AudioFrameRingBuffer : IAudioRenderSource, IDisposabl
         }
         long read = Volatile.Read(ref _readPosition);
         Volatile.Write(ref _writePosition, read);
+        SignalProducer();
     }
 
     /// <summary>
@@ -241,6 +340,7 @@ public sealed unsafe class AudioFrameRingBuffer : IAudioRenderSource, IDisposabl
         }
         long read = Volatile.Read(ref _readPosition);
         Volatile.Write(ref _writePosition, read);
+        SignalProducer();
     }
 
     /// <summary>
@@ -275,6 +375,7 @@ public sealed unsafe class AudioFrameRingBuffer : IAudioRenderSource, IDisposabl
                 "Controlled buffering requires a live, non-faulted ring.");
         }
         Volatile.Write(ref _buffering, 1);
+        SignalProducer();
     }
 
     public void ReleaseBuffering()
@@ -295,6 +396,7 @@ public sealed unsafe class AudioFrameRingBuffer : IAudioRenderSource, IDisposabl
         }
 
         _disposed = true;
+        _producerWake.Dispose();
         if (_buffer != null)
         {
             NativeMemory.Free(_buffer);

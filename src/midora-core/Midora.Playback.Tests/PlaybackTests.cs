@@ -2324,6 +2324,7 @@ public sealed partial class PlaybackTests
         public bool ThrowPrepare { get; set; }
         public Action? OnPrepare { get; set; }
         public Action? OnPause { get; set; }
+        public Action? BeforeReplacementAck { get; set; }
         public Action? OnStart { get; set; }
         public Action? OnStop { get; set; }
         public Action? OnReset { get; set; }
@@ -2422,6 +2423,7 @@ public sealed partial class PlaybackTests
             HeldReplaceCount++;
             LastStartedPlan = plan;
             ExplicitRenderPositionFrames = producerFrontierFrame;
+            BeforeReplacementAck?.Invoke();
             HeldProducerPaused = false;
         }
         public void ResumeHeldPreviewFromProducerFrontier()

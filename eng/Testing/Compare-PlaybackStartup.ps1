@@ -5,12 +5,38 @@ param([Parameter(Mandatory)][string]$Candidate, [string]$Baseline, [switch]$AsDa
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/PlaybackReport.ps1"
+. "$PSScriptRoot/PlaybackOpeningTrace.ps1"
 function Need($ok,[string]$reason) { if (!$ok) { throw "Startup report: $reason" } }
+
+# Both snapshots are deltas from the same pre-command counter. Validate
+# before subtracting the Playing/Buffering observation in the pair reader.
+function Check-ProcessCounters($item) {
+    foreach ($scope in 'worker','ui') {
+        $early='pre'+$scope.Substring(0,1).ToUpperInvariant()+$scope.Substring(1)
+        $counts='read','write','reads','writes'
+        if ($scope -eq 'ui') { $counts+='alloc' }
+        foreach ($key in $scope,$early) {
+            Need ($item[$key] -is [System.Collections.IDictionary]) "missing $key snapshot"
+            foreach ($metric in 'cpu','ms') {
+                $v=$item[$key][$metric]
+                Need (($v -is [long] -or $v -is [int] -or $v -is [double]) -and
+                    [double]::IsFinite($v) -and $v -ge 0 -and ($metric -ne 'ms' -or $v -gt 0)) "invalid $key $metric"
+            }
+            foreach ($metric in $counts) {
+                $v=$item[$key][$metric]
+                Need (($v -is [long] -or $v -is [int]) -and $v -ge 0) "invalid $key $metric"
+            }
+        }
+        foreach ($metric in $counts+'ms'+'cpu') {
+            Need ($item[$early][$metric] -le $item[$scope][$metric]) "reversed $scope $metric"
+        }
+    }
+}
 
 # In addition to per-entry generation/ownership, require every action
 # of the declared case. A run with a missing final row can still have
 # valid sequence numbers and intact guard / process termination records.
-function Check-Schedule([string]$scenario, $seen) {
+function Check-Schedule([string]$scenario, $seen, [bool]$rotated, [int]$index) {
     $preview='P2-short P2 P2-again P2-sub P3 P3-sub P3-segment P4-auto P4-key P4-short'
     $expected=switch ($scenario) {
         quick { 'cold hot' }
@@ -42,7 +68,13 @@ function Check-Schedule([string]$scenario, $seen) {
         primed { 'P2-short P2-stable resume-P2-stable P2-racing resume-P2-racing P2-replaced resume-P2-replaced' }
         gestures { 'key-capture key-focus key-modal key-tab key-stop key-swap key-tail after-cancel auto-replace selector-stop selector-close return' }
         settings { 'prefs-cancel prefs-key return' }
-        combined { 'initial again before at after monitor' }
+        combined {
+            $startOrder=if ($rotated) {
+                @('before at after','after before at','at after before',
+                  'after at before','before after at','at before after')[$index % 6]
+            } else { 'before at after' }
+            "initial again $startOrder monitor"
+        }
         'auto-repeat' { 'initial again again2 again3 again4 again5 again6 again7 again8 through' }
         {$_ -in 'auto','lead','silent','logical'} { 'initial again' }
         fresh { 'opened replay' }
@@ -131,11 +163,68 @@ function Read-Startup($path) {
     Need ($r.Complete -and $r.Runs.Count -eq $r.Repeat -and $r.Repeat -gt 0 -and $r.Window -and $r.Audio) 'incomplete run'
     Need (!$r['EvidenceRejected'] -and $r.Passed -and $r.Violations -eq 0 -and !$r.LegacyPitch -and (!$r.Minimal -or $r.Case -eq 'quick')) 'run had violations'
     $supply=$r.Subject.Contains('SupplyScript')
+    $handoff=$r.Subject.Contains('HeldHandoff')
+    $stages=$r.Subject.Contains('HeldStages')
+    $handover=$r.Subject.Contains('PreparationStages')
+    $spanDetail=$r.Subject.Contains('SpanStages')
+    $keyWork=$r.Subject.Contains('SpanWork')
+    $opening=$r.Subject.Contains('OpeningStages')
+    if ($opening) {
+        Need (!$Baseline -and !$supply -and !$handoff -and !$stages -and !$handover -and !$r.Minimal -and
+            $r.Subject.OpeningStages -cmatch '^[0-9A-F]{64}$' -and !$r.Contains('ProbeReferenceSha256') -and
+            $r.Case -ceq 'quick' -and $r.StartupDevice -ceq 'D1' -and $r.Preparation -ceq 'A' -and
+            $r.Ahead -eq 20 -and $r.Request -eq 5 -and !$r.Contains('WorkPoints')) 'opening isolation'
+    }
+    if ($keyWork) {
+        Need ($spanDetail -and $r.Subject.SpanWork -cmatch '^[0-9A-F]{64}$') 'missing key diagnostic'
+    }
+    $rotated=$r.Contains('StartRotation')
+    $watch=$r.Contains('GestureWatch')
+    if ($watch) {
+        Need (!$Baseline -and $r.GestureWatch -ceq 'short-key-1' -and $r.Case -ceq 'handoff' -and
+            !$handover -and !$stages -and !$handoff -and !$supply -and !$r.Minimal -and
+            !$r.Contains('WorkPoints') -and !$r.Contains('ProbeReferenceSha256') -and $r.Preparation -ceq 'A' -and
+            $r.StartupDevice -ceq 'D1' -and $r.Ahead -eq 100 -and $r.Request -eq 50) 'gesture witness only'
+    }
+    if ($rotated) { Need ($spanDetail -and $r.StartRotation -ceq 'ticks-1') 'unexpected start rotation' }
+    $uiDetail=$r.Subject.Contains('UiStages')
+    if ($uiDetail) {
+        Need ($handover -and !$spanDetail -and $r.Subject.UiStages -cmatch '^[0-9A-F]{64}$') 'missing UI diagnostic'
+    }
+    if ($spanDetail) {
+        Need ($handover -and $r.Case -ceq 'combined' -and $r.Subject.SpanStages -cmatch '^[0-9A-F]{64}$') 'missing span diagnostic'
+    }
+    if ($handover) {
+        Need (!$Baseline -and !$stages -and !$handoff -and !$supply -and !$r.Minimal -and !$r.Contains('WorkPoints') -and
+            $r.Subject.PreparationStages -cmatch '^[0-9A-F]{64}$' -and $r.Case -cin 'seek','combined','quota','cross' -and
+            $r.StartupDevice -ceq 'D1' -and $r.Preparation -ceq 'A' -and
+            $r.Ahead -eq 100 -and $r.Request -eq 50) 'isolated preparation stages required'
+    }
+    if ($stages) {
+        Need (!$Baseline -and !$handoff -and !$supply -and !$r.Minimal -and !$r.Contains('WorkPoints') -and
+            $r.Subject.HeldStages -cmatch '^[0-9A-F]{64}$' -and $r.Case -ceq 'preview' -and
+            $r.StartupDevice -ceq 'D1' -and $r.Preparation -ceq 'A' -and
+            $r.Ahead -eq 100 -and $r.Request -eq 50) 'held stages require isolated diagnostics'
+    }
+    if ($handoff) {
+        Need (!$Baseline -and $r.Subject.HeldHandoff -cmatch '^[0-9A-F]{64}$' -and
+            $r.Case -ceq 'preview' -and !$supply -and !$r.Minimal -and !$r.Contains('WorkPoints') -and
+            $r.StartupDevice -ceq 'D1' -and $r.Preparation -ceq 'A' -and $r.Ahead -eq 100 -and
+            $r.Request -eq 50) 'held handoff is a dedicated correctness run'
+    }
+    $releaseCross=$false
+    $releaseMax=$r['WorkPoints'] -ceq 'desktop-release-max-1'
     if ($r.Contains('WorkPoints')) {
-        Need (($r.WorkPoints -ceq 'desktop-jit-1' -or ($r.WorkPoints -ceq 'desktop-release-1' -and $r.Case -cin 'change','main','edit','quota')) -and $r['WorkTier'] -cin 'normal','off' -and
+        $releaseCross=$r.WorkPoints -ceq 'desktop-release-1' -and $r.Case -ceq 'cross'
+        $configuration=if ($releaseMax) {
+            $r.Case -ceq 'quick' -and $r.Ahead -eq 2000 -and $r.Request -eq 200
+        } else {
+            ($r.WorkPoints -ceq 'desktop-jit-1' -or ($r.WorkPoints -ceq 'desktop-release-1' -and $r.Case -cin 'change','main','edit','quota') -or $releaseCross) -and
+                $r.Ahead -eq 100 -and $r.Request -eq 50
+        }
+        Need ($configuration -and $r['WorkTier'] -cin 'normal','off' -and
             !$supply -and !$r.Minimal -and $r.StartupDevice -ceq 'D1' -and $r.Preparation -ceq 'A' -and
-            $r.Ahead -eq 100 -and $r.Request -eq 50 -and
-            $r.Case -cin 'auto','auto-repeat','logical','combined','handoff','main','change','edit','quota','ui-pitch','quick','clock','long-clock') 'desktop diagnostic configuration'
+            ($releaseCross -or $r.Case -cin 'auto','auto-repeat','logical','combined','handoff','main','change','edit','quota','ui-pitch','quick','clock','long-clock')) 'desktop diagnostic configuration'
     } else { Need (!$r.Contains('WorkTier')) 'unexpected diagnostic mode' }
     if ($r.Case -ceq 'auto-repeat') { Need ($r['WorkPoints'] -ceq 'desktop-jit-1') 'replay measurement missing' }
     if ($supply) {
@@ -193,6 +282,11 @@ function Read-Startup($path) {
             } else { $seen.Add($item.name) }
             $id++
             Need ($null -ne $case -and $item.serial -eq $id) 'entry serial'
+            if ($r.Case -ceq 'combined') {
+                $ticks=@{ initial=0; again=0; before=2249; at=2250; after=2251; monitor=2250 }
+                Need ($item.test -ceq 'startup' -and $ticks.ContainsKey($item.name) -and
+                    $item.from -eq $ticks[$item.name]) 'wrong combined start tick'
+            }
             if ($r.Case -eq 'settings' -and $item.test -eq 'gesture') {
                 $replacement=@($item.marks | Where-Object { $_[3] -eq 1 })
                 Need ($replacement.Count -eq 1 -and $replacement[0][4] -eq $hz -and
@@ -215,6 +309,26 @@ function Read-Startup($path) {
                     $e[2] -in $case.pid,$case.worker) 'cross-owner trace'
                 $prev=$e[0]
                 $code=[int]$e[3]
+                if ($code -ge 141 -and $code -le 147) {
+                    Need ($opening -and $item.test -ceq 'startup' -and $e[2] -eq $case.worker) 'unexpected opening trace'
+                }
+                if ($code -in 131,132,133) {
+                    Need ($uiDetail -and $item.test -ceq 'startup' -and $e[2] -eq $case.pid -and
+                        ($code -eq 131 -or !$marks.Contains($code))) 'unexpected UI step'
+                }
+                if ($code -ge 122 -and $code -le 130) {
+                    Need ($spanDetail -and $item.test -ceq 'startup' -and $e[2] -eq $case.pid -and !$marks.Contains($code)) 'unexpected span step'
+                }
+                if ($code -ge 102 -and $code -le 121) {
+                    Need ($handover -and $item.test -ceq 'startup' -and $e[2] -eq $case.pid -and !$marks.Contains($code)) 'unexpected preparation step'
+                }
+                if ($code -in 91,92) {
+                    Need ($handoff -and $id -in 1,2,4 -and $e[2] -eq $case.pid -and !$marks.Contains($code)) 'unexpected gate stop'
+                }
+                if ($code -ge 93 -and $code -le 101) {
+                    Need ($stages -and $item.test -ceq 'audition' -and $item.released -and !$marks.Contains($code) -and
+                        $e[2] -eq $(if ($code -le 99) { $case.pid } else { $case.worker })) 'unexpected gate stage'
+                }
                 if ($code -in 83..88) { Need ($supply -and $e[2] -eq $case.pid) 'unexpected supply trace' }
                 if($code -in 2,20,24,25,65,66,67,72,73,74,75){ Need ($e[2] -eq $case.pid) 'UI pid' }
                 if($code -in 27,29,30,33,34,37,40,42,52,53,56,57,61,62,63,64,77,78,79,80,81,82){ Need ($e[2] -eq $case.worker) 'worker pid' }
@@ -231,9 +345,13 @@ function Read-Startup($path) {
                     Need ($e[4] -le $e[5] -and $e[6] -in 5,7) 'abnormal terminal state'
                 }
                 if($marks.Contains($code)){
+                    if ($releaseCross -or $releaseMax -or $handover -or $r.Case -eq 'seek') {
+                        Need ($code -notin 14,21,22) 'duplicate plan handoff'
+                    }
                     Need ($item.test -eq 'gesture' -or $code -notin 2,20,24,29,30,33,34,35,36,37,40,42,52,53,61,62,77,78,79,80,81,82) "duplicate $code"
                 } else { $marks[$code]=$e }
             }
+            if ($opening) { $null=Read-OpeningTrace $item $hz }
             if ($supply) {
                 $lastMark = if ($r.Subject.SupplyScript -ceq '2C39F90831886D5B7338AFE0ABA7FCC0AF47663FBB2779AE61EE851368F074E9') {87} else {88}
                 if ($lastMark -eq 87) { Need (!$marks.Contains(88)) 'unexpected batch counters' }
@@ -291,15 +409,55 @@ function Read-Startup($path) {
             }
             if($item.test -eq 'pitch') {
                 $requestedPitch=if ($item.Contains('pitch')) { $item.pitch } else { 60 }
+                # The one short press in the key sequence can be released
+                # before takeover. All other cases wait for a real copy.
+                $short=$r.Case -eq 'pitch' -and $item.serial -eq 4
+                $expectedKey=if ($r.Case -eq 'pitch') {
+                    switch ($item.serial) { 4 {64} 5 {66} 7 {68} default {60} }
+                } else { 60 }
+                Need ($item.Contains('quick') -and $item.Contains('release') -and $item.Contains('down') -and
+                    $item.Contains('returned') -and $item.quick -is [bool] -and $item.quick -eq $short -and
+                    $requestedPitch -eq $expectedKey -and $item.down -gt 0 -and
+                    $item.returned -ge $item.down -and $item.release -ge $item.returned) 'pitch action or input order'
                 Need ($marks.Contains(61) -and $marks[61][4] -eq $requestedPitch -and $marks[61][5] -eq 80 -and
                     $marks[61][6] -gt 0 -and $marks[61][1] -ge $item.down -and
-                    $marks.Contains(63) -and $marks[63][1] -ge $marks[61][1] -and ($item.quick -or $marks.Contains(62)) -and
+                    $marks.Contains(63) -and $marks[63][1] -ge $marks[61][1] -and $marks[63][1] -ge $item.release -and
+                    ($short -or $marks.Contains(62)) -and
                     (!$marks.Contains(60) -or ($marks[60][4] -eq $top.voices -and $marks[60][5] -eq $top.volumeDb)) -and
-                    (!$marks.Contains(62) -or $marks[62][1] -ge $item.down)) 'pitch lifetime'
+                    (!$marks.Contains(62) -or ($marks[62][1] -ge $marks[61][1] -and
+                        ($short -or $marks[62][1] -le $item.release) -and
+                        $marks[62][4] -gt 0 -and $marks[62][4] -le $marks[62][5]))) 'pitch lifetime'
                 continue
             }
             # In the uncorrected series an accepted short key could disappear.
             # Keep the row as a non-delivery, never enter zero in the timing sample.
+            if ($stages -and $id -in 1,2,3,4,9,10) {
+                $cursor=$item.released
+                foreach ($step in @(70)+(93..101)+@(47,71)) {
+                    Need ($marks.Contains($step) -and $marks[$step][1] -ge $cursor -and
+                        $marks[$step][1] -le $item.end) "missing or out-of-order replacement stage $step"
+                    $cursor=$marks[$step][1]
+                }
+                Need ($marks[95][4] -gt 0 -and $marks[99][4] -gt 0 -and $marks[99][4] -eq $marks[100][4] -and
+                    $marks[101][4] -eq $marks[47][4] -and $marks[70][5] -eq $marks[47][4] -and
+                    $marks[70][6] -eq $item.gate.FinalGateLengthTicks) 'wrong replacement file or frontier'
+            }
+            if ($handoff -and $id -in 1..4) {
+                # This fixture has a single Gate End per held key, no renewal.
+                # The Worker can consume ApplyPlan on either side of t91/92;
+                # t71, unlike t47, must wait for both the reentry and its ACK.
+                Need ($item.test -ceq 'audition' -and $starts -eq 1 -and $item.released -gt 0 -and
+                    $null -ne $item.gate -and $item.gate.FinalGateLengthTicks -eq @(100,1000,1000,1000)[$id-1]) 'missing dedicated gate'
+                foreach ($step in 65,66,67,70,71,47,52,53) {
+                    Need (@($events | Where-Object { $_[3] -eq $step }).Count -eq 1) "dedicated handoff count $step"
+                }
+                Need ($marks[70][2] -eq $case.pid -and $marks[71][2] -eq $case.pid -and $marks[47][2] -eq $case.worker -and
+                    $marks[70][4] -eq $item.gate.ConsumedFrameAtGateEnd -and $marks[47][4] -eq $item.gate.ProducerFrontierFrame -and
+                    $item.gate.QueuedLatencyFrameCount -eq $marks[47][4]-$marks[70][4] -and
+                    $item.released -le $marks[70][1] -and $marks[70][1] -le $marks[47][1] -and
+                    $marks[47][1] -le $marks[71][1] -and $marks[71][1] -le $marks[52][1] -and
+                    $marks[52][1] -le $marks[53][1]) 'invalid held replacement or cleanup'
+            }
             if($item.test -eq 'audition' -and $starts -eq 0) {
                 Need (!$submits -and $item.name.EndsWith('-short') -and !$marks.Contains(73) -and !$marks.Contains(65)) 'lost audition'
                 continue
@@ -312,13 +470,28 @@ function Read-Startup($path) {
             }
             $isMain=$item.test -eq 'startup'
             if($isMain) {
+                Check-ProcessCounters $item
                 Need ($item.Contains('work') -eq $r.Contains('WorkPoints')) 'desktop diagnostic witness'
                 if ($item.Contains('work')) { Check-Work $item }
-                $releasePoints=$r['WorkPoints'] -ceq 'desktop-release-1'
+                $releasePoints=$releaseMax -or $r['WorkPoints'] -ceq 'desktop-release-1'
                 foreach ($witness in 'retiring','unlocked','inputStart','dispatch') {
                     Need ($item.Contains($witness) -eq $releasePoints) 'release witness'
                 }
                 if ($releasePoints) {
+                    if ($releaseMax) {
+                        Need ($null -eq $top.bank -and $case.spec.Tracks -eq 16 -and $case.spec.Density -eq 1600 -and
+                            $case.spec.Seconds -eq 4 -and !$item.stop -and !$item.Span -and !$item.wait -and
+                            $item.Bound -eq 16 -and $item.Hits -eq 16*$sessions) 'wrong max-buffer release fixture'
+                    }
+                    if ($r.Case -ceq 'cross') {
+                        $layout=[int][Math]::Floor($sessions/2)
+                        if ($run.Index % 2) { $layout=3-$layout }
+                        Need ($sessions -lt 8 -and $layoutCount -eq 1+[Math]::Floor($sessions/2) -and
+                            $case.spec.Tracks -eq @(16,400,400,16)[$layout] -and
+                            $case.spec.Density -eq @(1600,16000,1600,16000)[$layout] -and
+                            $case.spec.Seconds -eq 18 -and !$item.stop -and !$item.Span -and
+                            $item.Bound -eq 16 -and $item.Hits -eq 16*($sessions%2)) 'wrong release comparison layout'
+                    }
                     # The first Completed snapshot precedes device teardown. Stopping can
                     # race the final t53 receipt; only unlock must wait for that receipt.
                     Need ($item.retiring -is [long] -and $item.unlocked -is [long] -and
@@ -341,6 +514,69 @@ function Read-Startup($path) {
                 Need ($marks.Contains(2) -and $item.spec.Tracks -eq $case.spec.Tracks -and $item.spec.Density -eq $case.spec.Density -and $item.spec.Seconds -eq $case.spec.Seconds) 'no Play or wrong layout'
                 $t=$marks[2][1]
                 if(!$r.Minimal) {
+                    if ($r.Case -eq 'seek' -or $releaseCross -or $releaseMax -or $handover) {
+                        $last=$t
+                        foreach ($step in 14,21,22,20) {
+                            Need ($marks.Contains($step) -and $marks[$step][2] -eq $case.pid -and
+                                $marks[$step][1] -ge $last -and $marks[$step][1] -le $item.end) 'missing or invalid plan handoff'
+                            $last=$marks[$step][1]
+                        }
+                    }
+                    if ($handover) {
+                        if ($uiDetail) {
+                            Need ($marks.Contains(3) -and $marks.Contains(102) -and $marks.Contains(132) -and $marks.Contains(133) -and
+                                $marks[133][1] -ge $marks[132][1] -and $marks[132][1] -ge $marks[102][1] -and
+                                $marks[133][1] -le $marks[103][1] -and $marks[133][6] -gt 0 -and
+                                $marks[3][4] -eq $marks[102][5] -and $marks[102][5] -eq $marks[133][6] -and
+                                $marks[14][5] -gt 0 -and $marks[14][4] -ge 0 -and $marks[102][4] -ge $marks[14][4]) 'invalid UI handoff'
+                            $uiStart=$marks[3][1]
+                            $completed=0
+                            foreach ($op in $events) {
+                                if ($op[3] -notin 131,132) { continue }
+                                if ($op[3] -eq 132 -and $marks[133][5] -eq 0) {
+                                    Need ($op[4] -eq 0 -and $op[5] -eq 0 -and $op[6] -eq 0) 'invalid inline UI handoff'
+                                    continue
+                                }
+                                Need ($op[4] -ge $uiStart -and ($op[5] -eq 0 -or ($op[5] -ge $marks[3][1] -and
+                                    $op[5] -le $op[4])) -and $op[4] -le $op[1] -and $op[6] -in 1..10 -and
+                                    $op[4] -le $marks[102][1]) 'invalid UI operation'
+                                if ($op[3] -eq 131) {
+                                    Need ($op[1] -le $marks[102][1]) 'invalid completed UI operation'
+                                    $uiStart=$op[1]
+                                    ++$completed
+                                }
+                            }
+                            Need ($marks[133][4] -eq $completed -and $completed -le 1024 -and
+                                $marks[133][5] -in 0..16) 'invalid UI count'
+                        }
+                        $last=$marks[14][1]
+                        $steps=@(102..112)+@(21)
+                        if ($spanDetail) { $steps+=@(122..130) }
+                        $steps+=113
+                        if ($r.Case -ceq 'quota' -and $id -le 2) {
+                            foreach ($step in 114..121) { Need (!$marks.Contains($step)) 'unexpected disabled staging' }
+                        } else {
+                            $steps+=@(114..121)
+                        }
+                        foreach ($step in $steps+@(22,23,20)) {
+                            Need ($marks.Contains($step) -and $marks[$step][2] -eq $case.pid -and
+                                $marks[$step][1] -ge $last) "missing or out-of-order preparation step $step"
+                            $last=$marks[$step][1]
+                        }
+                        if ($marks.Contains(121)) {
+                            Need ($marks[121][4] -eq $item.Hits) 'wrong direct read count'
+                        }
+                        if ($spanDetail) {
+                            Need ($marks[130][4] -eq [int]$item.Span) 'wrong span hit'
+                            foreach ($column in 4..6) {
+                                if ($keyWork) {
+                                    Need ($marks[123][$column] -ge 0 -and $marks[124][$column] -ge $marks[123][$column]) 'key work decreased'
+                                } else {
+                                    Need ($marks[123][$column] -eq 0 -and $marks[124][$column] -eq 0) 'unexpected key work'
+                                }
+                            }
+                        }
+                    }
                     Need ($marks[30][4] -eq $item.hz -and $marks[30][5] -eq $item.total -and $marks[36][4] -eq $item.buffer) 'wrong negotiated format'
                 }
                 if(!$item.limitMs){Need ($marks[53][4] -eq $item.total -and $marks[53][6] -eq 5) 'wrong final frame count'}
@@ -418,6 +654,16 @@ function Read-Startup($path) {
                 $from=$item.from; $rate=$item.hz; $buffer=$item.buffer
             } else {
                 Need (!$r.Minimal -and !$item.failure) 'no audition trace'
+                if ($handoff -and $id -in 1,2,4) {
+                    Need ($marks.Contains(91) -and $marks.Contains(92) -and $marks.Contains(70) -and $marks.Contains(71) -and
+                        $marks.Contains(65) -and $marks[91][4] -eq $marks[70][6] -and $marks[92][4] -eq 4 -and !$marks[92][5] -and
+                        $marks[70][1] -le $marks[91][1] -and $marks[91][1] -le $marks[92][1] -and
+                        $marks[92][1] -le $marks[71][1] -and $marks[71][1] -le $marks[52][1] -and
+                        $marks[53][6] -eq 7 -and $marks[53][4] -lt $marks[53][5]) 'missing interrupted replacement handoff'
+                } elseif ($handoff -and $id -eq 3) {
+                    Need ($marks.Contains(65) -and $marks.Contains(71) -and $marks[53][6] -eq 5 -and
+                        $marks[53][4] -eq $marks[53][5]) 'held handoff successor did not complete'
+                }
                 if($r.Case -eq 'auditions' -or $item.Contains('keyboardSub')) {
                     Need ($item.keyboardSub -eq ($item.name -eq 'P2-sub')) 'wrong keyboard target'
                 }
@@ -430,14 +676,39 @@ function Read-Startup($path) {
                     $null=$marks.Remove(48)
                     foreach ($p in $events) {
                         if ($p[1] -lt $item.released) { continue }
-                        if ($p[3] -eq 47 -and $p[4] -eq $frontier) { $marks[47]=$p }
-                        if ($p[3] -eq 48 -and $p[6] -eq $frontier) { $marks[48]=$p }
+                        if ($p[3] -eq 47 -and $p[4] -eq $frontier) {
+                            Need (!$marks.Contains(47) -and $p[2] -eq $case.worker) 'invalid release publication'
+                            $marks[47]=$p
+                        }
+                        if ($p[3] -eq 48 -and $p[6] -eq $frontier) {
+                            Need (!$marks.Contains(48) -and $p[2] -eq $case.worker) 'invalid release callback'
+                            $marks[48]=$p
+                        }
                     }
                     Need ($marks.Contains(47) -and $frontier -ge $item.gate.ConsumedFrameAtGateEnd) 'missing release frontier'
+                    Need ($item.gate.ConsumedFrameAtGateEnd -ge 0 -and
+                        $item.gate.QueuedLatencyFrameCount -eq $frontier-$item.gate.ConsumedFrameAtGateEnd) 'invalid release queue'
+                    # Optional in historical labs. If supplied, t70/t71 attest
+                    # this physical release, never a preceding renewal.
+                    if ($marks.Contains(70) -or $marks.Contains(71)) {
+                        Need ($marks.Contains(70) -and $marks.Contains(71) -and
+                            $marks[70][2] -eq $case.pid -and $marks[71][2] -eq $case.pid -and
+                            $item.released -le $marks[70][1] -and $marks[70][1] -le $marks[47][1] -and
+                            $marks[47][1] -le $marks[71][1] -and $marks[71][1] -le $item.end -and
+                            $marks[70][4] -eq $item.gate.ConsumedFrameAtGateEnd -and
+                            $marks[70][5] -eq $frontier -and $marks[71][5] -eq $frontier -and
+                            $marks[70][6] -eq $item.gate.FinalGateLengthTicks -and
+                            $marks[71][6] -eq $item.gate.FinalGateLengthTicks) 'invalid release stage order or identity'
+                    }
                     Need ($marks.Contains(48) -eq ($marks[53][4] -gt $frontier)) 'missing release delivery'
                     if ($marks.Contains(48)) {
                         Need ($marks[48][1] -ge $marks[47][1] -and $marks[48][5] -gt 0 -and
                             $marks[48][4]+$marks[48][5] -gt $frontier) 'premature release delivery'
+                        # First callback after replacement must contain the frontier, not just
+                        # report an arbitrary later position. This is content, not device padding.
+                        Need ($marks[48][4] -ge 0 -and $marks[48][4] -le $frontier -and
+                            $marks[48][4]+$marks[48][5] -le $marks[53][4] -and
+                            $marks[48][1] -le $marks[52][1]) 'release callback missed boundary'
                     }
                 }
                 if ($marks.Contains(65) -and $item.name.StartsWith("P2")) {
@@ -484,8 +755,6 @@ function Read-Startup($path) {
                             Need ($snapshot.Contains($name) -and ($snapshot[$name] -is [long] -or $snapshot[$name] -is [int]) -and
                                 $snapshot[$name] -ge 0) "invalid producer counter $name"
                         }
-                        Need ($item.ui.Contains('alloc') -and ($item.ui.alloc -is [long] -or $item.ui.alloc -is [int]) -and
-                            $item.ui.alloc -ge 0) 'invalid desktop allocation counter'
                         $demand=$marks[24]
                         $goal=[math]::Min([long]$rate*2,[long]$total)
                         Need ($demand[4] -eq $goal -and $demand[5] -eq $total -and !$item.producer.IsFaulted) 'startup watermarks'
@@ -542,7 +811,25 @@ function Read-Startup($path) {
             }
             [pscustomobject]$out
         }
-        Check-Schedule $r.Case $seen
+        Check-Schedule $r.Case $seen $rotated $run.Index
+        $inputs=@($run.Rows.data | Where-Object test -ceq shortInput)
+        if ($watch) {
+            Need ($inputs.Count -eq 4 -and ($inputs.step -join ',') -ceq 'before,down,up,delivered') 'short gesture steps'
+            $key=($run.Rows.data | Where-Object { $_.test -ceq 'audition' -and $_.name -ceq 'P2-short' })
+            $t=$key.pressed
+            $lost=0
+            foreach ($sample in $inputs) {
+                Need ($sample.serial -eq 3 -and $sample.name -ceq 'P2-short' -and $sample.at -ge $t -and $sample.at -le $key.end -and
+                    $sample.losses -ge $lost -and $sample.lastLoss -le $sample.at -and
+                    ($sample.lastLoss -gt 0) -eq ($sample.losses -gt 0) -and !$sample.fault -and $sample.workspace) 'short gesture lifetime'
+                $t=$sample.at
+                $lost=$sample.losses
+            }
+            Need (!$inputs[0].owned -and !$inputs[0].keyboard -and $inputs[0].canStart -and $inputs[1].owned -and
+                $inputs[1].at -le $key.returned -and $inputs[2].at -ge $key.released -and $inputs[3].stages -contains 40 -and
+                ($key.marks | Where-Object { $_[3] -eq 40 })[1] -le $inputs[3].at -and
+                $key.gate.FinalGateLengthTicks -eq 100) 'short gesture delivery'
+        } else { Need (!$inputs.Count) 'unexpected short gesture witness' }
         if ($r.Case -eq 'auto-repeat') { Need ($layoutCount -eq 1 -and $sessions -eq 10) 'incomplete Auto replay' }
         if ($r.Case -eq 'slots'){Need ($layoutCount -eq 1 -and $sessions -eq 3) 'incomplete slot run'}
         Check-Preparation $r $run $seen $hz
@@ -574,10 +861,12 @@ function Read-Startup($path) {
                             [Math]::Abs(($peak[2]-$peak[1])/$hzMs-$maxima[$ch]) -lt 0.001) 'clock peak mismatch'
                     }
                 }
-                if ($r.Case -eq 'long-clock') {
+                # Older short-clock reports without per-channel peak witnesses
+                # do not have the complete interval counters.
+                if ($r.Case -eq 'long-clock' -or $c.Contains('peaks')) {
                     $main=@($run.Rows.data | Where-Object { $_.test -eq 'startup' })[$i]
                     Need ($c.begin -ge $main.observed -and $c.begin -lt $main.end -and $c.end -ge $main.end -and
-                        ($i -ne 0 -or $c.end -lt $clocks[1].begin)) 'wrong clock observation window'
+                        ($i+1 -ge $clocks.Count -or $c.end -lt $clocks[$i+1].begin)) 'wrong clock observation window'
                     $capturedCounts = @(0,0,0,0,0)
                     $peaks = @($c.renderingMax,$c.inputMax,$c.timerMax,$c.poolMax,$c.postMax)
                     Need ($c.longCounts.Count -eq 5 -and $c.pauseEnd -ge $c.pauseOrigin -and $c.pauseOrigin -ge 0 -and
@@ -590,7 +879,7 @@ function Read-Startup($path) {
                             ($outlier[2]-$outlier[1])/$hzMs -le $peaks[$ch]+0.001) 'inconsistent long clock sample'
                     }
                     for ($ch=0; $ch -lt 5; $ch++) {
-                        Need ($capturedCounts[$ch] -le $c.longCounts[$ch] -and
+                        Need ($c.longCounts[$ch] -is [long] -and $capturedCounts[$ch] -le $c.longCounts[$ch] -and
                             (($c.longCounts[$ch] -gt 0) -eq ($peaks[$ch] -gt 50))) 'inconsistent long clock counts'
                     }
                 }

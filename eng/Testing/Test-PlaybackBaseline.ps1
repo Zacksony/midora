@@ -13,7 +13,12 @@ param(
     [switch] $StopExperiment,
     [switch] $InterruptTimings,
     [switch] $MatrixReview,
+    [switch] $BlockReview,
+    [switch] $FinalStopReview,
+    [switch] $SupplyReview,
     [switch] $ProjectionTimings,
+    [switch] $QueryTiming,
+    [switch] $WorkerCost,
     [switch] $MonitorTimings,
     [switch] $WindowTransport,
     [switch] $StopCommands,
@@ -33,6 +38,15 @@ param(
     [switch] $StartupSupply,
     [switch] $StartupWork,
     [switch] $StartupRelease,
+    [switch] $HeldHandoff,
+    [switch] $HeldStages,
+    [switch] $OpeningStages,
+    [switch] $PreparationStages,
+    [switch] $SpanStages,
+    [switch] $SpanWork,
+    [switch] $UiStages,
+    [switch] $RotateStarts,
+    [switch] $ObserveGesture,
     [switch] $LegacyPitch,
     [switch] $AllowRealtimeAudio,
     [switch] $AllowWindow
@@ -44,22 +58,75 @@ if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw 'Windows x64 require
 $repo=(Resolve-Path -LiteralPath "$PSScriptRoot/../..").Path
 $pair=(Resolve-Path -LiteralPath $Subject).Path
 $Suite=$Suite.ToLowerInvariant()
+if ($FinalStopReview) {
+    if ($SoundFont -or $Ahead -ne 100 -or $Request -ne 50 -or $MatrixReview -or $BlockReview -or $SupplyReview -or
+        !$ProbeReference -or $First -gt 5 -or $Repeat -ne 1) {
+        throw 'Final Stop review requires the frozen probe, one round (0..5), synthetic input and default buffers only.'
+    }
+    $MatrixReview=$true
+}
+if ($SupplyReview) {
+    if ($SoundFont -or $Ahead -ne 100 -or $Request -ne 50 -or $MatrixReview -or $BlockReview -or !$ProbeReference -or $First -ne 0 -or $Repeat -ne 3) {
+        throw 'Supply review requires the plain matrix, a reference probe and three new processes from round zero.'
+    }
+    $MatrixReview=$true
+}
+if ($BlockReview) {
+    if ($MatrixReview) { throw 'Choose a single matrix review schedule.' }
+    $MatrixReview=$true
+}
 $audio=$Suite -in 'startup','block','prefetch','solo','smoke','calibrate','matrix','end','buffers','overhead','restart','prototype','endpoint','screen','window','tooltip','windowend','windowcontrol','windowloop','monitor','restore','interrupt'
 $window=$Suite -in 'startup','screen','window','tooltip','windowend','windowcontrol','windowloop','monitor','restore'
 $startup=$Suite -in 'startup','startlevel','startwarm'
 if($startup -and ($RangeExperiment -or $StopExperiment -or $InterruptTimings -or $MatrixReview -or $WindowTransport -or $StopCommands -or $StopBarriers -or $Drain -or $DrainExperiment -or $TailRebuild -or $DrainFaults -or $PagedSeek -or $FrameBoundary -or $TipLifecycle)){throw 'Run startup cases separately.'}
 if($Suite -ne 'startup' -and ($MinimalStartup -or $PSBoundParameters.ContainsKey('StartupCase'))){throw 'Choose -Suite startup.'}
 $StartupCase=$StartupCase.ToLowerInvariant()
+if ($ObserveGesture -and ($Suite -ne 'startup' -or $StartupCase -ne 'handoff' -or $Preparation -ne 'A' -or
+    $StartupDevice -ne 'D1' -or $Ahead -ne 100 -or $Request -ne 50 -or $SoundFont -or $LegacyPitch -or
+    $StartupWork -or $StartupRelease -or $HeldHandoff -or $HeldStages -or $StartupSupply -or $PreparationStages -or
+    $SpanStages -or $UiStages -or $MinimalStartup -or $ProbeReference)) {
+    throw 'Observe only the isolated default handoff gesture.'
+}
+if ($SpanWork -and !$SpanStages) { throw 'Key work requires span stages.' }
+if ($RotateStarts -and (!$SpanStages -or $Suite -ne 'startup' -or $StartupCase -ne 'combined')) {
+    throw 'Rotating starts require the combined span diagnostic.'
+}
+if ($UiStages -and (!$PreparationStages -or $SpanStages)) {
+    throw 'UI stages require isolated preparation tracing.'
+}
+if ($SpanStages -and (!$PreparationStages -or ($Suite -eq 'startup' -and $StartupCase -ne 'combined'))) {
+    throw 'Span stages require isolated combined preparation.'
+}
+if ($OpeningStages -and ($Suite -notin 'startup','startlevel' -or
+    ($Suite -eq 'startup' -and ($StartupCase -ne 'quick' -or $Ahead -ne 20 -or $Request -ne 5)) -or
+    $HeldHandoff -or $HeldStages -or $StartupWork -or $StartupSupply -or $ProbeReference -or $MinimalStartup -or
+    $SoundFont -or $LegacyPitch -or $PreparationStages -or $StartupDevice -ne 'D1' -or $Preparation -ne 'A')) {
+    throw 'Use only the isolated opening trace with startlevel or quick 20/5.'
+}
+if ($PreparationStages -and ($Suite -notin 'startup','startlevel' -or
+    ($Suite -eq 'startup' -and $StartupCase -notin 'seek','combined','quota','cross') -or $Preparation -ne 'A' -or
+    $HeldHandoff -or $HeldStages -or $StartupWork -or $StartupSupply -or $ProbeReference -or $MinimalStartup -or
+    $SoundFont -or $LegacyPitch -or $Ahead -ne 100 -or $Request -ne 50 -or $StartupDevice -ne 'D1')) {
+    throw 'Use isolated preparation stages only.'
+}
+if (($HeldHandoff -or $HeldStages) -and (($HeldHandoff -and $HeldStages) -or $Suite -notin 'startup','startlevel' -or
+    ($Suite -eq 'startup' -and $StartupCase -ne 'preview') -or $ProbeReference -or $MinimalStartup -or $LegacyPitch -or
+    $StartupWork -or $StartupSupply -or $SoundFont -or $Ahead -ne 100 -or $Request -ne 50 -or $StartupDevice -ne 'D1')) {
+    throw 'Use the isolated held handoff subject with startlevel or startup/preview only.'
+}
 if ($MinimalStartup -and $StartupCase -ne 'quick') { throw 'MinimalStartup is only for quick calibration.' }
 $slotProbe=$Suite -eq 'startup' -and $StartupCase -eq 'slots'
 if ($StartupCase -eq 'auto-repeat' -and !$StartupWork) { throw 'auto-repeat requires -StartupWork.' }
 if($slotProbe -and $StartupDevice -ne 'D1'){ throw 'Slot barriers require D1.' }
-if ($StartupRelease -and (!$StartupWork -or $StartupCase -notin 'change','main','edit','quota')) {
-    throw 'StartupRelease requires -StartupWork with -StartupCase change, main, edit or quota.'
+# Isolate the max-buffer shutdown check; it is not a default-buffer work probe.
+$releaseMax = $StartupRelease -and $StartupCase -eq 'quick' -and $Ahead -eq 2000 -and $Request -eq 200
+if ($StartupRelease -and (!$StartupWork -or (!$releaseMax -and $StartupCase -notin 'change','main','edit','quota','cross'))) {
+    throw 'StartupRelease requires -StartupWork with change, main, edit, quota, cross or quick at 2000/200.'
 }
 if ($StartupWork -and ($Suite -ne 'startup' -or $StartupSupply -or $MinimalStartup -or $SoundFont -or
-    $StartupDevice -ne 'D1' -or $Preparation -ne 'A' -or $Ahead -ne 100 -or $Request -ne 50 -or
-    $StartupCase -notin 'auto','auto-repeat','logical','combined','handoff','main','change','edit','quota','ui-pitch','quick','clock','long-clock')) {
+    $StartupDevice -ne 'D1' -or $Preparation -ne 'A' -or (!$releaseMax -and ($Ahead -ne 100 -or $Request -ne 50)) -or
+    ($StartupCase -notin 'auto','auto-repeat','logical','combined','handoff','main','change','edit','quota','ui-pitch','quick','clock','long-clock' -and
+        !($StartupCase -eq 'cross' -and $StartupRelease)))) {
     throw 'StartupWork requires the default synthetic D1 startup comparison.'
 }
 if ($StartupSupply -and ($Suite -notin 'startup','startlevel' -or
@@ -90,6 +157,15 @@ if ($StopExperiment -and $Suite -notin 'windowend','windowcontrol' -and !($Suite
 if ($InterruptTimings -and $Suite -ne 'interrupt'){throw 'Interrupt timings require interrupt.'}
 if ($MatrixReview -and $Suite -ne 'matrix'){throw 'Matrix review requires matrix.'}
 if ($ProjectionTimings -and $Suite -ne 'projection'){throw 'Projection timings require projection.'}
+if ($QueryTiming -and ($Suite -notin 'query','rolling' -or !$ProbeReference -or
+    $Repeat -ne 1 -or $First -notin 0..7 -or $env:COMPlus_TieredCompilation -or
+    ($env:DOTNET_TieredCompilation -and $env:DOTNET_TieredCompilation -cnotin '0','1'))) {
+    throw 'Query timing needs one controlled query/rolling process, round 0..7, and a probe reference.'
+}
+if ($WorkerCost -and ($Suite -ne 'buffers' -or !$ProbeReference -or !$SoundFont -or
+    $Repeat -ne 1 -or $First -notin 0..7 -or $Ahead -ne 100 -or $Request -ne 50)) {
+    throw 'Worker cost requires one controlled buffers run, round 0..7, a reference, a SoundFont and default buffers.'
+}
 if ($MonitorTimings -and $Suite -ne 'monitor'){throw 'Monitor timings require monitor.'}
 if ($WindowTransport -and $Suite -notin 'screen','windowend','windowcontrol','windowloop') { throw 'Window transport requires an interactive stop suite.' }
 if ($StopBarriers -and !$StopCommands) { throw 'Stop barriers require the dedicated Stop commands suite.' }
@@ -120,6 +196,34 @@ function Assert-Subject([string]$pair) {
     if ($stamp.Schema -ne 1 -or $stamp.Worker -cne 'NativeAOT/win-x64' -or $stamp.Configuration -cne 'Release') {
         throw 'Unrecognized subject manifest.'
     }
+    if ($stamp.Contains('HeldHandoff') -ne $HeldHandoff.IsPresent -or
+        ($HeldHandoff -and $stamp.HeldHandoff -cne (Get-FileHash "$PSScriptRoot/New-PlaybackHeldHandoff.ps1").Hash)) {
+        throw 'Held handoff probe and subject must be paired.'
+    }
+    if ($stamp.Contains('OpeningStages') -ne $OpeningStages.IsPresent -or
+        ($OpeningStages -and $stamp.OpeningStages -cne (Get-FileHash "$PSScriptRoot/New-PlaybackOpeningStages.ps1").Hash)) {
+        throw 'Opening probe and subject must be paired.'
+    }
+    if ($stamp.Contains('PreparationStages') -ne $PreparationStages.IsPresent -or
+        ($PreparationStages -and $stamp.PreparationStages -cne (Get-FileHash "$PSScriptRoot/New-PlaybackPreparationStages.ps1").Hash)) {
+        throw 'Preparation trace and subject must be paired.'
+    }
+    if ($stamp.Contains('SpanStages') -ne $SpanStages.IsPresent -or
+        ($SpanStages -and $stamp.SpanStages -cne (Get-FileHash "$PSScriptRoot/New-PlaybackSpanStages.ps1").Hash)) {
+        throw 'Span trace and subject must be paired.'
+    }
+    if ($stamp.Contains('SpanWork') -ne $SpanWork.IsPresent -or
+        ($SpanWork -and $stamp.SpanWork -cne (Get-FileHash "$PSScriptRoot/New-PlaybackSpanWork.ps1").Hash)) {
+        throw 'Key work and subject must be paired.'
+    }
+    if ($stamp.Contains('UiStages') -ne $UiStages.IsPresent -or
+        ($UiStages -and $stamp.UiStages -cne (Get-FileHash "$PSScriptRoot/New-PlaybackUiStages.ps1").Hash)) {
+        throw 'UI trace and subject must be paired.'
+    }
+    if ($stamp.Contains('HeldStages') -ne $HeldStages.IsPresent -or
+        ($HeldStages -and $stamp.HeldStages -cne (Get-FileHash "$PSScriptRoot/New-PlaybackHeldStages.ps1").Hash)) {
+        throw 'Held stage probe and subject must be paired.'
+    }
     if ($stamp.Contains('SupplyScript') -ne $StartupSupply.IsPresent -or
         ($StartupSupply -and $stamp.SupplyScript -cne (Get-FileHash "$PSScriptRoot/New-PlaybackStartupSupply.ps1").Hash)) {
         throw 'Supply probe and subject must be paired.'
@@ -142,7 +246,7 @@ function Assert-Subject([string]$pair) {
         $stamp.ExperimentScript -cne (Get-FileHash "$PSScriptRoot/New-PlaybackStopExperiment.ps1").Hash)) -or
         ($RangeExperiment -and ($stamp.Experiment -cne 'range-jit-1' -or
         $stamp.ExperimentScript -cne (Get-FileHash "$PSScriptRoot/New-PlaybackRangeExperiment.ps1").Hash)) -or
-        ($Suite -eq 'block' -and ($stamp.Experiment -cne 'readblocks-1' -or
+        ($Suite -eq 'block' -and ($stamp.Experiment -cne 'readblocks-2' -or
         $stamp.ExperimentScript -cne (Get-FileHash "$PSScriptRoot/New-PlaybackBlockExperiment.ps1").Hash))){
         throw 'Experiments and normal paired builds are not interchangeable.'
     }
@@ -237,6 +341,40 @@ try {
     }
     if ($startup) {
         & "$PSScriptRoot/New-PlaybackStartupProbe.ps1" -Work $work -CompareWarmPcm:($Suite -eq 'startwarm') -Slots:$slotProbe -WorkPoints:$StartupWork -ReleasePoints:$StartupRelease -AutoRepeat:($StartupCase -eq 'auto-repeat')
+        if ($ObserveGesture) {
+            & "$PSScriptRoot/New-PlaybackGestureWatch.ps1" -Work $work
+        }
+        if ($RotateStarts) {
+            # Only this copy is compiled. Do not alter the standard timing pair's probe.
+            $file="$work/PlaybackStartupCases.cs"
+            $src=[IO.File]::ReadAllText($file).Replace("`r","")
+            $triplet=@'
+                    await Play("before", 2249, 300);
+                    await Play("at", 2250, 300);
+                    await Play("after", 2251, 300);
+'@
+            $rotated=@'
+                    foreach (char which in (round % 6) switch
+                    {
+                        0 => "012", 1 => "201", 2 => "120",
+                        3 => "210", 4 => "021", _ => "102"
+                    })
+                    {
+                        switch (which)
+                        {
+                            case '0': await Play("before", 2249, 300); break;
+                            case '1': await Play("at", 2250, 300); break;
+                            case '2': await Play("after", 2251, 300); break;
+                        }
+                    }
+'@
+            $triplet=$triplet.Replace("`r","")
+            if ($src.IndexOf($triplet,[StringComparison]::Ordinal) -lt 0 -or
+                $src.IndexOf($triplet,[StringComparison]::Ordinal) -ne $src.LastIndexOf($triplet,[StringComparison]::Ordinal)) {
+                throw 'Check combined start order'
+            }
+            [IO.File]::WriteAllText($file,$src.Replace($triplet,$rotated.Replace("`r","")),[Text.UTF8Encoding]::new($false))
+        }
         $probeOptions+="-p:CustomAfterMicrosoftCommonTargets=$work/StartupProbe.targets"
         $instrumentDispatch=$false
     }
@@ -255,16 +393,70 @@ try {
 '@ | Set-Content -LiteralPath "$work/Drain.targets" -Encoding utf8NoBOM
         $probeOptions+="-p:CustomAfterMicrosoftCommonTargets=$work/Drain.targets"
     }
+    if ($WorkerCost) {
+        $trial=Get-Content -LiteralPath "$repo/eng/PlaybackProbe/Trial.cs" -Raw
+        $anchors=[ordered]@{
+            'var initialProducer = cache.Producer?.Snapshot;' = '$0 var workerCost = new PlaybackWorkerCost(child, ready);'
+            'c.Update(); updates++;' = 'workerCost.Observe(Now); $0'
+            'test = "play",' = '$0 workerCost = workerCost.Finish(),'
+        }
+        foreach ($key in $anchors.Keys) {
+            if ($trial.IndexOf($key,[StringComparison]::Ordinal) -lt 0 -or
+                $trial.IndexOf($key,[StringComparison]::Ordinal) -ne $trial.LastIndexOf($key,[StringComparison]::Ordinal)) {
+                throw "Review Worker cost timing anchor $key."
+            }
+            $trial=$trial.Replace($key,$anchors[$key].Replace('$0',$key))
+        }
+        $trial | Set-Content -LiteralPath "$work/Trial.cs" -Encoding utf8NoBOM
+        Copy-Item -LiteralPath "$PSScriptRoot/PlaybackWorkerCost.cs" -Destination "$work/PlaybackWorkerCost.cs"
+        @'
+<Project>
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'PlaybackProbe'">
+    <PathMap>$(MSBuildThisFileDirectory)=/_/probe-worker/,$(PathMap)</PathMap>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'PlaybackProbe'">
+    <Compile Remove="Trial.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Trial.cs;$(MSBuildThisFileDirectory)PlaybackWorkerCost.cs" />
+  </ItemGroup>
+</Project>
+'@ | Set-Content -LiteralPath "$work/WorkerCost.targets" -Encoding utf8NoBOM
+        $probeOptions+="-p:CustomAfterMicrosoftCommonTargets=$work/WorkerCost.targets"
+    }
     if ($MatrixReview -or $ProjectionTimings) {
         $matrix=Get-Content -LiteralPath "$repo/eng/PlaybackProbe/Matrix.cs" -Raw
         if ($MatrixReview) {
-            # Repeat the five configurations queried by the VI-a1 investigation.
+            # Repeat only the layouts flagged by the associated investigation.
             # Preserve fixture generation, exact duration, cold/hot pairs and sampling.
             $anchor='var (tracks, kind) = Layouts[i];'
             $review=@'
 if (!(rate == 1600 && i is 0 or 6 or 7 || rate == 16000 && i is 1 or 7)) continue;
                 var (tracks, kind) = Layouts[i];
 '@
+            if ($BlockReview) {
+                $review=@'
+if (!(rate == 1600 && i == 6 || rate == 16000 && i == 3)) continue;
+                var (tracks, kind) = Layouts[i];
+'@
+            }
+            if ($FinalStopReview) {
+                # Control for first-use effects: always play the 32-track pair before the 50-track pair.
+                $loop='foreach (int i in order)'
+                if ($matrix.IndexOf($loop,[StringComparison]::Ordinal) -lt 0 -or
+                    $matrix.IndexOf($loop,[StringComparison]::Ordinal) -ne $matrix.LastIndexOf($loop,[StringComparison]::Ordinal)) {
+                    throw 'Final Stop review loop.'
+                }
+                $matrix=$matrix.Replace($loop,'foreach (int i in new[] { 1, 2, 5 })')
+                $review=@'
+if (!(rate == 1600 && i is 1 or 2 || rate == 16000 && i == 5)) continue;
+                var (tracks, kind) = Layouts[i];
+'@
+            }
+            if ($SupplyReview) {
+                $review=@'
+if (!(rate == 1600 && i == 2 || rate == 16000 && i == 7)) continue;
+                var (tracks, kind) = Layouts[i];
+'@
+            }
             if ($matrix.IndexOf($anchor,[StringComparison]::Ordinal) -lt 0 -or
                 $matrix.IndexOf($anchor,[StringComparison]::Ordinal) -ne $matrix.LastIndexOf($anchor,[StringComparison]::Ordinal)) {
                 throw 'Review matrix instrumentation.'
@@ -307,6 +499,30 @@ double prepare = Ms(t2);
                 $matrix=$matrix.Replace($k,$pairItem.Value)
             }
         }
+        if ($SupplyReview) {
+            # Use the existing status reader; both instruments stay outside
+            # the measured product assemblies and the ordinary M0 binary.
+            foreach ($file in 'Measure','Trial') {
+                $source=Get-Content -LiteralPath "$repo/eng/PlaybackProbe/$file.cs" -Raw
+                $anchors=if ($file -ceq 'Measure') {
+                    [ordered]@{
+                        'public double MaxStall;'='$0 public readonly PlaybackSupplyWatch Supply = new();'
+                        'double n = Now;'='$0 Supply.Observe(n, s);'
+                    }
+                } else {
+                    [ordered]@{'test = "play",'='$0 supply = watch!.Supply.Result(),'}
+                }
+                foreach ($key in $anchors.Keys) {
+                    if ($source.IndexOf($key,[StringComparison]::Ordinal) -lt 0 -or
+                        $source.IndexOf($key,[StringComparison]::Ordinal) -ne $source.LastIndexOf($key,[StringComparison]::Ordinal)) {
+                        throw "Review supply timing anchor: $key."
+                    }
+                    $source=$source.Replace($key,$anchors[$key].Replace('$0',$key))
+                }
+                $source | Set-Content -LiteralPath "$work/$file.cs" -Encoding utf8NoBOM
+            }
+            Copy-Item -LiteralPath "$PSScriptRoot/PlaybackSupplyWatch.cs" -Destination "$work/PlaybackSupplyWatch.cs"
+        }
         $matrix | Set-Content -LiteralPath "$work/Matrix.cs" -Encoding utf8NoBOM
         @'
 <Project>
@@ -316,6 +532,10 @@ double prepare = Ms(t2);
   <ItemGroup Condition="'$(MSBuildProjectName)' == 'PlaybackProbe'">
     <Compile Remove="Matrix.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Matrix.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'PlaybackProbe' and Exists('$(MSBuildThisFileDirectory)PlaybackSupplyWatch.cs')">
+    <Compile Remove="Measure.cs;Trial.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Measure.cs;$(MSBuildThisFileDirectory)Trial.cs;$(MSBuildThisFileDirectory)PlaybackSupplyWatch.cs" />
   </ItemGroup>
 </Project>
 '@ | Set-Content -LiteralPath "$work/Matrix.targets" -Encoding utf8NoBOM
@@ -585,7 +805,7 @@ double took = Ms(t);
     }
     if($Suite -eq 'cache'){
         # ReadSlices alone uses a private constructor whose signature changed
-        # in VI-a1. Build the *same* adapter on both sides and leave all other
+        # in VI-a1 and VI-e. Build the *same* adapter on both sides and leave all other
         # suites' frozen test assemblies byte-identical to VI-0.
         $reader=Get-Content -LiteralPath "$repo/eng/PlaybackProbe/CacheCases/CacheBench.cs" -Raw
         $anchor='using var reader = (IDisposable)Activator.CreateInstance(type, lease.Entries)!;'
@@ -598,11 +818,43 @@ object[] args = type.GetConstructors().Single().GetParameters().Length switch
         {
             1 => [lease.Entries],
             2 => [lease.Entries, Path.Combine(directory, "slices.marm")],
+            4 => [lease.Entries, Path.Combine(directory, "slices.marm"),
+                new AudioFormat(48000, 2, AudioSampleFormat.Float32), channels],
             _ => throw new MissingMethodException(type.FullName, ".ctor")
         };
         using var reader = (IDisposable)Activator.CreateInstance(type, args)!;
 '@
-        $reader.Replace($anchor,$compatibility) | Set-Content -LiteralPath "$work/CacheBench.cs" -Encoding utf8NoBOM
+        # Preserve this historical microbenchmark: it controls retention
+        # itself. No reflection or argument array allocation per slice. The
+        # live block suite measures the production bridge with real cursors.
+        $bind='var load = type.GetMethod("ReadExactly", BindingFlags.Instance | BindingFlags.Public)!.CreateDelegate<Read>(reader);'
+        $bindAdapter=@'
+var method = type.GetMethod("ReadExactly", BindingFlags.Instance | BindingFlags.Public)!;
+        Read load = method.GetParameters().Length == 3 ? method.CreateDelegate<Read>(reader)
+            : (Read)typeof(CacheBench).GetMethod(nameof(BindSlice), BindingFlags.Static | BindingFlags.NonPublic)!
+                .MakeGenericMethod(method.GetParameters()[3].ParameterType.GetElementType()!)
+                .Invoke(null, [reader, method])!;
+'@
+        $delegate='private delegate void Read(string key, long position, Span<byte> dest);'
+        $adapter=@'
+private delegate void Read(string key, long position, Span<byte> dest);
+    private delegate void ReadStream<T>(string key, long position, Span<byte> dest, ref T? slot) where T : class;
+    private delegate void Release<T>(ref T? slot) where T : class;
+    private static Read BindSlice<T>(IDisposable reader, MethodInfo method) where T : class
+    {
+        var read = method.CreateDelegate<ReadStream<T>>(reader);
+        var release = reader.GetType().GetMethod("ReturnBlock")!.CreateDelegate<Release<T>>(reader);
+        return (string key, long position, Span<byte> dest) =>
+        {
+            T? slot = null;
+            try { read(key, position, dest, ref slot); }
+            finally { release(ref slot); }
+        };
+    }
+'@
+        if(!$reader.Contains($bind) -or !$reader.Contains($delegate)){ throw 'Cache read method binding changed.' }
+        $reader.Replace($anchor,$compatibility).Replace($bind,$bindAdapter).Replace($delegate,$adapter) |
+            Set-Content -LiteralPath "$work/CacheBench.cs" -Encoding utf8NoBOM
         @'
 <Project>
   <PropertyGroup Condition="'$(MSBuildProjectName)' == 'CacheCases'">
@@ -633,20 +885,24 @@ object[] args = type.GetConstructors().Single().GetParameters().Length switch
     if($startup){
         $report.Startup='startup-1'
         $report.Case=$StartupCase
+        if ($RotateStarts) { $report.StartRotation='ticks-1' }
+        if ($ObserveGesture) { $report.GestureWatch='short-key-1' }
         $report.Preparation=$Preparation
         if($Suite -eq 'startwarm'){ $report.EditOnlyProof=1; $report.HeldWaveProof=1; $report.PitchCostProof=1 }
         $report.StartupDevice=$StartupDevice
         $report.Minimal=$MinimalStartup.IsPresent
         if ($StartupWork) {
-            $report.WorkPoints=if ($StartupRelease) { 'desktop-release-1' } else { 'desktop-jit-1' }
+            $report.WorkPoints=if ($releaseMax) { 'desktop-release-max-1' } elseif ($StartupRelease) { 'desktop-release-1' } else { 'desktop-jit-1' }
             $report.WorkTier=if ($env:DOTNET_TieredCompilation -ceq '0') { 'off' } else { 'normal' }
         }
         $report.LegacyPitch=$LegacyPitch.IsPresent
     }
     if($ProbeReference){ $report.ProbeReferenceSha256=(Get-FileHash -LiteralPath "$reference/subject.json").Hash }
     if($InterruptTimings){ $report.InterruptTimings='restart-2' }
-    if($MatrixReview){ $report.MatrixReview='stop-review-1' }
+    if($WorkerCost){ $report.WorkerCost='process-threads-1' }
+    if($MatrixReview){ $report.MatrixReview=if ($FinalStopReview) { 'final-stop-review-1' } elseif ($SupplyReview) { 'supply-review-1' } elseif ($BlockReview) { 'block-stop-review-1' } else { 'stop-review-1' } }
     if($ProjectionTimings){ $report.ProjectionTimings='project-view-1' }
+    if($QueryTiming){ $report.QueryTier=if ($env:DOTNET_TieredCompilation -ceq '0') { 'off' } else { 'normal' } }
     if($MonitorTimings){
         $report.MonitorTimings='monitor-batch-1'
         $report.MonitorTier=if ($env:DOTNET_TieredCompilation -ceq '0') { 'off' } else { 'normal' }
@@ -698,6 +954,13 @@ object[] args = type.GetConstructors().Single().GetParameters().Length switch
                 $numbers=[long[]]$_.Split(',')
                 if($numbers.Count -ne 9){throw 'Malformed output trace.'}
                 ,$numbers
+            })
+        }
+        if ($Suite -eq 'block') {
+            $part.BlockTrace=@(Get-Content -LiteralPath "$programDir/audio-worker/block-trace.csv" | ForEach-Object {
+                $values=[long[]]$_.Split(',')
+                if ($values.Count -ne 23) { throw 'Malformed Worker Pack trace.' }
+                ,$values
             })
         }
         if($RangeExperiment){

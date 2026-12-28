@@ -1,0 +1,12 @@
+{
+  "Schema": 1,
+  "Suite": "startup-rejected",
+  "Reports": {
+    "rejected-gate-shortfall": {
+      "Reason": "held-replacement-underrun",
+      "Index": 5,
+      "Rows": 20,
+      "Sha256": "E96AD10C6E915C02A0A23606B974A7E5637754BBD3CB1D526B8B6B58D2CADE05"
+    }
+  }
+}

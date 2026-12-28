@@ -8,4 +8,14 @@ src/midora-core/Midora.Persistence/Schemas/Json/manifest-v1.schema.json -text !e
 # Playback experiment provenance hashes the script bytes, including line endings.
 eng/Testing/New-PlaybackBlockExperiment.ps1 text eol=lf
 eng/Testing/New-PlaybackRangeExperiment.ps1 text eol=lf
+eng/Testing/New-PlaybackStartupExperiment.ps1 text eol=lf
+eng/Testing/PlaybackStartupTrace.cs text eol=lf
+eng/Testing/New-PlaybackStartupSlotExperiment.ps1 text eol=lf
+eng/Testing/New-PlaybackHeldHandoff.ps1 text eol=lf
+eng/Testing/New-PlaybackHeldStages.ps1 text eol=lf
+eng/Testing/New-PlaybackOpeningStages.ps1 text eol=lf
+eng/Testing/New-PlaybackPreparationStages.ps1 text eol=lf
+eng/Testing/New-PlaybackSpanStages.ps1 text eol=lf
+eng/Testing/New-PlaybackSpanWork.ps1 text eol=lf
+eng/Testing/New-PlaybackUiStages.ps1 text eol=lf
 eng/Testing/Baselines/**/*.json.gz binary

@@ -1,0 +1,12 @@
+{
+  "Schema": 1,
+  "Suite": "startup-rejected",
+  "Reports": {
+    "rejected-handoff-p2": {
+      "Reason": "stopped-during-held-command",
+      "Index": 1,
+      "Rows": 11,
+      "Sha256": "FB98590A0ADE5C6A5BA0645FA373A6C894EDD817CBBE3317E8AC12B77618B72E"
+    }
+  }
+}

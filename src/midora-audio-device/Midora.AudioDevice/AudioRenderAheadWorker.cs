@@ -85,6 +85,7 @@ public sealed unsafe class AudioRenderAheadWorker : IDisposable
 
         Volatile.Write(ref _stopRequested, 1);
         Volatile.Write(ref _pauseRequested, 0);
+        _destination.SignalProducer();
         _thread.Join();
     }
 
@@ -110,6 +111,7 @@ public sealed unsafe class AudioRenderAheadWorker : IDisposable
         {
             throw new InvalidOperationException("The render-ahead producer is already pausing or paused.");
         }
+        _destination.SignalProducer();
         if (cancellationRequested?.Invoke() == true)
         {
             CancelPauseRequest();
@@ -235,6 +237,11 @@ public sealed unsafe class AudioRenderAheadWorker : IDisposable
         {
             while (Volatile.Read(ref _stopRequested) == 0)
             {
+                if (_destination.ProducerFaulted)
+                {
+                    Volatile.Write(ref _faultReason, "The render-ahead ring faulted during the producer handoff.");
+                    break;
+                }
                 if (Volatile.Read(ref _pauseRequested) != 0)
                 {
                     Volatile.Write(ref _paused, 1);
@@ -254,13 +261,9 @@ public sealed unsafe class AudioRenderAheadWorker : IDisposable
                 }
 
                 int free = _destination.FreeFrameCount;
-                // The callback cannot free space while latched. A partial
-                // block may be the only way to reach the required prefill
-                // (also true at startup for small, unaligned rings).
-                if (free == 0 || (free < _workFrameCount && !_destination.IsBuffering
-                    && _destination.CapacityFrameCount - free >= _destination.PrefillFrameCount))
+                if (_destination.NeedsSpace(free, _workFrameCount))
                 {
-                    Thread.Sleep(1);
+                    _destination.WaitForSpace(_workFrameCount, ref _stopRequested, ref _pauseRequested);
                     continue;
                 }
 
