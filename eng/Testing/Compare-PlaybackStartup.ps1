@@ -52,6 +52,9 @@ function Check-Schedule([string]$scenario, $seen, [bool]$rotated, [int]$index) {
         invalid { 'before invalid' }
         idle { 'first after-tail after-stop wait-30000 wait-120000 invalidated restored' }
         retention { 'first after-tail after-stop wait-200 wait-2000 wait-4600 wait-5000 wait-5300 invalidated restored' }
+        lease { 'slow-cleanup after-cleanup cross-deadline replay race after-race' }
+        bound-stop { 'before-cancel bound-cancel after-cancel' }
+        output-owner { 'before-reset reset before-settings settings before-close close' }
         edit { 'immediate undo0 ready undo1' }
         change { 'fill cc-immediate cc-undo0 cc-ready cc-undo1 batch-immediate batch-undo0 batch-ready batch-undo1 short longer restored' }
         seek { 'middle again other tail' }
@@ -195,9 +198,11 @@ function Read-Startup($path) {
         Need ($handover -and $r.Case -ceq 'combined' -and $r.Subject.SpanStages -cmatch '^[0-9A-F]{64}$') 'missing span diagnostic'
     }
     if ($handover) {
+        $pitchStages = !$uiDetail -and !$spanDetail -and $r.Case -cin 'handoff','interleave' -and $r.StartupDevice -cin 'D1','DX2'
+        $retentionUi = $uiDetail -and !$spanDetail -and $r.Case -ceq 'retention' -and $r.StartupDevice -cin 'D1','DX2'
         Need (!$Baseline -and !$stages -and !$handoff -and !$supply -and !$r.Minimal -and !$r.Contains('WorkPoints') -and
-            $r.Subject.PreparationStages -cmatch '^[0-9A-F]{64}$' -and $r.Case -cin 'seek','combined','quota','cross' -and
-            $r.StartupDevice -ceq 'D1' -and $r.Preparation -ceq 'A' -and
+            $r.Subject.PreparationStages -cmatch '^[0-9A-F]{64}$' -and $r.Preparation -ceq 'A' -and
+            ($pitchStages -or $retentionUi -or ($r.Case -cin 'seek','combined','quota','cross' -and $r.StartupDevice -ceq 'D1')) -and
             $r.Ahead -eq 100 -and $r.Request -eq 50) 'isolated preparation stages required'
     }
     if ($stages) {
@@ -273,6 +278,27 @@ function Read-Startup($path) {
                     $clocks[0][4] -eq $hz -and $clocks[1][4] -eq $hz) 'QPC clock pair'
                 $case=$item
                 $latestGeneration=0
+            }
+            if ($item.test -ceq 'retired') {
+                Need ($r.Case -ceq 'output-owner' -and $r.StartupDevice -ceq 'DX2' -and
+                    $item.prior -eq $case.worker -and $item.serial -eq $id -and $item.closed) 'output owner still active'
+                $seen.Add($item.transition)
+                $retire=@($item.marks | Where-Object { $_[3] -eq 58 })
+                $free=@($item.marks | Where-Object { $_[3] -eq 150 })
+                $open=@($item.marks | Where-Object { $_[3] -eq 1 })
+                Need ($retire.Count -eq 1 -and $free.Count -eq 1 -and $retire[0][4] -eq 5 -and
+                    $retire[0][5] -lt 5000 -and $free[0][5] -eq 0 -and $retire[0][2] -eq $case.worker -and
+                    $free[0][2] -eq $case.worker -and $free[0][1] -ge $retire[0][1]) 'missing old owner release'
+                if ($item.transition -ceq 'close') {
+                    Need (!$item.next -and !$open.Count) 'close started another worker'
+                } else {
+                    Need ($open.Count -eq 1 -and $open[0][4] -eq $hz -and $open[0][2] -eq $item.next -and
+                        $item.next -gt 0 -and $item.next -notin $item.prior,$case.pid -and
+                        $open[0][1] -gt $free[0][1]) 'incorrect replacement order'
+                }
+                $case.worker=$item.next
+                $latestGeneration=0
+                continue
             }
             if($item.test -notin 'startup','audition','gesture','pitch','interruption'){continue}
             if ($item.test -eq 'gesture') { $seen.Add($item.action) }
@@ -352,6 +378,80 @@ function Read-Startup($path) {
                 } else { $marks[$code]=$e }
             }
             if ($opening) { $null=Read-OpeningTrace $item $hz }
+            if ($r.Case -ceq 'output-owner') {
+                Need ($marks.Contains(46) -and $marks.Contains(56) -and !$marks.Contains(57) -and
+                    $marks[56][6] -gt 0) 'output not freshly opened and parked'
+            }
+            if ($r.Case -ceq 'bound-stop') {
+                Need ($r.StartupDevice -ceq 'DX2') 'wrong bound-output policy'
+                if ($item.name -ceq 'bound-cancel') {
+                    Need ($item.test -ceq 'interruption' -and $marks.Contains(57) -and
+                        !$marks.Contains(56) -and !$marks.Contains(46) -and $marks.Contains(36) -and
+                        $marks.Contains(153) -and $marks.Contains(154) -and
+                        $marks[36][1] -le $marks[153][1] -and $marks[153][1] -le $item.trigger -and
+                        $item.trigger -le $marks[154][1]) 'missing bound cancellation or released to idle'
+                    foreach ($step in 153,154) {
+                        Need ($marks[$step][2] -eq $case.worker -and !$marks[$step][4] -and
+                            !$marks[$step][5] -and !$marks[$step][6] -and
+                            @($events | Where-Object { $_[3] -eq $step }).Count -eq 1) 'bound output ran or failed to close'
+                    }
+                } else {
+                    Need ($marks.Contains(46) -and $marks.Contains(56) -and !$marks.Contains(57)) 'canceled output was reused'
+                }
+            }
+            if ($r.Case -ceq 'lease') {
+                Need ($r.StartupDevice -ceq 'DX2' -and $item.test -ceq 'startup' -and
+                    $marks.Contains(52) -and $marks.Contains(29) -and $marks.Contains(56) -and
+                    $marks[56][6] -gt 0 -and $marks[56][1] -le $marks[52][1] -and
+                    ($marks.Contains(57) -xor $marks.Contains(46))) 'missing output transfer'
+                foreach ($step in 46,56,57,58,150,151,152) {
+                    $entries=@($events | Where-Object { $_[3] -eq $step })
+                    Need ($entries.Count -le 1 -and (!$entries.Count -or $entries[0][2] -eq $case.worker)) 'duplicate or unrelated lease record'
+                }
+                if ($marks.Contains(57)) {
+                    Need ($marks[57][4] -eq 1 -and $marks[57][5] -eq 1 -and $marks[57][6] -ge 0 -and
+                        $marks[57][6] -lt 5000 -and $marks[57][1] -lt $marks[29][1] -and !$marks.Contains(58) -and
+                        !$marks.Contains(150)) 'expired or released connection checked out'
+                }
+                if ($item.name -ceq 'slow-cleanup') {
+                    Need ($marks.Contains(46) -and $marks.Contains(151) -and $marks.Contains(152) -and
+                        $marks.Contains(58) -and $marks.Contains(150) -and $marks[56][1] -le $marks[151][1] -and
+                        $marks[151][1] -lt $marks[58][1] -and $marks[58][4] -eq 1 -and $marks[58][5] -ge 5000 -and
+                        $marks[58][1] -le $marks[150][1] -and $marks[150][5] -eq 0 -and
+                        $marks[150][1] -lt $marks[152][1] -and $marks[152][1] -le $marks[52][1]) 'late or failed asynchronous Free'
+                }
+                elseif ($item.name -ceq 'after-cleanup') { Need ($marks.Contains(46)) 'expired output not reopened' }
+                elseif ($item.name -cne 'race') { Need ($marks.Contains(57)) 'missing required lease reuse' }
+                else {
+                    # Expiry and Free can straddle the idle/request trace boundary.
+                    # An open alone is not proof the previous connection was released.
+                    $raceWait=@($run.Rows.data | Where-Object { $_.test -ceq 'idle' -and $_.serial -eq $id })
+                    $previous=@($run.Rows.data | Where-Object { $_.test -ceq 'startup' -and $_.serial -eq ($id-1) })
+                    Need ($raceWait.Count -eq 1 -and $raceWait[0].wait -eq 4960 -and $item.wait -eq 4960 -and
+                        $previous.Count -eq 1 -and $previous[0].name -ceq 'replay') 'missing deadline race interval'
+                    $parked=@($previous[0].marks | Where-Object { $_[3] -eq 56 })
+                    $lastSlot=$previous[0].marks[-1][0]
+                    foreach ($idleMark in $raceWait[0].marks) {
+                        Need ($idleMark.Count -eq 8 -and $idleMark[2] -eq $case.worker -and $idleMark[7] -eq ($id-1) -and
+                            $idleMark[0] -eq (++$lastSlot) -and $idleMark[3] -in 58,150) 'unrelated or missing idle expiry'
+                    }
+                    Need ($events[0][0] -eq $lastSlot + 1) 'gap between idle and racing command'
+                    $transfer=@(($raceWait[0].marks + $events) | Where-Object { $_[3] -in 58,150,46,57 })
+                    if ($marks.Contains(57)) {
+                        Need ($transfer.Count -eq 1) 'idle expiry raced successful checkout'
+                    } else {
+                        Need ($transfer.Count -eq 3 -and $transfer[0][3] -eq 58 -and $transfer[1][3] -eq 150 -and
+                            $transfer[2][3] -eq 46 -and $parked.Count -eq 1 -and $transfer[0][4] -eq 1 -and
+                            $transfer[0][5] -ge 5000 -and $transfer[0][6] -eq $parked[0][6] -and
+                            $transfer[1][4] -ge $transfer[0][5] -and $transfer[1][5] -eq 0 -and
+                            $parked[0][1] -le $transfer[0][1] -and $transfer[0][1] -le $transfer[1][1] -and
+                            $transfer[1][1] -le $transfer[2][1]) 'missing, late or failed Free at racing open'
+                    }
+                }
+                if ($item.name -ceq 'cross-deadline') {
+                    Need ($marks[57][6] + ($item.stop-$marks[57][1])/$hzMs -gt 5000) 'did not cross the old deadline'
+                }
+            }
             if ($supply) {
                 $lastMark = if ($r.Subject.SupplyScript -ceq '2C39F90831886D5B7338AFE0ABA7FCC0AF47663FBB2779AE61EE851368F074E9') {87} else {88}
                 if ($lastMark -eq 87) { Need (!$marks.Contains(88)) 'unexpected batch counters' }

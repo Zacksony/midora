@@ -178,7 +178,7 @@ static partial class StartupCases
             "cross" or "clock" => [new(18,16,1600),new(18,400,16000),new(18,400,1600),new(18,16,16000)],
             "logical" or "silent" or "lead" or "invalid" or "quota" or "ui-pitch" or "auto" or "combined" or "interleave" or "fresh" => [new(4,16,400)],
             "landing" or "previews" or "compete" or "primed" => [new(4,16,400)],
-            "quick" or "retention" or "idle" => [new(4,16,1600)],
+            "quick" or "retention" or "lease" or "output-owner" or "bound-stop" or "idle" => [new(4,16,1600)],
             "preview" or "auditions" or "pitch" or "handoff" or "gestures" or "settings" or "delayed" => [new(4,16,1600)],
             "fault" => [new(18,16,1600), new(18,16,1600)],
             "main" or "barrier" or "seek" or "cancel" or "edit" or "change" => [new(18,16,1600)],
@@ -220,18 +220,23 @@ static partial class StartupCases
             async Task Play(string name, long from, int limitMs = 0, int wait = 0)
             {
                 SessionId = $"startup-{round}-{++serial}";
+                // Observe a single continuous slice. Expiry/Free may run while we
+                // are taking process snapshots, logging, or positioning the cursor.
+                Action<long[][]>? logIdle = null;
+                long start = -1;
                 if (wait > 0)
                 {
-                    long startIdle = page.Count;
+                    start = page.Count;
                     long now = Stopwatch.GetTimestamp();
                     var beforeIdle = Snapshot.Of(child);
                     await Task.Delay(wait);
-                    Log(new { test = "idle", wait, serial, now, end = Stopwatch.GetTimestamp(),
-                        usage = Snapshot.Of(child).Minus(beforeIdle), marks = page.Rows(startIdle) });
+                    long idleEnd = Stopwatch.GetTimestamp();
+                    var usage = Snapshot.Of(child).Minus(beforeIdle);
+                    logIdle = idleMarks => Log(new { test = "idle", wait, serial, now, end = idleEnd, usage, marks = idleMarks });
                 }
                 if (s.CurrentTick != from) await s.SetPlaybackCursorAsync(from);
                 Require(s.CanPlayback && s.PlaybackState == PlaybackState.Stopped, "start unavailable");
-                long start = page.Count;
+                if (start < 0) start = page.Count;
                 page.Set(1, serial);
                 var before = Snapshot.Of(ui);
                 var audioBefore = Snapshot.Of(child);
@@ -254,6 +259,23 @@ static partial class StartupCases
                     _ = w.Dispatcher.InvokeAsync(() => { input = Stopwatch.GetTimestamp(); }, DispatcherPriority.Input);
                 }, DispatcherPriority.Input);
                 await pending;
+                if (name == "bound-cancel")
+                {
+                    double deadline = Now + 10000;
+                    while (!page.Has(start, 153))
+                    {
+                        Require(Now < deadline, "worker did not reach the bound reservation");
+                        await Task.Delay(2);
+                    }
+                    long trigger = Stopwatch.GetTimestamp();
+                    await s.StopPlaybackAsync();
+                    System.Windows.Media.CompositionTarget.Rendering -= Render;
+                    var cancellation = page.Rows(start);
+                    Log(new { test = "interruption", name, serial, trigger, cancellation, editable = s.CanEditProject });
+                    Require(!s.IsPlaybackActive && s.CanEditProject && s.PlaybackFailure == null &&
+                        page.Has(start, 154) && !page.Has(start, 37) && !page.Has(start, 40), "Stop after binding");
+                    return;
+                }
                 if (held)
                 {
                     // Hold after the first 250 ms have actually been published, not
@@ -355,6 +377,13 @@ static partial class StartupCases
                 System.Windows.Media.CompositionTarget.Rendering -= Render;
                 if (s.PlaybackFailure != null) throw s.PlaybackFailure;
                 var marks = page.Rows(start);
+                if (logIdle is not null)
+                {
+                    int split = 0;
+                    while (split < marks.Length && marks[split][7] == serial - 1) split++;
+                    logIdle(marks[..split]);
+                    marks = marks[split..];
+                }
                 var status = marks.LastOrDefault(x => x[3] == 52);
                 Log(new
                 {
@@ -758,6 +787,70 @@ static partial class StartupCases
                 await Play("return-again", 0, 350);
                 var exits = page.Rows(at).Where(x => x[3] == 64).ToArray();
                 Require(exits.Length == 2 && exits.All(x => x[4] == 0 && x[5] == 0 && x[6] > 0), "pitch ownership or callback");
+            }
+            else if (group == "output-owner")
+            {
+                Require(strategy == 12 && TestBank == null, "isolated DX2 fixture");
+                foreach (var transition in new[] { "reset", "settings", "close" })
+                {
+                    await Play("before-" + transition, 0, 300);
+                    using var outgoing = Process.GetProcessById(child.Id);
+                    long at = page.Count;
+                    if (transition == "close")
+                        await s.CloseProjectAsync();
+                    else
+                    {
+                        if (transition == "reset")
+                        {
+                            await s.ResetPlaybackEngineAsync();
+                            if (await s.TryInitializeAudioWorkerAsync() is { } error) throw error;
+                        }
+                        else
+                        {
+                            var store = new ApplicationPreferencesStore();
+                            var current = store.Load();
+                            var a = current.Preferences;
+                            Require(a.Playback.MasterVolumeDecibels == -90 && a.SoundFonts.Count == 1
+                                && a.SoundFonts[0].Path == Font(), "private program root");
+                            var b = a with { AudioCache = a.AudioCache with
+                            {
+                                MaximumReusableBytes = a.AudioCache.MaximumReusableBytes - 1048576
+                            }};
+                            Require(s.RequiresAudioWorkerRebuild(b) && store.Save(b, current).Succeeded, "isolated change");
+                            await s.ApplyApplicationPreferencesAsync(b);
+                        }
+                        pb = (PlaybackController)context.GetType().GetProperty("Playback")!.GetValue(context)!;
+                        device = Field<BassWasapiChildPlaybackBackend>(pb, "_backend");
+                        child = Worker(device);
+                        Require(s.CanEditProject && !s.IsPlaybackActive && child.Id != outgoing.Id, "no replacement");
+                    }
+                    var marks = page.Rows(at);
+                    Log(new { test = "retired", transition, serial, closed = outgoing.HasExited,
+                        prior = outgoing.Id, next = transition == "close" ? 0 : child.Id, marks });
+                    Require(outgoing.HasExited && marks.Count(x => x[3] == 150 && x[2] == outgoing.Id && x[5] == 0) == 1,
+                        "worker retained an output or could not confirm its release");
+                }
+                continue; // closed as part of the last transition
+            }
+            else if (group == "bound-stop")
+            {
+                await Play("before-cancel", 0, 300);
+                page.Set(5, 4);
+                try { await Play("bound-cancel", 0); }
+                finally { page.Set(5, 0); }
+                await Play("after-cancel", 0, 300);
+            }
+            else if (group == "lease")
+            {
+                page.Set(5, 3);
+                try { await Play("slow-cleanup", 0, 250); }
+                finally { page.Set(5, 0); }
+                await Play("after-cleanup", 0, 300);
+                // The old deadline falls inside the next active task.
+                await Play("cross-deadline", 0, 1600, 3900);
+                await Play("replay", 0, 300);
+                await Play("race", 0, 300, 4960);
+                await Play("after-race", 0, 300);
             }
             else if (group is "retention" or "idle")
             {

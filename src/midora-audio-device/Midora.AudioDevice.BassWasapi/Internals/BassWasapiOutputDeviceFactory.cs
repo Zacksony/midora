@@ -81,6 +81,31 @@ public sealed unsafe class BassWasapiOutputDeviceFactory : IAudioOutputDeviceFac
         return new BassWasapiOutputDevice(deviceInfo, _settings, audioRenderSource);
     }
 
+    // Only for a direct handoff to/from an independent pitch audition.
+    // No native handle crosses this boundary. Open will still resolve the
+    // ID, initialize a fresh device and check its actual output format.
+    internal static AudioOutputDeviceInfo? ResolveHandoff(OutputEndpointHint? hint, string? selection)
+    {
+        if (hint is not { Index: >= 0, Info: not null } prior) return null;
+        BASSWASAPI.BASS_WASAPI_DEVICEINFO current;
+        if (BASSWASAPI.GetDeviceInfo((uint)prior.Index, &current) == 0)
+        {
+            ValidateEnumerationTerminalError(Midora.NativeInterops.Bass.BASS.ErrorGetCode());
+            return null;
+        }
+        if (!MatchesHandoff(prior, selection, current.flags, Marshal.PtrToStringUTF8((nint)current.id),
+                current.mixfreq, current.mixchans)) return null;
+        return prior.Info with { Name = Marshal.PtrToStringUTF8((nint)current.name) };
+    }
+
+    internal static bool MatchesHandoff(OutputEndpointHint prior, string? selection, uint flags,
+        string? id, uint mixFrequency, uint mixChannels) =>
+        IsEligibleOutputDevice(flags) && !string.IsNullOrEmpty(id) &&
+        string.Equals(id, prior.Info.Id, StringComparison.Ordinal) &&
+        (selection is null ? prior.Info.IsSystemDefault : string.Equals(selection, id, StringComparison.Ordinal)) &&
+        prior.Info.IsSystemDefault == ((flags & BASSWASAPI.BASS_DEVICE_DEFAULT) != 0) &&
+        mixFrequency == prior.Info.AudioFormat.SampleRate && mixChannels == prior.MixChannels;
+
     internal static bool IsEligibleOutputDevice(uint flags)
     {
         const uint rejectedFlags = BASSWASAPI.BASS_DEVICE_INPUT

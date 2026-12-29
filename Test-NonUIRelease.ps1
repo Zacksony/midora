@@ -12,7 +12,7 @@ $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
 # This is an exact-count release gate, not a silent subset. Never silently
-# exclude the physical-device cases or inherit permission from the shell.
+# exclude baseline physical-device cases or inherit permission from the shell.
 if (-not $AllowRealtimeAudio) {
     throw "The full release gate uses a real audio device and may play sound. Explicitly pass -AllowRealtimeAudio for this run. See eng/Testing/README.md."
 }
@@ -125,16 +125,24 @@ $observedTotal = 0
 foreach ($project in $baseline.projects) {
     $projectPath = Join-Path $repositoryRoot ([string]$project.path)
     $resultName = ([System.IO.Path]::GetFileNameWithoutExtension($projectPath)) + ".trx"
+    # The separate two-endpoint experiment is not part of the single-output
+    # release baseline. Never infer permission for a second endpoint here.
+    $extra = @()
+    if ([System.IO.Path]::GetFileName($projectPath) -eq 'Midora.Audio.Bass.Tests.csproj') {
+        $extra = @('--filter', 'FullyQualifiedName!=Midora.Audio.Bass.Tests.PersistentBassMidiAudioWorkerHostIntegrationTests.SameRateEndpointSwitchDoesNotReuseThePreviousEndpoint')
+    }
     Invoke-DotNet -Arguments @(
         "test", $projectPath,
         "-e", "MIDORA_INTERACTIVE_TESTS=0",
         "-e", "MIDORA_REALTIME_AUDIO_TESTS=1",
+        "-e", "MIDORA_TEST_DUAL_OUTPUTS=0",
         "-c", [string]$baseline.configuration,
         "--no-build",
         "--no-restore",
         "--results-directory", $resultsDirectory,
         "--logger", "trx;LogFileName=$resultName",
-        "--verbosity", "minimal")
+        "--verbosity", "minimal"
+        $extra)
 
     $resultPath = Join-Path $resultsDirectory $resultName
     [xml]$result = Get-Content -LiteralPath $resultPath -Raw -Encoding utf8

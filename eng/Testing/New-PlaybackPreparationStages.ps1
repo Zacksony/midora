@@ -22,6 +22,14 @@ function Insert([string]$file,[string]$at,[string]$statement,[switch]$After) {
 $common='src/midora-common/Midora.Common'
 $bass='src/midora-audio/Midora.Audio.Bass'
 Copy-Item -LiteralPath "$common/Coordination/OwnedWorkDirectory.cs","$bass/AudioSegmentCacheStaging.cs" -Destination $dir
+# DX2 also measures a round trip through formal auditions. Only a main
+# timeline command emits t14. The other scenes can create the same work
+# directories but do not have a main preparation timeline.
+Insert 'PlaybackStartupTrace.cs' 'private static int mode;' 'private static long lastPlanRequest = -1;'
+Insert 'PlaybackStartupTrace.cs' 'long now = Stopwatch.GetTimestamp();' @'
+if (kind == 14) Volatile.Write(ref lastPlanRequest, Read(1));
+        if (kind is >= 102 and <= 121 && Volatile.Read(ref lastPlanRequest) != Read(1)) return;
+'@
 $file='PlaybackController.Preparation.cs'
 Insert $file 'empty = range.Plan is null;' 'StartupTrace.Write(102);'
 Insert $file 'ConfigureNextBufferingRecovery(result, plan);' 'StartupTrace.Write(103);'

@@ -18,9 +18,9 @@
 
 > 同意。请记录 VI-f～i 延期及人工验收批次调整
 
-- VI-0～VI-e 进入收尾验收，VI-a3 未触发。下一项为独立的 [DX2 设备短留](#dx2)，已批准、尚未实施，不依赖 VI-f～i。先完成它的独立工程复测，再收尾本轮音频优化。
+- VI-0～VI-e 进入收尾验收，VI-a3 未触发。[DX2 设备短留](#dx2) 已独立实施，见[实现和工程复测](31-DX2-Stopped-Output.md)。不依赖 VI-f～i。
 - **延期，不取消：** VI-f1、f2（Mute/Solo 操作与声音切换），VI-g、h、i（连续循环与手动交接）。不设恢复日期，不阻塞本轮收尾。当前版本仍可能有监听切换延迟和逐圈重启间隙。恢复时沿用下文的决策、依赖、对照和验收要求。
-- 原第一、第二批合为[一批 7 项](19-Batch-VI-Verification.md#uat)，尚待人工验收。[09.e 与原第三批 10.a～d](19-Batch-VI-Verification.md#uat-deferred) 随对应阶段延期，不计通过或失败。
+- 原第一、第二批合为[一批 7 项](19-Batch-VI-Verification.md#uat)，其中 09.f、09.h 已通过，09.a～d、09.g 待验。[09.e 与原第三批 10.a～d](19-Batch-VI-Verification.md#uat-deferred) 随对应阶段延期，不计通过或失败。
 
 | 阶段 | 最小可交付结果 | 依赖与决策（Q-AUD） | 风险 / 工作量 | 人工验收 |
 |---|---|---|---|---|
@@ -31,7 +31,7 @@
 | [VI-d0](#startup) W8·EP-31 · [已实施](28-Batch-VI-d0.md) | 主播放首帧与试听分别提速；验证供给、设备交接、落点和事件乐器预备 | b1、b2、c 后重建对照；[21～24 已确认](24-Batch-VI-d0-Startup.md#questions)，[25～28 已确认](24-Batch-VI-d0-Startup.md#follow-up)，[29～31 已确认](24-Batch-VI-d0-Startup.md#preview-questions) | 高 / 大 | 合并批 |
 | [VI-d](#cold) W8·EP-23 · [已实施](29-Batch-VI-d.md) | 减少冷播小窗口分配和重复遍历 | 0、b2.2～3 与 d0 移交；先复用工作区，再测页和目录 | 中高 / 大 | 合并批 |
 | [VI-e](#hot) W8·EP-23 | [已实施](30-Batch-VI-e.md)：热播按流复用已校验的整块 | 复跑 d0 起播；与 d 分开测；与 a1 的 Pack 读写互验 | 中 / 中 | 合并批 |
-| [DX2](#dx2) W8·EP-31 · 独立待实施 | 停流后短时复用兼容输出连接，最长 5 秒 | [32 A](28-Batch-VI-d0.md#follow-up)；以 D1 为对照，单独复测 | — | 沿用 09.f、h |
+| [DX2](#dx2) W8·EP-31 · [独立实施](31-DX2-Stopped-Output.md) | 停流后短时复用兼容输出连接，最长 5 秒 | [32 A](28-Batch-VI-d0.md#follow-up)；以 D1 为对照，单独复测 | — | 09.f、09.h 已通过 |
 | [VI-f](#monitor) **延期** · W8·EP-23 | 监听状态求值不拖主窗；输出切换另过验证 | d/e 后；f2 取决于 [05](18-Batch-VI-Decisions.md#q-aud05) | 高 / 大 | 延期 · 09.e |
 | [VI-g](#loop) **延期** · W9·EP-15 | 单圈参考、时间坐标、配对协议与离线状态机 | b、[手动交接设计](20-Batch-VI-Follow-up.md#switch)；[08](18-Batch-VI-Decisions.md#q-aud08)、[09](18-Batch-VI-Decisions.md#q-aud09)、[20 A](20-Batch-VI-Follow-up.md#q-aud20) | 高 / 大 | 无 |
 | [VI-h](#engine) **延期** · W9·EP-15 | Worker 短圈和长圈两条可独立否决的供帧路径 | g、d/e；[10](18-Batch-VI-Decisions.md#q-aud10)、[11](18-Batch-VI-Decisions.md#q-aud11) | 最高 / 很大 | 无 |
@@ -184,9 +184,9 @@
 
 <a id="dx2"></a>
 
-### DX2 · 停流后短时复用输出设备（独立任务，已批准，尚未实施）
+### DX2 · 停流后短时复用输出设备（独立任务，人工验收通过）
 
-[Q-AUD32 选 A](28-Batch-VI-d0.md#follow-up)。不阻塞 VI-d，不改 VI-d0 的 D1 对照。实施前先更新 [ADR-AUDIO-027](../Midora-Audio-Backend-Architecture-Decisions.md) 中仅允许单任务使用设备的约束，保留其他启动和清理要求。
+[Q-AUD32 选 A](28-Batch-VI-d0.md#follow-up)。不阻塞 VI-d，不改 VI-d0 的 D1 对照。[ADR-AUDIO-028](../Midora-Audio-Backend-Architecture-Decisions.md) 仅替代 ADR-AUDIO-027 的单任务持有约束。见 [SRS §13.14.9](../Midora-SRS-Initial-Release-v0.1/13-Playback-and-Preview.md)、INV-137、[独立实施和工程复测](31-DX2-Stopped-Output.md)。
 
 - **可复用的范围：** 同一工程会话、同一 Worker 内，主播放、事件乐器底部键盘（含指定 SubVoice）、正式定长试听和音色选择器可依次复用同一兼容输出连接。纯音高提示 P1 仍单独让位。只有真实使用后才可短留，最长 5 秒；不提前开设备，不靠静音保活。
 - **交接条件：** 自然结束或主动停止分别按原规则收尾。确认已停流、清空输出并解绑旧回调后，只保留连接，不保留旧音、合成器或 Limiter 状态；编辑解锁不等 5 秒。接管前复核端点和实际格式。超时、切换或关闭工程、相关设置改变、Reset、进程或设备异常时释放，旧任务不得误关新任务。

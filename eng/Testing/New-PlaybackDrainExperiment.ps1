@@ -66,7 +66,7 @@ foreach($entry in $files) {
             progress = _timeline.Snapshot(bufferedByteCount);
             PlaybackDrainTrace.Queue(reset, progress);'
             $src=Inject $src '_timeline.Reset(origin);' '_timeline.Reset(origin);
-                PlaybackDrainTrace.Mark(3, origin, ((AudioFrameRingBuffer)_audioRenderSource).ReadPositionFrame);'
+                PlaybackDrainTrace.Mark(3, origin, ((AudioFrameRingBuffer)_audioRenderSource!).ReadPositionFrame);'
         }
         'Program.cs' {
             $src=Inject $src 'librariesLoaded: true, prepared: prepared.Pending ? prepared : null, owner: parent, exchange: generation);
@@ -87,10 +87,15 @@ foreach($entry in $files) {
             $src=Inject $src 'output.Stop(flushOnStop);' 'PlaybackDrainTrace.Mark(7, stopRequested ? 1 : 0, output.ConsumedFrameCount);
         output.Stop(flushOnStop);
         PlaybackDrainTrace.Mark(8, output.ConsumedFrameCount);'
+            if ($src.Contains('using OutputUse use = new(OpenOutput());')) {
+                $src=Inject $src '        long callbackBytes = stoppedMetrics?.CallbackAllocatedBytes ?? output.CallbackAllocatedBytes;' '        long callbackBytes = stoppedMetrics?.CallbackAllocatedBytes ?? output.CallbackAllocatedBytes;
+        PlaybackDrainTrace.Mark(9, consumed, ring.ReadPositionFrame, ring.WritePositionFrame);'
+            } else {
             $src=Inject $src 'output.Dispose();
         if (!output.DeviceLost' 'output.Dispose();
         PlaybackDrainTrace.Mark(9, output.ConsumedFrameCount, ring.ReadPositionFrame, ring.WritePositionFrame);
         if (!output.DeviceLost'
+            }
         }
     }
     [IO.File]::WriteAllText("$dir/$leaf",$src,[Text.UTF8Encoding]::new($false))

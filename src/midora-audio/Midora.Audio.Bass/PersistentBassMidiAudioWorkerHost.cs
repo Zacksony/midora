@@ -524,17 +524,12 @@ internal sealed class PersistentBassMidiAudioWorkerHost : IDisposable
                     }
                     long generation = checked(++_nextGeneration);
                     PersistentAudioWorkerExchange.WriteRequest(_ownedDirectory, generation, []);
-                    if (_control.TryEnqueuePersistentShutdown(generation))
-                    {
-                        try
-                        {
-                            _ = WaitForResponse(generation, TimeSpan.FromSeconds(5));
-                        }
-                        catch
-                        {
-                            // Forced process termination below is the final cleanup boundary.
-                        }
-                    }
+                    if (!_control.TryEnqueuePersistentShutdown(generation))
+                        throw new InvalidOperationException("The persistent audio worker could not receive Shutdown.");
+                    // Shutdown now also closes a stopped endpoint. Forced
+                    // termination in finally is a backstop, not an acknowledgement.
+                    var response = WaitForResponse(generation, TimeSpan.FromSeconds(5));
+                    if (!response.Succeeded) throw new MidoraAudioDeviceException(response.Error);
                 }
             }
             finally

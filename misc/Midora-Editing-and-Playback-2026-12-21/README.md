@@ -1,6 +1,6 @@
 # 编辑体验、批量操作与播放可靠性｜新批次工作台
 
-**2026-12-29｜[VI-f～i 延期](17-Batch-VI-Implementation-Plan.md#deferred)。** VI-0～VI-e 进入收尾验收，VI-a3 未触发。下一项是独立的 [DX2](17-Batch-VI-Implementation-Plan.md#dx2)。原第一、第二批合为[一批 7 项待验](19-Batch-VI-Verification.md#uat)（UAT-EP-09.a～d、f～h）；[09.e 和原第三批 10.a～d](19-Batch-VI-Verification.md#uat-deferred)随对应阶段延期。
+**2026-12-29｜[DX2](31-DX2-Stopped-Output.md) 人工验收通过。** VI-0～VI-e 进入收尾验收，VI-a3 未触发。[合并批 7 项](19-Batch-VI-Verification.md#uat)中，UAT-EP-09.f、09.h 已通过，09.a～d、09.g 共 5 项待验。[VI-f～i 延期](17-Batch-VI-Implementation-Plan.md#deferred)，[09.e 和原第三批 10.a～d](19-Batch-VI-Verification.md#uat-deferred)随对应阶段延期。
 
 2026-12-21 · 独立编号 EP · 初查源码 `ec01c75` · **前五轮共 57/57 项已答（30 + 14 + 7 + 5 + 1）。** [批次 I（W0、W1）人工验收通过](09-Batch-I-Implementation.md#uat)。[批次 II（W2、W3）人工验收通过](10-Batch-II-Implementation.md#uat)；[Segment 概览修复后 UAT-EP-04.d 复验通过](11-EP07-Preview-Performance.md#uat)。[批次 III（W4、W5）验收通过](12-Batch-III-Implementation.md#uat)，[三项追加调整](12-Batch-III-Implementation.md#follow-up)与 [05.g 浮动工具](12-Batch-III-Implementation.md#selection-tools)均复验通过。[批次 IV（W6）人工验收通过](13-Batch-IV-Implementation.md#uat)。[批次 V（W7）人工验收及两项界面复验通过](14-Batch-V-Implementation.md#uat)。[批次 VI 专项复现与实验](15-Batch-VI-Investigation.md#results)已交付；[实施方案](17-Batch-VI-Implementation-Plan.md#order)已按修订 6～11 的答复整理，[VI-0 配对基线](21-Batch-VI-Baseline.md)已建立，[VI-a1 停止接收](22-Batch-VI-a1.md)、[VI-a2 异步停止](23-Batch-VI-a2.md)、[VI-b1 端点排尽](25-Batch-VI-b1.md)、[VI-b2 采样边界](26-Batch-VI-b2.md)、[VI-c 主窗提示](27-Batch-VI-c.md)已实施。
 
@@ -8,7 +8,7 @@
 
 **[VI-d0 · 11/11 项已确认](24-Batch-VI-d0-Startup.md#decisions)。** [修订 11](24-Batch-VI-d0-Startup.md#preview-questions)：29 A，从可用入口接下合法手势起保留正常短按；30 A，事件乐器和指定 SubVoice 底部键盘统一按真实按住时长计算映射；31 B，纳入有安全前提的[采样预载实验](24-Batch-VI-d0-Startup.md#sample-preload)。[VI-d0 正式改动与实验结果](28-Batch-VI-d0.md)已分列。[VI-d 冷播事件供给](29-Batch-VI-d.md)已实施；[VI-e 热播读块](30-Batch-VI-e.md)已实施（[中断和拒绝单列](30-Batch-VI-e.md#reboot)）。
 
-**实验后另案 [Q-AUD32 选 A](28-Batch-VI-d0.md#follow-up)：** [DX2 设备短留](17-Batch-VI-Implementation-Plan.md#dx2)已批准，尚未实施。主播放和正式试听可在停流、清空并解绑后短留输出连接，最长 5 秒。当前版本仍为 D1；不包含静置渲染或按键预编译。
+**[Q-AUD32 选 A](28-Batch-VI-d0.md#follow-up)｜[DX2 设备短留](31-DX2-Stopped-Output.md)：** 主播放和正式试听实际使用后，可在停流、清空并解绑后复用同一兼容输出连接，满 5 秒失效。首次、到期及纯音高反馈均不享受这个复用。不包含静置渲染或按键预编译。
 
 **修订 1～11 共 87/87 项已确认（57 + 11 + 7 + 1 + 4 + 4 + 3）。** 其中批次 VI 修订 6～11 的 30 项均已确认。[修订 8：Q-AUD20 选 A](20-Batch-VI-Follow-up.md#q-aud20)。先受理跳转、随后缩短或关闭循环时，用仍有效的待播目标判断下一步，不把它当作播放进度。详见 [H4 工程复测](19-Batch-VI-Verification.md#handoff-order)。
 
@@ -62,7 +62,7 @@
 | EP-28 | 逻辑参数 Directory 不列未创建的 Lane；不要误隐藏已建空 Lane | [W1](01-Commands-and-Feedback.md#w1) |
 | EP-29 | 顶部 Segments 增加到下方钢琴卷帘的反向 Locate，保留原方向 | [W6](02-Rendering-and-Navigation.md#w6) |
 | EP-30 | MIDI Properties 并入路由，删普通菜单重复项、保留 Route Tag；逻辑轨增加乐器换绑；两栏 M/S 左侧设置按钮只打开该行 | [W7e](03-Paste-List-and-Tracks.md#w7e) |
-| EP-31 | 主播放首次、停后重播、中途、编辑后起播与各类试听分别提速；验证首帧、短按、换音、松键与开头欠载，另测提前准备和设备复用 | [W8 · VI-d0](24-Batch-VI-d0-Startup.md) · [实施及数据](28-Batch-VI-d0.md) · [DX2 待实施](17-Batch-VI-Implementation-Plan.md#dx2) |
+| EP-31 | 主播放首次、停后重播、中途、编辑后起播与各类试听分别提速；验证首帧、短按、换音、松键与开头欠载，另测提前准备和设备复用 | [W8 · VI-d0](24-Batch-VI-d0-Startup.md) · [实施及数据](28-Batch-VI-d0.md) · [DX2 设备短留](31-DX2-Stopped-Output.md) |
 
 ## 2. 建议实施与验收顺序
 
@@ -75,7 +75,7 @@
 | III | W4a 粘贴合同与转换 → W4b 入口与取消；W5a 先做定位 → W5b 再加筛选 | [UAT-EP-05～06 · 原清单通过](12-Batch-III-Implementation.md#uat)；[05.b+、05.c+、05.f 复验通过](12-Batch-III-Implementation.md#follow-up)；[05.g 浮动工具复验通过](12-Batch-III-Implementation.md#selection-tools) | 改错值、隐藏选择误删 | [已答：何时询问与取整顺序](07-Remaining-Decisions.md#q-paste10) |
 | IV | W6a 反向定位 → W6b 滚动条缩放 → W6c 范围编辑；依赖 W0a | [UAT-EP-07.a～d · 全部通过](13-Batch-IV-Implementation.md#uat) | 坐标系、手势抢占、循环范围失配 | 无新增；W0a 的范围锚点共用 |
 | V | W7a 操作选轨 → W7b 移动与监听 → W7c 副本和完整剪贴板 → W7d 换绑与影响预览 → W7e 统一属性与单行入口；依赖 W1，复用 W4 安全检查 | [UAT-EP-08.a～i · 已通过](14-Batch-V-Implementation.md#uat) | 单行误改多轨、共享影响、地址冲突、部分提交 | [已答：单成员组旧开关](08-Track-Properties-Decisions.md#q-tr26) |
-| VI | [W8 停止、提示、起播与试听、多轨与 DX2](17-Batch-VI-Implementation-Plan.md#order) | [研究证据](15-Batch-VI-Investigation.md) · [VI-0](21-Batch-VI-Baseline.md) · [VI-a1 停止接收](22-Batch-VI-a1.md) · [VI-a2 异步停止](23-Batch-VI-a2.md) · [VI-b1 端点排尽](25-Batch-VI-b1.md) · [VI-b2 采样边界](26-Batch-VI-b2.md) · [VI-c 主窗提示](27-Batch-VI-c.md) · [VI-d0 起播与试听](28-Batch-VI-d0.md) · [VI-d 冷播事件供给](29-Batch-VI-d.md) · [VI-e 热播读块](30-Batch-VI-e.md) · [合并批 7 项待验](19-Batch-VI-Verification.md#uat) | 曲尾判定、首帧与欠载、设备交接与资源回收；[监听与连续循环延期](17-Batch-VI-Implementation-Plan.md#deferred) | [修订 6 · 11/11](18-Batch-VI-Decisions.md) · [修订 7 · 7/7](20-Batch-VI-Follow-up.md#questions) · [修订 8 · 1/1](20-Batch-VI-Follow-up.md#q-aud20) · [修订 9 · 4/4](24-Batch-VI-d0-Startup.md#questions) · [修订 10 · 4/4](24-Batch-VI-d0-Startup.md#follow-up) · [修订 11 · 3/3](24-Batch-VI-d0-Startup.md#preview-questions) |
+| VI | [W8 停止、提示、起播与试听、多轨与 DX2](17-Batch-VI-Implementation-Plan.md#order) | [研究证据](15-Batch-VI-Investigation.md) · [VI-0](21-Batch-VI-Baseline.md) · [VI-a1 停止接收](22-Batch-VI-a1.md) · [VI-a2 异步停止](23-Batch-VI-a2.md) · [VI-b1 端点排尽](25-Batch-VI-b1.md) · [VI-b2 采样边界](26-Batch-VI-b2.md) · [VI-c 主窗提示](27-Batch-VI-c.md) · [VI-d0 起播与试听](28-Batch-VI-d0.md) · [VI-d 冷播事件供给](29-Batch-VI-d.md) · [VI-e 热播读块](30-Batch-VI-e.md) · [DX2](31-DX2-Stopped-Output.md) · [合并批 2 项通过、5 项待验](19-Batch-VI-Verification.md#uat) | 曲尾判定、首帧与欠载、设备交接与资源回收；[监听与连续循环延期](17-Batch-VI-Implementation-Plan.md#deferred) | [修订 6 · 11/11](18-Batch-VI-Decisions.md) · [修订 7 · 7/7](20-Batch-VI-Follow-up.md#questions) · [修订 8 · 1/1](20-Batch-VI-Follow-up.md#q-aud20) · [修订 9 · 4/4](24-Batch-VI-d0-Startup.md#questions) · [修订 10 · 4/4](24-Batch-VI-d0-Startup.md#follow-up) · [修订 11 · 3/3](24-Batch-VI-d0-Startup.md#preview-questions) |
 
 ## 3. 共用验收门（拟）
 
@@ -105,6 +105,7 @@
 - [28 批次 VI｜VI-d0 主播放起播与试听响应 · 实施与验证](28-Batch-VI-d0.md) · [Q-AUD32 原答](28-Batch-VI-d0.md#follow-up) · [DX2 独立任务](17-Batch-VI-Implementation-Plan.md#dx2)
 - [29 批次 VI｜VI-d 冷播事件查询 · 实施与验证](29-Batch-VI-d.md) · [可复测入口](../../eng/Testing/PlaybackBaseline.md#rolling) · [监听重置对照](29-Batch-VI-d.md#monitor-review)
 - [30 批次 VI｜VI-e 热播同一已校验块复用 · 实施与验证](30-Batch-VI-e.md) · [复测入口](../../eng/Testing/PlaybackBaseline.md#verified-blocks) · [交错复算](../../eng/Testing/Read-PlaybackBlockPairs.ps1)
+- [31 批次 VI｜DX2 主播放与正式试听的停流设备复用](31-DX2-Stopped-Output.md) · [复测入口](../../eng/Testing/PlaybackBaseline.md#stopped-output)
 - [12 批次 III｜独立事件点粘贴、List 定位与筛选](12-Batch-III-Implementation.md)
 - [11 批次 II 追加｜EP-07 概览性能回归修复与复测](11-EP07-Preview-Performance.md)
 - [10 批次 II｜W2、W3 实施、复测与人工检查](10-Batch-II-Implementation.md)

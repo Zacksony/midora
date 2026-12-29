@@ -481,6 +481,138 @@ public sealed class PersistentBassMidiAudioWorkerHostIntegrationTests
         Assert.Equal(AudioWorkerState.Stopped, session.Status.State);
     }
 
+    // Only generated SFZ + empty plans. Never change the OS default or
+    // open a second endpoint on the ordinary realtime test permission.
+    [RealtimeAudioFact]
+    [Trait("Category", "Interactive")]
+    [Trait("Device", "RealtimeAudio")]
+    public async Task StoppedOutputHandoffsKeepFrameAndReservationOwnership()
+    {
+        InteractiveAudio.Require();
+        await WithEmptyPlaybackHost((host, _) =>
+        {
+            ExerciseHandoffs(host, [null]);
+            return Task.CompletedTask;
+        });
+    }
+
+    [DualEndpointFact]
+    [Trait("Category", "Interactive")]
+    [Trait("Device", "RealtimeAudio")]
+    public async Task SameRateEndpointSwitchDoesNotReuseThePreviousEndpoint()
+    {
+        InteractiveAudio.Require();
+        Assert.Equal("1", Environment.GetEnvironmentVariable(DualEndpointFactAttribute.OptIn));
+        await WithEmptyPlaybackHost(async (host, worker) =>
+        {
+            var start = new System.Diagnostics.ProcessStartInfo(worker)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                ArgumentList = { "list-output-devices", host.NativeDirectory }
+            };
+            using var list = System.Diagnostics.Process.Start(start)!;
+            var stdout = list.StandardOutput.ReadToEndAsync();
+            Assert.True(list.WaitForExit(15000));
+            Assert.Equal(0, list.ExitCode);
+            var rows = (await stdout).Split(
+                ['\r','\n'], StringSplitOptions.RemoveEmptyEntries);
+            Assert.Equal("MIDORA-AUDIO-DEVICES-V1", rows[0]);
+            var devices = rows.Skip(1).Select(r => r.Split('\t')).ToArray();
+            string[] primary = devices.Single(d => d[0] == "1");
+            string[]? secondary = devices.FirstOrDefault(d => d[0] == "0" && d[1] == primary[1]);
+            Assert.True(secondary is not null, "This opt-in case requires two outputs at the same sample rate.");
+            static string Id(string[] row) => System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(row[3]));
+            ExerciseHandoffs(host, [null, Id(primary), Id(secondary), Id(primary), null]);
+        });
+    }
+
+    private static async Task WithEmptyPlaybackHost(Func<PersistentBassMidiAudioWorkerHost, string, Task> test)
+    {
+        string? formal = Environment.GetEnvironmentVariable("MIDORA_TEST_NATIVE_AOT_REALTIME_WORKER");
+        string worker = string.IsNullOrWhiteSpace(formal)
+            ? NativeAudioIntegrationEnvironment.RequireManagedWorkerPath() : formal;
+        string folder = Path.Combine(AppContext.BaseDirectory, ".tmp", $"handoff-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(folder);
+        string sfz = Path.Combine(folder, "empty.sfz");
+        string sample = Path.Combine(folder, "tone.wav");
+        try
+        {
+            WriteTestWave(sample);
+            File.WriteAllText(sfz, "<region> sample=tone.wav key=60 volume=-144");
+            using var host = new PersistentBassMidiAudioWorkerHost(
+                worker, NativeAudioIntegrationEnvironment.RequireNativeDirectory(),
+                [new SoundFontConfiguration(sfz, new(11, 22, 33))], TimeSpan.FromSeconds(15),
+                allowManagedTestWorker: string.IsNullOrWhiteSpace(formal));
+            await test(host, worker);
+        }
+        finally
+        {
+            File.Delete(sample);
+            File.Delete(sfz);
+            Directory.Delete(folder);
+        }
+    }
+
+    private static void ExerciseHandoffs(PersistentBassMidiAudioWorkerHost host, string?[] selections)
+    {
+        int pid = host.ProcessId;
+        TimeSpan timeout = TimeSpan.FromSeconds(8);
+        long generation = 0;
+        string? defaultId = null;
+        foreach (string? id in selections)
+        {
+            foreach (int pass in new[] { 0, 1, 2, 3, 4 })
+            {
+                int request = pass == 3 ? 25 : 50;
+                var device = host.Probe(id, request,
+                    pass % 2 == 0 ? OutputPurpose.Playback : OutputPurpose.Preview);
+                Assert.False(string.IsNullOrWhiteSpace(device.EndpointId));
+                defaultId ??= device.EndpointId;
+                Assert.True(device.EndpointId == (id ?? defaultId), "Worker reported a different endpoint.");
+                if (pass == 2)
+                {
+                    host.ReleaseOutput();
+                    continue;
+                }
+                bool stop = pass is 1 or 3;
+                long count = stop ? device.ActualSampleRate * 10L : pass == 0 ? 1 : 773;
+                using var session = new PersistentBassMidiAudioWorkerSession(
+                    host, new MidiRenderPlan(device.ActualSampleRate, count, ports: []),
+                    new string('b', 64),
+                    new BassMidiRendererSettings(500, InitialReleaseAudioRuntimePolicy.WorkFrameCount),
+                    AudioMasterSettings.LimiterV2, 100, request, id, timeout,
+                    audioCache: null, bufferingRecoverySpoolPath: null,
+                    bufferingRecoveryMemoryFrameCapacity: 0, playbackSpanCacheEnabled: false);
+                if (stop)
+                {
+                    _ = WaitForProgress(session, 0, timeout);
+                }
+                else
+                {
+                    Assert.True(SpinWait.SpinUntil(() => session.Status.State is
+                        AudioWorkerState.Completed or AudioWorkerState.Faulted, timeout));
+                }
+                session.Stop(flush: pass != 3, timeout);
+                var status = session.Status;
+                Assert.Equal(stop ? AudioWorkerState.Stopped : AudioWorkerState.Completed, status.State);
+                Assert.Equal(0, status.FaultCode);
+                Assert.Equal(0, status.UnderrunCount);
+                Assert.Equal(0, status.CallbackAllocatedBytes);
+                Assert.Equal(0, status.RenderingAllocatedBytes);
+                Assert.True(status.PersistentPlaybackAcceptedGeneration > generation);
+                generation = status.PersistentPlaybackAcceptedGeneration;
+                if (!stop)
+                {
+                    Assert.Equal(count, status.PositionFrame);
+                    Assert.Equal(count, status.RenderPositionFrame);
+                }
+                Assert.Equal(pid, host.ProcessId);
+            }
+        }
+    }
+
     private static AudioWorkerStatus WaitForProgress(
         PersistentBassMidiAudioWorkerSession session,
         long positionBefore,

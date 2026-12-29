@@ -4,7 +4,7 @@
 
 **原计划与已确认的范围：** “同意新增 VI-d0，放在 VI-d 之前。” VI-d0 排在 VI-c 之后，分别解决主播放从停止状态起播、各类试听响应慢的问题，再做 VI-d 冷播供给、VI-e 热缓存读取、VI-f 播放中监听。[VI-b1 端点边界](25-Batch-VI-b1.md)、[VI-b2 采样边界](26-Batch-VI-b2.md)、[VI-c 主窗提示](27-Batch-VI-c.md)已实施。不是重开 VI-a3，也不提前实施 W9。
 
-**状态：** [VI-d0 实施与复测](28-Batch-VI-d0.md)已单列；原计划、准入条件与用户答复保留。**2026-12-29 更新：** VI-d、e 已实施，VI-f～i [延期](17-Batch-VI-Implementation-Plan.md#deferred)。原问答中的“人工批②”现并入[本轮合并批](19-Batch-VI-Verification.md#uat)，09.e 除外。修订 9～11 共 11/11 项已确认，前十一轮合计 87 项。本阶段没有尚待确认的前置问题。实验后另答 [Q-AUD32：A](28-Batch-VI-d0.md#follow-up)，批准独立实施 DX2，尚未启用，不阻塞 VI-d。实验范围不等于正式采用，也不是实窗、真实音频或用户样本的使用许可。VI-0、VI-a1、VI-a2 实测仍按原口径保留。
+**状态：** [VI-d0 实施与复测](28-Batch-VI-d0.md)已单列；原计划、准入条件与用户答复保留。**2026-12-29 更新：** VI-d、e 已实施，VI-f～i [延期](17-Batch-VI-Implementation-Plan.md#deferred)。原问答中的“人工批②”现并入[本轮合并批](19-Batch-VI-Verification.md#uat)，09.e 除外。修订 9～11 共 11/11 项已确认，前十一轮合计 87 项。本阶段没有尚待确认的前置问题。实验后另答 [Q-AUD32：A](28-Batch-VI-d0.md#follow-up)，批准的 [DX2](31-DX2-Stopped-Output.md) 已在 VI-e 后独立实施。实验范围不等于正式采用，也不是实窗、真实音频或用户样本的使用许可。VI-0、VI-a1、VI-a2 实测仍按原口径保留。
 
 <a id="questions"></a>
 

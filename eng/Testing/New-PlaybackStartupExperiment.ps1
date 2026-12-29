@@ -230,9 +230,15 @@ $xml+=@'
 </ItemGroup>
 '@
 $src=[IO.File]::ReadAllText((Resolve-Path -LiteralPath 'src/midora-audio/Midora.Audio.Bass.Worker/Program.cs')).Replace("`r","")
+$dx2=$src.Contains('using OutputUse use = new(OpenOutput());')
 if ($src.Contains('class PreparedOutput')) {
-    $src=Inject $src '                            OutputPurpose purpose = (OutputPurpose)ParseInt32(request[2]);' '                            StartupTrace.Write(28, generation);
+    if ($dx2) {
+        $src=Inject $src '                            var handoff = audition.SuspendForFormalPlayback(next);' '                            var handoff = audition.SuspendForFormalPlayback(next);
+                            StartupTrace.Write(28, generation);'
+    } else {
+        $src=Inject $src '                            OutputPurpose purpose = (OutputPurpose)ParseInt32(request[2]);' '                            StartupTrace.Write(28, generation);
                             OutputPurpose purpose = (OutputPurpose)ParseInt32(request[2]);'
+    }
     $src=Inject $src '            _device = (BassWasapiOutputDevice)factory.Open(endpoint, new SilentSource(endpoint.AudioFormat));' '            StartupTrace.Write(46);
             _device = (BassWasapiOutputDevice)factory.Open(endpoint, new SilentSource(endpoint.AudioFormat));
             StartupTrace.Write(43);'
@@ -265,8 +271,13 @@ if ($src.Contains('renderer.HasStartupEventPrefix()')) {
 if ($src.Contains('class PreparedOutput')) {
     $src=Inject $src '        BassWasapiOutputDevice OpenOutput()' '        StartupTrace.Write(34, ring.AvailableFrameCount);
         BassWasapiOutputDevice OpenOutput()'
+    if ($dx2) {
+        $src=Inject $src '        using OutputUse use = new(OpenOutput());' '        StartupTrace.Write(35);
+        using OutputUse use = new(OpenOutput());'
+    } else {
     $src=Inject $src '        using BassWasapiOutputDevice output = OpenOutput();' '        StartupTrace.Write(35);
         using BassWasapiOutputDevice output = OpenOutput();'
+    }
 } else {
 $src=Inject $src '        if (CancelBeforeOutput()) return 0;
         BassWasapiOutputDeviceFactory factory = new(
@@ -292,10 +303,17 @@ $src=Inject $src '                completed = drain.Poll(output, ring, renderer.
                 completed = drain.Poll(output, ring, renderer.TotalFrameCount);'
 $src=Inject $src '                    renderer.ReplaceFuturePlan(replacement, frontier);' '                    renderer.ReplaceFuturePlan(replacement, frontier);
                     StartupTrace.Release(frontier);'
+if ($dx2) {
+$src=Inject $src '        AudioWorkerState terminal = deviceLost ? AudioWorkerState.OutputDeviceUnavailable' '        StartupTrace.Write(52, callbackBytes, GetRenderingAllocatedBytes(renderWorker, rollingSource, renderer), ring.UnderrunCount);
+        AudioWorkerState terminal = deviceLost ? AudioWorkerState.OutputDeviceUnavailable'
+$src=Inject $src '        if (terminal == AudioWorkerState.Completed && consumed != renderer.TotalFrameCount)' '        StartupTrace.Write(53, consumed, renderer.TotalFrameCount, (int)terminal);
+        if (terminal == AudioWorkerState.Completed && consumed != renderer.TotalFrameCount)'
+} else {
 $src=Inject $src '        AudioWorkerState terminal = output.DeviceLost ? AudioWorkerState.OutputDeviceUnavailable' '        StartupTrace.Write(52, output.CallbackAllocatedBytes, GetRenderingAllocatedBytes(renderWorker, rollingSource, renderer), ring.UnderrunCount);
         AudioWorkerState terminal = output.DeviceLost ? AudioWorkerState.OutputDeviceUnavailable'
 $src=Inject $src '        if (terminal == AudioWorkerState.Completed && output.ConsumedFrameCount != renderer.TotalFrameCount)' '        StartupTrace.Write(53, output.ConsumedFrameCount, renderer.TotalFrameCount, (int)terminal);
         if (terminal == AudioWorkerState.Completed && output.ConsumedFrameCount != renderer.TotalFrameCount)'
+}
 $src=Inject $src '        int actualSampleRate = probe.Info.AudioFormat.SampleRate;' '        StartupTrace.Write(43);
         int actualSampleRate = probe.Info.AudioFormat.SampleRate;'
 $src=Inject $src '        probe.Dispose();' '        StartupTrace.Write(44);
@@ -307,6 +325,117 @@ $src=Inject $src '        BassWasapiOutputDevice probe = (BassWasapiOutputDevice
 # Isolated startup subject only. Mode is supplied through the lab's
 # private QPC section, not through preferences or the product environment.
 if ($src.Contains('class PreparedOutput')) {
+if ($dx2) {
+# The Worker owns DX2 now. Instrument the actual checkout, deadline and
+# callback detach. Other policies remain private counterfactuals.
+$src=Inject $src '                BassWasapiOutputDeviceFactory factory = new(new BassWasapiAudioOutputDeviceSettings(requestMs));' @'
+                StartupTrace.Write(159);
+                BassWasapiOutputDeviceFactory factory = new(new BassWasapiAudioOutputDeviceSettings(requestMs));
+'@
+$src=Inject $src '            var factory = new BassWasapiOutputDeviceFactory(new BassWasapiAudioOutputDeviceSettings(requestMs));
+            var endpoint = SelectDevice(factory, selection, handoff);
+            _request = new(selection, requestMs);' @'
+            StartupTrace.Write(155);
+            var factory = new BassWasapiOutputDeviceFactory(new BassWasapiAudioOutputDeviceSettings(requestMs));
+            StartupTrace.Write(156);
+            var endpoint = SelectDevice(factory, selection, handoff);
+            StartupTrace.Write(157);
+            _request = new(selection, requestMs);
+'@
+$src=Inject $src '        if (BassWasapiOutputDeviceFactory.ResolveHandoff(handoff, requestedDeviceId) is { } resolved)
+            return resolved;' @'
+        if (StartupTrace.Read(4) is 12 or 13 && BassWasapiOutputDeviceFactory.ResolveHandoff(handoff, requestedDeviceId) is { } resolved)
+        {
+            StartupTrace.Write(163);
+            return resolved;
+        }
+'@
+$src=Inject $src '                _source = new PitchAuditionSource(fonts, _output.Info.AudioFormat.SampleRate,' @'
+                StartupTrace.Write(158);
+                _source = new PitchAuditionSource(fonts, _output.Info.AudioFormat.SampleRate,
+'@
+$src=Inject $src '        private BassWasapiOutputDevice? _device;' @'
+        private BassWasapiOutputDevice? _device;
+        private OutputPurpose owner;
+        private static bool MeasureReuse(OutputPurpose purpose) =>
+            StartupTrace.Read(4) is 12 or 13 ||
+            StartupTrace.Read(4) is 2 or 3 && purpose == OutputPurpose.Playback;
+'@
+$src=Inject $src '            _device = idle.Take(new(selection, requestMs));' @'
+            if (!MeasureReuse(purpose)) idle.Release();
+            owner = purpose;
+            _device = idle.Take(new(selection, requestMs));
+'@
+$src=Inject $src '            device.BindPreparedSource(source, selection is null);' @'
+            if (StartupTrace.Read(5) == 2)
+                throw new MidoraAudioDeviceException("Injected format mismatch after negotiation.");
+            device.BindPreparedSource(source, selection is null);
+'@
+$src=Inject $src '                if (prepared is not null && flushOnStop && !ring.ProducerFaulted &&' @'
+                if (prepared is not null && prepared.MeasureReturn && flushOnStop && !ring.ProducerFaulted &&
+'@
+$src=Inject $src '        public bool ReturnStopped(' '        public bool MeasureReturn => MeasureReuse(owner);
+        public bool ReturnStopped('
+$src=Inject $src '                        prepared.Dispose();
+                        PublishPersistentResponse(' '                        if (prepared.Pending) prepared.Dispose();
+                        PublishPersistentResponse('
+$slot=[IO.File]::ReadAllText((Resolve-Path -LiteralPath 'src/midora-audio-device/Midora.AudioDevice.BassWasapi/Internals/StoppedOutputSlot.cs')).Replace("`r","")
+$slot=Inject $slot '    private long _stopped;' @'
+    private long _stopped;
+    private long owner, count;
+    private static bool Session => StartupTrace.Read(4) is 3 or 13;
+    private long Age => (long)_clock.GetElapsedTime(_stopped).TotalMilliseconds;
+'@
+$src=Inject $src '            owner = purpose;' '            StartupTrace.Flag(30, (int)purpose);
+            owner = purpose;'
+$src=Inject $src '                        stoppedMetrics = metrics;' '                        StartupTrace.Flag(31, metrics.CallbackCount);
+                        stoppedMetrics = metrics;'
+$slot=Inject $slot '            Arm(remaining);' '            if (!Session) Arm(remaining);'
+$slot=Inject $slot '            _idle = device;' '            _idle = device;
+            owner = StartupTrace.Read(30);
+            count = StartupTrace.Read(31);
+            StartupTrace.Write(56, owner, Environment.TickCount64, count);'
+$slot=Inject $slot '                device.CanReserveAgain(request.Selection is null) && !TryExpire())' '                StartupTrace.Read(5) != 1 && device.CanReserveAgain(request.Selection is null) && !TryExpire())'
+$slot=Inject $slot '                return device;' '                StartupTrace.Write(57, owner, StartupTrace.Read(30), Age);
+                return device;'
+$slot=Inject $slot '!_idle.ReuseInvalidated && _clock.GetElapsedTime(_stopped) < Lifetime' '!_idle.ReuseInvalidated && (Session || _clock.GetElapsedTime(_stopped) < Lifetime)'
+$slot=Inject $slot '            device.Dispose();' '            StartupTrace.Write(58, device.ReuseInvalidated ? 2 : !Session && Age >= 5000 ? 1 : StartupTrace.Read(5) == 1 ? 4 : 5, Age, count);
+            device.Dispose();'
+# Block only the isolated worker between Bind and the final cancellation
+# check; wait for its own real Stop command, never guess arrival by delay.
+$src=Inject $src '        if (CancelBeforeOutput()) return 0;
+        StartupTrace.Write(37, ring.AvailableFrameCount);' @'
+        if (StartupTrace.Read(5) == 4)
+        {
+            StartupTrace.Write(153, output.ConsumedFrameCount, output.CallbackCount);
+            if (!SpinWait.SpinUntil(() => control.HasPendingStopCommand(), 15000))
+                throw new TimeoutException("The bound-output cancellation was not received.");
+        }
+        if (CancelBeforeOutput()) return 0;
+        StartupTrace.Write(37, ring.AvailableFrameCount);
+'@
+$src=Inject $src '                boundOutput.Dispose();' '                boundOutput.Dispose();
+                StartupTrace.Write(154, boundOutput.ConsumedFrameCount, boundOutput.CallbackCount, boundOutput.CleanupErrorCode);'
+# Synthetic long finalization only in the isolated lease stress schedule.
+$src=Inject $src '        if (!use.Transferred) output.Dispose();' @'
+        if (use.Transferred && StartupTrace.Read(5) == 3)
+        {
+            StartupTrace.Write(151);
+            Thread.Sleep(5600);
+            StartupTrace.Write(152);
+        }
+        if (!use.Transferred) output.Dispose();
+'@
+$slot=Inject $slot '            if (device.CleanupFaulted)' '            StartupTrace.Write(150, Age, device.CleanupErrorCode);
+            if (device.CleanupFaulted)'
+[IO.File]::WriteAllText("$dir/StoppedOutputSlot.cs",$slot,[Text.UTF8Encoding]::new($false))
+$xml+=@'
+<ItemGroup Condition="'$(MSBuildProjectName)' == 'Midora.AudioDevice.BassWasapi'">
+  <Compile Remove="Internals/StoppedOutputSlot.cs" />
+  <Compile Include="$(MSBuildThisFileDirectory)StoppedOutputSlot.cs" />
+</ItemGroup>
+'@
+} else {
 $src=Inject $src '        private BassWasapiOutputDevice? _device;' @'
         private BassWasapiOutputDevice? _device;
         private BassWasapiOutputDevice? idle;
@@ -424,7 +553,9 @@ $src=Inject $src '            GetRenderingAllocatedBytes(renderWorker, rollingSo
     }
 
     private static void ConsumePrioritizedStop'
+}
 $was=[IO.File]::ReadAllText((Resolve-Path -LiteralPath 'src/midora-audio-device/Midora.AudioDevice.BassWasapi/Internals/BassWasapiOutputDevice.cs')).Replace("`r","")
+if (!$dx2) {
 $was=Inject $was '    public void Start()' @'
     internal void Park(IAudioRenderSource placeholder)
     {
@@ -444,6 +575,7 @@ $was=Inject $was '    public void Start()' @'
 
     public void Start()
 '@
+}
 # DH: isolate fresh endpoint lookup by the most recently resolved index.
 # Only the probe can enter this path; never opt a product session into it.
 $was=Inject $was '    public void Start()' @'
@@ -470,12 +602,22 @@ $was=Inject $was '    public void Start()' @'
 
     public void Start()
 '@
-$was=Inject $was '        FindDeviceOrThrow(_info.Id, out _, out _deviceIndex);' '        FindDeviceOrThrow(_info.Id, out _, out _deviceIndex);
-        if (StartupTrace.Read(4) == 21) { lastIndex = _deviceIndex; lastInfo = _info; }'
+$find=if ($dx2) { '        FindDeviceOrThrow(_info.Id, out var endpoint, out _deviceIndex);' } else { '        FindDeviceOrThrow(_info.Id, out _, out _deviceIndex);' }
+$was=Inject $was $find ($find+"`n"+'        if (StartupTrace.Read(4) == 21) { lastIndex = _deviceIndex; lastInfo = _info; }')
 $src=Inject $src '        IReadOnlyList<AudioOutputDeviceInfo> devices = factory.GetDevices();
         AudioOutputDeviceInfo? device = requestedDeviceId is null' '        if (BassWasapiOutputDevice.QueryKnownEndpoint(requestedDeviceId) is { } exact) return exact;
         IReadOnlyList<AudioOutputDeviceInfo> devices = factory.GetDevices();
         AudioOutputDeviceInfo? device = requestedDeviceId is null'
+if ($dx2) {
+    # Preparation thread only. Separate the name/ID enumeration, selected
+    # index lookup and actual Init; a slow pitch handoff need not be Free.
+    $was=Inject $was '        _mixChannelCount = endpoint.mixchans;' '        StartupTrace.Write(160);
+        _mixChannelCount = endpoint.mixchans;'
+    $was=Inject $was '            initialized = BASSWASAPI.Init(' '            StartupTrace.Write(161);
+            initialized = BASSWASAPI.Init('
+    $was=Inject $was '        _isInitialized = true;' '        StartupTrace.Write(162);
+        _isInitialized = true;'
+}
 [IO.File]::WriteAllText("$dir/BassWasapiOutputDevice.cs",$was,[Text.UTF8Encoding]::new($false))
 $xml+=@'
 <ItemGroup Condition="'$(MSBuildProjectName)' == 'Midora.AudioDevice.BassWasapi'">

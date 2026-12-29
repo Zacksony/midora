@@ -162,7 +162,7 @@ public static class Program
     // Single writer: the idle host loop owns this slot. A generation
     // transfers it to RunPlayback only after the ring is ready. Losing
     // the host, an exception or an empty range closes an unconsumed slot.
-    private sealed class PreparedOutput : IDisposable
+    private sealed class PreparedOutput(StoppedOutputSlot<BassWasapiOutputDevice> idle) : IDisposable
     {
         private BassWasapiOutputDevice? _device;
         private string? _selection;
@@ -173,16 +173,20 @@ public static class Program
         public int DeviceBufferFrames => checked((int)_device!.ActualBufferFrameCount);
 
         public void Reserve(SharedAudioWorkerControl control, long generation, string? selection,
-            int requestMs, OutputPurpose purpose)
+            int requestMs, OutputPurpose purpose, OutputEndpointHint? handoff)
         {
             if (Pending || requestMs is < 5 or > 200 || purpose is not (OutputPurpose.Playback or OutputPurpose.Preview))
                 throw new InvalidDataException("Invalid or overlapping output reservation.");
-            BassWasapiOutputDeviceFactory factory = new(new BassWasapiAudioOutputDeviceSettings(requestMs));
-            var endpoint = SelectDevice(factory, selection);
             _selection = selection;
             _requestMs = requestMs;
             _generation = generation;
-            _device = (BassWasapiOutputDevice)factory.Open(endpoint, new SilentSource(endpoint.AudioFormat));
+            _device = idle.Take(new(selection, requestMs));
+            if (_device is null)
+            {
+                BassWasapiOutputDeviceFactory factory = new(new BassWasapiAudioOutputDeviceSettings(requestMs));
+                var endpoint = SelectDevice(factory, selection, handoff);
+                _device = (BassWasapiOutputDevice)factory.Open(endpoint, new SilentSource(endpoint.AudioFormat));
+            }
             control.PublishPrepared(_device.Info.AudioFormat.SampleRate, checked((int)_device.ActualBufferFrameCount));
         }
 
@@ -196,6 +200,11 @@ public static class Program
             _device = null;
             return device;
         }
+
+        public bool ReturnStopped(BassWasapiOutputDevice output, long stopped) =>
+            idle.TryStore(output, new(_selection, _requestMs), stopped);
+
+        public void CheckIdleRelease() => idle.Poll();
 
         public void Verify(long generation)
         {
@@ -233,7 +242,8 @@ public static class Program
         SoundFontConfiguration[] soundFonts = SoundFontSetFile.Read(soundFontSetPath);
         using PersistentBassMidiSoundFont soundFont = new(soundFonts);
         using PersistentPitchAudition audition = new(soundFont, parent);
-        using PreparedOutput prepared = new();
+        using StoppedOutputSlot<BassWasapiOutputDevice> idle = new();
+        using PreparedOutput prepared = new(idle);
         control.PublishState(AudioWorkerState.Created);
         PublishPersistentResponse(
             control,
@@ -245,6 +255,7 @@ public static class Program
         while (true)
         {
             if (parent.HasExited()) return 0;
+            idle.Poll();
             if (!control.TryDequeue(out AudioWorkerControlCommand command))
             {
                 if (!audition.Pump()) Thread.Sleep(1);
@@ -302,7 +313,14 @@ public static class Program
             }
             catch (Exception exception)
             {
-                try { prepared.Dispose(); }
+                try
+                {
+                    if (command.Kind != AudioWorkerControlCommandKind.PersistentReleaseOutput)
+                    {
+                        prepared.Dispose();
+                        idle.Release();
+                    }
+                }
                 catch (Exception cleanup) { exception = new AggregateException(exception, cleanup); }
                 PublishPersistentResponse(
                     control,
@@ -315,6 +333,7 @@ public static class Program
             if (command.Kind == AudioWorkerControlCommandKind.PersistentShutdown)
             {
                 prepared.Dispose();
+                idle.Release();
                 PublishPersistentResponse(
                     control,
                     exchangeDirectory,
@@ -334,18 +353,20 @@ public static class Program
                                 throw new InvalidDataException(
                                     "The persistent audio probe request is invalid.");
                             }
-                            audition.SuspendForFormalPlayback();
                             OutputPurpose purpose = (OutputPurpose)ParseInt32(request[2]);
+                            var next = new OutputRequest(EmptyToNull(request[0]), ParseInt32(request[1]));
+                            var handoff = audition.SuspendForFormalPlayback(next);
                             string endpointId;
                             if (purpose is OutputPurpose.Probe)
                             {
+                                idle.Release();
                                 string[] probeArgs = ["probe", control.Name, nativeDirectory, request[0], request[1]];
                                 endpointId = RunProbe(probeArgs, control, librariesLoaded: true);
                             }
                             else
                             {
                                 control.PublishState(AudioWorkerState.Preparing);
-                                prepared.Reserve(control, generation, EmptyToNull(request[0]), ParseInt32(request[1]), purpose);
+                                prepared.Reserve(control, generation, next.Selection, next.BufferMilliseconds, purpose, handoff);
                                 endpointId = prepared.EndpointId;
                             }
                             AudioWorkerStatus status = control.ReadStatus();
@@ -381,7 +402,8 @@ public static class Program
                             throw new InvalidDataException(
                                 "The persistent playback request identity is invalid.");
                         }
-                        audition.SuspendForFormalPlayback();
+                        audition.Dispose();
+                        if (!prepared.Pending) idle.Release();
                         // Publish the accepted generation and Preparing state in one
                         // shared-memory transaction. A file marker would introduce a
                         // reader/writer/deleter handle race between the two processes.
@@ -404,9 +426,11 @@ public static class Program
                             throw new InvalidDataException(
                                 "The pitch audition NoteOn request is invalid.");
                         }
+                        var pitchRequest = new OutputRequest(EmptyToNull(request[0]), ParseInt32(request[1]));
                         audition.Begin(
-                            EmptyToNull(request[0]),
-                            ParseInt32(request[1]),
+                            idle.ReleaseForPitch(pitchRequest),
+                            pitchRequest.Selection,
+                            pitchRequest.BufferMilliseconds,
                             ParseInt32(request[2]),
                             ParseInt32(request[3]),
                             ParseInt32(request[4]),
@@ -441,7 +465,14 @@ public static class Program
             {
                 if (parent.HasExited(force: true)) return 0;
                 // An invalid or stale release carries no authority over a newer slot.
-                try { if (command.Kind != AudioWorkerControlCommandKind.PersistentReleaseOutput) prepared.Dispose(); }
+                try
+                {
+                    if (command.Kind != AudioWorkerControlCommandKind.PersistentReleaseOutput)
+                    {
+                        prepared.Dispose();
+                        idle.Release();
+                    }
+                }
                 catch (Exception cleanup) { exception = new AggregateException(exception, cleanup); }
                 if (command.Kind == AudioWorkerControlCommandKind.PersistentStartPlayback)
                 {
@@ -465,6 +496,22 @@ public static class Program
     {
         PersistentAudioWorkerExchange.WriteResponse(exchangeDirectory, generation, response);
         control.PublishPersistentResponse(generation);
+    }
+
+    private sealed class OutputUse(BassWasapiOutputDevice output) : IDisposable
+    {
+        internal BassWasapiOutputDevice Device => output;
+        internal bool Transferred { get; private set; }
+
+        internal void ReturnTo(PreparedOutput prepared, long stopped)
+        {
+            Transferred = prepared.ReturnStopped(output, stopped);
+        }
+
+        public void Dispose()
+        {
+            if (!Transferred) output.Dispose();
+        }
     }
 
     private static int RunPlayback(
@@ -672,11 +719,22 @@ public static class Program
         int prefillThreshold = ring.PrefillFrameCount;
         // A cancellation can arrive as soon as the host accepts the
         // generation. Do not start WASAPI merely to stop it afterwards.
+        BassWasapiOutputDevice? boundOutput = null;
         bool CancelBeforeOutput()
         {
             owner?.ThrowIfExited();
             if (!control.TryDequeuePendingStop(out _)) return false;
             control.PublishState(AudioWorkerState.Stopping);
+            // Cancellation may arrive on either side of Take. In both
+            // cases the reservation must be released, never re-parked.
+            prepared?.Dispose();
+            if (boundOutput is not null)
+            {
+                boundOutput.Dispose();
+                if (boundOutput.CleanupFaulted)
+                    throw new MidoraAudioDeviceException(
+                        $"Cancelled WASAPI cleanup failed with BASS error {boundOutput.CleanupErrorCode}.");
+            }
             renderWorker.Stop();
             rollingSource?.StopPreparation();
             FinalizeAndMarkCacheCaptures(cacheStagingPath, playbackSpanCacheStagingPath, renderer, playbackSpanSource);
@@ -709,7 +767,8 @@ public static class Program
             BassWasapiOutputDeviceFactory factory = new(new BassWasapiAudioOutputDeviceSettings(deviceBufferRequestMilliseconds));
             return (BassWasapiOutputDevice)factory.Open(SelectDevice(factory, requestedDeviceId), ring);
         }
-        using BassWasapiOutputDevice output = OpenOutput();
+        using OutputUse use = new(OpenOutput());
+        BassWasapiOutputDevice output = boundOutput = use.Device;
         if (output.Info.AudioFormat.SampleRate != expectedSampleRate)
         {
             throw new MidoraAudioDeviceException(
@@ -1157,11 +1216,21 @@ public static class Program
             control.PublishRuntimeStatus(AudioWorkerState.Completed, submitted, rendered, ring.UnderrunCount,
                 output.CallbackAllocatedBytes, GetRenderingAllocatedBytes(renderWorker, rollingSource, renderer));
         }
+        StoppedOutputMetrics? stoppedMetrics = null;
         try
         {
             if (!output.DeviceLost)
             {
                 output.Stop(flushOnStop);
+                if (prepared is not null && flushOnStop && !ring.ProducerFaulted &&
+                    renderer.TotalFrameCount > 0 && renderer.Fault.Code == AudioRenderFaultCode.None)
+                {
+                    if (output.TryDetachStoppedSource(out var metrics))
+                    {
+                        stoppedMetrics = metrics;
+                        use.ReturnTo(prepared, metrics.StoppedTimestamp);
+                    }
+                }
             }
         }
         catch (MidoraAudioDeviceException) when (output.DeviceLost)
@@ -1169,7 +1238,7 @@ public static class Program
             // Loss can race the last Stop/SetDevice call. Detach below and
             // report the loss even when the caller requested Stop first.
         }
-        if (output.DeviceLost)
+        if (!use.Transferred && output.DeviceLost)
             output.Dispose();
         renderWorker.Stop();
         rollingSource?.StopPreparation();
@@ -1178,21 +1247,27 @@ public static class Program
             playbackSpanCacheStagingPath,
             renderer,
             playbackSpanSource);
-        output.Dispose();
-        if (!output.DeviceLost && (output.CallbackFaulted || output.CleanupFaulted
+        if (!use.Transferred) output.Dispose();
+        else prepared!.CheckIdleRelease();
+        long consumed = stoppedMetrics?.Consumed ?? output.ConsumedFrameCount;
+        long callbackBytes = stoppedMetrics?.CallbackAllocatedBytes ?? output.CallbackAllocatedBytes;
+        // A detached connection may already have expired on another thread.
+        // Its subsequent notifications concern the idle owner, not this task.
+        bool deviceLost = !use.Transferred && output.DeviceLost;
+        if (!use.Transferred && !deviceLost && (output.CallbackFaulted || output.CleanupFaulted
             || requestedDeviceId is null && output.DefaultDeviceChanged))
             throw new MidoraAudioDeviceException(
                 $"WASAPI output failed at stop (callback={output.CallbackFaulted}, defaultChanged={output.DefaultDeviceChanged}, cleanup={output.CleanupErrorCode}).");
-        AudioWorkerState terminal = output.DeviceLost ? AudioWorkerState.OutputDeviceUnavailable
+        AudioWorkerState terminal = deviceLost ? AudioWorkerState.OutputDeviceUnavailable
             : stopRequested ? AudioWorkerState.Stopped : AudioWorkerState.Completed;
-        if (terminal == AudioWorkerState.Completed && output.ConsumedFrameCount != renderer.TotalFrameCount)
+        if (terminal == AudioWorkerState.Completed && consumed != renderer.TotalFrameCount)
             throw new OutputDrainException("The final content position changed after the playback endpoint.");
         control.PublishRuntimeStatus(
             terminal,
-            output.ConsumedFrameCount,
+            consumed,
             GetRenderPosition(renderer, playbackSpanSource),
             ring.UnderrunCount,
-            output.CallbackAllocatedBytes,
+            callbackBytes,
             GetRenderingAllocatedBytes(renderWorker, rollingSource, renderer));
         return 0;
     }
@@ -1495,8 +1570,11 @@ public static class Program
 
     private static AudioOutputDeviceInfo SelectDevice(
         BassWasapiOutputDeviceFactory factory,
-        string? requestedDeviceId)
+        string? requestedDeviceId,
+        OutputEndpointHint? handoff = null)
     {
+        if (BassWasapiOutputDeviceFactory.ResolveHandoff(handoff, requestedDeviceId) is { } resolved)
+            return resolved;
         IReadOnlyList<AudioOutputDeviceInfo> devices = factory.GetDevices();
         AudioOutputDeviceInfo? device = requestedDeviceId is null
             ? devices.FirstOrDefault(value => value.IsSystemDefault) ?? devices.FirstOrDefault()
@@ -1839,27 +1917,28 @@ public static class Program
     {
         private PitchAuditionSource? _source;
         private BassWasapiOutputDevice? _output;
-        private bool _followsDefault;
+        private OutputRequest _request;
+        private bool FollowsDefault => _request.Selection is null;
         public int SampleRate => _output!.Info.AudioFormat.SampleRate;
         public string EndpointId => _output!.Info.Id;
         public int BufferFrames => checked((int)_output!.ActualBufferFrameCount);
 
-        public void Begin(string? selection, int requestMs, int pitch, int velocity,
+        public void Begin(OutputEndpointHint? handoff, string? selection, int requestMs, int pitch, int velocity,
             int voices, int renderAheadMs, float volumeDecibels, bool limiter)
         {
             Dispose();
             AudioMasterSettings master = new(volumeDecibels, AudioMasterSettings.LimiterCeilingV2,
                 AudioMasterSettings.LimiterReleaseMillisecondsV2, limiter);
             var factory = new BassWasapiOutputDeviceFactory(new BassWasapiAudioOutputDeviceSettings(requestMs));
-            var endpoint = SelectDevice(factory, selection);
-            _followsDefault = selection is null;
+            var endpoint = SelectDevice(factory, selection, handoff);
+            _request = new(selection, requestMs);
             try
             {
                 _output = (BassWasapiOutputDevice)factory.Open(endpoint, new SilentSource(endpoint.AudioFormat));
                 _source = new PitchAuditionSource(fonts, _output.Info.AudioFormat.SampleRate,
                     checked((int)_output.ActualBufferFrameCount), renderAheadMs, voices, master);
                 _source.Update(pitch, velocity);
-                _output.BindPreparedSource(_source, _followsDefault);
+                _output.BindPreparedSource(_source, FollowsDefault);
                 owner.ThrowIfExited(force: true);
                 _output.Start();
             }
@@ -1874,7 +1953,7 @@ public static class Program
         private void CheckOutput()
         {
             if (_output is null || _output.CallbackFaulted || BassWasapiOutputDevice.IsOutputSelectionInvalidated(
-                _followsDefault, _output.DefaultDeviceChanged, _output.DeviceLost))
+                FollowsDefault, _output.DefaultDeviceChanged, _output.DeviceLost))
                 throw new MidoraAudioDeviceException("Pitch audition output is no longer available.");
         }
 
@@ -1893,7 +1972,12 @@ public static class Program
         }
 
         public void End() => _source?.End();
-        public void SuspendForFormalPlayback() => Dispose();
+        public OutputEndpointHint? SuspendForFormalPlayback(OutputRequest request)
+        {
+            var hint = request == _request ? _output?.EndpointHint : null;
+            Dispose();
+            return hint;
+        }
 
         public void Dispose()
         {

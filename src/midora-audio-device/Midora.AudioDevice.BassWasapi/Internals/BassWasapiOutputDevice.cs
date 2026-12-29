@@ -6,11 +6,14 @@ using NativeBass = Midora.NativeInterops.Bass.BASS;
 
 namespace Midora.AudioDevice.BassWasapi.Internals;
 
-public sealed unsafe class BassWasapiOutputDevice : IAudioOutputDevice
+public sealed unsafe class BassWasapiOutputDevice : IAudioOutputDevice, IStoppedOutput
 {
     private readonly OutputSubmissionTimeline _timeline = new();
     private AudioOutputDeviceInfo _info;
-    private IAudioRenderSource _audioRenderSource;
+    private IAudioRenderSource? _audioRenderSource;
+    private uint _mixChannelCount;
+    private long? _flushedAt;
+    private int _unexpectedCallback;
     private OutputCallbackOwner<BassWasapiOutputDevice>? _callbacks;
     private int _deviceIndex;
     private bool _isInitialized;
@@ -72,11 +75,21 @@ public sealed unsafe class BassWasapiOutputDevice : IAudioOutputDevice
     public double LastCallbackPeriodMilliseconds =>
         LastCallbackFrameCount * 1_000d / Info.AudioFormat.SampleRate;
 
-    // This output has been initialized but not started. Recheck the
-    // endpoint by index as well as ID (the list may have been reordered).
     internal void BindPreparedSource(IAudioRenderSource source, bool followDefault)
     {
+        if (source.Format != Info.AudioFormat)
+            throw new MidoraAudioDeviceException("The prepared output and source formats differ.");
+        ValidateStoppedEndpoint(followDefault);
+        Volatile.Write(ref _audioRenderSource, source);
+    }
+
+    // Both on checkout (before the format is adopted) and again when
+    // binding the real source. The endpoint list may have been reordered.
+    private void ValidateStoppedEndpoint(bool followDefault)
+    {
         ThrowIfDisposed();
+        if (Volatile.Read(ref _unexpectedCallback) != 0 || IsProcessingStarted)
+            throw new MidoraAudioDeviceException("The prepared WASAPI output was not stopped.");
         if (_isStarted || _timeline.Enabled || _timeline.Consumed != 0 || CallbackFaulted ||
             CleanupFaulted || IsOutputSelectionInvalidated(followDefault, DefaultDeviceChanged, DeviceLost))
             throw new MidoraAudioDeviceException("The prepared WASAPI output is no longer available.");
@@ -87,14 +100,13 @@ public sealed unsafe class BassWasapiOutputDevice : IAudioOutputDevice
             ThrowBassWasapiError("BASS_WASAPI_GetDeviceInfo");
         if (!BassWasapiOutputDeviceFactory.IsEligibleOutputDevice(endpoint.flags)
             || !string.Equals(Marshal.PtrToStringUTF8((nint)endpoint.id), _info.Id, StringComparison.Ordinal)
-            || endpoint.mixfreq != _info.AudioFormat.SampleRate
+            || endpoint.mixfreq != _info.AudioFormat.SampleRate || endpoint.mixchans != _mixChannelCount
             || followDefault && _info.IsSystemDefault != ((endpoint.flags & BASSWASAPI.BASS_DEVICE_DEFAULT) != 0))
             throw new MidoraAudioDeviceException("The prepared WASAPI endpoint changed during preparation.");
 
-        if (source.Format != Info.AudioFormat)
-            throw new MidoraAudioDeviceException("The prepared output and source formats differ.");
         ValidateInitializedFormat();
-        Volatile.Write(ref _audioRenderSource, source);
+        if (IsOutputSelectionInvalidated(followDefault, DefaultDeviceChanged, DeviceLost))
+            throw new MidoraAudioDeviceException("The WASAPI selection changed during validation.");
     }
 
     // Control/producer thread only. Do not allocate, enumerate endpoints or
@@ -122,6 +134,9 @@ public sealed unsafe class BassWasapiOutputDevice : IAudioOutputDevice
             return;
         }
 
+        if (_audioRenderSource is null || Volatile.Read(ref _unexpectedCallback) != 0)
+            throw new MidoraAudioDeviceException("A detached WASAPI output cannot start.");
+        _flushedAt = null;
         SetCurrentDeviceOrThrow();
         _timeline.Enable();
         if (0 == BASSWASAPI.Start())
@@ -148,7 +163,63 @@ public sealed unsafe class BassWasapiOutputDevice : IAudioOutputDevice
             ThrowBassWasapiError("BASS_WASAPI_Stop");
         }
 
+        _flushedAt = flush ? TimeProvider.System.GetTimestamp() : null;
         _isStarted = false;
+    }
+
+    OutputEndpointHint? IStoppedOutput.EndpointHint => EndpointHint;
+    internal OutputEndpointHint? EndpointHint => ReuseInvalidated || _isDisposed ? null :
+        new OutputEndpointHint(_deviceIndex, _info, _mixChannelCount);
+
+    bool IStoppedOutput.ReuseInvalidated => ReuseInvalidated;
+    private bool ReuseInvalidated => DeviceLost || DefaultDeviceChanged || DeviceListChanged ||
+        CallbackFaulted || CleanupFaulted || Volatile.Read(ref _unexpectedCallback) != 0;
+
+    // Only the final Stop(true) of an actual Start qualifies. A monitor
+    // reset (or a redundant Stop on a fresh reservation) is not evidence.
+    internal bool TryDetachStoppedSource(out StoppedOutputMetrics metrics)
+    {
+        ThrowIfDisposed();
+        metrics = default;
+        if (_flushedAt is not { } stopped || _isStarted || _timeline.Enabled || ReuseInvalidated)
+            return false;
+        _flushedAt = null;
+        SetCurrentDeviceOrThrow();
+        if (BASSWASAPI.Lock(1) == 0)
+            ThrowBassWasapiError("BASS_WASAPI_Lock(detach)");
+        try
+        {
+            if (BASSWASAPI.IsStarted() != 0 || ReuseInvalidated) return false;
+            metrics = new(stopped, ConsumedFrameCount, CallbackAllocatedBytes, CallbackCount);
+            Volatile.Write(ref _audioRenderSource, null);
+            _timeline.Reset(0);
+            _callbackCount = _callbackAllocatedBytes = _lastCallbackFrameCount = 0;
+            return true;
+        }
+        finally
+        {
+            if (BASSWASAPI.Lock(0) == 0)
+                ThrowBassWasapiError("BASS_WASAPI_Unlock(detach)");
+        }
+    }
+
+    bool IStoppedOutput.CanReserveAgain(bool followDefault)
+    {
+        // A "first available" fallback is not proof of the system default.
+        // Enumerate again if this connection was such a fallback.
+        if (_audioRenderSource is not null || ReuseInvalidated || followDefault && !_info.IsSystemDefault)
+            return false;
+        try
+        {
+            ValidateStoppedEndpoint(followDefault);
+            return !ReuseInvalidated;
+        }
+        catch (MidoraAudioDeviceException)
+        {
+            // Pre-negotiation only. The caller must successfully release
+            // this connection before it may open a new one.
+            return false;
+        }
     }
 
     /// <summary>
@@ -242,6 +313,7 @@ public sealed unsafe class BassWasapiOutputDevice : IAudioOutputDevice
         {
             _callbacks?.Dispose();
             _callbacks = null;
+            _audioRenderSource = null;
             _isDisposed = true;
         }
     }
@@ -291,7 +363,8 @@ public sealed unsafe class BassWasapiOutputDevice : IAudioOutputDevice
 
     private void Initialize(BassWasapiAudioOutputDeviceSettings settings)
     {
-        FindDeviceOrThrow(_info.Id, out _, out _deviceIndex);
+        FindDeviceOrThrow(_info.Id, out var endpoint, out _deviceIndex);
+        _mixChannelCount = endpoint.mixchans;
         _callbacks = new(this);
 
         int initialized;
@@ -367,7 +440,7 @@ public sealed unsafe class BassWasapiOutputDevice : IAudioOutputDevice
                 $"Invalid WASAPI runtime buffer byte count {actualInfo.buflen}."));
         }
         _info = _info with { AudioFormat = actualFormat };
-        if (_audioRenderSource.Format != actualFormat)
+        if (_audioRenderSource!.Format != actualFormat)
         {
             throw FinalizeInitializationFailure(new MidoraAudioDeviceException(
                 $"The audio source format {_audioRenderSource.Format} does not match the initialized WASAPI format {actualFormat}; rebuild sample-domain state."));
@@ -469,7 +542,16 @@ public sealed unsafe class BassWasapiOutputDevice : IAudioOutputDevice
                 return length;
             }
 
-            IAudioRenderSource source = Volatile.Read(ref device._audioRenderSource);
+            IAudioRenderSource? source = Volatile.Read(ref device._audioRenderSource);
+            if (source is null)
+            {
+                // A quiescent endpoint should never ask for data. A late
+                // native pull cannot account frames or use the next ring.
+                Volatile.Write(ref device._unexpectedCallback, 1);
+                device = null;
+                NativeMemory.Clear(buffer, length);
+                return length;
+            }
             if (source.Format.BytesPerFrame != BassWasapiInitializationPolicy.BytesPerFrame
                 || length % BassWasapiInitializationPolicy.BytesPerFrame != 0)
             {
@@ -555,3 +637,6 @@ public sealed unsafe class BassWasapiOutputDevice : IAudioOutputDevice
         bool deviceLost) =>
         deviceLost || (followsSystemDefault && defaultDeviceChanged);
 }
+
+internal readonly record struct StoppedOutputMetrics(
+    long StoppedTimestamp, long Consumed, long CallbackAllocatedBytes, long CallbackCount);

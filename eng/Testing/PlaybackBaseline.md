@@ -816,7 +816,7 @@ $slotPair = ./eng/Testing/New-PlaybackBaseline.ps1 -StartupExperiment -StartupSl
 | previews / compete | 前者 PW0 / PW1 / PW2 对比（实际初按、短停、切页、换力度、跨续窗）；后者 A / Landing / PW2 / Both，比较单槽后台被新意图代替、正式试听后再播 |
 | primed | 与 compete 相同，唯一变化是同一个进程先完整按下并释放一枚 P2-short。保留首次代价，但不与后面三次交错混算。若首次完整编译即超预算，compete 失败必须保留，不用 primed 结果替代。 |
 
-设备策略 `-StartupDevice`：正式 D1（旧配对沿用旧实现）；实验 D2 / D3（仅在主播放间保留已停流清空的设备，分别 5 s / 工程期），DX2 / DX3（再纳入正式试听），DH（仅为拆分完整枚举耗时的端点索引提示反证）。这些额外状态无法由正式可执行文件打开；旧测量版没有该能力时不得因标签相同而当作已执行。P1 不是 DX 覆盖对象。
+设备策略 `-StartupDevice`：本节历史 VI-d0 的正式实现是 D1；**现在产品固定为 DX2，仪器仍默认 D1**，重测产品路径时必须显式传 `-StartupDevice DX2`。本轮 D1 与 DX2 同源码构建，只在交还时停用短留；旧版实验不能代替新一轮。D2 / D3（只在主播放间保留已停流清空的设备，分别 5 s / 工程期）、DX3（含正式试听、工程期）、DH（端点索引提示反证）不开放给正式程序。P1 不是 DX 覆盖对象。
 
 ### 11.3 回读与复验（S）
 
@@ -851,7 +851,7 @@ $b = 0,2,4 | ForEach-Object { "$e/m0${_}dv5.json.gz" }
 
 另可选 `-Measure QueryWindows,SuppressedWindows,EmittedRecords,DesktopKiBPerWindow`：主播放最后观察到的事件生产窗口数、其中完全抑制数、输出记录数、主进程累计托管分配除以窗口数（KiB/窗）。该快照取自 Stop / 结束前的观测，不含之后未观测的尾段；终止查询不加窗口数。计数按字段读取，不是同一时刻的事务快照。完全抑制不等于从未经过窗口调度，窗口数也不是磁盘读次数。分配含 UI、编译等，不是查询函数的独占成本。无生产者或试听不填这四列；分母为零时比值为空。
 
-`marks` 数组：槽号、绝对 QPC、PID、代码、三个载荷和手势/任务序号。单位用该轮 `frequency`；不要跨轮减绝对 QPC，未出现的标记不是耗时 0。含义以 [注入脚本](New-PlaybackStartupExperiment.ps1) 和 [场景](PlaybackStartupCases.cs) 为准。常用：2 进入主播放；18/19 设备准备，25 已提交的事件前沿，29 后端接单，34 预填准入，35/36 任务输出准备后段，37 开启输出前，40 首次内容，42 端点观测，52 分配与欠载、53 末态，55 PCM 足够而事件仍待提交，56/57/58 仅实验的停放/取回/放弃，60～64 P1，65～71 P2/P3 与实际 Gate，72～75 P1/P4 入口和队列，76 端点提示实验。不要把重叠窗口的持续时间直接相加。
+`marks` 数组：槽号、绝对 QPC、PID、代码、三个载荷和手势/任务序号。单位用该轮 `frequency`；不要跨轮减绝对 QPC，未出现的标记不是耗时 0。含义以 [注入脚本](New-PlaybackStartupExperiment.ps1) 和 [场景](PlaybackStartupCases.cs) 为准。常用：2 进入主播放；18/19 设备准备，25 已提交的事件前沿，29 后端接单，34 预填准入，35/36 任务输出准备后段，37 开启输出前，40 首次内容，42 端点观测，52 分配与欠载、53 末态，55 PCM 足够而事件仍待提交，56/57/58 停放/取回/放弃，150 释放完成，151/152 慢收尾边界，153/154 绑定后中断；DX2 追加诊断的 155→156→157→158→60 分别界定 P1 的工厂建立、枚举、Open 与音源建立，159→46 是正式任务重开前的工厂与枚举，160 为按 ID 找回实际索引、161→162 为成功的原生 Init，60～64 P1，65～71 P2/P3 与实际 Gate，72～75 P1/P4 入口和队列，76 端点提示实验。不要把重叠窗口的持续时间直接相加。
 
 回读先验严格日程、签名、终态、门槛、世代及异常记录，再读时间。已故障、未交付和仅部分完成的运行保留为反证，不作合格样本。归档用 `Export-PlaybackBaseline.ps1 -Destination <新目录> -Reports @{name='<.../results.json>'}`，原始结果只保存在运行机，导出后复核全部 gzip。
 
@@ -936,6 +936,51 @@ $base = 'eng/Testing/Baselines/Playback-VId0'
 ```
 
 若重新采集，同轮须明确授权 W 和 A，两边都用通过离线电平检查的同一个 `-StartupExperiment` 构建（D1、合成样本）。两个终端分别运行 §11.2 的 `-StartupCase main` 和 `-StartupCase cancel`，各一轮。在 A 尚未自然结束时启动 B，需留出探针构建及打开的时间；本机命令相隔约 7.5 s。**是否确实交叠只认回读**，不认启动间隔。其他性能对照不并发。
+
+<a id="stopped-output"></a>
+
+### 11.6 DX2 停流连接短留
+
+[正式复测及边界](../../misc/Midora-Editing-and-Playback-2026-12-21/31-DX2-Stopped-Output.md)。先按 §11.1 用当前源码建同一套隔离的 `-StartupExperiment`，核对 `startlevel`，不复用 VI-d0 的包。按 §11.2 分别显式传 `-StartupDevice D1` 和 `-StartupDevice DX2`，配对号一致。普通组为 retention、idle、handoff；pitch、interleave 和双实例单列。不要并行跑配对速度组。W + A 同轮授权后才运行实机组。
+
+- DX2 专项 `-StartupCase lease`：只在实验副本把归还后的收尾拖到 5.6 s，核对终态之前已释放；另测借出后跨原截止时间的活跃任务和约 4.96 s 后再起播。按实际借用时刻判定，不把等待参数当成命中证据。
+- `bound-stop`：复用设备已绑新源、还未 Start 时等真实 Stop，回调数和提交帧都必须为零，下次重新打开。`output-owner`：真实 Reset、缓存偏好变更与工程关闭，旧 Worker 退役前必须完成释放。三组均限 DX2，不能以普通产品构建或替身冒充。
+- 同时启动两次 §11.2 的隔离命令，一方 main、另一方 cancel 或 handoff。以同一端点和实测交叠为准；不用于起播时长配对。另见[测试分组](README.md)的双端点专项，后者只发空计划静音帧。
+- 对 handoff 和 interleave 另检查 P1 两侧的单次端点提示。只验证稳定端点的这两种完整序列：真实 Free 后重新按 ID 独立 Init；既不转交连接，也不省略实际格式复核。t155～158 在 P1 侧区分工厂、选择与打开，t159 是正式预约开始选择，t160～162 是按 ID 复查及 Init，t163 只表示本次提示复核成功。
+- 如需区分回主播放的耗时，再独立建 `-StartupExperiment -PreparationStages`，同样在离线 startlevel 和实机 startup 命令都加 `-PreparationStages`。这里只取 `handoff / interleave`、`D1 / DX2`、默认 100/50 ms、无其他阶段开关。只细分主播放路径；按 §13.17 的定义分别回读每臂，勿把额外观测组混入无细分计时。
+- 对短停后到准备入口之间的等待，另建 `-StartupExperiment -PreparationStages -UiStages`，离线和正式命令均传 `-PreparationStages -UiStages`；此处仅限 `retention` 的 D1 / DX2 对照，见 §13.20 对 Dispatcher 排队的定义。按相同等待分组，禁止以完成时刻差反推借出行为。
+
+以下命令是**静默回读**。`$d`、`$x` 各为三个同场景独立报告路径，按配对号对应；`$r`、`$h` 为 DX2 的 retention 和 handoff。不要对缺少 150 标记的历史报告套用新断言。
+
+```powershell
+./eng/Testing/Test-PlaybackStoppedOutput.ps1 -Report ($d + $x)
+# 只对新版本稳定端点的 handoff / interleave 配对执行：
+./eng/Testing/Test-PlaybackStoppedOutput.ps1 -CheckPitchHandoff -Report ($d + $x)
+./eng/Testing/Read-PlaybackStartupPairs.ps1 -Before $d -After $x -Measure Submit,DeviceMs,Stop -IncludePitch
+./eng/Testing/Test-PlaybackStartupOverlap.ps1 -Device DX2 -Main $first -Cancel $second
+./eng/Testing/Test-PlaybackStartupOverlap.ps1 -Device DX2 -Main $third -Handoff $fourth
+```
+
+在 §11.4 的反例命令上另加 `-Lease $slow -BoundStop $stop -OutputOwner $owner -Retention $r -Handoff $h -Interleave $i`（`$i` 为 DX2 的 interleave）。检查缺失释放、计时越界、错 Worker、错代、接管错类型和 P1 越权等损坏副本。不保存端点明文、音色或音频。可用 [DX2 归档](Baselines/Playback-DX2)中的压缩报告复核，例如 `shd7～9` 对 `shx7～9`；`jh` 和 `ji` 按臂分别交给 `Read-PlaybackPreparationStages.ps1 -Reports`。
+
+**从仓库根目录离线复核 DX2**（PowerShell 7.2+，不启动主程序、窗口或音频）。下面选取已归档的两份停流和三份交接样本，复查两对实际同时运行的记录、拒绝损坏副本，最后重算扬声器交接组。§11.4 四份既有输入继续作为历史正例。最后一条命令输出独立配对的原始数值和统计。
+
+```powershell
+$ErrorActionPreference='Stop'
+$b='eng/Testing/Baselines/Playback-DX2'
+$old='eng/Testing/Baselines/Playback-VId0'
+./eng/Testing/Export-PlaybackBaseline.ps1 -Check $b
+./eng/Testing/Test-PlaybackStoppedOutput.ps1 -Report "$b/widle.json.gz","$b/wretain.json.gz"
+./eng/Testing/Test-PlaybackStoppedOutput.ps1 -CheckPitchHandoff -Report "$b/shd7.json.gz","$b/shx7.json.gz","$b/jix10.json.gz"
+./eng/Testing/Test-PlaybackStartupOverlap.ps1 -Device DX2 -Main "$b/duoha.json.gz" -Handoff "$b/duohb.json.gz"
+./eng/Testing/Test-PlaybackStartupOverlap.ps1 -Device DX2 -Main "$b/duoca.json.gz" -Cancel "$b/duocb.json.gz"
+./eng/Testing/Test-PlaybackStartupComparison.ps1 -Quick "$old/fq.json.gz" -Gesture "$old/fgesture.json.gz" `
+    -Pitch "$old/fp1.json.gz" -Cancel "$old/fcan.json.gz" -Lease "$b/wlease.json.gz" -BoundStop "$b/boundz.json.gz" `
+    -OutputOwner "$b/ownerz.json.gz" -Retention "$b/wretain.json.gz" -Handoff "$b/shx7.json.gz" -Interleave "$b/jix10.json.gz"
+./eng/Testing/Read-PlaybackStartupPairs.ps1 -Before (7..9 | ForEach-Object { "$b/shd$_.json.gz" }) -After (7..9 | ForEach-Object { "$b/shx$_.json.gz" }) -Measure Submit,DeviceMs,Stop -IncludePitch
+```
+
+`wlease / wretain / widle` 是更新收集方式后的专项再验：从空闲前连续取到命令收尾，按请求序号切分，校验释放可横跨两段，但记录不可缺失。交错试听用例的 `control` 与 `end` 均要有独立的 3,500 ms 等待；不接受靠改名或改短两份时长通过。早期、最终、额外分段和副本反证的用途见[分组报告](../../misc/Midora-Editing-and-Playback-2026-12-21/31-DX2-Stopped-Output.md)。
 
 <a id="rolling"></a>
 

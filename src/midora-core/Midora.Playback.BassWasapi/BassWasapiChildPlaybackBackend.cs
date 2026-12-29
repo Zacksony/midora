@@ -380,8 +380,8 @@ public sealed class BassWasapiChildPlaybackBackend
                 "The application SoundFont list cannot change while realtime audio is active.");
         }
 
-        _host?.Dispose();
-        _host = null;
+        if (DiscardPersistentHost() is { } cleanup)
+            throw new InvalidOperationException("Could not close the previous SoundFont host.", cleanup);
         _soundFonts = normalized;
         _soundFontPaths = normalizedPaths;
         _soundFontSetCacheIdentity = cacheIdentity;
@@ -616,6 +616,8 @@ public sealed class BassWasapiChildPlaybackBackend
                 "The output device cannot be selected while an audio worker session is active.");
         }
 
+        if (_selectedDeviceId != deviceId && DiscardPersistentHost() is { } cleanup)
+            throw new InvalidOperationException("Could not release the previous audio output.", cleanup);
         _selectedDeviceId = deviceId;
         _actualSampleRate = 0;
         ActualEndpointId = null;

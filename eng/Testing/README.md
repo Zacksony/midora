@@ -56,7 +56,7 @@ dotnet test src/midora-desktop/midora-desktop.slnx -c Release -e MIDORA_INTERACT
 
 [VI-c 主窗提示](PlaybackBaseline.md#window-tips)：同控件开关、光标和输入的成对复算、生命周期与回退检查、人工验收项目生成。已有报告与样本生成均可静默使用；重跑窗口测量需要当次实窗与实际音频两项授权。
 
-[VI-d0 起播与试听](PlaybackBaseline.md#startup)：合成电平、音色与预备预算先离线检查；真实主窗到设备的起播、设备策略及试听组同时要求当次实窗与实时音频授权。归档回读不打开窗口或音频。
+[VI-d0 起播与试听](PlaybackBaseline.md#startup)：合成电平、音色与预备预算先离线检查；真实主窗到设备的起播、设备策略及试听组同时要求当次实窗与实时音频授权。归档回读不打开窗口或音频。 [DX2 停流连接短留](PlaybackBaseline.md#stopped-output)沿用该授权与电平前检。
 
 [VI-d 冷播滚动查询与首批供给](PlaybackBaseline.md#rolling)：普通构建、起播计时和供给插桩分开比较。已归档结果可静默验算；复采实窗和实时音频需分别授权。另有 [Pure MIDI 只读跨窗复验](../PureMidiRangeProbe/README.md)、不接设备的[首窗分档](PlaybackBaseline.md#firstslice)与[双版本交错复测](PlaybackBaseline.md#query-pairs)。
 
@@ -71,10 +71,12 @@ dotnet test src/midora-desktop/midora-desktop.slnx -c Release -e MIDORA_INTERACT
 dotnet test src/midora-desktop/midora-desktop.slnx -c Release --filter 'Category=Interactive' -e MIDORA_INTERACTIVE_TESTS=1 -e MIDORA_REALTIME_AUDIO_TESTS=0
 
 # 仅真实音频用例，须另行具备测试音色库、BASS 目录及对应 Worker
-dotnet test src/midora-audio/Midora.Audio.Bass.Tests/Midora.Audio.Bass.Tests.csproj -c Release --filter 'Device=RealtimeAudio' -e MIDORA_INTERACTIVE_TESTS=0 -e MIDORA_REALTIME_AUDIO_TESTS=1
+dotnet test src/midora-audio/Midora.Audio.Bass.Tests/Midora.Audio.Bass.Tests.csproj -c Release --filter 'Device=RealtimeAudio' -e MIDORA_INTERACTIVE_TESTS=0 -e MIDORA_REALTIME_AUDIO_TESTS=1 -e MIDORA_TEST_DUAL_OUTPUTS=0
 ```
 
-完整 `Test-NonUIRelease.ps1` 包含物理音频验证。需在原参数上显式加 `-AllowRealtimeAudio`，否则脚本立即拒绝。仍核对基线数量、全部通过和零跳过；不能用静默子集替代。
+**双端点另行授权。** 默认跳过 `SameRateEndpointSwitchDoesNotReuseThePreviousEndpoint`。只有当次明确允许两台同采样率真实输出之间的静音切换，才在单次实时音频测试命令上追加 `-e MIDORA_TEST_DUAL_OUTPUTS=1`，并把 filter 缩至该方法名；同时显式提供 `MIDORA_BASS_NATIVE_DIR`、`MIDORA_TEST_NATIVE_AOT_REALTIME_WORKER`。不改系统设置；缺少第二台匹配设备时不计通过。其他实时音频命令显式传 `-e MIDORA_TEST_DUAL_OUTPUTS=0`。不要在终端全局设置。
+
+完整 `Test-NonUIRelease.ps1` 包含物理音频验证。需在原参数上显式加 `-AllowRealtimeAudio`，否则脚本立即拒绝。脚本关闭双端点授权，只排除上述另测的新方法；原有物理设备项仍全部执行。仍核对基线数量、全部通过和零跳过；不能用静默子集替代。
 
 ### C2／C4c 窗口探针
 

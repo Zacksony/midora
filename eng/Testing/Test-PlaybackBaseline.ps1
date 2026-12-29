@@ -30,7 +30,7 @@ param(
     [switch] $PagedSeek,
     [switch] $FrameBoundary,
     [switch] $TipLifecycle,
-    [ValidateSet('quick','idle','retention','main','cross','clock','change','seek','edit','cancel','fault','barrier','preview','auditions','pitch','handoff','gestures','settings','delayed','silent','lead','logical','auto','auto-repeat','combined','quota','invalid','ui-pitch','interleave','fresh','long','long-clock','slots','landing','previews','compete','primed')]
+    [ValidateSet('quick','idle','retention','lease','bound-stop','output-owner','main','cross','clock','change','seek','edit','cancel','fault','barrier','preview','auditions','pitch','handoff','gestures','settings','delayed','silent','lead','logical','auto','auto-repeat','combined','quota','invalid','ui-pitch','interleave','fresh','long','long-clock','slots','landing','previews','compete','primed')]
     [string] $StartupCase='quick',
     [ValidateSet('D1','D2','D3','DX2','DX3','DH')][string]$StartupDevice='D1',
     [ValidateSet('Original','A','Landing','Both','PW0','PW1','PW2')][string]$Preparation='A',
@@ -103,10 +103,14 @@ if ($OpeningStages -and ($Suite -notin 'startup','startlevel' -or
     $SoundFont -or $LegacyPitch -or $PreparationStages -or $StartupDevice -ne 'D1' -or $Preparation -ne 'A')) {
     throw 'Use only the isolated opening trace with startlevel or quick 20/5.'
 }
+$pitchStages = $Suite -eq 'startup' -and $StartupCase -in 'handoff','interleave' -and
+    $StartupDevice -in 'D1','DX2' -and !$UiStages -and !$SpanStages
+$retentionUi = $Suite -eq 'startup' -and $StartupCase -eq 'retention' -and
+    $StartupDevice -in 'D1','DX2' -and $UiStages -and !$SpanStages
 if ($PreparationStages -and ($Suite -notin 'startup','startlevel' -or
-    ($Suite -eq 'startup' -and $StartupCase -notin 'seek','combined','quota','cross') -or $Preparation -ne 'A' -or
-    $HeldHandoff -or $HeldStages -or $StartupWork -or $StartupSupply -or $ProbeReference -or $MinimalStartup -or
-    $SoundFont -or $LegacyPitch -or $Ahead -ne 100 -or $Request -ne 50 -or $StartupDevice -ne 'D1')) {
+    (!$pitchStages -and !$retentionUi -and (($Suite -eq 'startup' -and $StartupCase -notin 'seek','combined','quota','cross') -or $StartupDevice -ne 'D1')) -or
+    $Preparation -ne 'A' -or $HeldHandoff -or $HeldStages -or $StartupWork -or $StartupSupply -or $ProbeReference -or
+    $MinimalStartup -or $SoundFont -or $LegacyPitch -or $Ahead -ne 100 -or $Request -ne 50)) {
     throw 'Use isolated preparation stages only.'
 }
 if (($HeldHandoff -or $HeldStages) -and (($HeldHandoff -and $HeldStages) -or $Suite -notin 'startup','startlevel' -or
@@ -138,6 +142,7 @@ if ($StartupCase -eq 'previews' -and $Preparation -notlike 'PW*' -or $StartupCas
     $StartupCase -in 'compete','primed' -and $Preparation -notin 'A','Landing','PW2','Both' -or
     $StartupCase -notin 'previews','landing','compete','primed' -and $Preparation -ne 'A') { throw 'Pair preparation with landing or previews/compete.' }
 if ($StartupDevice -ne 'D1' -and ($Suite -ne 'startup' -or $MinimalStartup)) {throw 'Device experiments require full startup instrumentation.'}
+if ($StartupCase -in 'lease','bound-stop','output-owner' -and ($Suite -ne 'startup' -or $StartupDevice -ne 'DX2')) { throw 'Use startup DX2 for the stopped-output probe.' }
 if($LegacyPitch -and ($Suite -ne 'startlevel' -or $SoundFont)){throw 'Synthetic offline P1 only.'}
 if($Suite -eq 'startup' -and $SoundFont -and $StartupCase -ne 'quick'){throw 'Use quick for the 4 s extension.'}
 if ($audio -and !$AllowRealtimeAudio) { throw 'Missing -AllowRealtimeAudio. Current user permission is required.' }

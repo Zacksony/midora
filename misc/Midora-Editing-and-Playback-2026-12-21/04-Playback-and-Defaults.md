@@ -73,7 +73,7 @@
 
 [修订 11 已确认](24-Batch-VI-d0-Startup.md#preview-questions)：界面接下合法手按即保留对应松键，覆盖设置检查、同入口旧声收尾及音色选择器待处理；不允许新任务抢占。事件乐器及指定 SubVoice 底部键盘的映射统一使用实际按住时长，松键仍只影响未渲染内容。新增[空闲期精确预设预载实验](24-Batch-VI-d0-Startup.md#sample-preload)，不能证明资源有界、能及时让位和回收时不执行原生组，不影响其他实验。
 
-**UAT-EP-09：** 测试方先交付可重放基准、数据和归因，再请用户针对实际慢曲的自然结束、悬停 Tooltip、起播、试听、同负载多轨分别确认体验，不要求用户手工造 400 条轨。按 [2026-12-29 排期](17-Batch-VI-Implementation-Plan.md#deferred)，[DX2 设备短留](17-Batch-VI-Implementation-Plan.md#dx2)仍独立待实施；[09.a～d、f～h 合并验收](19-Batch-VI-Verification.md#uat)，[09.e](19-Batch-VI-Verification.md#uat-deferred) 随 VI-f1、f2 延期。无复现时保留配置和采样入口，不登记为已修复。
+**UAT-EP-09：** 测试方先交付可重放基准、数据和归因，再请用户针对实际慢曲的自然结束、悬停 Tooltip、起播、试听、同负载多轨分别确认体验，不要求用户手工造 400 条轨。按 [2026-12-29 排期](17-Batch-VI-Implementation-Plan.md#deferred)，[DX2 设备短留](31-DX2-Stopped-Output.md)已独立实施；[09.a～d、f～h 合并验收](19-Batch-VI-Verification.md#uat)，[09.e](19-Batch-VI-Verification.md#uat-deferred) 随 VI-f1、f2 延期。无复现时保留配置和采样入口，不登记为已修复。
 
 <a id="w9"></a>
 

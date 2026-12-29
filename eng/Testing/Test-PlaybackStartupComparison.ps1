@@ -20,7 +20,13 @@ param(
     [string]$LongClock,
     [string]$WorkProbe,
     [string]$ReleaseProbe,
-    [string]$AutoRepeatProbe
+    [string]$AutoRepeatProbe,
+    [string]$Lease,
+    [string]$BoundStop,
+    [string]$OutputOwner,
+    [string]$Retention,
+    [string]$Handoff,
+    [string]$Interleave
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
@@ -32,7 +38,7 @@ if($parent.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)){ throw 'Unsafe
 $work=(New-Item -ItemType Directory -Path "$($parent.FullName)/VI-check-startup-$([guid]::NewGuid().ToString('N'))").FullName
 $path=Join-Path $work 'variant.json'
 
-function Reject($description, $edit) {
+function Reject($description, $edit, [switch]$Stopped) {
     $copy=$raw | ConvertFrom-Json -AsHashtable -Depth 32
     $run=$copy.Runs[0]
     $values=@($run.Rows | ForEach-Object data)
@@ -40,9 +46,13 @@ function Reject($description, $edit) {
     $item=$items[0]
     & $edit
     $copy | ConvertTo-Json -Depth 32 -Compress | Set-Content -LiteralPath $path -Encoding utf8NoBOM
-    try { $null=& $reader -Candidate $path -Baseline $subject -AsData }
+    try {
+        if ($Stopped) { $null = & "$PSScriptRoot/Test-PlaybackStoppedOutput.ps1" -Report $path -CheckPitchHandoff:($scenario -in 'handoff','interleave') }
+        else { $null = & $reader -Candidate $path -Baseline $subject -AsData }
+    }
     catch {
-        if (!$_.Exception.Message.StartsWith('Startup report:')) { throw }
+        if (!$_.Exception.Message.StartsWith('Startup report:') -and
+            !($Stopped -and $_.Exception.Message.StartsWith('Stopped output ('))) { throw }
         return $description
     }
     throw "Accepted damaged report: $description"
@@ -89,7 +99,51 @@ try {
             Reject-Offline 'negative pull time' 'Invalid pitch measurement clock' { $values[-2].pullUs[0]=-1 }
         }
     }
-    foreach ($subject in $Quick,$Gesture,$Pitch,$Cancel,$Preview,$Settings,$Edit,$Seek,$Quota,$Previews,$Change,$Slots,$Auditions,$LongClock,$WorkProbe,$ReleaseProbe,$AutoRepeatProbe) {
+    foreach ($subject in $Retention,$Handoff,$Interleave) {
+        if (!$subject) { continue }
+        $report=Read-PlaybackReport $subject
+        $raw=$report | ConvertTo-Json -Depth 32 -Compress
+        $scenario=if ($subject -eq $Retention) { 'retention' } elseif ($subject -eq $Interleave) { 'interleave' } else { 'handoff' }
+        if ($report.Case -cne $scenario -or $report.StartupDevice -cne 'DX2') { throw "Expected DX2 $scenario." }
+        $null = & "$PSScriptRoot/Test-PlaybackStoppedOutput.ps1" -Report $subject -CheckPitchHandoff:($scenario -in 'handoff','interleave')
+        if ($scenario -eq 'interleave') {
+            Reject 'shortened interleave control gap' {
+                ($values | Where-Object { $_.test -ceq 'idle' -and $_.serial -eq 2 }).wait=200
+                $items[1].wait=200
+            } -Stopped
+            Reject 'missing interleave end gap' {
+                $run.Rows=@($run.Rows | Where-Object { $_.data.test -cne 'idle' -or $_.data.serial -ne 11 })
+            } -Stopped
+            Reject 'different end gap in command' { $items[-1].wait++ } -Stopped
+            Reject 'interleaved P1 shared native device' { $item=$items[2]; (Mark 161)[3]=0 } -Stopped
+            continue
+        }
+        Reject 'reuse exactly at deadline' { $item=$items[1]; (Mark 57)[6]=5000 } -Stopped
+        Reject 'lease not acquired from actual owner' { $item=$items[1]; (Mark 57)[4]++ } -Stopped
+        Reject 'wrong target task' { $item=$items[1]; (Mark 57)[5]++ } -Stopped
+        Reject 'source never detached' { (Mark 56)[3]=0 } -Stopped
+        Reject 'another worker parked the device' { (Mark 56)[2]++ } -Stopped
+        if ($scenario -eq 'retention') {
+            Reject 'unreported invalidation' { $item=$items[8]; (Mark 58)[4]=1 } -Stopped
+            Reject 'abandoned before Free' { $item=$items[8]; (Mark 150)[3]=0 } -Stopped
+            Reject 'substituted parked generation' { $item=$items[8]; (Mark 58)[6]++ } -Stopped
+            Reject 'failed Free reported as safe' { $item=$items[8]; (Mark 150)[5]=1 } -Stopped
+            Reject 'lost record after idle' { $items[2].marks[-1][0]-- } -Stopped
+            Reject 'idle attached to another request' {
+                ($values | Where-Object { $_.test -ceq 'idle' -and $_.serial -eq 4 }).serial++
+            } -Stopped
+        } else {
+            Reject 'P1 accepted the stopped output' { $item=$items[-2]; (Mark 58)[4]=4 } -Stopped
+            Reject 'P1 started before Free' { $item=$items[-2]; (Mark 150)[1]=(Mark 60)[1] } -Stopped
+            Reject 'P1 not released before returning to main' { $item=$items[-1]; (Mark 64)[3]=0 } -Stopped
+            Reject 'P1 skipped fresh Init' { $item=$items[-2]; (Mark 161)[3]=0 } -Stopped
+            Reject 'return without fresh Init' { $item=$items[-1]; (Mark 162)[3]=0 } -Stopped
+            Reject 'P1 hinted by wrong Worker' { $item=$items[-2]; (Mark 163)[2]++ } -Stopped
+            Reject 'P1 hint before release' { $item=$items[-2]; (Mark 163)[1]=(Mark 58)[1] } -Stopped
+            Reject 'no evidence of reverse lookup' { $item=$items[-1]; (Mark 163)[3]=0 } -Stopped
+        }
+    }
+    foreach ($subject in $Quick,$Gesture,$Pitch,$Cancel,$Preview,$Settings,$Edit,$Seek,$Quota,$Previews,$Change,$Slots,$Auditions,$LongClock,$WorkProbe,$ReleaseProbe,$AutoRepeatProbe,$Lease,$BoundStop,$OutputOwner) {
         if (!$subject) { continue }
         $report=Read-PlaybackReport $subject
         $raw=$report | ConvertTo-Json -Depth 32 -Compress
@@ -336,6 +390,46 @@ try {
                 Reject 'missing suppression count' { $items[1].producer.Remove('FullySuppressedWindowCount') }
                 Reject 'fractional window count' { $items[1].producer.QueriedWindowCount=3.5 }
                 Reject 'negative desktop allocation' { $items[0].ui.alloc=-1 }
+            }
+            'output-owner' {
+                Reject 'owner still running' { ($values | Where-Object test -eq 'retired' | Where-Object transition -eq 'reset').closed=$false }
+                Reject 'recycled worker identity' {
+                    $entry=$values | Where-Object test -eq 'retired' | Where-Object transition -eq 'settings'
+                    $entry.next=$entry.prior
+                }
+                Reject 'missing release on close' {
+                    foreach($m in ($values | Where-Object test -eq 'retired' | Where-Object transition -eq 'close').marks){ if($m[3] -eq 150){$m[3]=0} }
+                }
+            }
+            'lease' {
+                Reject 'no timer expiry' { (Mark 58)[3]=0 }
+                Reject 'released before deadline' { (Mark 58)[5]=4999 }
+                Reject 'driver failure on idle close' { (Mark 150)[5]=42 }
+                Reject 'lease renewed during cleanup' { (Mark 150)[1]=(Mark 152)[1] }
+                Reject 'old expiry touched active device' { $item=$items[2]; (Mark 57)[3]=58 }
+                Reject 'expired checkout' { $item=$items[2]; (Mark 57)[6]=5000 }
+                Reject 'wrong previous task' { $item=$items[2]; (Mark 57)[4]=2 }
+                Reject 'new task did not cross old deadline' { $item=$items[2]; (Mark 57)[6]=0 }
+                Reject 'missing race delay' {
+                    ($values | Where-Object { $_.test -ceq 'idle' -and $_.serial -eq 5 }).wait=5000
+                }
+                Reject 'lost record before racing command' { $items[3].marks[-1][0]-- }
+                Reject 'missing racing Free or checkout' {
+                    $waitRow=$values | Where-Object { $_.test -ceq 'idle' -and $_.serial -eq 5 }
+                    foreach ($m in ($waitRow.marks + $items[4].marks)) { if ($m[3] -in 150,57) { $m[3]=0 } }
+                }
+                Reject 'failed racing Free or expired checkout' {
+                    $waitRow=$values | Where-Object { $_.test -ceq 'idle' -and $_.serial -eq 5 }
+                    foreach ($m in ($waitRow.marks + $items[4].marks)) {
+                        if ($m[3] -eq 150) { $m[5]=42 } elseif ($m[3] -eq 57) { $m[6]=5000 }
+                    }
+                }
+            }
+            'bound-stop' {
+                Reject 'no late cancellation' { foreach($m in $items[1].cancellation){ if ($m[3] -eq 153){$m[3]=0} } }
+                Reject 'callback after cancellation' { foreach($m in $items[1].cancellation){ if ($m[3] -eq 154){$m[5]++} } }
+                Reject 'canceled reservation not released' { foreach($m in $items[1].cancellation){ if ($m[3] -eq 154){$m[6]=1} } }
+                Reject 'canceled output reused' { $item=$items[2]; (Mark 46)[3]=57 }
             }
             'slots' {
                 Reject 'missing slot build' { $copy.Subject.Remove('SlotScript') }
