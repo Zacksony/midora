@@ -88,7 +88,7 @@
 
 <a id="uat"></a>
 
-## ① UAT-EP-09.a～c｜待人工验收
+## UAT-EP-09.a～c｜合并批的样本与操作
 
 使用正常的 `src/midora-desktop/Midora.Desktop/bin/Release/net10.0-windows/win-x64/Midora.exe`。本地样本在仓库 `.tmp/uat/EP-09-VIc/`，不随工程提交；若目录已清理，按[重建命令](../../eng/Testing/PlaybackBaseline.md#playback-09-samples)生成到新目录。先启用一份有 Bank 0 / Program 0 的音色库，主音量调到适合自己试听的水平。只用测试项目，不必改真实作品。
 
@@ -96,4 +96,4 @@
 2. **09.b** 用 `09c-Short.midora`（45 秒，开头含映射为零帧的短段）正常播放。播放中点 Open，取消一次：只出现一次对话框，不自动重播；再播并实际打开 `09b-OneTick.midora`，不串项目。在这个新项目从零播放，应只提示一次 `shorter than one frame`，不发声、不锁编辑。再在 Arrangement 按 **S**，点唯一音乐轨的内容空白处取得焦点（不是轨道头），Ctrl+A，右击同一行内容区，选 `Set Time Range from Object Selection`，开启 Loop，播放。应只提示一次 `Loop disabled`，关闭 Loop，保留 [0, 1) 时间范围。无需拖到精确的 1 Tick；仅首段零帧转完整圈由工程测试代验。
 3. **09.c** 使用 `09c-Short.midora`，停止和播放时分别悬停 Project Settings，再快速换按钮，试靠边按钮、Esc、直接点击、滚轮、拖动和切页。普通文字清楚且只有一份，不抢焦点、不挡操作，出现时播放光标不再明显顿一下。菜单、复杂内容和其他窗口仍可显示原生提示。
 
-本轮只交付 ① 组。② 组的起播、试听与多轨优化由 VI-d0 及后续阶段处理。
+2026-12-29 更新：以上三项不再单独送验。与起播、试听及多轨一起按[合并批清单](19-Batch-VI-Verification.md#uat)验收。

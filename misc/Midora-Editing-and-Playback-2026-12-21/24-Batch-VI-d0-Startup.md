@@ -2,9 +2,9 @@
 
 2026-12-25 · W8 · EP-31 · [工作台](README.md) · [VI 顺序](17-Batch-VI-Implementation-Plan.md#order) · [已确认结论](#decisions) · [修订 11 原答](#preview-questions) · [修订 10 原答](#follow-up) · [修订 9 原答](#questions) · [为什么不直接常驻设备](#device-answer) · [试听](#audition) · [按键预处理](#preview-preparation) · [证据](#evidence) · [计时](#trace) · [子任务](#tasks) · [验证矩阵](#matrix) · [交付](#gate)
 
-**已确认的范围：** “同意新增 VI-d0，放在 VI-d 之前。” VI-d0 排在 VI-c 之后，分别解决主播放从停止状态起播、各类试听响应慢的问题，再做 VI-d 冷播供给、VI-e 热缓存读取、VI-f 播放中监听。[VI-b1 端点边界](25-Batch-VI-b1.md)、[VI-b2 采样边界](26-Batch-VI-b2.md)、[VI-c 主窗提示](27-Batch-VI-c.md)已实施，第一组待验收。不是重开 VI-a3，也不提前实施 W9。
+**原计划与已确认的范围：** “同意新增 VI-d0，放在 VI-d 之前。” VI-d0 排在 VI-c 之后，分别解决主播放从停止状态起播、各类试听响应慢的问题，再做 VI-d 冷播供给、VI-e 热缓存读取、VI-f 播放中监听。[VI-b1 端点边界](25-Batch-VI-b1.md)、[VI-b2 采样边界](26-Batch-VI-b2.md)、[VI-c 主窗提示](27-Batch-VI-c.md)已实施。不是重开 VI-a3，也不提前实施 W9。
 
-**状态：** [VI-d0 实施与复测](28-Batch-VI-d0.md)已单列；原计划、准入条件与用户答复保留。人工验收并入②，按 Q-AUD24 A 后续继续 VI-d。修订 9～11 共 11/11 项已确认，前十一轮合计 87 项。本阶段没有尚待确认的前置问题。实验后另答 [Q-AUD32：A](28-Batch-VI-d0.md#follow-up)，批准独立实施 DX2，尚未启用，不阻塞 VI-d。实验范围不等于正式采用，也不是实窗、真实音频或用户样本的使用许可。VI-0、VI-a1、VI-a2 实测仍按原口径保留。
+**状态：** [VI-d0 实施与复测](28-Batch-VI-d0.md)已单列；原计划、准入条件与用户答复保留。**2026-12-29 更新：** VI-d、e 已实施，VI-f～i [延期](17-Batch-VI-Implementation-Plan.md#deferred)。原问答中的“人工批②”现并入[本轮合并批](19-Batch-VI-Verification.md#uat)，09.e 除外。修订 9～11 共 11/11 项已确认，前十一轮合计 87 项。本阶段没有尚待确认的前置问题。实验后另答 [Q-AUD32：A](28-Batch-VI-d0.md#follow-up)，批准独立实施 DX2，尚未启用，不阻塞 VI-d。实验范围不等于正式采用，也不是实窗、真实音频或用户样本的使用许可。VI-0、VI-a1、VI-a2 实测仍按原口径保留。
 
 <a id="questions"></a>
 
@@ -462,6 +462,6 @@ P2 Gate 打开时映射仍读 `Int64.MaxValue`，即使启动前已收到松键�
 - **时间目标是候选值。** 普通场景、编译就绪、持久 Worker 已预热、实际格式一致的主窗 T0→Tsubmit：S1 确认全热中位力争 ≤150 ms，进一步争取 100 ms；S0 首次 PCM 冷播中位以约 200 ms 为努力方向。S2、S3 重点对比同条件前后差值和长尾。基线后、候选前冻结，不事后改线。这不是 [SRS §13.19.12](../Midora-SRS-Initial-Release-v0.1/13-Playback-and-Preview.md#131912-约-200-ms-性能基准) 的同一计时区间，不新增超时、设置或播放失败条件。 试听按各自基线、按下/换音/松开和尾音分开冻结目标，不套用主播放数值。
 - **不能转移等待。** 同报打开/保存设置、每次编辑、首次输入、主窗最长排队、Stop/重播、前 6 s 及整程欠载和 Buffering、两进程 CPU/分配、峰值私有内存、I/O、空闲占用和回收。非目标指标依 [19 的重复退化判定](19-Batch-VI-Verification.md#evidence)。无可复证收益或明显退化无解释，撤该单项；落点预备按 [23](#q-aud23) 验证净收益，设备保留与[试听预处理](#preview-preparation)仅交付实验结论，未经确认不实装，未达理想时间按 [24](#q-aud24) 处理。
 - **硬门不变。** 对正确参考逐条核对事件和来源、首末有效帧及总帧数，确定性路径逐帧核 PCM。异常欠载、首段等待转成播放中卡顿、取消不安全、错误复用、资源泄漏或活动热路径非零分配均不得计通过。保留强制故障和未复现记录；大型组渐增，接近 9 GB 或余量不足安全停测。
-- **交付物：** 可重复调用的播放验证包增量、逐次原始数据和配对读数、S0～S5 主播放与 P1～P4 试听分表、短按去向与松键延迟、设备复用收益表、主播放落点与 PW 各层的命中/浪费及交互对照、PW3 安全准入及增量资源账目、未证实的假设和未测项、各候选保留/撤回理由及 VI-d/e 复测清单。只在[人工批②](19-Batch-VI-Verification.md#uat)合并体验检查，不另增一轮。
+- **交付物：** 可重复调用的播放验证包增量、逐次原始数据和配对读数、S0～S5 主播放与 P1～P4 试听分表、短按去向与松键延迟、设备复用收益表、主播放落点与 PW 各层的命中/浪费及交互对照、PW3 安全准入及增量资源账目、未证实的假设和未测项、各候选保留/撤回理由及 VI-d/e 复测清单。体验检查纳入[合并批](19-Batch-VI-Verification.md#uat)，不另增一轮。
 
 **约束来源：** [SRS 第 13 章](../Midora-SRS-Initial-Release-v0.1/13-Playback-and-Preview.md) 的范围恢复、设备实际格式、输出保护、缓存与水位、§13.21～24、§13.31 的预览边界及 §9.7.7、§12.2.4 的映射与因果 Gate，[不变量](../Midora-SRS-Initial-Release-v0.1/22-Requirement-Locator-and-Cross-System-Invariants.md)（含 INV-018/039/067/070/079/082/089/119/124/126/133）和 [音频 ADR](../Midora-Audio-Backend-Architecture-Decisions.md#L217)。保留 VI-a2 停止、b1 端点、b2 零帧和同帧正确性。实施时按 [规格边界](17-Batch-VI-Implementation-Plan.md#contracts) 处理；本次不改 SRS、ADR、软件或验证包。

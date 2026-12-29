@@ -1035,5 +1035,5 @@ D1、A，实窗、配对 Native AOT Worker、WASAPI 实际 48 kHz、默认缓冲
 
 ### 11.4 后续边界
 
-- VI-d 达到 [d 冷播目标](19-Batch-VI-Verification.md#tracks)，不是冷、热、所有操作都提速。保留 §4.1、§5.3、§8、§9.5 及首窗对照中的例外与复核。下一项是 [VI-e 热读](17-Batch-VI-Implementation-Plan.md#hot)；[VI-f1](17-Batch-VI-Implementation-Plan.md#monitor) 继续复核监听重置。Q-AUD32 单独排期，未做设备驻留或后台静置生成 PCM。
-- [人工验收](19-Batch-VI-Verification.md#uat)不新增单独一轮。① UAT-EP-09.a～c 尚待人工确认，不阻塞继续；② UAT-EP-09.d～h 按计划在 VI-f 后合并进行。工程通过不标作用户验收通过。
+- VI-d 达到 [d 冷播目标](19-Batch-VI-Verification.md#tracks)，不是冷、热、所有操作都提速。保留 §4.1、§5.3、§8、§9.5 及首窗对照中的例外与复核。[VI-e 热读](17-Batch-VI-Implementation-Plan.md#hot)已另行实施；监听重置待 [VI-f1](17-Batch-VI-Implementation-Plan.md#monitor) 恢复后复核。Q-AUD32 单独排期，未做设备驻留或后台静置生成 PCM。
+- [人工验收](19-Batch-VI-Verification.md#uat)不新增单独一轮。09.d 与停播、提示、起播及试听合并验收，不再等待随 VI-f 延期的 09.e。工程通过不标作用户验收通过。

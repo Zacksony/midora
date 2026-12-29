@@ -1,8 +1,8 @@
 # 04｜播放状态、默认值和性能专项
 
-[工作台](README.md) · [首轮答复](05-Decisions.md#play) · [W0 人工验收通过（UAT-EP-01.a）](09-Batch-I-Implementation.md#uat)；下文保留实施前调查。[W8、W9 的复现、对照、归因与可行性报告](15-Batch-VI-Investigation.md#results)已另列；[VI-a1 停止接收](22-Batch-VI-a1.md)、[VI-a2 异步停止](23-Batch-VI-a2.md)已实施，后续步骤未实施。对照 [SRS 13](../Midora-SRS-Initial-Release-v0.1/13-Playback-and-Preview.md) 与 [SRS 18](../Midora-SRS-Initial-Release-v0.1/18-Editing-Workspaces-and-Editors.md)。
+[工作台](README.md) · [首轮答复](05-Decisions.md#play) · [W0 人工验收通过（UAT-EP-01.a）](09-Batch-I-Implementation.md#uat)；下文保留实施前调查。[W8、W9 的复现、对照、归因与可行性报告](15-Batch-VI-Investigation.md#results)已另列；[VI-a1 停止接收](22-Batch-VI-a1.md)、[VI-a2 异步停止](23-Batch-VI-a2.md)已实施。对照 [SRS 13](../Midora-SRS-Initial-Release-v0.1/13-Playback-and-Preview.md) 与 [SRS 18](../Midora-SRS-Initial-Release-v0.1/18-Editing-Workspaces-and-Editors.md)。
 
-**调查后的下一步：** [修订 6 已确认 11/11](18-Batch-VI-Decisions.md) · [修订 7 已确认 7/7](20-Batch-VI-Follow-up.md#questions) · [修订 8 已确认 1/1](20-Batch-VI-Follow-up.md#q-aud20) · [修订 9 已确认 4/4](24-Batch-VI-d0-Startup.md#questions) · [修订 10 已确认 4/4](24-Batch-VI-d0-Startup.md#follow-up) · [修订 11 已确认 3/3](24-Batch-VI-d0-Startup.md#preview-questions) · [实施顺序与退出条件](17-Batch-VI-Implementation-Plan.md#order) · [复测与未来人工验收](19-Batch-VI-Verification.md#uat)。以下 W8、W9 保留调查背景，现行实施取舍以第 17～20、24 篇为准，不是已实现行为。 自然收尾与主动停止的最新实现与证据见[VI-b1 端点排尽](25-Batch-VI-b1.md)。 任务帧数、短片段和分页终结见[VI-b2 采样边界](26-Batch-VI-b2.md)。[VI-c 主窗提示](27-Batch-VI-c.md)已实施，[① UAT-EP-09.a～c](27-Batch-VI-c.md#uat)待验收。
+**实施依据与进度：** [修订 6 已确认 11/11](18-Batch-VI-Decisions.md) · [修订 7 已确认 7/7](20-Batch-VI-Follow-up.md#questions) · [修订 8 已确认 1/1](20-Batch-VI-Follow-up.md#q-aud20) · [修订 9 已确认 4/4](24-Batch-VI-d0-Startup.md#questions) · [修订 10 已确认 4/4](24-Batch-VI-d0-Startup.md#follow-up) · [修订 11 已确认 3/3](24-Batch-VI-d0-Startup.md#preview-questions) · [实施顺序与退出条件](17-Batch-VI-Implementation-Plan.md#order) · [复测与人工验收](19-Batch-VI-Verification.md#uat)。以下 W8、W9 保留调查背景，现行实施取舍以第 17～20、24 篇为准，不是已实现行为。 自然收尾与主动停止的最新实现与证据见[VI-b1 端点排尽](25-Batch-VI-b1.md)。 任务帧数、短片段和分页终结见[VI-b2 采样边界](26-Batch-VI-b2.md)。[VI-c 主窗提示](27-Batch-VI-c.md)已实施、[VI-d0 起播与试听](28-Batch-VI-d0.md)、[VI-d 冷播](29-Batch-VI-d.md)、[VI-e 热播](30-Batch-VI-e.md)已实施。
 
 <a id="w0"></a>
 
@@ -73,13 +73,13 @@
 
 [修订 11 已确认](24-Batch-VI-d0-Startup.md#preview-questions)：界面接下合法手按即保留对应松键，覆盖设置检查、同入口旧声收尾及音色选择器待处理；不允许新任务抢占。事件乐器及指定 SubVoice 底部键盘的映射统一使用实际按住时长，松键仍只影响未渲染内容。新增[空闲期精确预设预载实验](24-Batch-VI-d0-Startup.md#sample-preload)，不能证明资源有界、能及时让位和回收时不执行原生组，不影响其他实验。
 
-**UAT-EP-09：** 测试方先交付可重放基准、数据和归因，再请用户针对实际慢曲的自然结束、悬停 Tooltip、起播、试听、同负载多轨分别确认体验，不要求用户手工造 400 条轨。起播、试听与多轨合并到[人工批②](19-Batch-VI-Verification.md#uat)。无复现时保留配置和采样入口，不登记为已修复。
+**UAT-EP-09：** 测试方先交付可重放基准、数据和归因，再请用户针对实际慢曲的自然结束、悬停 Tooltip、起播、试听、同负载多轨分别确认体验，不要求用户手工造 400 条轨。按 [2026-12-29 排期](17-Batch-VI-Implementation-Plan.md#deferred)，[DX2 设备短留](17-Batch-VI-Implementation-Plan.md#dx2)仍独立待实施；[09.a～d、f～h 合并验收](19-Batch-VI-Verification.md#uat)，[09.e](19-Batch-VI-Verification.md#uat-deferred) 随 VI-f1、f2 延期。无复现时保留配置和采样入口，不登记为已修复。
 
 <a id="w9"></a>
 
 ## W9　EP-15：循环无额外等待的可行性实验
 
-研究已交付。[08 A、09 B、10 B、11 A](18-Batch-VI-Decisions.md#q-aud08) 已决定后续做 [短圈、长圈及手动交接](17-Batch-VI-Implementation-Plan.md#loop)。自动回绕准备充足时必须连续，已知无法连续就明确拒绝、停播但保留有效来源和 Loop。手动切换优先保持设备运行，到安全边界仍未就绪就冻结等待。仅可独立起播却无法安全交接的手动请求允许重开一次。先跳转再改范围或关 Loop 时，按[20 A](20-Batch-VI-Follow-up.md#q-aud20)优先用仍有效的待播目标判断下一步，不以它代替实际进度。详见[切换结果表](20-Batch-VI-Follow-up.md#transitions)。
+**研究已交付；VI-g～i 产品实施和[原第三批验收](19-Batch-VI-Verification.md#uat-deferred)延期。** 以下是恢复后的目标。[08 A、09 B、10 B、11 A](18-Batch-VI-Decisions.md#q-aud08) 已决定后续做 [短圈、长圈及手动交接](17-Batch-VI-Implementation-Plan.md#loop)。自动回绕准备充足时必须连续，已知无法连续就明确拒绝、停播但保留有效来源和 Loop。手动切换优先保持设备运行，到安全边界仍未就绪就冻结等待。仅可独立起播却无法安全交接的手动请求允许重开一次。先跳转再改范围或关 Loop 时，按[20 A](20-Batch-VI-Follow-up.md#q-aud20)优先用仍有效的待播目标判断下一步，不以它代替实际进度。详见[切换结果表](20-Batch-VI-Follow-up.md#transitions)。
 
 [Q-AUD01](05-Decisions.md#q-aud01) 最初仅选 A：当时是连续供帧的可行性研究，现在仍不引入跨圈延音、混合上一圈尾音、交叉淡化或补发跨界 NoteOn。
 
