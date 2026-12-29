@@ -6,7 +6,7 @@
 
 ## 运行
 
-已留存 [Quick 三轮](Baselines/BulkEdit-Quick-P3-P5.json)、[Full 单轮](Baselines/BulkEdit-Full-P3-P5.json)、[9KX2 三轮](Baselines/BulkEdit-9KX2-P3-P5.json) 的 P3～P5 参照。只保留比较需要的数据，不依赖个人绝对路径；ParentCommit 是实现前的父提交，实际测量的是改动后的 Release DLL，以 ApplicationSha256 标识。后续新增的弱引用诊断不在前两份记录内。9KX2 汇总三次独立测试（逐轮 ProbeBuilds，后两轮额外清理异常退出的输入副本）。单轮只做初筛，尤其是 GC、磁盘和进程峰值。不默认阻断构建、不自动覆盖参照。实测口径、历史与复核见 [P3～P5 记录](../../misc/Midora-Bulk-Edit-P3-P5-2026-12-17.md)。
+已留存 [Quick 三轮](Baselines/BulkEdit-Quick-P3-P5.json)、[Full 单轮](Baselines/BulkEdit-Full-P3-P5.json)、[9KX2 三轮](Baselines/BulkEdit-9KX2-P3-P5.json) 的 P3～P5 参照。只保留比较需要的数据，不依赖个人绝对路径；ParentCommit 是实现前的父提交，实际测量的是改动后的 Release DLL，以 ApplicationSha256 标识。后续新增的弱引用诊断不在前两份记录内。9KX2 汇总三次独立测试（逐轮 ProbeBuilds，后两轮额外清理异常退出的输入副本）。单轮只做初筛，尤其是 GC、磁盘和进程峰值。不默认阻断构建、不自动覆盖参照。实测口径、历史与复核见 [P3～P5 记录](../../misc/editing/Midora-Bulk-Edit-P3-P5-2026-12-17.md)。
 
 ```powershell
 # 直接对照仓库样本

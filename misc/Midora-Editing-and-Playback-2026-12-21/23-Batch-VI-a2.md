@@ -2,7 +2,7 @@
 
 **VI-a2 已实施。** [10 分钟完整冷播](#cold-stop)的回执后输入与停止时排队均达标，a3 未触发。压力样本与历史图像基线仍有未通过项；[提前报告完成](#early-completion)和[监听时帧数越界](#monitor-overrun)交由 VI-b1 继续排查，不能用成功复跑替换。
 
-依据：[实施计划 §3](17-Batch-VI-Implementation-Plan.md#stop)、[Q-AUD02、12](18-Batch-VI-Decisions.md)、[验证 S2](19-Batch-VI-Verification.md#stop)、SRS §13.3～7、13.12、13.19、13.30～31、§19.10、INV-082/119/130/133、[ADR-AUDIO-024](../Midora-Audio-Backend-Architecture-Decisions.md)。
+依据：[实施计划 §3](17-Batch-VI-Implementation-Plan.md#stop)、[Q-AUD02、12](18-Batch-VI-Decisions.md)、[验证 S2](19-Batch-VI-Verification.md#stop)、SRS §13.3～7、13.12、13.19、13.30～31、§19.10、INV-082/119/130/133、[ADR-AUDIO-024](../audio/Midora-Audio-Backend-Architecture-Decisions.md)。
 
 ## 1. 需求追踪
 

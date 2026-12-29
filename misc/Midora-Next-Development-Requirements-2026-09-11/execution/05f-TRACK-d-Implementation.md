@@ -22,7 +22,7 @@
 
 Quick 的 4,097 音符回滚用例在断言完成后的会话销毁阶段曾失败（本地 `.tmp/EditCorrectness/2adb766dddcc424f8060d1873c339c98/run-1/Desktop.trx`）。编译线程沿 `OnCompilationChanged → DrainPendingModelRefresh → RefreshChanged → UpdatePlaybackCursor` 读到空 Project。对照基线 `d30d1ae` 亦有这两个时间窗口：没有 Dispatcher 时，入队与取走分属两个临界区，可能由编译通知代领内容工作；关闭／切项目先清空上下文，再等已经进入的刷新结束。不能断言正式窗口也复现。
 
-沿用 [阶段 6 的关闭顺序](../../Midora-Memory-Stage6-Cleanup-Design.md)。运行时输入是来自同一上下文的通知、已进入刷新计数和关闭／切换请求。无 Dispatcher 的通知应在入队锁内认领自己的工作、在锁外投影，不让编译线程代领编辑的内容与选区更新；WPF 继续按原优先级合并通知。关闭时先封住入口、取消未进入的通知，已进入者应能一直使用原项目；最后一次退出才允许清空、清理工作区并接管新项目。不得在锁内等待线程、忽略刷新异常、降级撤销断言，或让迟到通知更新下一项目。仅改桌面刷新协调，不改编译、发布或文件语义。
+沿用 [阶段 6 的关闭顺序](../../memory/Midora-Memory-Stage6-Cleanup-Design.md)。运行时输入是来自同一上下文的通知、已进入刷新计数和关闭／切换请求。无 Dispatcher 的通知应在入队锁内认领自己的工作、在锁外投影，不让编译线程代领编辑的内容与选区更新；WPF 继续按原优先级合并通知。关闭时先封住入口、取消未进入的通知，已进入者应能一直使用原项目；最后一次退出才允许清空、清理工作区并接管新项目。不得在锁内等待线程、忽略刷新异常、降级撤销断言，或让迟到通知更新下一项目。仅改桌面刷新协调，不改编译、发布或文件语义。
 
 [修复与验证](../../../src/midora-desktop/Midora.Desktop.Tests/DesktopSessionControllerTests.cs)：在 Snapshot 通知里暂停内容刷新（不暂停事务、不持有编译器锁），修复前关闭、换项目两例都在 `UpdatePlaybackCursor` 稳定复现原异常。修复后两例及同时拦住内容与编译回调、分别先释放其中一个的两例均通过。桌面控制器将「接收新工作」与「保留供已进入的刷新读取」分离，等待期间拒绝普通及已准备好的编辑，不让任务锁例外绕过。迟到的编译通知在等待期和新项目接管后均不能触发刷新。没有修改原失败用例或吞掉清理错误。
 
@@ -155,7 +155,7 @@ dotnet test src/midora-desktop/Midora.Desktop.Tests -c Release --no-restore -e M
 
 ### 后续独立修复 · 分页读并发（不属于 TRACK-e）
 
-- [ADR-PAGED-007](../../Midora-Paged-Selection-and-Edit-Transaction-Architecture-Decisions.md#adr-paged-007同一已提交版本的对象读取与快照发布) 记录边界。对 `7708859` 复跑上述 120 轮，观察到集合变动 119 次、数组越界 59 次、缩容参数异常 1 次；新写的自动用例在修前同样于 `FlushAll` 失败。强制回收用于暴露竞争，不表示真实崩溃率。
+- [ADR-PAGED-007](../../composition/Midora-Paged-Selection-and-Edit-Transaction-Architecture-Decisions.md#adr-paged-007同一已提交版本的对象读取与快照发布) 记录边界。对 `7708859` 复跑上述 120 轮，观察到集合变动 119 次、数组越界 59 次、缩容参数异常 1 次；新写的自动用例在修前同样于 `FlushAll` 失败。强制回收用于暴露竞争，不表示真实崩溃率。
 - 现在 [SharedStore](../../../src/midora-core/Midora.Domain/PagedTimelineSharedRoots.cs) 和 [快照发布](../../../src/midora-core/Midora.Domain/PagedTimelineCollections.cs) 复用集合级门。弱引用命中、物化、登记与 GC/容量触发的清理不再交错；清理在原字典执行，不再另造存活对象字典。批量按 ID 取同一不可变目录和序列，跳过缺失 ID、去重并按正式序号排序。外部页和冷目录查询在锁外，枚举交出对象时也不持锁。并发保证只适用于已提交版本的读者，不开放任意并发写。
 - 修后核心程序集与 Release 一致。原探针 10 个独立进程各 120 轮并发，另有 40 轮串行；逐项位置、数量和异常计数检查均通过。[EC-10](../../../eng/Testing/EditCorrectness.md) 将 GC 清理、并发身份、结构变动后尾页、弱引用回收、编译镜像、外部冷页和暂停枚举纳入长期静默门。
 - 静默复验：Release 定向 152 项通过，后台编译会话与缓存 19 项通过；编辑正确性 Full 带 9KX2 通过 1,077 项（含 5 项离屏分页视图），另有独立进程完成 17 项操作、84 个保留对象，进程树峰值工作集 418,877,440 B。随后补充仅缓存读取边界，EC-10 共 8 项单跑通过，并随 Quick 连跑两轮，每轮 99 项全过。桌面 Release 全套 1,400 通过、0 失败，10 项交互测试按静默规则跳过。各套件有重叠，不能相加作为唯一用例数。未启用实窗、系统剪贴板和实时音频。

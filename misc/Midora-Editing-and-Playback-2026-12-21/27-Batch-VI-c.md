@@ -1,6 +1,6 @@
 # VI-c｜主窗普通文字提示与播放光标
 
-2026-12-26 · [实施计划](17-Batch-VI-Implementation-Plan.md#tip) · [决策](18-Batch-VI-Decisions.md#q-aud04) · [验证 T1](19-Batch-VI-Verification.md#stop) · [原始调查](15-Batch-VI-Investigation.md#tip) · [ADR-UI-046](../Midora-WPF-UI-Architecture-Decisions.md)
+2026-12-26 · [实施计划](17-Batch-VI-Implementation-Plan.md#tip) · [决策](18-Batch-VI-Decisions.md#q-aud04) · [验证 T1](19-Batch-VI-Verification.md#stop) · [原始调查](15-Batch-VI-Investigation.md#tip) · [ADR-UI-046](../desktop/Midora-WPF-UI-Architecture-Decisions.md)
 
 ## 需求追踪
 

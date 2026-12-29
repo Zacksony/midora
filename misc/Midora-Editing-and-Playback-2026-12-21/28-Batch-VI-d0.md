@@ -19,7 +19,7 @@
 
 ## 需求追踪与实验预注册
 
-依据 [24 §3～6、Q-AUD21～31](24-Batch-VI-d0-Startup.md#tasks)、[19](19-Batch-VI-Verification.md)、[ADR-AUDIO-027](../Midora-Audio-Backend-Architecture-Decisions.md) 和 Q-AUD12。改前基准 `8ae45eb1`。本阶段不进入轨道数、循环或后续产品工作。
+依据 [24 §3～6、Q-AUD21～31](24-Batch-VI-d0-Startup.md#tasks)、[19](19-Batch-VI-Verification.md)、[ADR-AUDIO-027](../audio/Midora-Audio-Backend-Architecture-Decisions.md) 和 Q-AUD12。改前基准 `8ae45eb1`。本阶段不进入轨道数、循环或后续产品工作。
 
 - 主播放：当前工程修订、范围、监听、设置 → 校验与编译 → canonical → 以实际设备格式构建计划 → 按需供给 / 命中 → 既有混音和保护链 → 设备。以同代首个含内容帧的回调返回为主指标终点；不能用非零振幅、Start 返回或旧代补零代替。记录端点估计的证据等级，不作扬声器实测。滚动提交与 PCM 是两道门；近曲尾、热命中、整次零帧遵守原边界。
 - P1 三种卷帘均为独立纯音高反馈，不解释工程；先静默验证保护链。P2 完整乐器 / 指定 SubVoice、P3 正式定长、P4 选择器按各自的预览上下文走 canonical。手按时间、任务所有权、实际产生影响的音频帧分开记录；未发声、取消、拒绝、失败不得充作快速成功。

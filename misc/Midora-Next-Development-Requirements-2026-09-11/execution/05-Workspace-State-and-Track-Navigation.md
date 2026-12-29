@@ -1,6 +1,6 @@
 # 工作区恢复、同轨道共享与 Tracks 导航：B1 详细计划及 B2/B3 边界
 
-初稿：2026-09-14；B1/B2 实施：2026-09-18；B2 人工验收归档：2026-09-20；B3 任务细化：2026-09-20。实施前源码基线：`caf8cec81e8d5b019df870fa871a46e464522d01`。状态：**B1、B2 已实施并通过用户验收；B3 已实施；TRACK-a～g 已实施，三轮人工验收均通过（2026-12-21）** 。B2 的独立任务、UAT-B2-01～06 及证据见 [06-B2 执行文档](06-Workspace-State-Persistence-B2.md)；B3 的任务、决策项、自动门和 UAT 见 [06b-B3 执行文档](06b-Workspace-State-Restore-B3.md)。详见 [B1 实施记录](../../Midora-B1-Workspace-State-Implementation-2026-09-18.md)。 R30 见 [05a 行为决策](05a-Segment-Tracks-TRACK.md#track-final) 和 [05b 实施验收](05b-TRACK-Delivery-and-Acceptance.md#sequence)（2026-12-19）；以下 B1 预留说明为当时的阶段边界。
+初稿：2026-09-14；B1/B2 实施：2026-09-18；B2 人工验收归档：2026-09-20；B3 任务细化：2026-09-20。实施前源码基线：`caf8cec81e8d5b019df870fa871a46e464522d01`。状态：**B1、B2 已实施并通过用户验收；B3 已实施；TRACK-a～g 已实施，三轮人工验收均通过（2026-12-21）** 。B2 的独立任务、UAT-B2-01～06 及证据见 [06-B2 执行文档](06-Workspace-State-Persistence-B2.md)；B3 的任务、决策项、自动门和 UAT 见 [06b-B3 执行文档](06b-Workspace-State-Restore-B3.md)。详见 [B1 实施记录](../../desktop/Midora-B1-Workspace-State-Implementation-2026-09-18.md)。 R30 见 [05a 行为决策](05a-Segment-Tracks-TRACK.md#track-final) 和 [05b 实施验收](05b-TRACK-Delivery-and-Acceptance.md#sequence)（2026-12-19）；以下 B1 预留说明为当时的阶段边界。
 
 入口：[执行总计划](00-Execution-Plan.md)。需求／源码依据：[03](../03-Multi-Instance-and-Workspace-State.md)、[01 的 R30](../01-Interaction-and-Display.md)；唯一决定与原答：[04](../04-Decisions-and-Preparation.md) D-STATE01～03、D-TRACK01～09，包含 Q2 D-STATE03.d/e。本文件不重复问答，不改变已经批准的白名单。
 
@@ -34,8 +34,8 @@ B1→B2→B3 是本专题依赖。C 多实例、TRACK 侧栏不作为 B1 前置�
 | T-STATE-01 | D-STATE01、D-STATE03；R28身份合同 | 按 §4/5 冻结字段、纯数据接口、通知及预算；正式实施前同步对应规格/ADR | 状态归属和默认值测试、资源预算实测与来源记录 | B1，展开为 01a～01c |
 | T-STATE-02 | T-STATE-01；A3工具合同 | Track profile 同步、Segment/SubVoice 局部状态、现有控件接入和关闭再开 | 三宿主真实 WPF、延迟 target 发现、焦点与首次布局回归 | B1，展开为 02a～02c |
 | T-STATE-03 | T-STATE-02；D-STATE03.c/d | Duplicate／转轨／删除／Undo、dormant 来源 ID、项目替换及完整回归 | 删除后无额外 source lease/VM 引用；一次人工验收包 | B1，展开为 03a～03d |
-| T-STATE-04 | T-STATE-01；D-STATE02 | 独立版本化 presentation codec、section 校验与 B2 文件/读取预算；子项 04a～04e 见 [06 §4.1](06-Workspace-State-Persistence-B2.md#41-t-state-04codec-schema-与预算) | 旧音乐格式读取、新旧 presentation golden、损坏/未知字段/超限隔离；预算实测，不凭经验猜上限 | B2a Codec/预算 |
-| T-STATE-05 | T-STATE-04；D-STATE02.a/c | Save/Save Copy 冻结轻量描述、并发 revision、staging/atomic publish 与迁移保护；子项 05a～05f 见 [06 §4.2](06-Workspace-State-Persistence-B2.md#42-t-state-05save-save-copy-与原子发布) | 保存期间新视图变化、取消、写入失败、旧格式升级副本和 source identity 竞争；无部分覆盖 | B2b Save/Copy |
+| T-STATE-04 | T-STATE-01；D-STATE02 | 独立版本化 presentation codec、section 校验与 B2 文件/读取预算；子项 04a～04e 见 [06 §4.1](06-Workspace-State-Persistence-B2.md#41-t-state-04codecschema-与预算) | 旧音乐格式读取、新旧 presentation golden、损坏/未知字段/超限隔离；预算实测，不凭经验猜上限 | B2a Codec/预算 |
+| T-STATE-05 | T-STATE-04；D-STATE02.a/c | Save/Save Copy 冻结轻量描述、并发 revision、staging/atomic publish 与迁移保护；子项 05a～05f 见 [06 §4.2](06-Workspace-State-Persistence-B2.md#42-t-state-05savesave-copy-与原子发布) | 保存期间新视图变化、取消、写入失败、旧格式升级副本和 source identity 竞争；无部分覆盖 | B2b Save/Copy |
 | T-STATE-06 | T-STATE-05；D-STATE01.b/c | section 隔离读取、B1 registry 导入、静止指针边界、Track/group Mute/Solo 初值；子项 06a～06e 见 [06 §4.3](06-Workspace-State-Persistence-B2.md#43-t-state-06读取隔离恢复与监听初值) | 首次播放过滤正确、两级 Mute/Solo 独立；canonical 与 SMF/WAV 不受 presentation 污染 | B2c Read/Monitor |
 | T-STATE-07 | T-STATE-02～06 | Tabs顺序、活动子页／owner、局部viewport、面板状态懒恢复；显式Arrangement打开保留定位编辑指针优先级 | 隐藏Tab不提前扫描／编译；活动Compiled正常后台准备；关闭/切换不串状态 | B3；细分 07a～07g 见 [06b §3](06b-Workspace-State-Restore-B3.md#3-b3-子任务分解) |
 | T-STATE-08 | T-STATE-07 | 长会话、批量打开关闭及音乐编辑后的状态回归 | 订阅数、managed/native/WPF及任务持有释放证据；同音乐Full/Incremental与成品等价 | B3；细分 08a～08c 见 [06b §3](06b-Workspace-State-Restore-B3.md#3-b3-子任务分解) |
@@ -71,7 +71,7 @@ B1→B2→B3 是本专题依赖。C 多实例、TRACK 侧栏不作为 B1 前置�
 |---|---|---|
 | SRS §20.1.4、§17.2.3 | 旧文描述全会话共享 Segment/SubVoice settings；新决定为 Track profile 与各 SubVoice 独立 | B1；同时消除旧 Grid 默认描述与当前 Bar-only 界面的文码差异，不恢复 Grid 值选择 |
 | §20.1.6、§18.2、§18.4、INV-098/120 | 新 Workspace 默认、主工具与绘线形态、Lane 状态现在需与会话轻量记忆衔接 | B1；继承 A3 主 ToolMode，不生成两套主工具 |
-| §18.11.3、INV-116；[presentation ADR](../../Midora-Project-Presentation-and-Format-3-Architecture-Decisions.md) | 需要明确“删除目标自身状态”与“存活目标保留 dormant 来源 ID”的边界 | B1，保存端延续 B2 |
+| §18.11.3、INV-116；[presentation ADR](../../project/Midora-Project-Presentation-and-Format-3-Architecture-Decisions.md) | 需要明确“删除目标自身状态”与“存活目标保留 dormant 来源 ID”的边界 | B1，保存端延续 B2 |
 | §3.11、§16.7.5/16.28/16.33、§17.2、§20.15、第21章；INV-011/060/091/112 | 当前文件白名单扩展为 schema 3 批准 workspace section；监听仍只影响消费过滤 | B2 已实施；不进入音乐 source 或 canonical |
 | §17 Workspace 导航、§18 各工作区、§20.1.6 | 自动恢复 Tabs/子页、懒应用与失效 owner 处理 | B3；不自动恢复 Selection、Time Range、历史、任务或播放 |
 
@@ -256,7 +256,7 @@ Tracks 面板开关/尺寸已获后续批准，但 R30 尚未实现：只预留�
 
 ## 11. B1 实施交接
 
-T-STATE-01a～01c、02a～02c、03a～03d 已实施并通过用户整体验收，提交 `a6ac12a` 已推送。跨类型 Move 的新旧 Segment ID 由 Application 正式转换结果提供；Copy 不继承局部状态；未创建事件的显式 MIDI Lane 也可在会话内关闭重开。真实 WPF 模板恢复、预算/释放、源码包不变性与大样本对照的证据集中在 [B1 记录](../../Midora-B1-Workspace-State-Implementation-2026-09-18.md)。B2 schema 3、分区 Save/Restore、坏 section recovery 和省略诊断已实施，自动证据见 [06-B2 执行文档](06-Workspace-State-Persistence-B2.md)，B3 仍未开始。
+T-STATE-01a～01c、02a～02c、03a～03d 已实施并通过用户整体验收，提交 `a6ac12a` 已推送。跨类型 Move 的新旧 Segment ID 由 Application 正式转换结果提供；Copy 不继承局部状态；未创建事件的显式 MIDI Lane 也可在会话内关闭重开。真实 WPF 模板恢复、预算/释放、源码包不变性与大样本对照的证据集中在 [B1 记录](../../desktop/Midora-B1-Workspace-State-Implementation-2026-09-18.md)。B2 schema 3、分区 Save/Restore、坏 section recovery 和省略诊断已实施，自动证据见 [06-B2 执行文档](06-Workspace-State-Persistence-B2.md)，B3 仍未开始。
 
 ## 12. B2 细化入口
 

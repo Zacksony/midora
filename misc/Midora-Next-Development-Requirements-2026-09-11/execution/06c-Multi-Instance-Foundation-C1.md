@@ -278,13 +278,13 @@ C2 明确拒绝不同 TPQN。C3 对基础音符、可表达事件和适用的无
 
 ## 11. C1a 交付（2026-12-14）
 
-T-MI-01a 同步分阶段规格和 [ADR-MI-001](../../Midora-C1-Coordination-ADR-2026-12-14.md)；01b 交付内部身份、占位、定位协议；01c 提供隔离多进程 [CoordinationProbe](../../../eng/CoordinationProbe/CoordinationProbe.csproj)。[实测、复跑命令与能力表](../../Midora-C1-Foundation-Verification-2026-12-14.md) 记录四进程争用、退出释放、双根、硬链接及索引读取。§4 补验四次均通过，覆盖旧转发与同用户同会话定位、合成项目及索引的 `File.Replace`。实际项目保存另见 [B3 §10.8](06b-Workspace-State-Restore-B3.md)。
+T-MI-01a 同步分阶段规格和 [ADR-MI-001](../../coordination/Midora-C1-Coordination-ADR-2026-12-14.md)；01b 交付内部身份、占位、定位协议；01c 提供隔离多进程 [CoordinationProbe](../../../eng/CoordinationProbe/CoordinationProbe.csproj)。[实测、复跑命令与能力表](../../coordination/Midora-C1-Foundation-Verification-2026-12-14.md) 记录四进程争用、退出释放、双根、硬链接及索引读取。§4 补验四次均通过，覆盖旧转发与同用户同会话定位、合成项目及索引的 `File.Replace`。实际项目保存另见 [B3 §10.8](06b-Workspace-State-Restore-B3.md)。
 
 ## 12. C1b 交付（2026-12-14）
 
 - T-MI-02a：打开和创建的候选持有实际项目，切换成功才退旧；同窗口重复打开不丢编辑，其他实例只发定位请求。当前 File/Open、启动参数走同一入口；Recent 只有成功记录，本轮不新增浏览入口。
 - T-MI-02b：新建立即保存、首存、原路径、Save Copy、Format 1～3 原地升级复用写事务。名字保护覆盖空目标，新 ID 先占位，保存才更新工作基线。验证/预览用只读打开不获得写资格。
-- T-MI-02c：普通外改三选一，不能验证原件则不允许覆盖；见 [ADR §5](../../Midora-C1-Coordination-ADR-2026-12-14.md) 和 [工程门与复跑证据 §5](../../Midora-C1-Foundation-Verification-2026-12-14.md)。非协作程序在系统调用窗口改名可能导致替换已发生；必须保留实际前像并报告不确定，不得盲重试。
+- T-MI-02c：普通外改三选一，不能验证原件则不允许覆盖；见 [ADR §5](../../coordination/Midora-C1-Coordination-ADR-2026-12-14.md) 和 [工程门与复跑证据 §5](../../coordination/Midora-C1-Foundation-Verification-2026-12-14.md)。非协作程序在系统调用窗口改名可能导致替换已发生；必须保留实际前像并报告不确定，不得盲重试。
 - 当时下一步 C1c：同根配置、Recent、目录存活/回收、Worker 和额度。跨账号、跨登录会话、重启和最终联调仍为显式缺口，不等于 EG-C1-01～14 全过；不开放 C2，不新增整套人工 UAT。
 
 ## 13. C1c 交付（2026-12-14）
@@ -293,10 +293,10 @@ T-MI-01a 同步分阶段规格和 [ADR-MI-001](../../Midora-C1-Coordination-ADR-
 - T-MI-03b：四种工作根使用同一创建/清理仲裁；Worker 有独立读取保护，不能仅凭宿主死亡删除文件。
 - T-MI-03c：同根磁盘刷新、任务期间冻结，音频相关项变更才替换本窗口 Worker；独立进程与 WPF 逻辑分别验证。
 - T-MI-03d：按真实缓存根协调 live 和预留，验证失败、限额满或写失败保留原有可读条目。按需独占清理失活会话，受其他会话影响的拒绝限频重试。物理采样与准入分离。
-- 见 [验证记录 §6](../../Midora-C1-Foundation-Verification-2026-12-14.md#6-c1c共享资源)。当时下一步为 C1d 持久音乐槽与综合验证；C1c 不新增整套人工 UAT，未验证项继续保留，不等于 C1 总门通过。
+- 见 [验证记录 §6](../../coordination/Midora-C1-Foundation-Verification-2026-12-14.md#6-c1c共享资源)。当时下一步为 C1d 持久音乐槽与综合验证；C1c 不新增整套人工 UAT，未验证项继续保留，不等于 C1 总门通过。
 
 ## 14. C1d 交付（2026-12-14）
 
-- T-MI-04a/b：[ADR §7](../../Midora-C1-Coordination-ADR-2026-12-14.md#7-c1d--持久音乐单槽2026-12-14t-mi-0406)；[协议与能力表](../../../src/midora-core/Midora.Application/MusicClipboard/MusicContract.cs)、[编解码器](../../../src/midora-core/Midora.Application/MusicClipboard/MusicCodec.cs)。覆盖 §8 的 23 项，C1 试验能力不等于 C2 或 C3 正式对象能力。
+- T-MI-04a/b：[ADR §7](../../coordination/Midora-C1-Coordination-ADR-2026-12-14.md#7-c1d--持久音乐单槽2026-12-14t-mi-0406)；[协议与能力表](../../../src/midora-core/Midora.Application/MusicClipboard/MusicContract.cs)、[编解码器](../../../src/midora-core/Midora.Application/MusicClipboard/MusicCodec.cs)。覆盖 §8 的 23 项，C1 试验能力不等于 C2 或 C3 正式对象能力。
 - T-MI-05a/b：两个根的启动探测、SID 私有子目录、代号/版本/摘要、同卷切换、写者预约、在读保护、撤销独立性与跨启动回收。正式菜单、启动转发与文本剪贴板不切换。
-- T-MI-06a/b：[综合证据、未验证项和 C2 接口](../../Midora-C1-Foundation-Verification-2026-12-14.md#7-c1d持久音乐槽与综合门)。用户无需为 C1 重跑整套 UAT。真实跨账号/跨会话、系统重启、未完成的环境验证等不因此获豁免；本轮未签收全门或开放 C2。
+- T-MI-06a/b：[综合证据、未验证项和 C2 接口](../../coordination/Midora-C1-Foundation-Verification-2026-12-14.md#7-c1d持久音乐槽与综合门)。用户无需为 C1 重跑整套 UAT。真实跨账号/跨会话、系统重启、未完成的环境验证等不因此获豁免；本轮未签收全门或开放 C2。

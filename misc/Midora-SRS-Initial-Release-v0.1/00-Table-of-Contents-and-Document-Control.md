@@ -77,7 +77,7 @@
 
 ## 2026-12-20 修订摘要
 
-- R30／TRACK：按 [D-TRACK08～09](../Midora-Next-Development-Requirements-2026-09-11/execution/05a-Segment-Tracks-TRACK.md#track-final) 同步 §18.2.11、§20.4.8／12、§20.6.7／11／14、§20.7.10.3、INV-131 的同轨段条、整段命令、两种切割与单轨剪贴。不是跨段内容编辑器。 TRACK-g 同步 §3.11、§16.7.5／33／35、§17～18、§20.1.4、§24、INV-091／124／131，独立视图读 1～5、写 5；[版本矩阵](../Midora-Project-Presentation-and-Format-3-Architecture-Decisions.md#adr-presentation-track-001)。
+- R30／TRACK：按 [D-TRACK08～09](../Midora-Next-Development-Requirements-2026-09-11/execution/05a-Segment-Tracks-TRACK.md#track-final) 同步 §18.2.11、§20.4.8／12、§20.6.7／11／14、§20.7.10.3、INV-131 的同轨段条、整段命令、两种切割与单轨剪贴。不是跨段内容编辑器。 TRACK-g 同步 §3.11、§16.7.5／33／35、§17～18、§20.1.4、§24、INV-091／124／131，独立视图读 1～5、写 5；[版本矩阵](../project/Midora-Project-Presentation-and-Format-3-Architecture-Decisions.md#adr-presentation-track-001)。
 
 ## 2026-12-19 修订摘要
 
@@ -95,7 +95,7 @@
 
 ## 2026-12-14 修订摘要
 
-- C1a 同步已确认的 R01 多实例目标与分阶段开放条件（第 3、6、7、13、16、17、19～22 章；INV-019/079/086/092～094/125～128）。[ADR-MI-001](../Midora-C1-Coordination-ADR-2026-12-14.md) 区分所有权、定位与版本检测。**这是分阶段需求，不是已交付功能** ：C1 仅建安全基础，仍单实例启动；C2 才开放多窗口与同 TPQN 基础传输，C3 扩充依赖和换算，OPEN 独立。Project Format 4、presentation schema 4、编译及音频时序不变。
+- C1a 同步已确认的 R01 多实例目标与分阶段开放条件（第 3、6、7、13、16、17、19～22 章；INV-019/079/086/092～094/125～128）。[ADR-MI-001](../coordination/Midora-C1-Coordination-ADR-2026-12-14.md) 区分所有权、定位与版本检测。**这是分阶段需求，不是已交付功能** ：C1 仅建安全基础，仍单实例启动；C2 才开放多窗口与同 TPQN 基础传输，C3 扩充依赖和换算，OPEN 独立。Project Format 4、presentation schema 4、编译及音频时序不变。
 
 ## 2026-09-20 修订摘要
 
@@ -105,21 +105,21 @@
 
 ## 2026-09-18 修订摘要
 
-- B1 按已确认 D-STATE01/03 实施会话内 Track profile、Segment/SubVoice 局部记忆及 owner 生命周期；同步 §17.2.3、§18.2/4、§20.1.4/6、INV-123。B2 已将批准的 workspace 分区写入独立 presentation schema 3，外层 Format 4 不变；B3 尚未实施。设计及验证见 [B1 实施记录](../Midora-B1-Workspace-State-Implementation-2026-09-18.md) 与 [B2 执行记录](../Midora-Next-Development-Requirements-2026-09-11/execution/06-Workspace-State-Persistence-B2.md)。
+- B1 按已确认 D-STATE01/03 实施会话内 Track profile、Segment/SubVoice 局部记忆及 owner 生命周期；同步 §17.2.3、§18.2/4、§20.1.4/6、INV-123。B2 已将批准的 workspace 分区写入独立 presentation schema 3，外层 Format 4 不变；B3 尚未实施。设计及验证见 [B1 实施记录](../desktop/Midora-B1-Workspace-State-Implementation-2026-09-18.md) 与 [B2 执行记录](../Midora-Next-Development-Requirements-2026-09-11/execution/06-Workspace-State-Persistence-B2.md)。
 
-- 按用户明确追加需求，§18.4.4 在 SubVoice 模板尾手柄旁显示同色蓝字 `Template <Tick>`，拖动同步预览；复用既有标签合并，不改变命中、音乐数据或持久化。上一轮标记编辑与编译提示已获用户验收，记录见 [追加记录](../Midora-A4b-Marker-Editing-Followup-2026-09-17.md)。
+- 按用户明确追加需求，§18.4.4 在 SubVoice 模板尾手柄旁显示同色蓝字 `Template <Tick>`，拖动同步预览；复用既有标签合并，不改变命中、音乐数据或持久化。上一轮标记编辑与编译提示已获用户验收，记录见 [追加记录](../desktop/Midora-A4b-Marker-Editing-Followup-2026-09-17.md)。
 - Template 标签及追加的 §18.4.4 四种手柄圆角矩形局部抗锯齿均已获用户明确验收；保持 Tick、命中及其他内容的像素规则，验证与验收记录沿用上述追加记录。
 
 ## 2026-09-17 修订摘要
 
-- A4b 按已批准 R15/R22/R31/R32、D-UI05/06/07 落地 §18.4.4 模板长度手柄、§20.1.3 全局锚定小节标签、§17.7.1 编译阶段反馈与 §18.11.2 All Tracks 首次垂直适配。保持模板内容/Loop/Pre-Roll 下界、正式编译语义和格式不变；进度无可靠总量时只显示阶段，不额外全量计数。验证及人工验收入口见 [A4b 报告](../Midora-A4b-Template-Timeline-Feedback-2026-09-17.md)。
-- 2026-09-17 用户确认 UAT-A4b 全部通过，并新增 §18.4.4 的 Loop/Pre-Roll 手柄及右键增删/精确设值、§17.7.1 的编译中旋转图标与黄色文案，同步 INV-113。只扩 UI 编辑入口，既有字段、合法范围、Undo 与编译语义不变；设计和新增验收见 [追加记录](../Midora-A4b-Marker-Editing-Followup-2026-09-17.md)。
+- A4b 按已批准 R15/R22/R31/R32、D-UI05/06/07 落地 §18.4.4 模板长度手柄、§20.1.3 全局锚定小节标签、§17.7.1 编译阶段反馈与 §18.11.2 All Tracks 首次垂直适配。保持模板内容/Loop/Pre-Roll 下界、正式编译语义和格式不变；进度无可靠总量时只显示阶段，不额外全量计数。验证及人工验收入口见 [A4b 报告](../desktop/Midora-A4b-Template-Timeline-Feedback-2026-09-17.md)。
+- 2026-09-17 用户确认 UAT-A4b 全部通过，并新增 §18.4.4 的 Loop/Pre-Roll 手柄及右键增删/精确设值、§17.7.1 的编译中旋转图标与黄色文案，同步 INV-113。只扩 UI 编辑入口，既有字段、合法范围、Undo 与编译语义不变；设计和新增验收见 [追加记录](../desktop/Midora-A4b-Marker-Editing-Followup-2026-09-17.md)。
 - 按 A4a 验收后的明确需求改动，§18.2.10／INV-122 的辅助 Lines 扩大为三宿主除 Vel.／Inst. 外的所有 Lane，包含 Bank、Program、协议命令 CC 和 Imported Meta／SysEx；辅助线用于位置和自身前驱提示，不代表 MIDI 状态持续，也不解释 opaque payload。
-- 删除逐 Lane 工具栏 Lines 开关，改为 §17.2.2 Application Preferences → Appearance 的全局 `Show event lane lines`，默认启用，保存后更新当前及后续 Lane；不进入 Project／Undo／Modified，不因此重建音频 Worker。原始数值、曲线插值和编译语义保持不变。实施与样例修正见 [验收后修订记录](../Midora-A4a-Acceptance-Followup-2026-09-17.md)。
+- 删除逐 Lane 工具栏 Lines 开关，改为 §17.2.2 Application Preferences → Appearance 的全局 `Show event lane lines`，默认启用，保存后更新当前及后续 Lane；不进入 Project／Undo／Modified，不因此重建音频 Worker。原始数值、曲线插值和编译语义保持不变。实施与样例修正见 [验收后修订记录](../desktop/Midora-A4a-Acceptance-Followup-2026-09-17.md)。
 
 ## 2026-09-15 修订摘要
 
-- A4a 按已确认 R12/R29、D-VAL01.a～d／D-STEP01～04 落地指定 CC 的外侧友好域与三宿主可关闭辅助阶梯线；Project/Mapping/raw/canonical/音频和 Format 4 不变。Event Batch/Generator profile 与 numeric contract 升至 v2，旧 Event Preset 不静默重解释。见 §8.54.4、§18.2.9/10、§20.4.13、INV-104/121/122 及 [A4a 实施记录](../Midora-A4a-Event-Display-Implementation-2026-09-15.md)。
+- A4a 按已确认 R12/R29、D-VAL01.a～d／D-STEP01～04 落地指定 CC 的外侧友好域与三宿主可关闭辅助阶梯线；Project/Mapping/raw/canonical/音频和 Format 4 不变。Event Batch/Generator profile 与 numeric contract 升至 v2，旧 Event Preset 不静默重解释。见 §8.54.4、§18.2.9/10、§20.4.13、INV-104/121/122 及 [A4a 实施记录](../desktop/Midora-A4a-Event-Display-Implementation-2026-09-15.md)。
 
 - A3 后续用户明确修订：浮动图标 15 DIP 居中、27 DIP 按钮；Timeline 内容空白右击在有有效选区时提供完整选区菜单，无选择才使用容器菜单，混合类型仍显式分组。修复内容菜单与标尺原生菜单复用造成的坐标偏移。见 §20.3.7、§20.4.12、§20.7.3/4/9.1、INV-097/098、A3 记录 §8；不改变格式或音乐语义。
 
@@ -129,9 +129,9 @@
 
 - A3 首轮验收后明确 Note Copy+Move 的 pitch 规则：不再整组 Clamp，越过 0–127 的副本丢弃，源音符保留；三种钢琴卷帘的普通/浮动 Ctrl / Ctrl+Alt 一致，事件 value Clamp 不变。浮动工具固定分组多行、较大图标、常驻即时名称栏，新增独立末行 Deselect All。见 §20.4.12、§20.5.5/6、INV-098 与 ADR-UI-045 验收修订。
 
-- A3 按已确认 D-UI01/02/04/09 同步 §18.2/4/7、§20.1/3/4/5/7、INV-097/098：取消右键双击，右拖框选，未拖松开立即冻结目标菜单；绘线改为共享 Draw 下独立左键 Free/Line/Horizontal。增加 Ctrl+ruler 编辑指针、跨模式 13 命令浮动工具及捕获出界持续滚屏。原框选 Ctrl 表按 ADR-UI-023 更正为 Add，Ctrl+Alt 为 Toggle；音乐、编译、格式不变，工具 profile 持久化后置 B。实现/已跑与未跑证据见 [A3 记录](../Midora-A3-Gestures-Implementation-2026-09-15.md)。
+- A3 按已确认 D-UI01/02/04/09 同步 §18.2/4/7、§20.1/3/4/5/7、INV-097/098：取消右键双击，右拖框选，未拖松开立即冻结目标菜单；绘线改为共享 Draw 下独立左键 Free/Line/Horizontal。增加 Ctrl+ruler 编辑指针、跨模式 13 命令浮动工具及捕获出界持续滚屏。原框选 Ctrl 表按 ADR-UI-023 更正为 Add，Ctrl+Alt 为 Toggle；音乐、编译、格式不变，工具 profile 持久化后置 B。实现/已跑与未跑证据见 [A3 记录](../desktop/Midora-A3-Gestures-Implementation-2026-09-15.md)。
 - A2b 验收返修按用户明确要求补充 §18.2.5/§18.4.3：所有 Lane 的 `+` 统一 Add Lane，整块 Tab 头参与本 owner 重排；Inst. 补齐固定 y 创建预览、共用蓝色框选和中键水平平移。仅涉及会话 UI，不改变包装 source、编译或格式。
-- A2b 按已确认 R27/R28、D-IN02、D-LANE01 同步 §8.55.4、§18.2.5/7/8、§18.4.2 和 INV-120：完整 Instrument Change 的水平批量编辑、List 合并与 raw 成员选择；三宿主 target Tabs、隐藏目录、精确摘要、独立纵轴和显式导航。Lane 状态只属于会话，不升级 Format 4 或 presentation schema，不改变编译/音频语义。实现及已跑/未跑验证见 [A2b 记录](../Midora-A2b-Instrument-Changes-and-Lane-Tabs-Implementation-2026-09-14.md)。
+- A2b 按已确认 R27/R28、D-IN02、D-LANE01 同步 §8.55.4、§18.2.5/7/8、§18.4.2 和 INV-120：完整 Instrument Change 的水平批量编辑、List 合并与 raw 成员选择；三宿主 target Tabs、隐藏目录、精确摘要、独立纵轴和显式导航。Lane 状态只属于会话，不升级 Format 4 或 presentation schema，不改变编译/音频语义。实现及已跑/未跑验证见 [A2b 记录](../desktop/Midora-A2b-Instrument-Changes-and-Lane-Tabs-Implementation-2026-09-14.md)。
 
 ## 2026-09-14 修订摘要
 
@@ -141,14 +141,14 @@
 - 按已确认的下一批需求 A1 同步第 17～20、22 章：SubVoice 模板外创建点自动扩展同 Definition 模板并同事务撤销；现有 Add Event 成功后按稳定 target 导航并恢复 Surface 焦点。
 - 明确三类数值事件批移采用整组选区共同 scalar delta 饱和；Direct Pitch Bend 必须先在 14-bit 标量上变换再编码，预览/提示/提交一致。Enum 继续只支持精确设值、不支持相对值 Delta。
 - Catalog 的 Banks/Programs/Scan 列表每标准轮刻度一项、高精度余量按控件隔离；展开 ComboBox 禁止纯悬停引起的边缘自滚，保留显式导航和滚动。三类对象列表默认宽度 400 DIP，值列按事件类型格式化，不丢目标身份。
-- New Project 主操作统一为 `Create`，Browse/布局不得裁字；SoundFont 状态入口直达程序设置 SoundFonts 页并服从既有播放/任务锁。只同步本切片，不提前改变乐器变化点、Lane Tabs、后续手势、软件版本或 Project/presentation 格式。实施证据与待人工清单见 [A1 报告](../Midora-A1-Common-UI-and-Editing-Implementation-2026-09-14.md)。
+- New Project 主操作统一为 `Create`，Browse/布局不得裁字；SoundFont 状态入口直达程序设置 SoundFonts 页并服从既有播放/任务锁。只同步本切片，不提前改变乐器变化点、Lane Tabs、后续手势、软件版本或 Project/presentation 格式。实施证据与待人工清单见 [A1 报告](../desktop/Midora-A1-Common-UI-and-Editing-Implementation-2026-09-14.md)。
 
 ## 2026-09-10 修订摘要
 
 - 用户定案：超出 `0x0FFFFFFF` 的 delta-time 只在 SMF 导出时以零长度 Text Meta `FF 01 00` 分段；原事件位置/顺序/EOT 不变，编译与增量编译不新增间隔检查，Project/canonical/音频不包含这些占位。
 - 每个 MTrk 数据区最多 `0xFFFFFFFF = 4,294,967,295` 字节（4 GiB − 1 byte，不含 8 字节 chunk 头），明确不拆分；超限只使本次 MIDI 导出原子失败，编译不感知，也不把该限制误作整个 `.mid` 的大小上限。
 - 保持 TPQ、Tempo、事件值、已解释 Meta、单条 payload 长度和 ntrks 等硬限制；新增填充字节预检、安全算术、有界写入/取消和导出级汇总 Info/README 要求。同步第 4、12、14、22、23 章与 INV-118。
-- 本次为文档定案，代码尚未实施；取代 Q-NUI-021 / ADR-CORE-010 中“超长 delta 一律失败、不插占位”的旧决定。详细状态与后续验证见 [SMF 导出边界设计记录](../Midora-SMF-Export-Timing-Padding-and-Size-Limits-Architecture-Decisions.md)。不修改软件版本、Project Format 或 presentation schema。
+- 本次为文档定案，代码尚未实施；取代 Q-NUI-021 / ADR-CORE-010 中“超长 delta 一律失败、不插占位”的旧决定。详细状态与后续验证见 [SMF 导出边界设计记录](../midi/Midora-SMF-Export-Timing-Padding-and-Size-Limits-Architecture-Decisions.md)。不修改软件版本、Project Format 或 presentation schema。
 
 ## 2026-09-09 修订摘要
 
@@ -198,7 +198,7 @@
 ## 2026-08-31 修订摘要
 
 - 大规模 Timeline Selection 新增 revision-bound ordinal/page/range query 契约：stable ID 仍是唯一业务身份；百万对象范围可使用 page interval/bitmap 与 sparse exceptions 表达并流式解析，禁止把全量 boxed ID、HashSet、WPF item 或全 source `ToArray()` 作为正常入口。
-- 大型编辑新增 detached paged transaction 与 compact Undo 基线：默认 page 4,096 records、每 256 records 检查取消、单页 decoded/encoded working buffers 与 resident staging 各 64 MiB、owned spill 16 GiB、candidate/result 100,000,000 records；只有全部验证成功且 revision 未变化时一次 root swap，并向 UI、Compiler 与缓存发布同一个精确 source trace/change set。详见 `Midora-Paged-Selection-and-Edit-Transaction-Architecture-Decisions.md` 与 `Midora-Stage-2-Paged-Selection-and-Direct-Manipulation-Requirement-Trace.md`。
+- 大型编辑新增 detached paged transaction 与 compact Undo 基线：默认 page 4,096 records、每 256 records 检查取消、单页 decoded/encoded working buffers 与 resident staging 各 64 MiB、owned spill 16 GiB、candidate/result 100,000,000 records；只有全部验证成功且 revision 未变化时一次 root swap，并向 UI、Compiler 与缓存发布同一个精确 source trace/change set。详见 `../composition/Midora-Paged-Selection-and-Edit-Transaction-Architecture-Decisions.md` 与 `../composition/Midora-Stage-2-Paged-Selection-and-Direct-Manipulation-Requirement-Trace.md`。
 - Note 创建 Snap 改为量化 Pointer Down 后的长度 delta，不重写初始长度；Arrangement 多 Segment Resize 预览与提交使用同一向量规则；低缩放 Velocity onset marker 保持固定设备尺寸；Preview Keyboard 黑/白键 velocity 各按自身可见长度归一化。
 - Timeline 发起的模态窗口关闭后恢复原 Surface 焦点；Event Instrument/SubVoice Initial State 的合法整数越界值按 target 值域 Clamp。每次 Playback Start 读取当前已提交 Project revision，新建 Instrument/Usage/Track/Segment/Note 不得依赖 Save/Reopen 才进入首次播放。
 - 当前 `.midora` writer 提升为 Project Format 3，新增且只新增严格索引的 `settings/project-presentation.json`。该文件承载显式允许跨会话恢复的 Project presentation 数据；首个 schema 仅冻结 Track/SubVoice Onion 配置与 All-Tracks 显示模式的容器，不提前引入 Onion UI。presentation 不属于 Project Source Data，不参与编译、canonical fingerprint、音频缓存或 Undo/Redo；损坏时隔离为默认 presentation 并报告 Warning，不得损坏音乐内容或标记音乐 Project Modified。

@@ -2,7 +2,7 @@
 
 ## 实施前追踪
 
-[05b T-TRACK-02d～h](05b-TRACK-Delivery-and-Acceptance.md#track-g)；[最终决定](05a-Segment-Tracks-TRACK.md#track-final)；SRS §3.11、§16.7.5／33／35、§18.2.11、INV-091／124／131；[版本矩阵与分区 ADR](../../Midora-Project-Presentation-and-Format-3-Architecture-Decisions.md#adr-presentation-track-001)。
+[05b T-TRACK-02d～h](05b-TRACK-Delivery-and-Acceptance.md#track-g)；[最终决定](05a-Segment-Tracks-TRACK.md#track-final)；SRS §3.11、§16.7.5／33／35、§18.2.11、INV-091／124／131；[版本矩阵与分区 ADR](../../project/Midora-Project-Presentation-and-Format-3-Architecture-Decisions.md#adr-presentation-track-001)。
 
 - 输入：当前会话实际轨和 Segment 偏好、显式 Save／Save Copy、旧工程及新版 entry。输出：外层 Format 4，独立视图 5。读 1～5；旧 4 保留导航，早期无导航不造新页；仅打开不重写。
 - 限制和失败：轨与段分别记忆，冷热页同一纯值目录，失效 owner 清除。坏区、超预算、迁移、取消、临时包自检和独立告警按 ADR。旧读者可能丢整份视图，音乐不受影响。

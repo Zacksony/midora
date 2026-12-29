@@ -8,7 +8,7 @@
 
 - **已验收的旧合同：** D-MI04.b、[D-MI09.a](../04-Decisions-and-Preparation.md#d-mi09-a)、[原 SRS §20.6.11](../../Midora-SRS-Initial-Release-v0.1/20-Common-Interaction-Validation-and-UI-Acceptance.md) 限制复杂逻辑依赖只在相同 TPQN 粘贴。跨 TPQN 的 Pure MIDI 整轨、裸音符及适用独立点等已有路径，不要另写第二套。C3-02 在旧合同下通过；不得把拒绝当作当时的回归。
 - **本次替代范围：** 整条逻辑轨及随行依赖；独立入口一并放开，见 11.a、11.b。既有 [C3 §3](06e-Complex-Clipboard-and-TPQN-C3.md#matrix-c3)、[§7](06e-Complex-Clipboard-and-TPQN-C3.md#tpqn-c3) 的同次共享、两次独立、边界取整、段裁剪和目标选择仍适用。原答不改写。
-- **规格核对：** 已归并本轮原答，列明取代的对象矩阵行、时间与损失语义，核对 [§9](../../Midora-SRS-Initial-Release-v0.1/09-Curves-Logical-Parameters-and-Mapping.md)、[§10](../../Midora-SRS-Initial-Release-v0.1/10-Instance-Lifecycle-Loop-Envelope-and-Overlap.md)、§18、§20.6、§24、[跨系统不变量](../../Midora-SRS-Initial-Release-v0.1/22-Requirement-Locator-and-Cross-System-Invariants.md) 与 [协调 ADR](../../Midora-C1-Coordination-ADR-2026-12-14.md)。既有 §10.14.5 与 §20.6 的 SubVoice 差异见 C3 §13。2026-12-17 用户已授权同步 §10.14.5、§20.6.11、索引与 INV-129，详见 [补问原答](../04-Decisions-and-Preparation.md#d-mi11-a) 上方；本页不替代 SRS。
+- **规格核对：** 已归并本轮原答，列明取代的对象矩阵行、时间与损失语义，核对 [§9](../../Midora-SRS-Initial-Release-v0.1/09-Curves-Logical-Parameters-and-Mapping.md)、[§10](../../Midora-SRS-Initial-Release-v0.1/10-Instance-Lifecycle-Loop-Envelope-and-Overlap.md)、§18、§20.6、§24、[跨系统不变量](../../Midora-SRS-Initial-Release-v0.1/22-Requirement-Locator-and-Cross-System-Invariants.md) 与 [协调 ADR](../../coordination/Midora-C1-Coordination-ADR-2026-12-14.md)。既有 §10.14.5 与 §20.6 的 SubVoice 差异见 C3 §13。2026-12-17 用户已授权同步 §10.14.5、§20.6.11、索引与 INV-129，详见 [补问原答](../04-Decisions-and-Preparation.md#d-mi11-a) 上方；本页不替代 SRS。
 - **非目标：** 不改源工程、目标 TPQN／Tempo、编译器、ABI、音频、MIDI 导出语义或 .midora 格式。不转译表达式或用户字面量，不因同名合并，不承诺相同秒数、采样结果或可听无损。不为此引入另一套槽、拖放或多轨头选择。
 
 ## 2. 源码调查与需求追踪
@@ -23,7 +23,7 @@
 
 ## 3. 对象覆盖与时间规则（D-MI11.a/b/c/e/f 选 A，d 允许丢点，g 选 B）
 
-**实施追踪：** 已逐项归并原答，差异处理见 [ADR §19](../../Midora-C1-Coordination-ADR-2026-12-14.md)。11.d 对可明确裁决的新增模板碰撞保留较早音符组／较晚事件组，汇总损失并确认，不能猜测歧义曲线或残缺 Inst.。11.g 只对跨 TPQN 独立 SubVoice 允许确认后扩长宿主模板，原有 Loop 不变；其它入口不顺带修改已有乐器。
+**实施追踪：** 已逐项归并原答，差异处理见 [ADR §19](../../coordination/Midora-C1-Coordination-ADR-2026-12-14.md)。11.d 对可明确裁决的新增模板碰撞保留较早音符组／较晚事件组，汇总损失并确认，不能猜测歧义曲线或残缺 Inst.。11.g 只对跨 TPQN 独立 SubVoice 允许确认后扩长宿主模板，原有 Loop 不变；其它入口不顺带修改已有乐器。
 
 | [原矩阵](06e-Complex-Clipboard-and-TPQN-C3.md#matrix-c3) | 接收规则 |
 |---|---|

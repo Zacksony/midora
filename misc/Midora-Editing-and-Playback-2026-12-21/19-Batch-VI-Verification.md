@@ -190,7 +190,7 @@
 
 **M3 · f1 与 f2 分离（延期）。** [表 5、6、9](16-Batch-VI-Observations.md) 主窗总览、单段、窄视口、滚动、Follow、最小化和监听分开。每个监听场景执行 Mute→Unmute→Solo→Unsolo；交错冷进程第一次、热进程新起点、同起点、稳定 20 趟 80 次命令。复做 64 / 400 轨成功和 1,056 轨整批超容量拒绝后继续单轨操作。追加共享成员跨轨 CC/Program/SysEx、持续音、同音重叠及多来源组合，批次 V 两栏与保存视图一致。录同次输入、JIT/编译、锁等待、GC、提交、Worker 合并、重置、回退帧、重新预填、首次正确生效与再推进。保留 1,086.76 ms 历史离群，没再复现不能算已解释。
 
-**M4 · 并发和恢复。** 连续切换、已发布但未消费、同帧重复欠载、Buffering 中再切换、Seek 与 feeder 抢占、抢停、Worker 故障、短时切换两项目、双实例独立播放及配额收紧。[快照](../../src/midora-audio/Midora.Audio.Bass.Tests/SharedAudioWorkerControlTests.cs) 必须在写方被抢占时仍能读到已发布的一致状态；[恢复](../../src/midora-audio/Midora.Audio.Bass.Tests/WorkerBufferingRecoveryTests.cs) 沿用真实缺帧序号。重跑 [ADR-AUDIO-022 的五处强制缺帧](../Midora-Audio-Backend-Architecture-Decisions.md) 和非静音对照。禁止旧回复解锁新等待、错误丢未消费音频、卡 0% 或破坏未被静音成员。
+**M4 · 并发和恢复。** 连续切换、已发布但未消费、同帧重复欠载、Buffering 中再切换、Seek 与 feeder 抢占、抢停、Worker 故障、短时切换两项目、双实例独立播放及配额收紧。[快照](../../src/midora-audio/Midora.Audio.Bass.Tests/SharedAudioWorkerControlTests.cs) 必须在写方被抢占时仍能读到已发布的一致状态；[恢复](../../src/midora-audio/Midora.Audio.Bass.Tests/WorkerBufferingRecoveryTests.cs) 沿用真实缺帧序号。重跑 [ADR-AUDIO-022 的五处强制缺帧](../audio/Midora-Audio-Backend-Architecture-Decisions.md) 和非静音对照。禁止旧回复解锁新等待、错误丢未消费音频、卡 0% 或破坏未被静音成员。
 
 <a id="loop"></a>
 

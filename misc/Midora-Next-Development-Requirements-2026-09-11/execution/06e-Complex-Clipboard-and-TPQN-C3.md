@@ -2,7 +2,7 @@
 
 细化日期：2026-12-14。源码基线：`5aae1e2`。**状态：[C3a](#c3a-report)、[C3b](#c3b-report)、[C3c](#c3c-report)、[C3d](#c3d-report)、[C3e](#c3e-report) 已实施；[C3f](#c3f-report) 已完成隔离候选、交付样例；[UAT-C3-01／02 均通过](#c3-accepted)，普通入口不切换。** 承接 R01（P2）及 T-MI-09～11。普通入口仍是单实例；两项 [C2 人工验收](06d-Multi-Instance-and-Basic-Clipboard-C2.md#uat-c2) 仅代表隔离候选。
 
-[总计划](00-Execution-Plan.md) · [父任务](06-Multi-Instance-and-Clipboard.md) · [原需求 §2](../03-Multi-Instance-and-Workspace-State.md) · [C1～C2 设计与交接](../../Midora-C1-Coordination-ADR-2026-12-14.md) · [R27 包装](02-Instrument-Changes.md)
+[总计划](00-Execution-Plan.md) · [父任务](06-Multi-Instance-and-Clipboard.md) · [原需求 §2](../03-Multi-Instance-and-Workspace-State.md) · [C1～C2 设计与交接](../../coordination/Midora-C1-Coordination-ADR-2026-12-14.md) · [R27 包装](02-Instrument-Changes.md)
 
 > **用户入口：** [04 §17，C3 修订 1 共 8 题](../04-Decisions-and-Preparation.md#c3-questions) 已逐题确认。C3a～f 已合并完成 [一次人工验收，两项主检查](#uat-c3)，不用逐类验证 23 个枚举。追加任务和问卷见 [§17](#c3-accepted)。
 
@@ -82,7 +82,7 @@
 
 ## 4. C3a｜从时间线值扩展到完整音乐快照
 
-1. **T-MI-09a 能力与对照。** 固定 [C2b §2 的 2/2/2 字节向量](../../Midora-C2b-Music-Verification-2026-12-14.md)、[C2c 事务](../../Midora-C2c-Clipboard-Transactions-Verification-2026-12-14.md)、[C2d §3～4 的未测项和性能条件](../../Midora-C2d-Candidate-Verification-2026-12-14.md)。给 §3 每行登记来源入口、可剪切条件、目标、坐标系、内容版本、确认请求、选择结果及拒绝理由；新增枚举漏登记即测试失败。区分有入口、仅旧 API、可解析但目标非法。先以两进程复制同 Tick 的两个不同普通 Marker，关源、粘贴、清槽、撤销重做，贯通第五种载荷。
+1. **T-MI-09a 能力与对照。** 固定 [C2b §2 的 2/2/2 字节向量](../../coordination/Midora-C2b-Music-Verification-2026-12-14.md)、[C2c 事务](../../coordination/Midora-C2c-Clipboard-Transactions-Verification-2026-12-14.md)、[C2d §3～4 的未测项和性能条件](../../coordination/Midora-C2d-Candidate-Verification-2026-12-14.md)。给 §3 每行登记来源入口、可剪切条件、目标、坐标系、内容版本、确认请求、选择结果及拒绝理由；新增枚举漏登记即测试失败。区分有入口、仅旧 API、可解析但目标非法。先以两进程复制同 Tick 的两个不同普通 Marker，关源、粘贴、清槽、撤销重做，贯通第五种载荷。
 2. **T-MI-09b 独立版本与资源。** 在 [单槽](../../../src/midora-core/Midora.Application/MusicClipboard/MusicSlot.cs)、[编解码](../../../src/midora-core/Midora.Application/MusicClipboard/MusicCodec.cs)、[额度](../../../src/midora-core/Midora.Application/MusicClipboard/MusicStorageBudget.cs) 上扩展，不新建索引或借用 `.midora` 整包。先增补 ADR：协议／数值／能力三轴、摘要头、稳定类型码、根和依赖目录、各节顺序／计数／字节长度／页摘要、字符串规范、数值域、引用与版本拒绝矩阵。C2 基础内容能用原布局就保持原字节，新能力显式区分；旧版不懂新代时拒绝而不是降级或自动删文件。C1 合成图不是正式格式。记录新旧读写、Clear、覆盖已知不兼容和未知文件保留的测试证据。
 3. **T-MI-09c 有界重建。** 先建按正式来源次序排列的根、所属关系和必要引用表；后写分页内容及变长字节。对象身份以来源会话内的类型／owner／稳定 ID 去重，线上引用用受检的代内键，不以名称、集合枚举顺序或 CLR 序号作协议。先验证类型、所属、唯一性、边界、计数、完整性和可达性，再按目标分配次序生成新 ID 并回填引用。合法断裂标记和坏链接不能混同（08.d）。不接受文件路径、任意反序列化对象、可执行代码或目标分配器指令。不将百万事件全放字典；连续区间和分页映射分开处理，非连续关联使用有界排序／归并。
 4. **结果合同。** 同一活动文档才可依据可验证的本地来源沿用允许的外部引用；同进程换项目、重开同路径、Save Copy 后另开、另一实例 ID 恰好相同都按外来快照。磁盘中的会话号不能单独授权访问本地对象。区分新增根、替换现有对象、时间线幸存集合、无变化；结构命令不强制伪造 `PreparedSelection`，时间线仍严格核对选择。禁止在正式 Apply 时首次读取共享文件或再分配未预检的大对象图。
@@ -202,7 +202,7 @@
 
 - 区分三种预算。[现有音乐槽常量](../../../src/midora-core/Midora.Application/MusicClipboard/MusicContract.cs) 为页上限 1 MiB、最多 524,288 页、快照 16 GiB、共享配额 32 GiB、余量 64 MiB；不能据此声称复杂图已实测到上限。单次编辑按 INV-096：4,096 记录／页、每 256 条检查取消，working 和 resident staging 各 64 MiB，owned spill 16 GiB，候选和结果各不超过一亿条。新目录、引用、字节串、排序和校验均独立计账并纳入总量，不能每个子对象重置预算。正式额度调整须先有证据。
 - 已发布音乐槽及索引在 `Data/SharedClipboard`，传输准备区在 `.tmp/SharedClipboard`，编辑 spill 在 `.tmp/CompilerRuns` 自有 run。测试用独立根；菜单关闭、任务结束、异常、释放历史和关窗后分别核对资源。当前快照和被读者锁定的旧代不是垃圾。
-- [C2d §4 基线](../../Midora-C2d-Candidate-Verification-2026-12-14.md)：百万共享 Paste 完整读到 284～342 ms，至目标准备累计 18.50～22.28 s；采样进程树私有字节峰值 4,330 MiB。不是 UI 延迟，也不是 C3 合格阈值。保留四类原路径对照；规模 0/1/4,095/4,096/4,097/40 万/百万，分稀疏、密集、重叠、空段、多轨、复杂引用分别测。比较同数据同进程数的首轮和重复轮，报告阶段耗时、样本数和尾延迟、分配／存活、工作集／私有字节、句柄、峰值 spill、取消响应和关闭释放。未测真实 UI 就不填 UI 耗时。
+- [C2d §4 基线](../../coordination/Midora-C2d-Candidate-Verification-2026-12-14.md)：百万共享 Paste 完整读到 284～342 ms，至目标准备累计 18.50～22.28 s；采样进程树私有字节峰值 4,330 MiB。不是 UI 延迟，也不是 C3 合格阈值。保留四类原路径对照；规模 0/1/4,095/4,096/4,097/40 万/百万，分稀疏、密集、重叠、空段、多轨、复杂引用分别测。比较同数据同进程数的首轮和重复轮，报告阶段耗时、样本数和尾延迟、分配／存活、工作集／私有字节、句柄、峰值 spill、取消响应和关闭释放。未测真实 UI 就不填 UI 耗时。
 - 实验沿用更严的 C2d 保护：所有参与进程同时采样，工作集或私有字节合计触及 6 GiB、系统可用物理内存低于 2 GiB，或持续异常增长时提前停止**自建探针** ，保留中止证据；不要等到仓库 9 GiB 警戒线。工程负载不能关闭用户进程、消耗真实磁盘到满或擅自重启／注销。
 
 ## 10. 交付门与人工验收
@@ -210,7 +210,7 @@
 ### 10.1 普通入口的单次切换
 
 1. C3a～e 始终保留普通入口的原行为。C3f 先在独立可丢弃 ProgramRoot 验完 23 类路由、老能力无回退、全阶段故障矩阵和正式预算，确认无旧内存槽旁路。交付前在本页逐项记录 E01～16 的通过／失败／未测、证据链接、影响和处理。
-2. 对照 [C1 §10.3](06c-Multi-Instance-Foundation-C1.md)、[C2a §1](../../Midora-C2a-Window-Verification-2026-12-14.md) 及 [C2d §3](../../Midora-C2d-Candidate-Verification-2026-12-14.md) 补核 14 门。同文件写保护、活动数据隔离、完整发布、额度或回收有关键缺口，不切换。区分历史 schema 哈希两项、时序波动、未实际盘满／跨账号／重启／原地换版与本轮新增失败；未授权环境不自动豁免。核对 AGENTS 单实例及目录白名单和 SRS 分阶段要求，需变更仓库约束时先获明确授权。
+2. 对照 [C1 §10.3](06c-Multi-Instance-Foundation-C1.md)、[C2a §1](../../coordination/Midora-C2a-Window-Verification-2026-12-14.md) 及 [C2d §3](../../coordination/Midora-C2d-Candidate-Verification-2026-12-14.md) 补核 14 门。同文件写保护、活动数据隔离、完整发布、额度或回收有关键缺口，不切换。区分历史 schema 哈希两项、时序波动、未实际盘满／跨账号／重启／原地换版与本轮新增失败；未授权环境不自动豁免。核对 AGENTS 单实例及目录白名单和 SRS 分阶段要求，需变更仓库约束时先获明确授权。
 3. 按 D-MI07.a，只有正式全对象能力就绪、前置门和约束已满足时，才把普通启动与音乐命令一并接入；复测同文件定位、New Window、切项目、旧项目保存、退出和两个窗口的同一槽。不能放行时只交隔离候选，注明阻塞，不能把候选验收写成普通入口验收。C4 再做长会话、系统重启、历史版本和多进程极限组合，不接收 C3 已知错粘／丢数／超预算。普通入口接线不等于发布到 dist。
 
 <a id="uat-c3"></a>
@@ -235,10 +235,10 @@
 | 门 | 本轮完成及证据 | 不代表 |
 |---|---|---|
 | E01 | [能力清单](../../../src/midora-core/Midora.Application/MusicClipboard/MusicCapability.cs) 逐项登记 23/23；缺项即测试失败。旧四类与普通 Marker 可收发；非 Marker 的 Conductor、Project End、混选、非法目标和其他未接类拒绝。[事务](../../../src/midora-core/Midora.Application/MusicClipboard/MusicPasteRequest.cs) 区分无变化、时间线幸存者、新增根和保留 owner；全碰撞仍投影空选择，不造 Undo。查询只读索引与固定头。 | 23 类全部可用，或结构类已接入真实菜单。 |
-| E02 | [ADR §13](../../Midora-C1-Coordination-ADR-2026-12-14.md)、[对象编解码](../../../src/midora-core/Midora.Application/MusicClipboard/MusicObjectCodec.cs) 与 [字节负例](../../../src/midora-core/Midora.Application.Tests/MusicTimelineTests.Markers.cs)：新旧正式代共用一个槽；C1 只限显式试验。错误版本、未知类型、目录错位／重复、非法归属、错误顺序、坏 UTF-8、截尾、重新计算摘要仍非法的内容均被拒绝。已知但目标不兼容的代可由新 Copy 替换；未知代不清空、不覆盖、不回收。 | 已用历史发布的 exe 做原地换版。 |
+| E02 | [ADR §13](../../coordination/Midora-C1-Coordination-ADR-2026-12-14.md)、[对象编解码](../../../src/midora-core/Midora.Application/MusicClipboard/MusicObjectCodec.cs) 与 [字节负例](../../../src/midora-core/Midora.Application.Tests/MusicTimelineTests.Markers.cs)：新旧正式代共用一个槽；C1 只限显式试验。错误版本、未知类型、目录错位／重复、非法归属、错误顺序、坏 UTF-8、截尾、重新计算摘要仍非法的内容均被拒绝。已知但目标不兼容的代可由新 Copy 替换；未知代不清空、不覆盖、不回收。 | 已用历史发布的 exe 做原地换版。 |
 | E03 | [进程场景](../../../eng/CoordinationProbe/MarkerProbe.cs) 使用同 Tick 不同文本、倒序选择和独立文档。关源再贴、清槽后撤销重做、剪切源历史、两写者不同内容、持旧代跨替换和清空均通过。9 个屏障逐点终止自建子进程：Reserved 至 BeforeSwitch 的 6 处保旧，Switched 保新；Reading／ReadComplete 终止读者不破坏并发发布。取消、超额、目标 ID 耗尽、失效清空、尾页错误另有应用测试。 | 已覆盖所有操作系统故障或 C1 全部签收门。 |
 
-- **字节基线。** [C2b §2](../../Midora-C2b-Music-Verification-2026-12-14.md) 2/2/2 的 1,152 B Direct 向量不变。3/3/3 的 0x3001 对照沿用相同固定 scope、代、会话和 TPQN，Tick 11 的 A、B 共 1,280 B，文件 SHA-256 为 `8ED79D0D3712B8DA67BE11F28CEE86313C61928D551F0145A9D6D4D7B414412D`。节 6 单一根区间、节 7 空引用、节 8 分页正文；短文本支持空名、重名、前后空格和跨页非 BMP 字符。点可落在 `long.MaxValue`，不虚构一 Tick 时长。
+- **字节基线。** [C2b §2](../../coordination/Midora-C2b-Music-Verification-2026-12-14.md) 2/2/2 的 1,152 B Direct 向量不变。3/3/3 的 0x3001 对照沿用相同固定 scope、代、会话和 TPQN，Tick 11 的 A、B 共 1,280 B，文件 SHA-256 为 `8ED79D0D3712B8DA67BE11F28CEE86313C61928D551F0145A9D6D4D7B414412D`。节 6 单一根区间、节 7 空引用、节 8 分页正文；短文本支持空名、重名、前后空格和跨页非 BMP 字符。点可落在 `long.MaxValue`，不虚构一 Tick 时长。
 - **身份与失效。** [槽](../../../src/midora-core/Midora.Application/MusicClipboard/MusicSlot.cs) 用活动文档对象关联的进程内发布凭据识别本地来源；文件中的路径、同号 ID 或会话号都不能单独证明来源。按所见变化号、代和头摘要取得租约或清空，不自动改用新代。重开同路径／副本、伪造来源、重算摘要后重放旧命令按 [身份用例](../../../src/midora-core/Midora.Application.Tests/MusicTimelineTests.Identity.cs) 验证。
 - **内存与依赖。** [Marker 冻结和暂存](../../../src/midora-core/Midora.Application/MusicClipboard/MusicMarkers.cs) 对密集选择直接扫有序源，少量选择按 ordinal 排序；不为所有 Marker 建常驻身份字典。暂存复用编辑预算，校验完成后释放共享读租约、独立准备 Conductor 命令，提交和历史不再访问槽。按正式次序分配新 ID 并逐一核对。[结构目录](../../../src/midora-core/Midora.Application/MusicClipboard/MusicObjectGraph.cs) 和 [稀疏身份归并](../../../src/midora-core/Midora.Application/MusicClipboard/MusicIdentityIndex.cs) 已有基础验证；合法缺失与损坏引用分离，缺失号不创建占位对象。结构引用仍是内部合同测试，Marker 文件禁止任何依赖；D-MI08.d 的真实来源证明、提示和取消随 C3b～d 接入。
 
@@ -276,7 +276,7 @@ dotnet run --project eng/CoordinationProbe -c Release --no-restore -- --marker-l
 
 ## 12. C3b｜独立事件、Inst. 与逻辑参数（2026-12-16）
 
-**交付边界：** 基线 `ae268b6`，落实 [T-MI-09d～f](#c3b)、[D-MI08.c](../04-Decisions-and-Preparation.md#d-mi08-c)／[08.d](../04-Decisions-and-Preparation.md#d-mi08-d)／[08.e](../04-Decisions-and-Preparation.md#d-mi08-e) 及 [ADR §14](../../Midora-C1-Coordination-ADR-2026-12-14.md)。对象矩阵 01～09 已有同 TPQN 应用命令。普通入口不变；隔离的 C2 桌面只允许原时间线命令，不能剪切本窗口还不能粘贴的内容。配对由回调实际决定，未冒充已交付弹窗；C3f 统一接线后再做 §10.2 的人工验收。
+**交付边界：** 基线 `ae268b6`，落实 [T-MI-09d～f](#c3b)、[D-MI08.c](../04-Decisions-and-Preparation.md#d-mi08-c)／[08.d](../04-Decisions-and-Preparation.md#d-mi08-d)／[08.e](../04-Decisions-and-Preparation.md#d-mi08-e) 及 [ADR §14](../../coordination/Midora-C1-Coordination-ADR-2026-12-14.md)。对象矩阵 01～09 已有同 TPQN 应用命令。普通入口不变；隔离的 C2 桌面只允许原时间线命令，不能剪切本窗口还不能粘贴的内容。配对由回调实际决定，未冒充已交付弹窗；C3f 统一接线后再做 §10.2 的人工验收。
 
 ### 12.1 工程门
 
@@ -324,7 +324,7 @@ dotnet run --project eng/CoordinationProbe -c Release --no-build --no-restore --
 
 ### 13.1 实现与边界
 
-已接通 **T-MI-09g～i，矩阵 15～23** 的同 TPQN 应用命令。沿用共享音乐槽，不接系统剪贴板，不开放普通多实例，未把新结构提前交给只能处理基础载荷的 C2 桌面候选。未改 Project 格式、音频或编译输出规则。详见 [ADR §15～15.1](../../Midora-C1-Coordination-ADR-2026-12-14.md)、[来源冻结](../../../src/midora-core/Midora.Application/ProjectMusicStructureCapture.cs)、[目标事务](../../../src/midora-core/Midora.Application/ProjectMusicStructurePaste.cs)。
+已接通 **T-MI-09g～i，矩阵 15～23** 的同 TPQN 应用命令。沿用共享音乐槽，不接系统剪贴板，不开放普通多实例，未把新结构提前交给只能处理基础载荷的 C2 桌面候选。未改 Project 格式、音频或编译输出规则。详见 [ADR §15～15.1](../../coordination/Midora-C1-Coordination-ADR-2026-12-14.md)、[来源冻结](../../../src/midora-core/Midora.Application/ProjectMusicStructureCapture.cs)、[目标事务](../../../src/midora-core/Midora.Application/ProjectMusicStructurePaste.cs)。
 
 | 入口 | 结果和拒绝条件 |
 |---|---|
@@ -371,7 +371,7 @@ dotnet run --project eng/CoordinationProbe -c Release --no-restore -- --structur
 
 ### 14.1 交付边界
 
-依据 §6 T-MI-09j～l、D-MI08.a/c/d、SRS §20.6、§24.8 和 [ADR §16](../../Midora-C1-Coordination-ADR-2026-12-14.md)。本轮接通共享音乐槽的应用命令。**23 类均有应用层适配器，不等于桌面入口全部开放** 。不改项目格式、编译规则和音频。候选窗口仍不能剪切本轮才支持的类型；跨 TPQN 留 C3e，窗口、快捷键与确认流程统一留 C3f。
+依据 §6 T-MI-09j～l、D-MI08.a/c/d、SRS §20.6、§24.8 和 [ADR §16](../../coordination/Midora-C1-Coordination-ADR-2026-12-14.md)。本轮接通共享音乐槽的应用命令。**23 类均有应用层适配器，不等于桌面入口全部开放** 。不改项目格式、编译规则和音频。候选窗口仍不能剪切本轮才支持的类型；跨 TPQN 留 C3e，窗口、快捷键与确认流程统一留 C3f。
 
 | 范围 | 已实现行为 |
 |---|---|
@@ -419,7 +419,7 @@ dotnet run --project eng/CoordinationProbe -c Release --no-build --no-restore --
 
 ### 15.1 实现和适用范围
 
-按 [§7](#tpqn-c3) T-MI-10a～d、[D-MI09.a～c](../04-Decisions-and-Preparation.md#d-mi09-a)、SRS §4.1、11.8、20.6.11/14、23.4.2、23.6、[ADR §17](../../Midora-C1-Coordination-ADR-2026-12-14.md) 落实。只提供共享音乐槽的应用命令；同 TPQN 不改变落点、顺序、交互和结果。**C3f 之前不在桌面开放跨 TPQN** 。不改 Project 格式、编译、音频或系统剪贴板。
+按 [§7](#tpqn-c3) T-MI-10a～d、[D-MI09.a～c](../04-Decisions-and-Preparation.md#d-mi09-a)、SRS §4.1、11.8、20.6.11/14、23.4.2、23.6、[ADR §17](../../coordination/Midora-C1-Coordination-ADR-2026-12-14.md) 落实。只提供共享音乐槽的应用命令；同 TPQN 不改变落点、顺序、交互和结果。**C3f 之前不在桌面开放跨 TPQN** 。不改 Project 格式、编译、音频或系统剪贴板。
 
 | 门 | 实施及核对 |
 |---|---|
@@ -461,7 +461,7 @@ dotnet run --project eng/CoordinationProbe -c Release --no-restore -- --timing-l
 
 > §16 留存交付当时的工程证据和复现基线；随后两项用户实测与新增需求见 [§17](#c3-accepted)。
 
-**结论：交付独立候选，不切换普通入口。** 按 [§8](#gates-c3) T-MI-11a～d、§10、[ADR §18](../../Midora-C1-Coordination-ADR-2026-12-14.md) 实施。下列真实进程指协调／正式传输命令探针，不是两次实窗验收。候选仍沿用 C2 的宿主名，不新增第三个入口，不修改 `.midora`、编译、音频和发布格式。
+**结论：交付独立候选，不切换普通入口。** 按 [§8](#gates-c3) T-MI-11a～d、§10、[ADR §18](../../coordination/Midora-C1-Coordination-ADR-2026-12-14.md) 实施。下列真实进程指协调／正式传输命令探针，不是两次实窗验收。候选仍沿用 C2 的宿主名，不新增第三个入口，不修改 `.midora`、编译、音频和发布格式。
 
 <a id="c3f-uat"></a>
 
@@ -513,7 +513,7 @@ dotnet run --project eng/CoordinationProbe -c Release --no-restore -- --timing-l
 
 ### 16.5 C1 的 14 门与放行决定
 
-沿用 [C1 §10.3](06c-Multi-Instance-Foundation-C1.md)、[C2a §1](../../Midora-C2a-Window-Verification-2026-12-14.md)、[C2d §3](../../Midora-C2d-Candidate-Verification-2026-12-14.md)。表中复核不是撤销原未测项。
+沿用 [C1 §10.3](06c-Multi-Instance-Foundation-C1.md)、[C2a §1](../../coordination/Midora-C2a-Window-Verification-2026-12-14.md)、[C2d §3](../../coordination/Midora-C2d-Candidate-Verification-2026-12-14.md)。表中复核不是撤销原未测项。
 
 | EG-C1 | 本轮复核 |
 |---|---|

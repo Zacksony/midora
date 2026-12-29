@@ -4,7 +4,7 @@
 
 本文件是 B2 的执行计划与实施记录，不替代用户在 [04 决策问答](../04-Decisions-and-Preparation.md) 中已经给出的原答。B2 只处理独立 presentation 的保存、读取、损坏隔离、Save/Save Copy 和运行期 Mute/Solo 恢复；B3 才接通全部 Tabs、子页和隐藏 Workspace 的自动激活恢复。
 
-入口：[总执行计划](00-Execution-Plan.md)、[B1 与 B2/B3 边界](05-Workspace-State-and-Track-Navigation.md)、[B3 完整恢复计划](06b-Workspace-State-Restore-B3.md)、[R06/R07 源码与需求调查](../03-Multi-Instance-and-Workspace-State.md)、[presentation 历史 ADR](../../Midora-Project-Presentation-and-Format-3-Architecture-Decisions.md)。
+入口：[总执行计划](00-Execution-Plan.md)、[B1 与 B2/B3 边界](05-Workspace-State-and-Track-Navigation.md)、[B3 完整恢复计划](06b-Workspace-State-Restore-B3.md)、[R06/R07 源码与需求调查](../03-Multi-Instance-and-Workspace-State.md)、[presentation 历史 ADR](../../project/Midora-Project-Presentation-and-Format-3-Architecture-Decisions.md)。
 
 ## 1. 目标、输入、输出和非目标
 

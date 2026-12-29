@@ -42,7 +42,7 @@
 
 ## 2. 普通入口源码复核
 
-基线 `0a0ebb4`，静态阅读，非运行结论。[原调查 §5](../03-Multi-Instance-and-Workspace-State.md#r04-open) 早于 [C4e](../../Midora-C4e-Desktop-Rollout-2026-12-18.md)；下表区分已有能力和缺口。
+基线 `0a0ebb4`，静态阅读，非运行结论。[原调查 §5](../03-Multi-Instance-and-Workspace-State.md#r04-open) 早于 [C4e](../../coordination/Midora-C4e-Desktop-Rollout-2026-12-18.md)；下表区分已有能力和缺口。
 
 | 位置 | 已有行为 | 实施切入点 |
 |---|---|---|

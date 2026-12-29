@@ -266,7 +266,7 @@
 
 **主播放需求追踪：** 当前工程修订、播放起止、监听快照、有效音频配置 → 校验和正式编译 → 对应范围 canonical → 实际采样率下的播放计划 → 同一 Worker 的 Unit 合成/命中、混音、Master、Limiter、WASAPI。输出应与正确参考逐帧对齐。测量与临时状态只属于任务或会话，不写工程、偏好、Undo、Modified、canonical 或缓存身份。无效输入、拒绝、取消、设备失效、协议错误和超时分开报告；不得改成成功或无期限等待。
 
-**试听需求追踪：** 事件乐器、SubVoice、定长与音色选择器的正式预览按各自冻结输入、受控编译上下文、canonical 和真实设备格式输出。钢琴卷帘的纯音高是[已批准的独立手势反馈](../Midora-Persistent-Audio-Worker-Event-Lanes-and-Pitch-Audition-Design.md#L49)，不解释音乐、不进入编译、缓存或项目。都要记住触发对象、手势/请求代、失效与收尾；错误归对应任务，试听失败不能撤销合法编辑。
+**试听需求追踪：** 事件乐器、SubVoice、定长与音色选择器的正式预览按各自冻结输入、受控编译上下文、canonical 和真实设备格式输出。钢琴卷帘的纯音高是[已批准的独立手势反馈](../audio/Midora-Persistent-Audio-Worker-Event-Lanes-and-Pitch-Audition-Design.md#L49)，不解释音乐、不进入编译、缓存或项目。都要记住触发对象、手势/请求代、失效与收尾；错误归对应任务，试听失败不能撤销合法编辑。
 
 | 标记 | 源码核对入口与必须拆开的时间 |
 |---|---|
@@ -372,7 +372,7 @@ d0.1 先建基线；d0.2 先处理必需的供给与取消正确性。d0.3 设�
 
 #### 30 A｜映射读实际按住时长，声音只从未渲染处变化
 
-P2 Gate 打开时映射仍读 `Int64.MaxValue`，即使启动前已收到松键也不改成事后已知长度重编整段。松键冻结实际输入长度与[生效所用的未渲染前沿](../Midora-Held-Preview-Causal-Gate-Requirement-Trace.md#L12)是两件事。[当前桌面入口](../../src/midora-desktop/Midora.Desktop/DesktopSessionController.cs#L1091)未传最终长度，[控制器](../../src/midora-core/Midora.Playback/PlaybackController.cs#L613)默认从消费帧反算且最低 1 Tick；旧[播放测试](../../src/midora-core/Midora.Playback.Tests/PlaybackTests.cs#L1470)覆盖的是这个默认分支。[任务层已允许显式传入长度](../../src/midora-core/Midora.Application/ApplicationTaskCoordinator.cs#L373)。后续让两种 P2 模式都走显式输入，保留底层默认分支和[编译器分离断言](../../src/midora-core/Midora.Compiler.Tests/PreviewCompilerTests.cs#L389)。
+P2 Gate 打开时映射仍读 `Int64.MaxValue`，即使启动前已收到松键也不改成事后已知长度重编整段。松键冻结实际输入长度与[生效所用的未渲染前沿](../audio/Midora-Held-Preview-Causal-Gate-Requirement-Trace.md#L12)是两件事。[当前桌面入口](../../src/midora-desktop/Midora.Desktop/DesktopSessionController.cs#L1091)未传最终长度，[控制器](../../src/midora-core/Midora.Playback/PlaybackController.cs#L613)默认从消费帧反算且最低 1 Tick；旧[播放测试](../../src/midora-core/Midora.Playback.Tests/PlaybackTests.cs#L1470)覆盖的是这个默认分支。[任务层已允许显式传入长度](../../src/midora-core/Midora.Application/ApplicationTaskCoordinator.cs#L373)。后续让两种 P2 模式都走显式输入，保留底层默认分支和[编译器分离断言](../../src/midora-core/Midora.Compiler.Tests/PreviewCompilerTests.cs#L389)。
 
 - **输入值。** [30 A](#q-aud30) 统一完整事件乐器与指定 SubVoice 的正常按下/抬起。以同一单调时钟的输入时间戳计算 `Δt = 抬起时间 − 按下时间`，按本次预览冻结的 Tempo 和 TPQN，`gateLength = max(1, round(Δt秒 × BPM × TPQN / 60))`。只在最后取整，恰好半 Tick 向上。计入准备或 Buffering 期间仍按住的时间，不包括松开后排队、后台收尾和尾音。不用回调次数、消费帧或异步处理通知的时间反推。
 - **例子。** 120 BPM、TPQN 480，按下后 50 ms 抬起，200 ms 时才准备好：映射冻结 **48 Tick**，不是 1 Tick 或 192 Tick，也不再等 50 ms 才处理松键。在独立测试中改用其他采样率、改从非零光标启动或松开时已经输出，保持实际按住时长、TPQN 与预览速度相同，仍是 48 Tick。任务中途设备失效或实际格式与已采用的计划不符，另按设备错误处理。
@@ -426,7 +426,7 @@ P2 Gate 打开时映射仍读 `Int64.MaxValue`，即使启动前已收到松键�
 
 #### 纯音高的规格与实现差异（28 的依据）
 
-1. **音色来源已有决定。** SRS §13.22.7、§13.24.5、§18.2.3～4、§20 对应验收与 INV-039 仍有将琴键/放置归入正式预览的旧描述；[后续明确决定](../Midora-Persistent-Audio-Worker-Event-Lanes-and-Pitch-Audition-Design.md#L49)、[ADR-UI-032](../Midora-WPF-UI-Architecture-Decisions.md#L234) 与 [ADR-AUDIO-011](../Midora-Audio-Backend-Architecture-Decisions.md#L219)区分了辨音和正式预览。沿用纯音高，不引入当前轨道 Program、Mapping 或 M/S；不改底部键盘和音色选择器。正式实施时按 [12 A](18-Batch-VI-Decisions.md#q-aud12)核对、同步必要依据，不把旧冲突扩大为本轮改音色。
+1. **音色来源已有决定。** SRS §13.22.7、§13.24.5、§18.2.3～4、§20 对应验收与 INV-039 仍有将琴键/放置归入正式预览的旧描述；[后续明确决定](../audio/Midora-Persistent-Audio-Worker-Event-Lanes-and-Pitch-Audition-Design.md#L49)、[ADR-UI-032](../desktop/Midora-WPF-UI-Architecture-Decisions.md#L234) 与 [ADR-AUDIO-011](../audio/Midora-Audio-Backend-Architecture-Decisions.md#L219)区分了辨音和正式预览。沿用纯音高，不引入当前轨道 Program、Mapping 或 M/S；不改底部键盘和音色选择器。正式实施时按 [12 A](18-Batch-VI-Decisions.md#q-aud12)核对、同步必要依据，不把旧冲突扩大为本轮改音色。
 2. **纯音高不等于绕过输出保护。** 对照[原有风险记录](../Midora-Next-Development-Requirements-2026-09-11/02-Instrument-Changes-and-Lanes.md#L41)，[后端入口](../../src/midora-core/Midora.Playback.BassWasapi/BassWasapiChildPlaybackBackend.cs#L368)、[试听流建立](../../src/midora-audio/Midora.Audio.Bass.Worker/Program.cs#L1745)与[取样](../../src/midora-audio/Midora.Audio.Bass.Worker/Program.cs#L1889)显示 voices 固定 500，[设备回调](../../src/midora-audio-device/Midora.AudioDevice.BassWasapi/Internals/BassWasapiOutputDevice.cs#L405)拉取时执行解码，检查的路径未见正式 Master → Limiter 处理。**这是源码差异，不是已复现的听感故障，也不是已证明的卡顿原因。**
 3. **先静默验证。** 捕获本任务到设备前的受控测试输出，不录系统音频。分别改变主音量、Limiter 开关、实时 voices 设置和实际格式，用同源参考核对增益、限幅、前瞻及设备切换；单音不足以证明 voices 上限，须核对实际设置。验证回调只消费就绪帧、无常规分配/阻塞，不把合成从其他线程移入回调。不能假定调低主音量就能安全试声；无法确认输出电平时不做该路径实声测试。按 [28 A](#q-aud28) 在本阶段先处理确认的差异，以校正后版本作提速参考并分别报告校正成本与提速，不能用旧路径少做工作的成绩评价正式候选。
 
@@ -464,4 +464,4 @@ P2 Gate 打开时映射仍读 `Int64.MaxValue`，即使启动前已收到松键�
 - **硬门不变。** 对正确参考逐条核对事件和来源、首末有效帧及总帧数，确定性路径逐帧核 PCM。异常欠载、首段等待转成播放中卡顿、取消不安全、错误复用、资源泄漏或活动热路径非零分配均不得计通过。保留强制故障和未复现记录；大型组渐增，接近 9 GB 或余量不足安全停测。
 - **交付物：** 可重复调用的播放验证包增量、逐次原始数据和配对读数、S0～S5 主播放与 P1～P4 试听分表、短按去向与松键延迟、设备复用收益表、主播放落点与 PW 各层的命中/浪费及交互对照、PW3 安全准入及增量资源账目、未证实的假设和未测项、各候选保留/撤回理由及 VI-d/e 复测清单。体验检查纳入[合并批](19-Batch-VI-Verification.md#uat)，不另增一轮。
 
-**约束来源：** [SRS 第 13 章](../Midora-SRS-Initial-Release-v0.1/13-Playback-and-Preview.md) 的范围恢复、设备实际格式、输出保护、缓存与水位、§13.21～24、§13.31 的预览边界及 §9.7.7、§12.2.4 的映射与因果 Gate，[不变量](../Midora-SRS-Initial-Release-v0.1/22-Requirement-Locator-and-Cross-System-Invariants.md)（含 INV-018/039/067/070/079/082/089/119/124/126/133）和 [音频 ADR](../Midora-Audio-Backend-Architecture-Decisions.md#L217)。保留 VI-a2 停止、b1 端点、b2 零帧和同帧正确性。实施时按 [规格边界](17-Batch-VI-Implementation-Plan.md#contracts) 处理；本次不改 SRS、ADR、软件或验证包。
+**约束来源：** [SRS 第 13 章](../Midora-SRS-Initial-Release-v0.1/13-Playback-and-Preview.md) 的范围恢复、设备实际格式、输出保护、缓存与水位、§13.21～24、§13.31 的预览边界及 §9.7.7、§12.2.4 的映射与因果 Gate，[不变量](../Midora-SRS-Initial-Release-v0.1/22-Requirement-Locator-and-Cross-System-Invariants.md)（含 INV-018/039/067/070/079/082/089/119/124/126/133）和 [音频 ADR](../audio/Midora-Audio-Backend-Architecture-Decisions.md#L217)。保留 VI-a2 停止、b1 端点、b2 零帧和同帧正确性。实施时按 [规格边界](17-Batch-VI-Implementation-Plan.md#contracts) 处理；本次不改 SRS、ADR、软件或验证包。

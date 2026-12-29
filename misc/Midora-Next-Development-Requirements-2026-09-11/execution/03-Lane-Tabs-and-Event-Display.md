@@ -282,13 +282,13 @@ A4a 只是总计划 A4 中 R12／R29 的可独立验收子集，不把 P2 升为
 
 基线 `10afe2e9`。三宿主共用 LaneTabSession／LaneTabHost／LaneTabHeader、target 目录及单活动内容容器；删除旧 LANE 下拉工具栏。Direct 冷摘要按不可变源后台扫描一次，SubVoice 页元数据保存精确记录数，编辑后用实际 old/new root 更新；未知显示 Counting、读取失败明确 unavailable，不冒充 0。普通视图状态仅在会话中保持，Format 4 和音乐语义不变。
 
-实际测试与预算详见 [A2b 报告](../../Midora-A2b-Instrument-Changes-and-Lane-Tabs-Implementation-2026-09-14.md)。AUTO-LANE-01／02／04 已有三宿主 Tab 结构、精确计数、独立轴、隐藏重开、显式导航、选择不隐式导航、受控 DPI 的自动证据。AUTO-LANE-03／05／06 已有部分更新／取消／卸载及数据层大样本证据；没有声称随机命令全部组合、真实 UI 帧时序 p95/p99、百万包装与全部 I/O 故障注入已完成。
+实际测试与预算详见 [A2b 报告](../../desktop/Midora-A2b-Instrument-Changes-and-Lane-Tabs-Implementation-2026-09-14.md)。AUTO-LANE-01／02／04 已有三宿主 Tab 结构、精确计数、独立轴、隐藏重开、显式导航、选择不隐式导航、受控 DPI 的自动证据。AUTO-LANE-03／05／06 已有部分更新／取消／卸载及数据层大样本证据；没有声称随机命令全部组合、真实 UI 帧时序 p95/p99、百万包装与全部 I/O 故障注入已完成。
 
-人工状态：LANE-01～06 全部通过，含 LANE-02 及五项交互返修。根因、修复、精简复验和用户原答见 [A2b 报告 §8](../../Midora-A2b-Instrument-Changes-and-Lane-Tabs-Implementation-2026-09-14.md#8-2026-09-15-验收返修)。本次按用户要求记录、提交／推送；R12／R29 与 A3 没有提前实施，不本地发布。未穷尽的工程验证门不因人工通过而更改。
+人工状态：LANE-01～06 全部通过，含 LANE-02 及五项交互返修。根因、修复、精简复验和用户原答见 [A2b 报告 §8](../../desktop/Midora-A2b-Instrument-Changes-and-Lane-Tabs-Implementation-2026-09-14.md#8-2026-09-15-验收返修)。本次按用户要求记录、提交／推送；R12／R29 与 A3 没有提前实施，不本地发布。未穷尽的工程验证门不因人工通过而更改。
 
 ## 9. A4a 实施记录（2026-09-15）
 
-基线 `59bf911`。R12/R29 的产品接线已完成，UAT-A4a 六项待用户验收；本轮没有提交、推送、发布或 computer-use。实现、测试命令、实际耗时/分配和未穷尽工程矩阵见 [A4a 报告](../../Midora-A4a-Event-Display-Implementation-2026-09-15.md)。
+基线 `59bf911`。R12/R29 的产品接线已完成，UAT-A4a 六项待用户验收；本轮没有提交、推送、发布或 computer-use。实现、测试命令、实际耗时/分配和未穷尽工程矩阵见 [A4a 报告](../../desktop/Midora-A4a-Event-Display-Implementation-2026-09-15.md)。
 
 - T-VAL-01～05：集中 CC 显示描述，图形/列表/属性/Initial State/批量工具接线，混合 CC 按各自 target 编码；Event Batch/Generator profile v2，安全校验、旧 Preset 提示和 Help 两层对照。音乐数据/Mapping/Format 4 不变。
 - T-STEP-01～05：自身目标的范围/前驱和 formal order，设备列摘要与独立辅助线瓦片，默认 Lines 开关、不命中、crop 外弱化/模板末尾裁剪；目标/修订/缩放隔离，关闭取消辅助请求。
@@ -297,6 +297,6 @@ A4a 只是总计划 A4 中 R12／R29 的可独立验收子集，不把 P2 升为
 
 ## 10. A4a 验收后修订（2026-09-17）
 
-用户确认原 A4a“大体全部验收通过”，同时明确 D-STEP05：除 Vel.／Inst. 外全部 Lane 均有位置辅助线；逐 Lane 工具栏开关改为程序级 Appearance 全局设置。样例的 8 条 MIDORA1316 已确认来自 A2b 生成器遗漏 Step，而不是辅助线；修生成器并另存安全修正版，不放宽正式验证。实现、自动证据、修正版位置及局部复验见 [本轮记录](../../Midora-A4a-Acceptance-Followup-2026-09-17.md)。实施轮未提交、推送或发布。
+用户确认原 A4a“大体全部验收通过”，同时明确 D-STEP05：除 Vel.／Inst. 外全部 Lane 均有位置辅助线；逐 Lane 工具栏开关改为程序级 Appearance 全局设置。样例的 8 条 MIDORA1316 已确认来自 A2b 生成器遗漏 Step，而不是辅助线；修生成器并另存安全修正版，不放宽正式验证。实现、自动证据、修正版位置及局部复验见 [本轮记录](../../desktop/Midora-A4a-Acceptance-Followup-2026-09-17.md)。实施轮未提交、推送或发布。
 
 2026-09-17 用户明确确认 Lines 优化验收通过，并要求记录、提交、推送；本次按该授权归档，不开始 A4b/B/C、不本地发布。进一步的逻辑参数专用类型／统一写入边界强化按 `DEFER-LPARAM-01` 延期，未选定或实施方案。既有 Step-only 契约和样例修复保留；修正版已自动编译为 0 诊断，不将用户对 Lines 的验收扩大为单独确认修正版人工结果。

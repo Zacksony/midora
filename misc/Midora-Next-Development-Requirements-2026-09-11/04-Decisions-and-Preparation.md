@@ -215,7 +215,7 @@ Properties：SettingsCogMultipleRegular
 
 **补充问答：** 2026-09-14 归纳（非改写用户原答）：SubVoice 模板长度手柄达到合法最小长度时停止缩小，显示实际生效的 delta，不报错。最小长度受内容、Loop、Pre-Roll 等正式约束影响。
 
-**确认状态：** 已确认；2026-09-17 A4b 已实施且用户明确验收通过，见 [实施报告](../Midora-A4b-Template-Timeline-Feedback-2026-09-17.md)。原答不变。
+**确认状态：** 已确认；2026-09-17 A4b 已实施且用户明确验收通过，见 [实施报告](../desktop/Midora-A4b-Template-Timeline-Feedback-2026-09-17.md)。原答不变。
 
 ### D-UI06 — 编译百分比
 
@@ -229,7 +229,7 @@ Properties：SettingsCogMultipleRegular
 
 **补充问答：** 2026-09-14 归纳（非改写用户原答）：有可靠 total 才显示百分比，否则显示阶段；不为计量额外全量预扫描。用户允许在实测有不可接受的编译时间倒退时放弃此需求。
 
-**确认状态：** 已确认；2026-09-17 A4b 已实施且用户明确验收通过，开销测量与限制见 [实施报告](../Midora-A4b-Template-Timeline-Feedback-2026-09-17.md)。原答不变。
+**确认状态：** 已确认；2026-09-17 A4b 已实施且用户明确验收通过，开销测量与限制见 [实施报告](../desktop/Midora-A4b-Template-Timeline-Feedback-2026-09-17.md)。原答不变。
 
 ### D-UI07 — All Tracks 首次适配与小窗口
 
@@ -243,7 +243,7 @@ Properties：SettingsCogMultipleRegular
 
 **补充问答：** 2026-09-14 归纳（非改写用户原答）：改为 ≥3 device pixels/key；首次有效布局取最接近完整显示 128 键的整数高度，小窗口保留 3px 下限并允许滚动，不再要求 ≥4。
 
-**确认状态：** 已确认；2026-09-17 A4b 已实施且用户明确验收通过，见 [实施报告](../Midora-A4b-Template-Timeline-Feedback-2026-09-17.md)。原答不变。
+**确认状态：** 已确认；2026-09-17 A4b 已实施且用户明确验收通过，见 [实施报告](../desktop/Midora-A4b-Template-Timeline-Feedback-2026-09-17.md)。原答不变。
 
 ### D-UI08.a — 播放中 SoundFont 快捷入口
 
@@ -1824,7 +1824,7 @@ Q1 95 项和 [§13 Q2 9 项](#13-q2-补充问题2026-09-14) 均已回答，原 3
 
 **补充问答：** 本轮不是待选建议。实现以原点的显示 y 连线；Imported Meta／SysEx 沿用固定 y，不解释 payload。保留默认开启，程序设置缺新字段时同样开启；成功保存后统一更新当前及以后打开的适用 Lane。取消／保存失败不发布 draft。只改变显示，不改变曲线、编译、Project Modified、Undo 或 Worker 生命周期。
 
-**确认状态：** 已实施，2026-09-17 用户明确确认 Lines 优化验收通过；规格承接于 SRS §17.2.2／§18.2.10、INV-122。验收记录见 [A4a 跟进记录](../Midora-A4a-Acceptance-Followup-2026-09-17.md)。
+**确认状态：** 已实施，2026-09-17 用户明确确认 Lines 优化验收通过；规格承接于 SRS §17.2.2／§18.2.10、INV-122。验收记录见 [A4a 跟进记录](../desktop/Midora-A4a-Acceptance-Followup-2026-09-17.md)。
 
 ### DEFER-LPARAM-01 — 逻辑参数写入边界约束强化（延期）
 

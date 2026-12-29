@@ -186,7 +186,7 @@
 
 ### DX2 · 停流后短时复用输出设备（独立任务，人工验收通过）
 
-[Q-AUD32 选 A](28-Batch-VI-d0.md#follow-up)。不阻塞 VI-d，不改 VI-d0 的 D1 对照。[ADR-AUDIO-028](../Midora-Audio-Backend-Architecture-Decisions.md) 仅替代 ADR-AUDIO-027 的单任务持有约束。见 [SRS §13.14.9](../Midora-SRS-Initial-Release-v0.1/13-Playback-and-Preview.md)、INV-137、[独立实施和工程复测](31-DX2-Stopped-Output.md)。
+[Q-AUD32 选 A](28-Batch-VI-d0.md#follow-up)。不阻塞 VI-d，不改 VI-d0 的 D1 对照。[ADR-AUDIO-028](../audio/Midora-Audio-Backend-Architecture-Decisions.md) 仅替代 ADR-AUDIO-027 的单任务持有约束。见 [SRS §13.14.9](../Midora-SRS-Initial-Release-v0.1/13-Playback-and-Preview.md)、INV-137、[独立实施和工程复测](31-DX2-Stopped-Output.md)。
 
 - **可复用的范围：** 同一工程会话、同一 Worker 内，主播放、事件乐器底部键盘（含指定 SubVoice）、正式定长试听和音色选择器可依次复用同一兼容输出连接。纯音高提示 P1 仍单独让位。只有真实使用后才可短留，最长 5 秒；不提前开设备，不靠静音保活。
 - **交接条件：** 自然结束或主动停止分别按原规则收尾。确认已停流、清空输出并解绑旧回调后，只保留连接，不保留旧音、合成器或 Limiter 状态；编辑解锁不等 5 秒。接管前复核端点和实际格式。超时、切换或关闭工程、相关设置改变、Reset、进程或设备异常时释放，旧任务不得误关新任务。
@@ -241,7 +241,7 @@
 [Worker](../../src/midora-audio/Midora.Audio.Bass.Worker/Program.cs) 的首轮合并时设备仍工作，不能把两次 40 ms 相加当静音。先对照原重置链，在同一时刻计算旧有效输出能消费到哪里、哪些已提交无法撤回、哪些可安全替换。只提前做不依赖最终位置的准备；不得播放到更晚的方便位置再切。若不能同时保证状态、限幅历史、旧输出撤销和控制延迟，不启用不断设备的方案。
 
 - 已发声位置、已交付给回调的位置和 producer 位置不同。必须从实际可观察的可听边界开始替换。新事件后缀按代追加，不截旧文件；旧代可读至显式 Seek，同一锁内重设 reader，各次晚到记录仍受 Seek 持续下界约束，等于下界不能丢。已 bypass 的 owner 在本次播放代不因解除 Solo 就转回旧 PCM。
-- 按 [05 A](18-Batch-VI-Decisions.md#q-aud05) 先验 f1，再单列 f2。未提交的候选可撤销，退回已验证重置路径；已发布后不能猜测回滚，按协议进入恢复或显式任务失败。连续切换、与 Buffering 相互抢占、停止和接近曲尾均需逐帧对照。保留 [ADR-AUDIO-016～019、021/022](../Midora-Audio-Backend-Architecture-Decisions.md)，若改变重置顺序先立替代 ADR。
+- 按 [05 A](18-Batch-VI-Decisions.md#q-aud05) 先验 f1，再单列 f2。未提交的候选可撤销，退回已验证重置路径；已发布后不能猜测回滚，按协议进入恢复或显式任务失败。连续切换、与 Buffering 相互抢占、停止和接近曲尾均需逐帧对照。保留 [ADR-AUDIO-016～019、021/022](../audio/Midora-Audio-Backend-Architecture-Decisions.md)，若改变重置顺序先立替代 ADR。
 
 <a id="loop"></a>
 
@@ -322,6 +322,6 @@
 | d～f | §13.10、13.19、[§24.9](../Midora-SRS-Initial-Release-v0.1/24-Arrangement-Hierarchy-and-Preview.md)、INV-011/060/065/067/068/070/071/132 | 工作区与读取预算、监听真实切换位置、原子拒绝和安全退路；不改 canonical 合同。改变设备重置/发布先更新相关 ADR |
 | g～i | [§4.1.4](../Midora-SRS-Initial-Release-v0.1/04-Time-Conductor-and-Global-Musical-Events.md)、§13.3～10、13.15～19、13.30、§17 状态栏与 §19.10、INV-018/021/043/067/068/070 | 首段与圈坐标、手动交接与待播跳转顺序、非循环终点、连续能力拒绝及来源保留、恢复边界、播放内存与配额、临时事件流复用、命令和状态版本。涉及正式合同才同步改正文、[定位表与不变量](../Midora-SRS-Initial-Release-v0.1/22-Requirement-Locator-and-Cross-System-Invariants.md) |
 
-**已发现的历史差异：** §13.30 原写控制 ABI v4、单副本 seqlock 和最多 1,024 次重试。[实际控制实现](../../src/midora-audio/Midora.Audio/SharedAudioWorkerControl.cs) 与 [ADR-AUDIO-021/022](../Midora-Audio-Backend-Architecture-Decisions.md) 已到 v9：读者持有已发布快照槽，恢复命令带缺帧序号。VI-b1 已按 12 A 同步 §13.30 和 INV-134，未变更 ABI。后续按当前可工作行为保留，不能按旧描述回退。§13.19.13 事件文件的独立 seqlock 仍然有效。控制环的 **1,024 条命令容量** 和旧状态读取重试数也不是一回事。
+**已发现的历史差异：** §13.30 原写控制 ABI v4、单副本 seqlock 和最多 1,024 次重试。[实际控制实现](../../src/midora-audio/Midora.Audio/SharedAudioWorkerControl.cs) 与 [ADR-AUDIO-021/022](../audio/Midora-Audio-Backend-Architecture-Decisions.md) 已到 v9：读者持有已发布快照槽，恢复命令带缺帧序号。VI-b1 已按 12 A 同步 §13.30 和 INV-134，未变更 ABI。后续按当前可工作行为保留，不能按旧描述回退。§13.19.13 事件文件的独立 seqlock 仍然有效。控制环的 **1,024 条命令容量** 和旧状态读取重试数也不是一回事。
 
 **回退单位：** a1 的读写成对撤回、a3 单独撤回，c 回到现有提示；d0 各项独立撤回且保留起播测量与正确性断言；d 的三个步骤与 e 可分别撤回；f2 可退回已验证的 Worker 重置流程；g～i 任何一项不通过，对应路径不启用，主端与 Worker 必须一同回退到同版本。这里指开发版本成对撤回，不是允许运行时在连续循环不可用时偷偷切换到旧实现。b2 的正确性断言不能随性能优化撤回。均不得靠放宽阈值、取消既有验证、增大默认缓冲或引入新的项目持久化字段通过验收。

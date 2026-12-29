@@ -1,6 +1,6 @@
 # 执行计划 02：乐器变化点与统一音色选择器
 
-日期：2026-09-15。范围：R27（P0）；交付切片 A2a／A2b。当前状态：**A2a、A2b 全编辑／List 及 Inst. 交互返修人工通过** 。完整工程门尚未全部关闭，最新已跑、失败后复测及未跑项见 [A2b 实施记录](../../Midora-A2b-Instrument-Changes-and-Lane-Tabs-Implementation-2026-09-14.md)，不得将本状态理解为全部压力矩阵已通过。
+日期：2026-09-15。范围：R27（P0）；交付切片 A2a／A2b。当前状态：**A2a、A2b 全编辑／List 及 Inst. 交互返修人工通过** 。完整工程门尚未全部关闭，最新已跑、失败后复测及未跑项见 [A2b 实施记录](../../desktop/Midora-A2b-Instrument-Changes-and-Lane-Tabs-Implementation-2026-09-14.md)，不得将本状态理解为全部压力矩阵已通过。
 
 总入口：[执行计划索引](00-Execution-Plan.md)。需求依据：[需求 02](../02-Instrument-Changes-and-Lanes.md)、[唯一问答入口 04](../04-Decisions-and-Preparation.md)、[Q1／Q2 汇总 05](../05-Decision-Summary-and-Q2-2026-09-14.md)。本文件是已确认需求的工程拆解和阶段状态记录，不是新的答卷、SRS 或 ADR；不改变用户原答。实施证据分别在 §7／8 和对应报告，不以规划取代验证。
 
@@ -186,7 +186,7 @@ R28 的新 Tab 壳和摘要可与本专题后段并行；A2a 不依赖 R12／R29
 
 ## 7. A2a 实施记录（2026-09-14）
 
-基线 `7b4866d0`，实施轮按“实施下一阶段”开始 A2a，当时不提交／推送，不生成 dist，不使用 computer-use。设计见 [A2a ADR](../../Midora-A2a-Instrument-Changes-ADR-2026-09-14.md)，文件定位、实际命令、测试数字、失败／未跑项及 6 项可操作检查见 [实施与验收记录](../../Midora-A2a-Instrument-Changes-Implementation-2026-09-14.md)。原问题与用户原回答不改写。
+基线 `7b4866d0`，实施轮按“实施下一阶段”开始 A2a，当时不提交／推送，不生成 dist，不使用 computer-use。设计见 [A2a ADR](../../desktop/Midora-A2a-Instrument-Changes-ADR-2026-09-14.md)，文件定位、实际命令、测试数字、失败／未跑项及 6 项可操作检查见 [实施与验收记录](../../desktop/Midora-A2a-Instrument-Changes-Implementation-2026-09-14.md)。原问题与用户原回答不改写。
 
 | 完整门 | 本轮实际证据／保留项 |
 |---|---|
@@ -206,6 +206,6 @@ R28 的新 Tab 壳和摘要可与本专题后段并行；A2a 不依赖 R12／R29
 
 基线 `10afe2e9`；本轮已开放完整包装的 Move／Ctrl-Duplicate、Copy／Cut／Paste／Delete、水平 Flip／Scale／Quantize／Mixed Properties，并将包装合并进 List 的一行与真实成员选择。新建、批改、复制及载入的关联使用有界双索引与分页，Undo 复用不可变根；不改 Format 4 wire、不把显示行为放入 canonical。
 
-实际命令覆盖、自动回归、40 万包装与真实 MIDI 数据层实验、失败后修正及剩余压力门均以 [A2b 报告](../../Midora-A2b-Instrument-Changes-and-Lane-Tabs-Implementation-2026-09-14.md) 为准。AUTO-IN-07／08 已有两种 owner 的命令、碰撞、选择、取消、跨类型粘贴、保存重开与 List 集成证据；并非所有百万级组合、native 故障和完整 UI 尾延迟均已测。T-IN-10 保留未穷尽门，不据此改写 A2a 原记录。
+实际命令覆盖、自动回归、40 万包装与真实 MIDI 数据层实验、失败后修正及剩余压力门均以 [A2b 报告](../../desktop/Midora-A2b-Instrument-Changes-and-Lane-Tabs-Implementation-2026-09-14.md) 为准。AUTO-IN-07／08 已有两种 owner 的命令、碰撞、选择、取消、跨类型粘贴、保存重开与 List 集成证据；并非所有百万级组合、native 故障和完整 UI 尾延迟均已测。T-IN-10 保留未穷尽门，不据此改写 A2a 原记录。
 
-人工状态：UAT-A2b-IN-01～06 **已通过** ；Inst. Add Lane／创建预览／蓝色框选／中键平移及 Lane Tab 重排返修也已获用户确认，不要求重测整套批改。原答和完整归档见 [报告 §8.3](../../Midora-A2b-Instrument-Changes-and-Lane-Tabs-Implementation-2026-09-14.md#83-人工验收归档2026-09-15)。本次按用户要求记录、提交／推送，不发布，不进入 A3；未跑工程门保持原记录。
+人工状态：UAT-A2b-IN-01～06 **已通过** ；Inst. Add Lane／创建预览／蓝色框选／中键平移及 Lane Tab 重排返修也已获用户确认，不要求重测整套批改。原答和完整归档见 [报告 §8.3](../../desktop/Midora-A2b-Instrument-Changes-and-Lane-Tabs-Implementation-2026-09-14.md#83-人工验收归档2026-09-15)。本次按用户要求记录、提交／推送，不发布，不进入 A3；未跑工程门保持原记录。

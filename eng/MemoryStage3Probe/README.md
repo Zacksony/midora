@@ -1,6 +1,6 @@
 # 阶段 3：同一探针的旧 / 新实现对比
 
-此工具不启动 WPF、Worker 或音频设备，不生成 `dist`。它分别引用冻结的旧、新程序集，避免把修改后的源码当作基线。原始 JSON 输出放在仓库忽略的 `.tmp/memory-stage3/`，总结保存在 `misc/Midora-Memory-Stage3-Validation-Report-2026-09-08.md`。
+此工具不启动 WPF、Worker 或音频设备，不生成 `dist`。它分别引用冻结的旧、新程序集，避免把修改后的源码当作基线。原始 JSON 输出放在仓库忽略的 `.tmp/memory-stage3/`，总结保存在 [`misc/Midora-Memory-Stage3-Validation-Report-2026-09-08.md`](../../misc/memory/Midora-Memory-Stage3-Validation-Report-2026-09-08.md)。
 
 ## 构建与运行
 

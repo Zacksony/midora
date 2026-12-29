@@ -46,6 +46,6 @@ dotnet .tmp/memory-probe/current/Midora.Persistence.Tests.dll edited '<sample.mi
 
 ## 阶段界限
 
-此工具固定阶段 1 持久化与 readonly 基线。完整操作索引见 `misc/Midora-Memory-Optimization-Coverage.md`。后续阶段的 WPF 生命周期、payload 字节预算、builder、音频计划、历史和 Compiler 展开内存还需各自工程门，不能从 M01 的较低峰值推论它们已修复。
+此工具固定阶段 1 持久化与 readonly 基线。完整操作索引见 [`misc/Midora-Memory-Optimization-Coverage.md`](../../misc/memory/Midora-Memory-Optimization-Coverage.md)。后续阶段的 WPF 生命周期、payload 字节预算、builder、音频计划、历史和 Compiler 展开内存还需各自工程门，不能从 M01 的较低峰值推论它们已修复。
 
 `Run-Regression.ps1` 串行运行阶段 1 公共正确性门并保留逐套件 TRX；依赖须先按仓库常规步骤 restore。该脚本不配置外部样本、WPF opt-in 或 BASS 环境，也不发布 Worker / `dist`。需要真实样本的 opt-in 测试是否执行，须在报告另行列明，不能只看套件 passed 总数。性能探针与回归脚本不要同时运行。

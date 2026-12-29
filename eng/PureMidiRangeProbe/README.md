@@ -19,7 +19,7 @@ dotnet <guard目录>/MemoryStage6Probe.dll guard <guard输出> 8192 2048 'C:\Pro
 
 Full/Incremental 的大型门比较 metadata/fingerprint；完整事件/source 的独立小数据 oracle 位于 Compiler/Application/MIDI Export 测试。不要只凭此探针的摘要值宣称全曲逐字节等价或音频听感已通过。
 
-已执行的 2026-09-09 三轮串行前后对照、实际计数、额外时间成本和进程峰值见 [验证报告 §3](../../misc/Midora-Pure-MIDI-Range-Correctness-Repair-Validation-2026-09-09.md)。结果不是“全部场景更快”：完整终点读取、raw 交互判定和编辑后首次范围预备确有额外成本。
+已执行的 2026-09-09 三轮串行前后对照、实际计数、额外时间成本和进程峰值见 [验证报告 §3](../../misc/memory/Midora-Pure-MIDI-Range-Correctness-Repair-Validation-2026-09-09.md)。结果不是“全部场景更快”：完整终点读取、raw 交互判定和编辑后首次范围预备确有额外成本。
 
 ## 已知正确版本之间的护栏
 

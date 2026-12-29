@@ -2,7 +2,7 @@
 
 细化日期：2026-12-14。基线：`a89332d`。**状态：C2a 已实施，仅隔离候选；C2b 正式值传输、C2c 对象命令与事务已实施，C2d 已交付。UAT-C2-01、02 均已通过人工验收。** 本文承接 R01（P2）的 T-MI-07／08，不改变 C1 验证结论、SRS、项目格式或产品入口。
 
-[执行总计划](00-Execution-Plan.md) · [专题与父编号](06-Multi-Instance-and-Clipboard.md) · [C1 §10.3 进入条件](06c-Multi-Instance-Foundation-C1.md) · [C1 工程证据 §7](../../Midora-C1-Foundation-Verification-2026-12-14.md) · [ADR-MI-001](../../Midora-C1-Coordination-ADR-2026-12-14.md) · [需求与原决定](../03-Multi-Instance-and-Workspace-State.md)
+[执行总计划](00-Execution-Plan.md) · [专题与父编号](06-Multi-Instance-and-Clipboard.md) · [C1 §10.3 进入条件](06c-Multi-Instance-Foundation-C1.md) · [C1 工程证据 §7](../../coordination/Midora-C1-Foundation-Verification-2026-12-14.md) · [ADR-MI-001](../../coordination/Midora-C1-Coordination-ADR-2026-12-14.md) · [需求与原决定](../03-Multi-Instance-and-Workspace-State.md)
 
 > **用户只需看两处：** [D-MI07.a 已选 A](../04-Decisions-and-Preparation.md#d-mi07-a) 和本文 [§9 两窗联合验收](#uat-c2)。四个内部增量合并为一轮人工验收，结果见 §9。
 
@@ -40,7 +40,7 @@ C1a～d 已实现工程基础。C1d 的 4,097 条测试适配器、真实子进�
 | C2c | T-MI-08d～f 正式事务 | C2b | 真项目 Copy/Cut/Paste、取消、冲突、后选区和双 Undo；源退出可继续 | E08～11 |
 | C2d | T-MI-07e、08g～i 窗口接线、回归与交接 | C2a＋C2c；过渡边界按 D-MI07.a | 主程序候选用相同应用服务完成两窗联测，提交 UAT 样例和证据 | E12～16＋一次 UAT |
 
-每步独立可构建和复验；先在隔离工程宿主验证，未达放行条件不切普通入口。多窗口不靠隐藏的用户配置开关开启，测试不写入日常项目／设置／剪贴板。按 §8 记录实际证据；各门的测试范围和未测项以 [C2a 实测](../../Midora-C2a-Window-Verification-2026-12-14.md) 为准。
+每步独立可构建和复验；先在隔离工程宿主验证，未达放行条件不切普通入口。多窗口不靠隐藏的用户配置开关开启，测试不写入日常项目／设置／剪贴板。按 §8 记录实际证据；各门的测试范围和未测项以 [C2a 实测](../../coordination/Midora-C2a-Window-Verification-2026-12-14.md) 为准。
 
 ## 4. C2a｜窗口、项目与进程生命周期
 
@@ -62,7 +62,7 @@ C1a～d 已实现工程基础。C1d 的 4,097 条测试适配器、真实子进�
 
 ## 5. C2b｜正式载荷与能力矩阵
 
-**T-MI-08a｜先做能力判定。** [23 类策略](../../../src/midora-core/Midora.Application/MusicClipboard/MusicContract.cs) 与 [正式对象判定](../../../src/midora-core/Midora.Application/MusicClipboard/MusicTimelinePolicy.cs) 已分离。C1 合成 `0x1001` 仅试验可读；C2b 使用独立 2/2/2 合同，[共享槽](../../../src/midora-core/Midora.Application/MusicClipboard/MusicSlot.cs) 的 `Query` 仅读索引和固定头。[实测与格式](../../Midora-C2b-Music-Verification-2026-12-14.md) 区分正式服务、协议测试和后续命令接线。
+**T-MI-08a｜先做能力判定。** [23 类策略](../../../src/midora-core/Midora.Application/MusicClipboard/MusicContract.cs) 与 [正式对象判定](../../../src/midora-core/Midora.Application/MusicClipboard/MusicTimelinePolicy.cs) 已分离。C1 合成 `0x1001` 仅试验可读；C2b 使用独立 2/2/2 合同，[共享槽](../../../src/midora-core/Midora.Application/MusicClipboard/MusicSlot.cs) 的 `Query` 仅读索引和固定头。[实测与格式](../../coordination/Midora-C2b-Music-Verification-2026-12-14.md) 区分正式服务、协议测试和后续命令接线。
 
 分别判定“允许从这里复制／剪切”“该代可读”“允许向这里粘贴”，给菜单和命令共用的拒绝原因。建议按固定头的小型描述符提供种类、子类、TPQN、兼容性与代凭据；菜单不读取全量、不长期持租约，执行时重新核验。新枚举值无策略即覆盖测试失败，不把四种类型一律改为可用。
 
@@ -121,7 +121,7 @@ C1a～d 已实现工程基础。C1d 的 4,097 条测试适配器、真实子进�
 
 ## 8. 交付前工程验证
 
-2026-12-14：[C2a 验证记录 §1～3](../../Midora-C2a-Window-Verification-2026-12-14.md) 区分 C1 前置核对、E01～04 各层证据和未测项。[C2b 验证](../../Midora-C2b-Music-Verification-2026-12-14.md) 记录 E05～07 应用层和进程级证据。[C2c 验证](../../Midora-C2c-Clipboard-Transactions-Verification-2026-12-14.md) 记录 E08～11 的应用层、工作区和独立进程证据。[C2d 验证](../../Midora-C2d-Candidate-Verification-2026-12-14.md) 记录窗口命令、E12～16、负载和未测项。§9 两项人工验收已通过，普通入口未切换。
+2026-12-14：[C2a 验证记录 §1～3](../../coordination/Midora-C2a-Window-Verification-2026-12-14.md) 区分 C1 前置核对、E01～04 各层证据和未测项。[C2b 验证](../../coordination/Midora-C2b-Music-Verification-2026-12-14.md) 记录 E05～07 应用层和进程级证据。[C2c 验证](../../coordination/Midora-C2c-Clipboard-Transactions-Verification-2026-12-14.md) 记录 E08～11 的应用层、工作区和独立进程证据。[C2d 验证](../../coordination/Midora-C2d-Candidate-Verification-2026-12-14.md) 记录窗口命令、E12～16、负载和未测项。§9 两项人工验收已通过，普通入口未切换。
 
 优先扩展 [CoordinationProbe](../../../eng/CoordinationProbe/Program.cs)、[音乐槽测试](../../../src/midora-core/Midora.Application.Tests/MusicSlotTests.cs)、[项目文件测试](../../../src/midora-desktop/Midora.Desktop.Tests/ProjectFileSessionTests.cs)、[剪贴板路由测试](../../../src/midora-desktop/Midora.Desktop.Tests/ClipboardSelectionRoutingTests.cs) 及现有对象／分页／历史测试。区分纯函数、正式应用服务、真实多进程、WPF 窗口和人工证据；每层只证明实际跑过的部分。
 
@@ -155,7 +155,7 @@ C1a～d 已实现工程基础。C1d 的 4,097 条测试适配器、真实子进�
 
 ## 9. UAT-C2｜一次双窗口验收，两项主检查
 
-**当前复验入口（win-x64）：** 使用[普通版和新生成的 A、B](../../Midora-C2d-Candidate-Verification-2026-12-14.md#rebuild)。用 File → Open 打开 A.midora；通过 File → New Window 再打开同一子目录的 B.midora。不要直接双击关联文件。样例是可丢弃的真实项目，均 TPQN 480，Segment 自 0 起、长 1,920，已选 CC11，钢琴和 Lane 吸附均关闭；下文均为 Segment 内 Tick。无需配置音色库或播放。
+**当前复验入口（win-x64）：** 使用[普通版和新生成的 A、B](../../coordination/Midora-C2d-Candidate-Verification-2026-12-14.md#rebuild)。用 File → Open 打开 A.midora；通过 File → New Window 再打开同一子目录的 B.midora。不要直接双击关联文件。样例是可丢弃的真实项目，均 TPQN 480，Segment 自 0 起、长 1,920，已选 CC11，钢琴和 Lane 吸附均关闭；下文均为 Segment 内 Tick。无需配置音色库或播放。
 
 **复位：** 关闭样例不保存，必要时重新生成新样例，不覆盖旧文件。C2 原验收记录对应当时的隔离候选；普通入口自 C4e 起已支持多窗口。
 
@@ -167,7 +167,7 @@ C1a～d 已实现工程基础。C1d 的 4,097 条测试适配器、真实子进�
   1. A 再复制上述两音，关闭 A 窗口，按正常流程处理未保存提示。用任意普通文本框复制一段易识别文字，在 B 的文本编辑框粘贴确认是文字，取消文字编辑。
   2. B 回到钢琴卷帘，在空白 Tick 960 粘贴。应出现两音 `960/1008`，而非 CC11 或文字；两音都选中，可继续编辑。清空测试音乐槽后音乐 Paste 不再可用，文本仍可粘贴；回到 B 撤销／重做刚才的音符仍成功。
 
-**验收结论（2026-12-14）：** 首轮仅 B 重开 A 时出现任务栏闪烁、A 未到前台；其余步骤均通过。按 [ADR §12](../../Midora-C1-Coordination-ADR-2026-12-14.md) 补充定向授权并重建候选后，用户确认该项复验通过。C2 两项人工验收收口，未测工程场景仍按 [C2d 验证 §3、§6](../../Midora-C2d-Candidate-Verification-2026-12-14.md) 单列。
+**验收结论（2026-12-14）：** 首轮仅 B 重开 A 时出现任务栏闪烁、A 未到前台；其余步骤均通过。按 [ADR §12](../../coordination/Midora-C1-Coordination-ADR-2026-12-14.md) 补充定向授权并重建候选后，用户确认该项复验通过。C2 两项人工验收收口，未测工程场景仍按 [C2d 验证 §3、§6](../../coordination/Midora-C2d-Candidate-Verification-2026-12-14.md) 单列。
 
 上述两项只记录用户实际确认的结果。窗口无法定位时记录是否忙、是否只给提示、是否错误替换，不把“没抢到前台”误判为出现第二份可写项目。可用录入格式：`编号 / 候选提交 / 实际结果 / 通过或阻塞 / 最短复现`。
 

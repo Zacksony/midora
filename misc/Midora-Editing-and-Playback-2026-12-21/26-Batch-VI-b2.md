@@ -1,6 +1,6 @@
 # VI-b2｜采样边界、无帧生命周期与事件窗口
 
-[计划](17-Batch-VI-Implementation-Plan.md#zero) · [Z1～Z6](19-Batch-VI-Verification.md#zero-cases) · [Q-AUD06、07、12](18-Batch-VI-Decisions.md#q-aud06) · [Q-AUD13、14](20-Batch-VI-Follow-up.md#q-aud13) · [ADR-AUDIO-026](../Midora-Audio-Backend-Architecture-Decisions.md)
+[计划](17-Batch-VI-Implementation-Plan.md#zero) · [Z1～Z6](19-Batch-VI-Verification.md#zero-cases) · [Q-AUD06、07、12](18-Batch-VI-Decisions.md#q-aud06) · [Q-AUD13、14](20-Batch-VI-Follow-up.md#q-aud13) · [ADR-AUDIO-026](../audio/Midora-Audio-Backend-Architecture-Decisions.md)
 
 **结论。** 零帧播放、整圈 / 残圈、预览、文件准备、末端关音及冷热缓存的[最终复核](#final-check)通过；同探针下，b1 的 63 条采样边界差异已清零。这不代表全部播放性能达标。[20/5 ms 首批欠载](#small-buffer)前后版均复现，[400 轨高密度冷播](#reverse)分配量下降但 CPU 上升。两者保留实测结果，分别交 VI-d0、VI-d 跟进。
 

@@ -1,6 +1,6 @@
 # 22｜VI-a1 · 停止时的直接 PCM 缓存接收
 
-[计划](17-Batch-VI-Implementation-Plan.md#stop) · [基线](21-Batch-VI-Baseline.md) · [验证门 S1/S2](19-Batch-VI-Verification.md#stop) · [ADR-AUDIO-023](../Midora-Audio-Backend-Architecture-Decisions.md)
+[计划](17-Batch-VI-Implementation-Plan.md#stop) · [基线](21-Batch-VI-Baseline.md) · [验证门 S1/S2](19-Batch-VI-Verification.md#stop) · [ADR-AUDIO-023](../audio/Midora-Audio-Backend-Architecture-Decisions.md)
 
 ## 结论先读
 
@@ -106,7 +106,7 @@ Windows 真实 WPF + WASAPI，48 kHz，−90 dB，16 路 160 NoteOn/s，默认�
 
 - 原版一次停在目标 72,192：第一路消费到 72,448，第二路还是 72,192；两路已有数据到 88,832 / 88,576，两个最近请求都是 72,192 且都已确认，无 I/O 失败。第一版也捕获目标 87,552，已消费 87,808 / 87,552，两路均有完整预读。目标落后第一路恰好一个 256 帧块。
 - [旧读环](../../src/midora-audio/Midora.Audio.Bass/UnitPcmCacheIoBridge.cs)在顺序读空时也会发起跳转。若 I/O 恰好补好数据，就绪检查可能在请求兑现之前通过；随后其中一路重置。已经消费的另一路重试相同位置，又被上次请求的相同目标挡住，无法前进。与目录优化无因果依赖，但会破坏缓存交付。
-- 按 [ADR-AUDIO-023 §10.14.1](../Midora-Audio-Backend-Architecture-Decisions.md)改为只在非连续位置请求重定位。每路同时至多一个请求，归还后才可消费；连续读空只等待预取。没有添加重试、扩大环或取消校验。[固定回归](../../src/midora-audio/Midora.Audio.Bass.Tests/UnitPcmCacheIoBridgeTests.cs)重复跳回相同位置，也覆盖前后跳转、双路就绪后不能丢一路、过环逐帧和读取线程 0 B。读写专项 26 项连跑 6 轮，全部通过。
+- 按 [ADR-AUDIO-023 §10.14.1](../audio/Midora-Audio-Backend-Architecture-Decisions.md)改为只在非连续位置请求重定位。每路同时至多一个请求，归还后才可消费；连续读空只等待预取。没有添加重试、扩大环或取消校验。[固定回归](../../src/midora-audio/Midora.Audio.Bass.Tests/UnitPcmCacheIoBridgeTests.cs)重复跳回相同位置，也覆盖前后跳转、双路就绪后不能丢一路、过环逐帧和读取线程 0 B。读写专项 26 项连跑 6 轮，全部通过。
 - 另一处验证误用：最初用 `InvalidateReusable` 模拟第二路正常编辑，拿到了按设计报告的损坏告警。改为仅推进第二路版本，音频计划相同，继续要求无警告；坏块隔离及其诊断独立测试，未取消告警。
 
 ## 最终候选

@@ -1,0 +1,26 @@
+# 规格衔接与历史读法
+
+[文档入口](README.md) · [任务页](workstreams.md) · [当前交接](STATUS.md)
+
+**只用于定位差异，不修订 SRS 或 ADR。** 基于 `a68110a`。正式基线查 [00 文控](Midora-SRS-Initial-Release-v0.1/00-Table-of-Contents-and-Document-Control.md)、[22 不变量与章节索引](Midora-SRS-Initial-Release-v0.1/22-Requirement-Locator-and-Cross-System-Invariants.md) 和相关正文。下列仅列已核实的高影响交叉点，不是全产品一致性审计。新增或实质变化先在所属任务页记录影响、备选与原答，按 [§21.4 变更控制](Midora-SRS-Initial-Release-v0.1/21-Initial-Release-Scope-Boundaries-and-Change-Control.md#214-范围变更规则) 处理。
+
+## 已确认，待规格衔接
+
+下表各项按原授权范围已实施，有对应验收记录；不表示每一处技术细节都需要写入规格。下次获准修订时逐项核对用户可见差异，不把实现细节、性能数值或局部确认扩成新要求。
+
+| 来源与有效范围 | 与现行规格的关系 | 下次修订要核实的边界 |
+|---|---|---|
+| [I 追踪表](Midora-Editing-and-Playback-2026-12-21/09-Batch-I-Implementation.md) · [Q-CUT01](Midora-Editing-and-Playback-2026-12-21/05-Decisions.md#q-cut01)、[Q-FB01～05](Midora-Editing-and-Playback-2026-12-21/05-Decisions.md#feedback)、[Q-LOOP02](Midora-Editing-and-Playback-2026-12-21/06-Follow-up-Decisions.md#q-loop02) | §8、§13.6～7、§20.1、§20.11.10～12。应用 CC74 内置缺省 raw 64，不改显式值；循环依赖有效来源。编辑任务互斥立刻生效，500 ms 是展示时机。 | 不把新缺省套给所有 CC；不以换页代替清空来源；区分显式失败、部分成功、取消、空槽及后台刷新。 |
+| [II 追踪表](Midora-Editing-and-Playback-2026-12-21/10-Batch-II-Implementation.md) · [Q-FILE](Midora-Editing-and-Playback-2026-12-21/05-Decisions.md#files)、[补充](Midora-Editing-and-Playback-2026-12-21/06-Follow-up-Decisions.md#q-file03) 与 [Q-VIS01](Midora-Editing-and-Playback-2026-12-21/05-Decisions.md#q-vis01) | §17.2.2、§§18～20：按用途记目录、力度亮度、标尺与双指针。 | 不扩展为工程设置。§24.11、INV-063 已规定概览层次，[EP-07 修复](Midora-Editing-and-Playback-2026-12-21/11-EP07-Preview-Performance.md)是保留显示效果的性能证据。 |
+| [III 实施与 List](Midora-Editing-and-Playback-2026-12-21/12-Batch-III-Implementation.md) · [05.b+/c+/f](Midora-Editing-and-Playback-2026-12-21/12-Batch-III-Implementation.md#follow-up) · [05.g](Midora-Editing-and-Playback-2026-12-21/12-Batch-III-Implementation.md#selection-tools) | [§20.6.8 独立参数内容](Midora-SRS-Initial-Release-v0.1/20-Common-Interaction-Validation-and-UI-Acceptance.md#2068-logical-parameter-内容) 仍写 exact target。已确认的跨目标转换限有明确源域与目标的独立数值点。后补覆盖 Q-PASTE04/07/09 相应部分：SubVoice 按存活点扩长；同原 Tick 无正式次序用已规定的稳定顺序。 | 对照 §8.55.4、§18.2/4、§20.6.9～11、INV-127，同时补 List 筛选、反查和跨 Lane 命令能力。不能据此放开整 Lane、包装、非标量对象或旧包缺失源域时的猜测转换。 |
+| [IV 交付](Midora-Editing-and-Playback-2026-12-21/13-Batch-IV-Implementation.md) · [Q-NAV](Midora-Editing-and-Playback-2026-12-21/05-Decisions.md#q-nav01)、[Q-RANGE](Midora-Editing-and-Playback-2026-12-21/05-Decisions.md#q-range01) | §18.2/7/11、§20.1～3、§24.11：反向 Locate、概览拖边、已有范围的移动和手柄。 | 限已支持的宿主；移动范围不移动对象。不等于更改循环引擎。 |
+
+**不要重复立项。** [V 选轨、属性、剪贴和监听](Midora-Editing-and-Playback-2026-12-21/14-Batch-V-Implementation.md) 已同步 §24.6～9、INV-132 等；VI 的 [实施前核对表](Midora-Editing-and-Playback-2026-12-21/17-Batch-VI-Implementation-Plan.md#contracts) 不是未完成列表。对照 00 修订摘要、INV-133～137 和逐步结果。延期的 [监听](Midora-Editing-and-Playback-2026-12-21/17-Batch-VI-Implementation-Plan.md#monitor)、[连续循环](Midora-Editing-and-Playback-2026-12-21/17-Batch-VI-Implementation-Plan.md#loop) 等要恢复时再核对；不得把方案当成已交付行为。[阶段 D 已答问题](Midora-Next-Development-Requirements-2026-09-11/04-Decisions-and-Preparation.md)也不自动改变现有基线。
+
+## 同一文档内的不同效力
+
+- **格式版本**：按 [§16.35](Midora-SRS-Initial-Release-v0.1/16-Midora-File-Format-and-Persistence.md#1635-format-4instrument-change-编辑关联)、[§16.7.5](Midora-SRS-Initial-Release-v0.1/16-Midora-File-Format-and-Persistence.md#1675-project-presentationjsonformat-3)、INV-091/119/124 和 [实现交叉检查](project/README.md)区分三条版本轴。[发布模板 §2](delivery/Midora-Release-Checklist.md) 的 3/3/3 以及 INV-116 末句的 schema 3 需在各自下次获准修订时核对；不据此回退，亦不取消同条 All Tracks 显示合同。00 页首修订日期早于页内 2026-12-29 DX2 摘要，检索不要按页首截断。
+- **旧 AGENTS 的限定**：[§4 第 13 条](rules/audio.md#r4-13)中把离线复音上限归 Project 的旧句与 [§15.20.1](Midora-SRS-Initial-Release-v0.1/15-Audio-File-Rendering.md#15201-归属)、[ADR-CORE-048](compiler/Midora-Core-Architecture-Decisions.md#50-adr-core-048已接受playback-归属-application-preferencesexportrender-参数仅为任务-draft)、INV-080 不符。只用本次渲染草稿，数值边界仍有效。[§7.24](rules/desktop.md#r7-24)的监听保存范围按 §24.9、INV-011/060 修正读法，不能新增音乐持久化。旧 [§8 第 4 条](rules/desktop.md#r8-4)通用虚线不覆盖 C3g 命令区域。
+- **同率换设备**：[§13.12.8 Stream](Midora-SRS-Initial-Release-v0.1/13-Playback-and-Preview.md#13128-stream-采样率) 的全失效与 [§13.14.5 换设备](Midora-SRS-Initial-Release-v0.1/13-Playback-and-Preview.md#13145-修改设备或设备采样率) 的无设备绑定、完成态 raw PCM 可保留存在表述差别。严格失效符合可选例外，保留原约束；若想实际扩大保留范围，先列可听风险与验证条件另请确认，不能推导出允许复用旧设备连接。
+- **身份与表达式**：[ADR-CORE-035](compiler/Midora-Core-Architecture-Decisions.md#37-adr-core-035稳定-id-部分仍有效mapping-部分已由-adr-core-052-取代q-nui-024q-nui-025单-long-稳定-id-与历史-mapping-abi-v2) 的身份部分继续有效，Mapping 部分按 [052](compiler/Midora-Core-Architecture-Decisions.md#54-adr-core-052已接受mapping-function-使用受限表达式-abi-v3)；[原问答与 ABI 边界](compiler/README.md)。旧文件内的控制 ABI 版本也按时点看：VM-12 修复后的固定槽方案与后续 §13.30 版本号是两个问题。
+- **来源与终点**：导出的相对 tick 0 初始化、Pure MIDI 独立 MTrk 名与超长 delta，分别核对 §14.12.7、§14.8.2、INV-118，见 [MIDI](midi/README.md)。[内存阶段 6](memory/README.md)的 Int32 缺口与编译范围阻塞已有独立后续证据，不覆盖历史失败。

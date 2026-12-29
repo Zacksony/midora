@@ -42,7 +42,7 @@ MIDI Out #23，1,824,636 条 Direct Note。Tick ≥ 168960 取至 193536（1,382
 - `compile.ms` 从命令返回至该修订成功发布，含后台去抖。对比冻结的 canonical fingerprint、NoteOn、事件数，非全量 MIDI 写出；不依赖未来手动开始播放。并发校验只保证工作时间段重叠，不代表线程每个 CPU 周期都在同时执行。
 - MiB 区分进程树峰值、编辑工作/暂存/临时峰值和托管累计分配（含同期其他线程）。各场景检查缓存、编辑预算和关闭后计数，泵送 Dispatcher 和强制 GC 后用弱引用查持有者，不用强制 GC 后的低值代替实际峰值。内存计数不涵盖全部系统原生/驱动内存。
 - 比较器默认按同机中位数给出信号：比参考同时增加 >30% 且超过 100 ms 或 96 MiB；human、quant 编辑后 8192/16384 分别设 350/600 ms，boundary +1 编译 300 ms，concurrent 编译 1000 ms。性能信号加 `-FailOnRegression` 才触发非零退出；正确性或预算问题始终失败。机器/DPI/框架/字体/调度变化须独立复核，不静默换参考或改阈值。
-- 只对完整、复核过的报告手动提取 `Compare-PostEditPerformance.ps1 -Candidate <results.json> -AsBaseline`，保留二进制身份、环境、摘要和中位数，不携带用户路径。旧工程 HEAD 不是已修改二进制身份，须核对 Product 和 ProbeSha256。变更场景或测量口径须版本化，不能冒充历史对照。实现及实测见 [R1～R5](../../misc/Midora-Post-Edit-R1-R5-2026-12-18.md)。
+- 只对完整、复核过的报告手动提取 `Compare-PostEditPerformance.ps1 -Candidate <results.json> -AsBaseline`，保留二进制身份、环境、摘要和中位数，不携带用户路径。旧工程 HEAD 不是已修改二进制身份，须核对 Product 和 ProbeSha256。变更场景或测量口径须版本化，不能冒充历史对照。实现及实测见 [R1～R5](../../misc/editing/Midora-Post-Edit-R1-R5-2026-12-18.md)。
 
 <a id="ep2-layers"></a>
 

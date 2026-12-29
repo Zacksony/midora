@@ -1,6 +1,6 @@
 # 模板时间线、标尺与编译反馈
 
-日期：2026-09-17；验收收尾：2026-09-18。状态：**UAT-A4b-01～05、追加的 UAT-A4b-F01～05、Template 蓝色标签及四种手柄圆角柔化均获用户明确验收通过** 。实际代码、测量及未覆盖项见 [A4b 报告](../../Midora-A4b-Template-Timeline-Feedback-2026-09-17.md)，新增范围见 [追加记录](../../Midora-A4b-Marker-Editing-Followup-2026-09-17.md)；以下原任务保留编号。
+日期：2026-09-17；验收收尾：2026-09-18。状态：**UAT-A4b-01～05、追加的 UAT-A4b-F01～05、Template 蓝色标签及四种手柄圆角柔化均获用户明确验收通过** 。实际代码、测量及未覆盖项见 [A4b 报告](../../desktop/Midora-A4b-Template-Timeline-Feedback-2026-09-17.md)，新增范围见 [追加记录](../../desktop/Midora-A4b-Marker-Editing-Followup-2026-09-17.md)；以下原任务保留编号。
 
 范围：P2 的 R15、R31、R32，以及可独立合并的 P3 R22。共同规则见 [执行总索引](00-Execution-Plan.md)；原需求、源码线索见 [01 §4～5](../01-Interaction-and-Display.md)，需要决策的原答见 [04 的 D-UI05/06/07](../04-Decisions-and-Preparation.md)，R22直接依据已明确需求。建议将这几项合并为一轮 **A4b** ，内部仍逐项验证，不因合并而提高 R22 的优先级。
 
@@ -33,7 +33,7 @@
 
 ## 3. A4b 人工验收
 
-R15/R22/R31/R32 均纳入本次交付。具体准备、动作、预期见 [报告人工清单](../../Midora-A4b-Template-Timeline-Feedback-2026-09-17.md#人工验收清单)，以下五项已获用户明确验收通过，不以自动验证代替人工通过。
+R15/R22/R31/R32 均纳入本次交付。具体准备、动作、预期见 [报告人工清单](../../desktop/Midora-A4b-Template-Timeline-Feedback-2026-09-17.md#人工验收清单)，以下五项已获用户明确验收通过，不以自动验证代替人工通过。
 
 | 编号 | 用户只需重点检查 | 预期 |
 |---|---|---|
@@ -58,6 +58,6 @@ R15/R22/R31/R32 均纳入本次交付。具体准备、动作、预期见 [报�
 
 ### 验收后的新增范围
 
-用户确认原 UAT-A4b 全部通过后，追加 A4b-F01～04：Loop/Pre-Roll 可拖手柄；全部手柄右键 Delete/Set Value；ruler 空处直接添加 Loop/Pre-Roll；编译旋转图标与黄色文案。已实施并通过当轮 1,095 项自动回归及 Release 构建；2026-09-18 用户确认新增人工清单 UAT-A4b-F01～05 验收通过，并追加 Template 手柄旁蓝色标签。源文件清单、验证和未覆盖项见 [追加记录](../../Midora-A4b-Marker-Editing-Followup-2026-09-17.md)。未解除 DEFER-LPARAM-01，未进入后续批次。
+用户确认原 UAT-A4b 全部通过后，追加 A4b-F01～04：Loop/Pre-Roll 可拖手柄；全部手柄右键 Delete/Set Value；ruler 空处直接添加 Loop/Pre-Roll；编译旋转图标与黄色文案。已实施并通过当轮 1,095 项自动回归及 Release 构建；2026-09-18 用户确认新增人工清单 UAT-A4b-F01～05 验收通过，并追加 Template 手柄旁蓝色标签。源文件清单、验证和未覆盖项见 [追加记录](../../desktop/Midora-A4b-Marker-Editing-Followup-2026-09-17.md)。未解除 DEFER-LPARAM-01，未进入后续批次。
 
 2026-09-18，用户依次确认 Template 蓝色标签与四种手柄圆角柔化验收通过，并明确要求记录、提交、推送。该收尾只更新验收记录和执行 Git 检查，不重跑产品测试；保留追加记录中的全套性能断言波动及未测范围，不自动启动后续批次或本地发布。

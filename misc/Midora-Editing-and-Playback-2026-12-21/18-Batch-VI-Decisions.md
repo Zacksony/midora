@@ -192,7 +192,7 @@
 
 ### Q-AUD12 — 正式实施时是否同步校正文档中的旧协议和新增边界？
 
-**具体问题：** SRS §13.30 仍描述 Worker v4 与“重复读取 1,024 次后失败”，后续 [ADR-AUDIO-021/022](../Midora-Audio-Backend-Architecture-Decisions.md) 和 [代码](../../src/midora-audio/Midora.Audio/SharedAudioWorkerControl.cs) 已改为读取已发布的快照槽，并在 v9 使用缺帧序号。后续还涉及零帧、自然完成、缓存归属、监听和循环时钟。是否授权在你明确要求实施对应阶段时，同步修订正式依据？
+**具体问题：** SRS §13.30 仍描述 Worker v4 与“重复读取 1,024 次后失败”，后续 [ADR-AUDIO-021/022](../audio/Midora-Audio-Backend-Architecture-Decisions.md) 和 [代码](../../src/midora-audio/Midora.Audio/SharedAudioWorkerControl.cs) 已改为读取已发布的快照槽，并在 v9 使用缺帧序号。后续还涉及零帧、自然完成、缓存归属、监听和循环时钟。是否授权在你明确要求实施对应阶段时，同步修订正式依据？
 
 **推荐 A：** 分阶段同步必要的 SRS 条款、索引、不变量和 ADR，先记清现状与新增规则再实现；不改音乐语义、不改项目格式、不扩大到无关章节。协议只有新字段确实需要时才配对升级，绝不恢复旧快照算法。
 

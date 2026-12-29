@@ -19,7 +19,7 @@
 
 正式最终范围仍含全部当前可复制对象：Note、适用Event/Parameter、Segment、Track、Definition、SubVoice及现有Mapping／曲线入口。首切片同TPQN基础对象不代表全部完成；在 C3f 合同下复杂逻辑依赖仍限同TPQN，基础对象及适用Pure MIDI的跨TPQN按已确认比例与取整处理。 上述同 TPQN 限制现已由获批的跨 TPQN 规则替代，见 [C3h](06g-Logical-Clipboard-Time-Conversion-C3h.md)，不追溯改写旧验收。
 
-2026-12-14 C1a 已同步分阶段 SRS 和 [ADR-MI-001](../../Midora-C1-Coordination-ADR-2026-12-14.md)。不得仅删 Mutex 就暴露多实例；配置、缓存、Worker 隔离仍是必要正确性门。
+2026-12-14 C1a 已同步分阶段 SRS 和 [ADR-MI-001](../../coordination/Midora-C1-Coordination-ADR-2026-12-14.md)。不得仅删 Mutex 就暴露多实例；配置、缓存、Worker 隔离仍是必要正确性门。
 
 ## 2. C1：共享安全基础（C1a～d 已实施，未签收全门，不要求独立整软件人工轮）
 
@@ -38,7 +38,7 @@ C1完成是设计、实现和自动证据齐备，不是仅写完协议文档。
 
 ## 3. C2/C3/C4：能力铺开（C2a～C2d 已实施，UAT-C2 两项已通过）
 
-[06d｜C2](06d-Multi-Instance-and-Basic-Clipboard-C2.md) 保留 T-MI-07／08：核销 C1 关键门后，按窗口与定位、正式对象协议、事务、窗口联调四步推进。[D-MI07.a](../04-Decisions-and-Preparation.md#d-mi07-a) 已选 A。[C2a 验证](../../Midora-C2a-Window-Verification-2026-12-14.md) 仅针对隔离宿主；[C2b 验证](../../Midora-C2b-Music-Verification-2026-12-14.md) 覆盖独立进程基础值传输；[C2c 验证](../../Midora-C2c-Clipboard-Transactions-Verification-2026-12-14.md) 覆盖正式事务、碰撞、选择和双端历史。[C2d 验证](../../Midora-C2d-Candidate-Verification-2026-12-14.md) 覆盖隔离候选、共享命令与负载，样例见 [§9](06d-Multi-Instance-and-Basic-Clipboard-C2.md#uat-c2)。普通入口尚未切换到共享槽。
+[06d｜C2](06d-Multi-Instance-and-Basic-Clipboard-C2.md) 保留 T-MI-07／08：核销 C1 关键门后，按窗口与定位、正式对象协议、事务、窗口联调四步推进。[D-MI07.a](../04-Decisions-and-Preparation.md#d-mi07-a) 已选 A。[C2a 验证](../../coordination/Midora-C2a-Window-Verification-2026-12-14.md) 仅针对隔离宿主；[C2b 验证](../../coordination/Midora-C2b-Music-Verification-2026-12-14.md) 覆盖独立进程基础值传输；[C2c 验证](../../coordination/Midora-C2c-Clipboard-Transactions-Verification-2026-12-14.md) 覆盖正式事务、碰撞、选择和双端历史。[C2d 验证](../../coordination/Midora-C2d-Candidate-Verification-2026-12-14.md) 覆盖隔离候选、共享命令与负载，样例见 [§9](06d-Multi-Instance-and-Basic-Clipboard-C2.md#uat-c2)。普通入口尚未切换到共享槽。
 
 [06e｜C3](06e-Complex-Clipboard-and-TPQN-C3.md) 将下列 T-MI-09～11 拆成 C3a 快照身份、C3b 事件与参数、C3c 乐器依赖、C3d Segment／Track、C3e 时间换算、C3f 统一入口六个增量。[对象矩阵](06e-Complex-Clipboard-and-TPQN-C3.md#matrix-c3) 和 [验证门](06e-Complex-Clipboard-and-TPQN-C3.md#gates-c3) 分项追踪，现有命令与建议扩展分开；未答项不默认采用推荐。
 
@@ -85,8 +85,8 @@ C1完成是设计、实现和自动证据齐备，不是仅写完协议文档。
 
 ## 6. 后续细化门
 
-[06c §7～10](06c-Multi-Instance-Foundation-C1.md) 已列出协议字段与字节上限试验值、23 类载荷、故障注入点及 14 项工程门。[C1a～d 试验台与能力记录](../../Midora-C1-Foundation-Verification-2026-12-14.md) 记录并发试验、补验和未覆盖边界；已测项目 I/O、共享资源、独立 Worker、试验音乐槽与持租约竞争；不等于正式音乐载荷和双窗口联调，尚未签收全门或冻结正式预算。[C3 §3](06e-Complex-Clipboard-and-TPQN-C3.md#matrix-c3) 已列逐对象依赖与命令能力计划，含 R27 包装；[C3a](06e-Complex-Clipboard-and-TPQN-C3.md#c3a-report) 已接通普通 Marker；[C3b](06e-Complex-Clipboard-and-TPQN-C3.md#c3b-report) 已接通独立事件、包装和参数的应用命令；[C3c](06e-Complex-Clipboard-and-TPQN-C3.md#c3c-report) 接通整件乐器、SubVoice、参数定义、映射与曲线等九类对象；[C3d](06e-Complex-Clipboard-and-TPQN-C3.md#c3d-report) 接通同 TPQN 的三类片段与两类整轨。[C3e](06e-Complex-Clipboard-and-TPQN-C3.md#c3e-report) 已接通跨 TPQN 换算和预审；[C3f](06e-Complex-Clipboard-and-TPQN-C3.md#c3f-report) 已交隔离候选和三份可重建样例，普通入口暂不切换。各阶段遵守[共同验证门](00-Execution-Plan.md)。
+[06c §7～10](06c-Multi-Instance-Foundation-C1.md) 已列出协议字段与字节上限试验值、23 类载荷、故障注入点及 14 项工程门。[C1a～d 试验台与能力记录](../../coordination/Midora-C1-Foundation-Verification-2026-12-14.md) 记录并发试验、补验和未覆盖边界；已测项目 I/O、共享资源、独立 Worker、试验音乐槽与持租约竞争；不等于正式音乐载荷和双窗口联调，尚未签收全门或冻结正式预算。[C3 §3](06e-Complex-Clipboard-and-TPQN-C3.md#matrix-c3) 已列逐对象依赖与命令能力计划，含 R27 包装；[C3a](06e-Complex-Clipboard-and-TPQN-C3.md#c3a-report) 已接通普通 Marker；[C3b](06e-Complex-Clipboard-and-TPQN-C3.md#c3b-report) 已接通独立事件、包装和参数的应用命令；[C3c](06e-Complex-Clipboard-and-TPQN-C3.md#c3c-report) 接通整件乐器、SubVoice、参数定义、映射与曲线等九类对象；[C3d](06e-Complex-Clipboard-and-TPQN-C3.md#c3d-report) 接通同 TPQN 的三类片段与两类整轨。[C3e](06e-Complex-Clipboard-and-TPQN-C3.md#c3e-report) 已接通跨 TPQN 换算和预审；[C3f](06e-Complex-Clipboard-and-TPQN-C3.md#c3f-report) 已交隔离候选和三份可重建样例，普通入口暂不切换。各阶段遵守[共同验证门](00-Execution-Plan.md)。
 
-2026-12-17 交接：[C4 任务书](06h-Multi-Instance-Stability-and-Rollout-C4.md) 将 T-MI-12 拆为基线复核、槽事务与回收、文件与资源、综合负载、条件满足后一次切换普通入口。先复盘 C3f E03 的首次残留及 V1～V4 冻结字节差异；[工程门交叉表](06h-Multi-Instance-Stability-and-Rollout-C4.md#c4-gates) 逐项承接 C1 与 C3，不用已通过的 UAT 代替。[04 §19](../04-Decisions-and-Preparation.md#c4-questions) 已归并；[C4a 报告](../../Midora-C4a-Baseline-Verification-2026-12-17.md) 记录冻结字节修复和两种残留的对照实验，[C4b 报告](../../Midora-C4b-Slot-Verification-2026-12-17.md) 记录后台回收、受保护重置及换版实测，[C4c 报告](../../Midora-C4c-Coordination-Verification-2026-12-17.md) 记录项目唯一写者、双窗设置接管与同根资源账；平台验证缺口独立保留。 [C4d 实测](../../Midora-C4d-Clipboard-Verification-2026-12-17.md) 汇总 23 类、规模、长会话和原工程门；本次未变更普通入口。
+2026-12-17 交接：[C4 任务书](06h-Multi-Instance-Stability-and-Rollout-C4.md) 将 T-MI-12 拆为基线复核、槽事务与回收、文件与资源、综合负载、条件满足后一次切换普通入口。先复盘 C3f E03 的首次残留及 V1～V4 冻结字节差异；[工程门交叉表](06h-Multi-Instance-Stability-and-Rollout-C4.md#c4-gates) 逐项承接 C1 与 C3，不用已通过的 UAT 代替。[04 §19](../04-Decisions-and-Preparation.md#c4-questions) 已归并；[C4a 报告](../../coordination/Midora-C4a-Baseline-Verification-2026-12-17.md) 记录冻结字节修复和两种残留的对照实验，[C4b 报告](../../coordination/Midora-C4b-Slot-Verification-2026-12-17.md) 记录后台回收、受保护重置及换版实测，[C4c 报告](../../coordination/Midora-C4c-Coordination-Verification-2026-12-17.md) 记录项目唯一写者、双窗设置接管与同根资源账；平台验证缺口独立保留。 [C4d 实测](../../coordination/Midora-C4d-Clipboard-Verification-2026-12-17.md) 汇总 23 类、规模、长会话和原工程门；本次未变更普通入口。
 
-2026-12-18 交接：[C4e 切换与验证](../../Midora-C4e-Desktop-Rollout-2026-12-18.md)。11 项 VM 通过；仅 VM-07 按用户决定改为非阻塞、保留补测。普通版与候选共用 WPF 入口，候选不再有专用行为。只验收一次 [UAT-C4-01](06h-Multi-Instance-Stability-and-Rollout-C4.md#uat-c4)，不以候选签收替代。
+2026-12-18 交接：[C4e 切换与验证](../../coordination/Midora-C4e-Desktop-Rollout-2026-12-18.md)。11 项 VM 通过；仅 VM-07 按用户决定改为非阻塞、保留补测。普通版与候选共用 WPF 入口，候选不再有专用行为。只验收一次 [UAT-C4-01](06h-Multi-Instance-Stability-and-Rollout-C4.md#uat-c4)，不以候选签收替代。

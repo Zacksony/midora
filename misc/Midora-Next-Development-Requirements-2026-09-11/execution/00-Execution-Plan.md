@@ -126,23 +126,23 @@
 
 2026-09-14，基于干净的 `5deaaceb` 实施 T-UI-01～09 / 9项R。已同步对应SRS；没有改原问答、版本、音频后端或Project格式。Release构建、Presentation/桌面全套及核心相关回归通过；含真实WPF路由/布局、有界40万/百万事件与验收工程保存重开。完整9KX2 UI冷热统计、实机多DPI和听感未运行，均在报告明确保留，不以局部测试代替全部验证门。
 
-原 UAT-A1 9 项、报告 §6 返修及两种 Segment 的 Add Lane 焦点补齐均已获用户通过，记录见 [报告 §7](../../Midora-A1-Common-UI-and-Editing-Implementation-2026-09-14.md#7-segment-add-lane-焦点遗漏补齐)。本次按用户要求提交、推送完整 A1 成果，不本地发布。下一默认批次为 A2a，未在本次启动。
+原 UAT-A1 9 项、报告 §6 返修及两种 Segment 的 Add Lane 焦点补齐均已获用户通过，记录见 [报告 §7](../../desktop/Midora-A1-Common-UI-and-Editing-Implementation-2026-09-14.md#7-segment-add-lane-焦点遗漏补齐)。本次按用户要求提交、推送完整 A1 成果，不本地发布。下一默认批次为 A2a，未在本次启动。
 
 ## 9. 最新实施记录：A2a
 
 2026-09-14，基于 `7b4866d0` 接入统一乐器选择器、Event Instrument/SubVoice Initial State、MIDI Segment/SubVoice Inst. 单点及独立 preset audition。源关联与音乐值分离，当前 writer 升为 Format 4；Format 1/2/3 仍读并沿用确认＋永久副本后原子覆盖的迁移流程，应用版本仍为 `1.0.0-dev`。
 
-工程证据与缺测：[A2a 报告](../../Midora-A2a-Instrument-Changes-Implementation-2026-09-14.md)；任务逐门对照：[计划 02 §7](02-Instrument-Changes.md#7-a2a-实施记录2026-09-14)。已有合成数据、真实 WPF 模态/受控 DPI、持久化／播放控制器回归及真实 9KX2 数据层探针；真实 BASS 听感、全 UI 帧时序、百万包装及完整交叉压力门未完成。不能写成所有工程门通过。
+工程证据与缺测：[A2a 报告](../../desktop/Midora-A2a-Instrument-Changes-Implementation-2026-09-14.md)；任务逐门对照：[计划 02 §7](02-Instrument-Changes.md#7-a2a-实施记录2026-09-14)。已有合成数据、真实 WPF 模态/受控 DPI、持久化／播放控制器回归及真实 9KX2 数据层探针；真实 BASS 听感、全 UI 帧时序、百万包装及完整交叉压力门未完成。不能写成所有工程门通过。
 
-本轮人工入口 **UAT-A2a-IN-01～06** 已获用户整体确认通过，原答与归档见 [A2a 报告 §8](../../Midora-A2a-Instrument-Changes-Implementation-2026-09-14.md#8-人工验收归档2026-09-14)。A2b 包装全编辑、List 及 Lane Tabs 没有提前实施；R27 未完结。实施轮未提交；本次仅记录验收并按用户要求提交／推送，不本地发布或使用 computer-use。未跑工程门保持原记录，不因为用户整体通过而改成自动验证通过。
+本轮人工入口 **UAT-A2a-IN-01～06** 已获用户整体确认通过，原答与归档见 [A2a 报告 §8](../../desktop/Midora-A2a-Instrument-Changes-Implementation-2026-09-14.md#8-人工验收归档2026-09-14)。A2b 包装全编辑、List 及 Lane Tabs 没有提前实施；R27 未完结。实施轮未提交；本次仅记录验收并按用户要求提交／推送，不本地发布或使用 computer-use。未跑工程门保持原记录，不因为用户整体通过而改成自动验证通过。
 
 ## 10. 最新实施记录：A2b
 
-2026-09-14～15，基于干净 `10afe2e9` 实施 T-IN-08／09 与 T-LANE-01～07；T-IN-10／T-LANE-08 汇总功能回归、实际 WPF 布局及大样本记录，尚有明确列出的扩大压力门未穷尽。完整实现、预算、测量和缺测见 [A2b 报告](../../Midora-A2b-Instrument-Changes-and-Lane-Tabs-Implementation-2026-09-14.md)。
+2026-09-14～15，基于干净 `10afe2e9` 实施 T-IN-08／09 与 T-LANE-01～07；T-IN-10／T-LANE-08 汇总功能回归、实际 WPF 布局及大样本记录，尚有明确列出的扩大压力门未穷尽。完整实现、预算、测量和缺测见 [A2b 报告](../../desktop/Midora-A2b-Instrument-Changes-and-Lane-Tabs-Implementation-2026-09-14.md)。
 
 Instrument Change 包装全编辑、特殊 List 行与三类宿主的 target Tabs／目录／准确计数／独立纵轴已经接入；仅一个活动画布。保留 Format 4、A2a 音色选择器与 raw 能力，不改变 Compiler 音乐语义、音频后端、A3 手势或 A4 数值显示。已同步 SRS §8.55.4、§18.2.5/7/8、§18.4.2 和 INV-120。
 
-用户先确认除 LANE-02 外整体验收通过，随后以“验收通过。记录、提交、推送。”确认 LANE-02 及五项交互返修通过。**UAT-A2b-IN-01～06、UAT-A2b-LANE-01～06 全部通过** ，原答与返修归档见 [报告 §8.3](../../Midora-A2b-Instrument-Changes-and-Lane-Tabs-Implementation-2026-09-14.md#83-人工验收归档2026-09-15)。原工程缺测仍保留；本次按用户要求记录、提交／推送完整 A2b 成果，不启动 A3，不使用 computer-use，不生成 dist。
+用户先确认除 LANE-02 外整体验收通过，随后以“验收通过。记录、提交、推送。”确认 LANE-02 及五项交互返修通过。**UAT-A2b-IN-01～06、UAT-A2b-LANE-01～06 全部通过** ，原答与返修归档见 [报告 §8.3](../../desktop/Midora-A2b-Instrument-Changes-and-Lane-Tabs-Implementation-2026-09-14.md#83-人工验收归档2026-09-15)。原工程缺测仍保留；本次按用户要求记录、提交／推送完整 A2b 成果，不启动 A3，不使用 computer-use，不生成 dist。
 
 ## 11. 最新实施记录：A3
 
@@ -150,21 +150,21 @@ Instrument Change 包装全编辑、特殊 List 行与三类宿主的 target Tab
 
 2026-09-15，基于干净 `e4db96b` 实施 R18～21 / T-GEST-01～09：取消右双击切模式；右键即时菜单/右拖框选；共享 Draw 下独立绘线形态；Ctrl+ruler 编辑指针；跨模式 13 个常驻浮动命令及共同拖动/两端 Resize；世界坐标与持续边缘滚屏。包含 Inst. 固定 y 包装视图的适用分支，不扩展只读 All Tracks。
 
-首次交付已同步 SRS §18/§20、INV-097/098 与 ADR-UI-045；本次返修按用户明确要求同步 Note Copy pitch 越界规则。Project Format 4、音频与原问答不变；工具跨重启保存仍属于 B。真实 WPF 模板、捕获、冷菜单取消、全部 Presentation/Desktop 回归及合成规模测量见 [A3报告](../../Midora-A3-Gestures-Implementation-2026-09-15.md)。完整 9KX2 整机帧时序、多 DPI 实机视觉、音频听感和所有故障交叉组合未跑，保留工程缺测。
+首次交付已同步 SRS §18/§20、INV-097/098 与 ADR-UI-045；本次返修按用户明确要求同步 Note Copy pitch 越界规则。Project Format 4、音频与原问答不变；工具跨重启保存仍属于 B。真实 WPF 模板、捕获、冷菜单取消、全部 Presentation/Desktop 回归及合成规模测量见 [A3报告](../../desktop/Midora-A3-Gestures-Implementation-2026-09-15.md)。完整 9KX2 整机帧时序、多 DPI 实机视觉、音频听感和所有故障交叉组合未跑，保留工程缺测。
 
 首轮用户确认 UAT-A3-01～08、10 通过，09 进入返修；随后增加内置名称栏、Deselect All，统一三种 Note Copy pitch 越界丢弃，并继续完成以下视觉及菜单修订。局部清单和最终勾选结果见 [04 §5](04-Gestures-and-Selection-Tools.md#5-收尾与风险记录2026-09-15)。各实施轮未提交、推送或本地发布；本次最终验收后按用户明确要求归档提交。
 
-后续视觉修订：用户将浮动图标明确调为 16 DIP，并指定 Pin/左右边界/Move 图标；普通与 Inst. 统一最多三行按钮区，Deselect All 移到第一行末尾。只更新局部清单 R01/R02；编辑与上一轮 Copy pitch 修复保持，记录见 [报告 §6](../../Midora-A3-Gestures-Implementation-2026-09-15.md#6-浮动工具紧凑布局修订2026-09-15)。
+后续视觉修订：用户将浮动图标明确调为 16 DIP，并指定 Pin/左右边界/Move 图标；普通与 Inst. 统一最多三行按钮区，Deselect All 移到第一行末尾。只更新局部清单 R01/R02；编辑与上一轮 Copy pitch 修复保持，记录见 [报告 §6](../../desktop/Midora-A3-Gestures-Implementation-2026-09-15.md#6-浮动工具紧凑布局修订2026-09-15)。
 
 后续视觉修订（历史）：共享菜单图标空间改为独立 20+8 DIP，浮动按钮收紧为 28 DIP、图标为 16 DIP 且隔离时间线 Aliased 进行平滑渲染；三行/命令/音乐语义保持，参见报告 §7。最终尺寸及菜单规则由 §8 取代，验收已在 §9 归档；这些历史中间尺寸不代表当前实现。
 
 ## 12. 最新实施记录：A4a
 
-2026-09-15，基于 `59bf911` 完成 R12 指定 CC 友好数值与 R29 三宿主辅助阶梯线的产品实现。六项原人工检查见 [计划 03 §6](03-Lane-Tabs-and-Event-Display.md#uat-a4a--显示域与阶梯线后续-p2共-6-项)，2026-09-17 用户确认“大体全部验收通过”。自动证据/性能/限制见 [A4a 报告](../../Midora-A4a-Event-Display-Implementation-2026-09-15.md)；不宣称原计划中的全部极端故障与长期压力矩阵已完成。
+2026-09-15，基于 `59bf911` 完成 R12 指定 CC 友好数值与 R29 三宿主辅助阶梯线的产品实现。六项原人工检查见 [计划 03 §6](03-Lane-Tabs-and-Event-Display.md#uat-a4a--显示域与阶梯线后续-p2共-6-项)，2026-09-17 用户确认“大体全部验收通过”。自动证据/性能/限制见 [A4a 报告](../../desktop/Midora-A4a-Event-Display-Implementation-2026-09-15.md)；不宣称原计划中的全部极端故障与长期压力矩阵已完成。
 
 Event 工具 profile/numeric contract 升至 v2，Mapping ABI、Project Format、原始音乐值和音频不变。已同步 SRS 与 INV-121/122。没有新增待决定语义，没有改写用户原回答；本轮不提交/推送/发布、不启动 A4b/B/C。
 
-2026-09-17 验收后明确修订：除 Vel.／Inst. 外全部 Lane 的位置辅助线、Appearance 全局开关，见 D-STEP05；并修正 A2b 样例生成器漏设 Step 导致的 8 条 MIDORA1316。已保留原项目并另存修正版，未放宽验证。局部复验及本轮证据见 [跟进记录](../../Midora-A4a-Acceptance-Followup-2026-09-17.md)。
+2026-09-17 验收后明确修订：除 Vel.／Inst. 外全部 Lane 的位置辅助线、Appearance 全局开关，见 D-STEP05；并修正 A2b 样例生成器漏设 Step 导致的 8 条 MIDORA1316。已保留原项目并另存修正版，未放宽验证。局部复验及本轮证据见 [跟进记录](../../desktop/Midora-A4a-Acceptance-Followup-2026-09-17.md)。
 
 用户随后明确确认 Lines 优化验收通过，要求记录、提交并推送；逻辑参数独立类型／统一集合写入约束强化按 `DEFER-LPARAM-01` 延期。本次只做验收归档和 Git 检查，保留既有 2514 项全量回归、定向测试与工程缺测记录；不重新运行产品测试、不本地发布、不自动启动下一阶段。
 
@@ -172,7 +172,7 @@ Event 工具 profile/numeric contract 升至 v2，Mapping ABI、Project Format�
 
 2026-09-17，基于已提交 A4a 的 `87ba50ab`，实施 R15/R22/R31/R32，任务门见 [计划 07](07-Template-Timeline-and-Compile-Feedback.md)。SubVoice 模板尾手柄共享合法下界摘要和正式 Undo 命令；小节标签全局锚定；Compile 显示实际阶段/可靠阶段百分比；All Tracks 只在首次有效布局做整数设备像素适配。无 Project 格式、音频语义或 logical-parameter 类型变更。
 
-实现、自动测试、编译反馈开销、WPF 实测与未测平台分别记入 [A4b 报告](../../Midora-A4b-Template-Timeline-Feedback-2026-09-17.md)。用户已明确确认 **UAT-A4b-01～05 全部验收通过** 。随后的 Loop/Pre-Roll 手柄、手柄右键编辑、ruler 直接添加、编译黄字/旋转提示、Template 蓝色标签和四种手柄圆角柔化也已分别获明确验收，见 [追加记录](../../Midora-A4b-Marker-Editing-Followup-2026-09-17.md)。
+实现、自动测试、编译反馈开销、WPF 实测与未测平台分别记入 [A4b 报告](../../desktop/Midora-A4b-Template-Timeline-Feedback-2026-09-17.md)。用户已明确确认 **UAT-A4b-01～05 全部验收通过** 。随后的 Loop/Pre-Roll 手柄、手柄右键编辑、ruler 直接添加、编译黄字/旋转提示、Template 蓝色标签和四种手柄圆角柔化也已分别获明确验收，见 [追加记录](../../desktop/Midora-A4b-Marker-Editing-Followup-2026-09-17.md)。
 
 2026-09-18 验收收尾：按用户明确要求记录、提交和推送 A4b 全部成果。本轮不重跑产品测试，保留各实施轮实际证据、两处完整绘图回归性能断言波动及独立复测结果，不声称完整回归单次全绿。B/C 未启动，DEFER-LPARAM-01 继续延期；不本地发布。
 
@@ -190,16 +190,16 @@ Event 工具 profile/numeric contract 升至 v2，Mapping ABI、Project Format�
 
 用户随后明确授权“实施 B1”。[主题05](05-Workspace-State-and-Track-Navigation.md) 的 T-STATE-01～03 共10个子项已实现并通过用户整体验收，新增会话轻量状态、同轨通用设置/每 Segment 局部状态、SubVoice 隔离、关闭/删除/转轨与正式转换 ID 衔接。SRS 会话条款与 Onion 目标删除边界同步；音乐文件 Format 4 保持不变，B2 后 presentation writer 为 schema 3。提交 `a6ac12a` 已推送。
 
-[B1 实施记录](../../Midora-B1-Workspace-State-Implementation-2026-09-18.md) 集中列出自动验证、同机 `caf8cec` 对照、状态预算与 UAT 工程；人工 UAT-B1-01～06 已全部通过。B2 已在 [06-B2 执行文档](06-Workspace-State-Persistence-B2.md) 中实施并记录自动测试，且 UAT-B2-01～06 已全部通过；B3 仅完成任务细化，代码实施和 UAT 尚未开始，不自动发布。
+[B1 实施记录](../../desktop/Midora-B1-Workspace-State-Implementation-2026-09-18.md) 集中列出自动验证、同机 `caf8cec` 对照、状态预算与 UAT 工程；人工 UAT-B1-01～06 已全部通过。B2 已在 [06-B2 执行文档](06-Workspace-State-Persistence-B2.md) 中实施并记录自动测试，且 UAT-B2-01～06 已全部通过；B3 仅完成任务细化，代码实施和 UAT 尚未开始，不自动发布。
 > B3 状态更正（2026-09-20）：本轮已重新落地 schema 4 工作区导航、活动页恢复和轻量懒激活；Persistence/Desktop 构建与测试已通过。上文仍使用“未落地”的历史措辞时，以 [B3 实施记录](06b-Workspace-State-Restore-B3.md#10-b3-实施记录2026-09-20) 为准；真实 WPF、损坏注入和资源压力门仍待运行。
 
 ## 16. B3 → C1 → C2 → C3 交接（2026-12-14）
 
 以 [B3 §10.7～10.8](06b-Workspace-State-Restore-B3.md) 为准：01～04 用户确认，05 返修后自动复验，06 沿用长会话专项；不记为六项全人工验收。已有保存流程的原地升级及永久备份已补验，C1b 已复测接入写保护后的交接。
 
-[06c](06c-Multi-Instance-Foundation-C1.md) 已列出 C1a～d 的 6 项父任务、14 项工程验收和转入 C2 的条件。C1a 已完成规格、内部原语与试验台；[验证记录](../../Midora-C1-Foundation-Verification-2026-12-14.md) §4 已补齐两条命名管道及两项 Replace 成功路径。§5 记录 C1b 正式项目候选、写保护、外改和恢复边界。§6 记录 C1c 配置冲突、独占回收、Worker 和额度试验。§7 记录 C1d 文件协议、故障验证与 C2 交接；C1 不新增整软件人工轮，未向用户开放多实例或共享音乐槽。
+[06c](06c-Multi-Instance-Foundation-C1.md) 已列出 C1a～d 的 6 项父任务、14 项工程验收和转入 C2 的条件。C1a 已完成规格、内部原语与试验台；[验证记录](../../coordination/Midora-C1-Foundation-Verification-2026-12-14.md) §4 已补齐两条命名管道及两项 Replace 成功路径。§5 记录 C1b 正式项目候选、写保护、外改和恢复边界。§6 记录 C1c 配置冲突、独占回收、Worker 和额度试验。§7 记录 C1d 文件协议、故障验证与 C2 交接；C1 不新增整软件人工轮，未向用户开放多实例或共享音乐槽。
 
-[06d C2 任务细分](06d-Multi-Instance-and-Basic-Clipboard-C2.md) 按 [D-MI07.a](../04-Decisions-and-Preparation.md#d-mi07-a) 方案 A 推进。[C2a 实测](../../Midora-C2a-Window-Verification-2026-12-14.md) 记录前置核对与真实窗口、Worker 验证。[C2b 实测](../../Midora-C2b-Music-Verification-2026-12-14.md) 记录正式载荷、目标矩阵和独立进程收发。[C2c 实测](../../Midora-C2c-Clipboard-Transactions-Verification-2026-12-14.md) 记录正式事务与双端历史。[C2d 实测](../../Midora-C2d-Candidate-Verification-2026-12-14.md) 记录隔离候选与多进程负载。普通入口仍转发，[UAT-C2](06d-Multi-Instance-and-Basic-Clipboard-C2.md#uat-c2) 两项均已通过。2026-12-14 用户确认重复打开同一项目时的前台切换修复有效。不将人工验收等同于全部工程门通过。
+[06d C2 任务细分](06d-Multi-Instance-and-Basic-Clipboard-C2.md) 按 [D-MI07.a](../04-Decisions-and-Preparation.md#d-mi07-a) 方案 A 推进。[C2a 实测](../../coordination/Midora-C2a-Window-Verification-2026-12-14.md) 记录前置核对与真实窗口、Worker 验证。[C2b 实测](../../coordination/Midora-C2b-Music-Verification-2026-12-14.md) 记录正式载荷、目标矩阵和独立进程收发。[C2c 实测](../../coordination/Midora-C2c-Clipboard-Transactions-Verification-2026-12-14.md) 记录正式事务与双端历史。[C2d 实测](../../coordination/Midora-C2d-Candidate-Verification-2026-12-14.md) 记录隔离候选与多进程负载。普通入口仍转发，[UAT-C2](06d-Multi-Instance-and-Basic-Clipboard-C2.md#uat-c2) 两项均已通过。2026-12-14 用户确认重复打开同一项目时的前台切换修复有效。不将人工验收等同于全部工程门通过。
 
 [06e C3 任务细分](06e-Complex-Clipboard-and-TPQN-C3.md) 已按 `5aae1e2` 核对 [23 类对象](06e-Complex-Clipboard-and-TPQN-C3.md#matrix-c3)。[04 §17](../04-Decisions-and-Preparation.md#c3-questions) 8 项已逐题确认。[C3a 实测](06e-Complex-Clipboard-and-TPQN-C3.md#c3a-report) 覆盖普通 Marker 与原四类对照；[C3b 实测](06e-Complex-Clipboard-and-TPQN-C3.md#c3b-report) 覆盖独立事件、包装及逻辑参数；[C3c 实测](06e-Complex-Clipboard-and-TPQN-C3.md#c3c-report) 覆盖乐器与内部结构；[C3d 实测](06e-Complex-Clipboard-and-TPQN-C3.md#c3d-report) 覆盖同 TPQN 的 Segment 与整轨；[C3e 实测](06e-Complex-Clipboard-and-TPQN-C3.md#c3e-report) 覆盖跨 TPQN 时间换算与损失预审。[C3f](06e-Complex-Clipboard-and-TPQN-C3.md#c3f-report) 已统一隔离宿主的窗口命令，附三份可重建工程。[E01～16](06e-Complex-Clipboard-and-TPQN-C3.md#gates-c3) 逐步复验，[UAT-C3-01／02](06e-Complex-Clipboard-and-TPQN-C3.md#uat-c3) 合并一轮。普通入口切换另核对 C1 安全门和仓库约束。
 
@@ -219,12 +219,12 @@ Event 工具 profile/numeric contract 升至 v2，Mapping ABI、Project Format�
 
 [06h 任务书](06h-Multi-Instance-Stability-and-Rollout-C4.md) · [四项决策，04 §19](../04-Decisions-and-Preparation.md#c4-questions) · [验证门与记录格式](06h-Multi-Instance-Stability-and-Rollout-C4.md#c4-gates) · [UAT-C4-01](06h-Multi-Instance-Stability-and-Rollout-C4.md#uat-c4)。
 
-1. [C4a 实测及逐门交接](../../Midora-C4a-Baseline-Verification-2026-12-17.md)：冻结 Schema 原始哈希已恢复，受控复现两种残留；不能反推历史首次残留的确切原因。
-2. [C4b 实测](../../Midora-C4b-Slot-Verification-2026-12-17.md)：正式载荷中断、坏槽重置、回收和多实例协议换版。区分退出瞬间和最后句柄释放，保留所有失败记录和跨账号、注销、重启缺口。
-3. [C4c 实测](../../Midora-C4c-Coordination-Verification-2026-12-17.md)：跨根项目争用、交接、迁移与外改；同根缓存、实窗定位、双 Worker 与共享设置。保留平台实测缺口，不以设备测试代替长会话。
-4. [C4d 实测](../../Midora-C4d-Clipboard-Verification-2026-12-17.md)：同文档、换项目和同根多进程复验、长会话与停止线验证已实施。原报告保留 12 月 17 日的证据范围。
+1. [C4a 实测及逐门交接](../../coordination/Midora-C4a-Baseline-Verification-2026-12-17.md)：冻结 Schema 原始哈希已恢复，受控复现两种残留；不能反推历史首次残留的确切原因。
+2. [C4b 实测](../../coordination/Midora-C4b-Slot-Verification-2026-12-17.md)：正式载荷中断、坏槽重置、回收和多实例协议换版。区分退出瞬间和最后句柄释放，保留所有失败记录和跨账号、注销、重启缺口。
+3. [C4c 实测](../../coordination/Midora-C4c-Coordination-Verification-2026-12-17.md)：跨根项目争用、交接、迁移与外改；同根缓存、实窗定位、双 Worker 与共享设置。保留平台实测缺口，不以设备测试代替长会话。
+4. [C4d 实测](../../coordination/Midora-C4d-Clipboard-Verification-2026-12-17.md)：同文档、换项目和同根多进程复验、长会话与停止线验证已实施。原报告保留 12 月 17 日的证据范围。
 5. [VM 补测与复核](06h-Multi-Instance-Stability-and-Rollout-C4.md#c4-vm)：11 项通过，含修复后的 VM-12 及 9KX2 配大型音色库双窗口并播复测。仅 VM-07（同一 Windows 账户的两个并行登录会话）缺环境。用户确认改为非阻塞、保留补测，不计为通过。
-6. [C4e 实施与复验](../../Midora-C4e-Desktop-Rollout-2026-12-18.md)：已一次切换普通程序的启动、项目定位和全部音乐剪贴板入口。[工程验证](../../Midora-C4e-Desktop-Rollout-2026-12-18.md#engineering) 保留当时的手柄缓存分配断言失败。2026-12-19 已[修正计量并复验](../../Midora-C4e-Desktop-Rollout-2026-12-18.md#marker-cap-allocation)，未放宽阈值。
+6. [C4e 实施与复验](../../coordination/Midora-C4e-Desktop-Rollout-2026-12-18.md)：已一次切换普通程序的启动、项目定位和全部音乐剪贴板入口。[工程验证](../../coordination/Midora-C4e-Desktop-Rollout-2026-12-18.md#engineering) 保留当时的手柄缓存分配断言失败。2026-12-19 已[修正计量并复验](../../coordination/Midora-C4e-Desktop-Rollout-2026-12-18.md#marker-cap-allocation)，未放宽阈值。
 7. 2026-12-19 用户确认 [UAT-C4-01.a～d](06h-Multi-Instance-Stability-and-Rollout-C4.md#uat-c4) 全部通过。C 专题人工验收完成，VM-07 仍保留补测。R04／OPEN 是独立批次，C4 收尾时尚未实施；进展另见 §19。
 
 <a id="open-handoff"></a>

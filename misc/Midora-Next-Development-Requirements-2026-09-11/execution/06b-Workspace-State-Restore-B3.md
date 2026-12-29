@@ -374,7 +374,7 @@ dotnet test src/midora-desktop/Midora.Desktop.Tests/Midora.Desktop.Tests.csproj 
 
 ### 10.8 原地替换补验（2026-12-14）
 
-与 [C1a §4](../../Midora-C1-Foundation-Verification-2026-12-14.md) 同环境。按 §10.7 三组原始 TRX 的测试名称逐一比对，筛选集相同。原来因替换被拒绝的 **12/12** 项转为通过：Persistence 7 项、Application 4 项、Desktop 1 项。
+与 [C1a §4](../../coordination/Midora-C1-Foundation-Verification-2026-12-14.md) 同环境。按 §10.7 三组原始 TRX 的测试名称逐一比对，筛选集相同。原来因替换被拒绝的 **12/12** 项转为通过：Persistence 7 项、Application 4 项、Desktop 1 项。
 
 | Release 测试项目 | `dotnet test --filter`（类名子串，竖线表示或） | 本次通过 |
 |---|---|---|

@@ -19,16 +19,16 @@ dotnet test src/midora-desktop/midora-desktop.slnx -c Release -e MIDORA_INTERACT
 ### C4a 独立基线（静默）
 
 - 先用上面的关闭开关运行 Release 的 `Midora.Persistence.Tests`，再用 `pwsh -NoProfile -File eng/Testing/Test-FrozenJsonSchemas.ps1`。按原始 SHA-256 对照源文件、两处构建输出、测试仓库中两种 Git 检出；不改当前索引、用户配置或冻结值。已有工作副本若遗留 CRLF，应先核实是否有本地改动，脚本不代为覆盖。V1 manifest 刻意混合换行，不能统一格式化。
-- `dotnet run --project eng/CoordinationProbe -c Release -- --music-baseline` 在独立目录中只终止自建参与进程。分别记录退出、首轮回收、后台维护、解除占用和重开；失败保留带随机标记的合成现场，不复用。原 `--music` 即刻断言独立保留。适用范围与复验见 [C4a](../../misc/Midora-C4a-Baseline-Verification-2026-12-17.md)。
+- `dotnet run --project eng/CoordinationProbe -c Release -- --music-baseline` 在独立目录中只终止自建参与进程。分别记录退出、首轮回收、后台维护、解除占用和重开；失败保留带随机标记的合成现场，不复用。原 `--music` 即刻断言独立保留。适用范围与复验见 [C4a](../../misc/coordination/Midora-C4a-Baseline-Verification-2026-12-17.md)。
 - C4b：同一探针还可指定 `--music-released`（只核验退出后的租约与独占句柄，确认释放后仍要求首轮 1/0）和 `--music-faults`（正式音符、事件乐器、SubVoice、四参与者及重置中断）。前者不取代 `--music`，不要跳过失败记录。仅自建独立目录和自建 CLI 进程。
-- `pwsh -NoProfile -NonInteractive -File eng/Testing/Test-MusicSlotVersions.ps1` 需要本地完整 Git 历史及锁定 SDK／依赖。构建当前与两个指定历史协调探针，在仓库 `.tmp` 唯一测试目录内轮换探针、保留槽；失败保留现场。不是桌面应用、旧单例版或跨账号测试。[C4b 结果与边界](../../misc/Midora-C4b-Slot-Verification-2026-12-17.md)。
-- C4c：[项目、窗口与共享资源](../../misc/Midora-C4c-Coordination-Verification-2026-12-17.md)。同一 CLI 单独指定 `--project-owners`（跨根真实项目写保护、交接和自建子进程中止，不测旧单例衔接）、`--project-io`（合成数据至百万音符）、`--resources`（自建根内链接、配置、音乐、缓存、目录与进程退出）。只验项目仲裁时请用专项，不把旧转发入口混算在内。
-- C4d：[正式事务与长会话](../../misc/Midora-C4d-Clipboard-Verification-2026-12-17.md)。使用同一 CLI，`--music-guard` 只在独立子进程上故意触发停止（预期 STOP 后 PASS）；再逐条运行 `--music-matrix`、`--music-smoke`、`--music-sizes`（可追加单一族名：`load`、`marker-load`、`parameter-load`、`structure-load`、`arrangement-load`、`timing-load`、`logical-load`）、`--music-soak`（先 300 轮短测，再至少 30 分钟）。规模和长测只在资源充足时串行执行；6 GiB 私有字节或工作集、系统可用低于 2 GiB 或持续异常增长即停，不能将多轮各自的上限当作合计保护。无需实窗、系统剪贴板或实时音频。
+- `pwsh -NoProfile -NonInteractive -File eng/Testing/Test-MusicSlotVersions.ps1` 需要本地完整 Git 历史及锁定 SDK／依赖。构建当前与两个指定历史协调探针，在仓库 `.tmp` 唯一测试目录内轮换探针、保留槽；失败保留现场。不是桌面应用、旧单例版或跨账号测试。[C4b 结果与边界](../../misc/coordination/Midora-C4b-Slot-Verification-2026-12-17.md)。
+- C4c：[项目、窗口与共享资源](../../misc/coordination/Midora-C4c-Coordination-Verification-2026-12-17.md)。同一 CLI 单独指定 `--project-owners`（跨根真实项目写保护、交接和自建子进程中止，不测旧单例衔接）、`--project-io`（合成数据至百万音符）、`--resources`（自建根内链接、配置、音乐、缓存、目录与进程退出）。只验项目仲裁时请用专项，不把旧转发入口混算在内。
+- C4d：[正式事务与长会话](../../misc/coordination/Midora-C4d-Clipboard-Verification-2026-12-17.md)。使用同一 CLI，`--music-guard` 只在独立子进程上故意触发停止（预期 STOP 后 PASS）；再逐条运行 `--music-matrix`、`--music-smoke`、`--music-sizes`（可追加单一族名：`load`、`marker-load`、`parameter-load`、`structure-load`、`arrangement-load`、`timing-load`、`logical-load`）、`--music-soak`（先 300 轮短测，再至少 30 分钟）。规模和长测只在资源充足时串行执行；6 GiB 私有字节或工作集、系统可用低于 2 GiB 或持续异常增长即停，不能将多轮各自的上限当作合计保护。无需实窗、系统剪贴板或实时音频。
 
-- C4e：[普通入口成对复验及 UAT 准备](../../misc/Midora-C4e-Desktop-Rollout-2026-12-18.md)。PowerShell 7.2+ 在仓库根运行 `./eng/Testing/New-C4eVerification.ps1 -BassNativeDirectory <固定基线目录>`，创建独立的 `.tmp/C4e-*` 与 `outputs/C4e-*`，不启动桌面端或实时音频、不写 dist。另可用 `dotnet run --project eng/CoordinationProbe -c Release -- --music-faults reset` 单测三个重置中断点；完整门仍是无后缀的 `--music-faults`。
+- C4e：[普通入口成对复验及 UAT 准备](../../misc/coordination/Midora-C4e-Desktop-Rollout-2026-12-18.md)。PowerShell 7.2+ 在仓库根运行 `./eng/Testing/New-C4eVerification.ps1 -BassNativeDirectory <固定基线目录>`，创建独立的 `.tmp/C4e-*` 与 `outputs/C4e-*`，不启动桌面端或实时音频、不写 dist。另可用 `dotnet run --project eng/CoordinationProbe -c Release -- --music-faults reset` 单测三个重置中断点；完整门仍是无后缀的 `--music-faults`。
   - C4e 后已移除独立候选宿主。日常验收使用 `src/midora-desktop/Midora.Desktop/bin/Release/net10.0-windows/win-x64/Midora.exe`，同根多窗用 File → New Window。成对复验用同一份 Desktop 构建生成 Ordinary、Control 两个隔离根，任一根缺文件、字节不符或静默检查失败即中止。依照 SRS §3.3、§16.34、§20.6.1，不合并旧根的 Data 或 .tmp，不改项目、剪贴板协议或音频行为。只有 [VM 历史版本互读](C4VM/README.md) 需要从固定提交提取旧启动逻辑。
 
-- C4d [Direct 音符追加补测](../../misc/Midora-C4d-Direct-Note-Paste-2026-12-17.md)：先验证同一保护线程，之后串行运行 `--music-sizes load` 和 `--music-paste local`、`--music-paste same`、`--music-paste reopen`、`--music-paste cross`。后四项分别测原剪贴板同项目、候选同项目、同进程换文档和两个进程；每种使用两批新进程，先预热再交换密集／稀疏顺序。只对比命令内 Paste 到提交的 `done`，不要把 Copy、控制端墙钟或故意等待读者的轮次并入。
+- C4d [Direct 音符追加补测](../../misc/coordination/Midora-C4d-Direct-Note-Paste-2026-12-17.md)：先验证同一保护线程，之后串行运行 `--music-sizes load` 和 `--music-paste local`、`--music-paste same`、`--music-paste reopen`、`--music-paste cross`。后四项分别测原剪贴板同项目、候选同项目、同进程换文档和两个进程；每种使用两批新进程，先预热再交换密集／稀疏顺序。只对比命令内 Paste 到提交的 `done`，不要把 Copy、控制端墙钟或故意等待读者的轮次并入。
 
 ## OPEN 文件打开回归
 
@@ -80,7 +80,7 @@ dotnet test src/midora-audio/Midora.Audio.Bass.Tests/Midora.Audio.Bass.Tests.csp
 
 ### C2／C4c 窗口探针
 
-[实窗验证说明](../../misc/Midora-C2a-Window-Verification-2026-12-14.md)。构建不需要开启开关。只有当次授权后才运行以下示例；使用子进程专属环境，不改变当前终端或其他测试进程。此示例是实窗、不带音频的 `--verify`：
+[实窗验证说明](../../misc/coordination/Midora-C2a-Window-Verification-2026-12-14.md)。构建不需要开启开关。只有当次授权后才运行以下示例；使用子进程专属环境，不改变当前终端或其他测试进程。此示例是实窗、不带音频的 `--verify`：
 
 ```powershell
 $probeInfo = [Diagnostics.ProcessStartInfo]::new()
@@ -100,7 +100,7 @@ $probeProcess.Dispose()
 
 仅测 TRACK 整段跨窗：同样设置子进程级开关（实窗 1、实时音频 0），将示例中的 `--verify` 换成 `--verify-track`。在独立新根启动两个真实 WPF 进程，会弹出右键和 Edit 菜单，可能影响焦点；不注入输入、不改系统剪贴板，不运行音频。验证单轨多段、跨 TPQN 两种放置、撤销重做、源窗口关闭、未选段右击吸附分割及撤销、空位右击按蓝线分割、撤销回干净状态、保存后新进程读取视图；不能据此声明已人工按过快捷键。
 
-C4c 扩展了上述两个实窗模式：会新建、最小化、恢复和关闭测试窗口，触发未保存确认框、验证跨安装定位并终止自建窗口。即使 `--verify` 不发声也会影响前台。`--verify-audio` 还将使用独立测试 SFZ、默认设备、实际 WAV 导出和两个常驻 Worker；只传已验证的 win-x64 Native AOT Worker 目录。单独的双 Worker 故障用例、命令和实测边界见 [C4c 验证报告](../../misc/Midora-C4c-Coordination-Verification-2026-12-17.md)。
+C4c 扩展了上述两个实窗模式：会新建、最小化、恢复和关闭测试窗口，触发未保存确认框、验证跨安装定位并终止自建窗口。即使 `--verify` 不发声也会影响前台。`--verify-audio` 还将使用独立测试 SFZ、默认设备、实际 WAV 导出和两个常驻 Worker；只传已验证的 win-x64 Native AOT Worker 目录。单独的双 Worker 故障用例、命令和实测边界见 [C4c 验证报告](../../misc/coordination/Midora-C4c-Coordination-Verification-2026-12-17.md)。
 
 ## 维护规则
 

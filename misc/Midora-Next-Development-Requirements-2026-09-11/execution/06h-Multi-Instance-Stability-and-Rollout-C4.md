@@ -7,7 +7,7 @@
 ## 1. 范围与依据
 
 - 用户已验收 [C2 两项](06d-Multi-Instance-and-Basic-Clipboard-C2.md#uat-c2)、[C3 两项](06e-Complex-Clipboard-and-TPQN-C3.md#c3-accepted)、[C3g 三项](06f-Command-Focus-and-Region-Highlight-C3g.md#uat-c3g)、[C3h 三项](06g-Logical-Clipboard-Time-Conversion-C3h.md#uat-c3h)。保留当时版本和样本的结论；C3f 对复杂依赖的旧拒绝预期不用于 C3h 已开放的合法输入。
-- 依据：D-MI01～11、[ADR-MI-001](../../Midora-C1-Coordination-ADR-2026-12-14.md)、[SRS §3.3](../../Midora-SRS-Initial-Release-v0.1/03-Project-Model-and-Application-Lifecycle.md)、§16.17/22～24/34、[§20.6](../../Midora-SRS-Initial-Release-v0.1/20-Common-Interaction-Validation-and-UI-Acceptance.md)、[第 22 章](../../Midora-SRS-Initial-Release-v0.1/22-Requirement-Locator-and-Cross-System-Invariants.md) INV-019、093、095、096、125～129。原 [C1 工程门](06c-Multi-Instance-Foundation-C1.md) 和 [C3 E01～16](06e-Complex-Clipboard-and-TPQN-C3.md#gates-c3) 没有被本页替代或降低。C3f 未完成的切换仍按其 §10.1 把关。
+- 依据：D-MI01～11、[ADR-MI-001](../../coordination/Midora-C1-Coordination-ADR-2026-12-14.md)、[SRS §3.3](../../Midora-SRS-Initial-Release-v0.1/03-Project-Model-and-Application-Lifecycle.md)、§16.17/22～24/34、[§20.6](../../Midora-SRS-Initial-Release-v0.1/20-Common-Interaction-Validation-and-UI-Acceptance.md)、[第 22 章](../../Midora-SRS-Initial-Release-v0.1/22-Requirement-Locator-and-Cross-System-Invariants.md) INV-019、093、095、096、125～129。原 [C1 工程门](06c-Multi-Instance-Foundation-C1.md) 和 [C3 E01～16](06e-Complex-Clipboard-and-TPQN-C3.md#gates-c3) 没有被本页替代或降低。C3f 未完成的切换仍按其 §10.1 把关。
 - 本页的执行顺序、轮次、对照及记录方法是工程计划，不是新性能承诺。待决项不得按推荐值先行实现。后续涉及协调协议、存储或用户流程变化，先归并原答、核对规格、补相应 ADR 和验证向量。
 - 2026-12-17 范围修订：D-MI12.a A、b 自定义、c A、d B。整个 C 专题排除旧单例开发版与多实例版的过渡、探测和混跑。项目旧格式、当前应用行为与多实例槽协议本身的兼容和拒绝门不变。12.c 授权限 C4e；12.d 不把单步实施指令扩大为整轮。
 - **C4a 需求追踪：** 以冻结清单、独立测试副本和已知时序为输入；交付可重复的原始字节验证、受控的读写退出复现和分门证据。失败保留首次观察和未决原因；验证工具只用测试目录、独立作用域及自建进程，不改变用户数据、运行时协调规则或产品流程。修正检出策略不得改变 Schema 语义或预期哈希。坏槽重置、回收策略与普通入口均不在本步。
@@ -39,11 +39,11 @@
 
 ## 3. C4a｜先把已知异常与工程基线分开
 
-**[C4a 基线报告、复跑命令与 30 门交接](../../Midora-C4a-Baseline-Verification-2026-12-17.md)** （2026-12-17）。冻结字节已修正。自然观察到读者退出后旧代短暂保留；受控复现两条不同的准备文件残留路径。历史首次异常缺少后缀与错误码，不反推唯一根因，不据此放行。以下 §3.1～3.2 保留修复前记录。
+**[C4a 基线报告、复跑命令与 30 门交接](../../coordination/Midora-C4a-Baseline-Verification-2026-12-17.md)** （2026-12-17）。冻结字节已修正。自然观察到读者退出后旧代短暂保留；受控复现两条不同的准备文件残留路径。历史首次异常缺少后缀与错误码，不反推唯一根因，不据此放行。以下 §3.1～3.2 保留修复前记录。
 
 ### 3.1 接手清单
 
-1. 汇总 [C1 实测 §7](../../Midora-C1-Foundation-Verification-2026-12-14.md)、[C2a](../../Midora-C2a-Window-Verification-2026-12-14.md)、[C2d](../../Midora-C2d-Candidate-Verification-2026-12-14.md)、[C3f §16.3～16.5](06e-Complex-Clipboard-and-TPQN-C3.md#c3f-report) 及 [C3h 负载记录](06g-Logical-Clipboard-Time-Conversion-C3h.md)。按 §8 建表，每项标明当时的提交、实际走过的进程／命令、能复用的证据和需要补验的增量。不能把单进程服务、独立 CLI、候选 WPF、普通 WPF 和系统实机混为同一证据。
+1. 汇总 [C1 实测 §7](../../coordination/Midora-C1-Foundation-Verification-2026-12-14.md)、[C2a](../../coordination/Midora-C2a-Window-Verification-2026-12-14.md)、[C2d](../../coordination/Midora-C2d-Candidate-Verification-2026-12-14.md)、[C3f §16.3～16.5](06e-Complex-Clipboard-and-TPQN-C3.md#c3f-report) 及 [C3h 负载记录](06g-Logical-Clipboard-Time-Conversion-C3h.md)。按 §8 建表，每项标明当时的提交、实际走过的进程／命令、能复用的证据和需要补验的增量。不能把单进程服务、独立 CLI、候选 WPF、普通 WPF 和系统实机混为同一证据。
 2. 复跑当前普通入口和候选的静默路由测试、独立进程协议测试，不再做旧单例版本衔接。固定构建配置、数据种子、源／目标修订及本机独立目录；分离同根不同进程与异根测试。首先在不改产品行为的情况下重现；复验前不清理失败现场。每个进程记录退出原因、屏障、相对时刻、文件后缀和大小、存活租约、错误码及采样结果，不记录音乐正文或真实用户路径。
 3. 历史 E03：`--music` 在 `Switched` 后读到正确新代，首次即刻清理预期“正式／准备”`1/0`，实际 `1/1`，随后五轮未再出现。**证据只支持曾观察到多一个准备文件** ，不证明槽损坏或稳定泄漏。对照 C1 早期读者退出时正式区 `2/0` 的共享冲突，两案分别复现，不能套用原因。定位与退出条件见 §4。
 4. 历史 E15：Persistence 283/285，V3、V4 冻结 JSON 哈希失败。当前只读核对如下，不是重跑测试。先解决基线能否在不同检出环境复现的问题，再评估新旧工程差异。
@@ -68,7 +68,7 @@
 
 ## 4. C4b｜音乐槽发布、旧代回收与故障恢复
 
-**2026-12-17 已实施，非总门放行。** [工程记录、首次失败及未测项](../../Midora-C4b-Slot-Verification-2026-12-17.md) · [ADR-MI-001 §19](../../Midora-C1-Coordination-ADR-2026-12-14.md)。仅隔离候选 Edit 在可证损坏时有确认重置入口，发版及普通启动未动。以下为原验证要求，状态以工程记录为准。
+**2026-12-17 已实施，非总门放行。** [工程记录、首次失败及未测项](../../coordination/Midora-C4b-Slot-Verification-2026-12-17.md) · [ADR-MI-001 §19](../../coordination/Midora-C1-Coordination-ADR-2026-12-14.md)。仅隔离候选 Edit 在可证损坏时有确认重置入口，发版及普通启动未动。以下为原验证要求，状态以工程记录为准。
 
 **源码起点：** [MusicSlot](../../../src/midora-core/Midora.Application/MusicClipboard/MusicSlot.cs)、[MusicSlotFiles](../../../src/midora-core/Midora.Application/MusicClipboard/MusicSlotFiles.cs)、[MusicStorageBudget](../../../src/midora-core/Midora.Application/MusicClipboard/MusicStorageBudget.cs)、[桌面反馈](../../../src/midora-desktop/Midora.Desktop/MainWindow.MusicClipboard.cs)、[MusicProbe](../../../eng/CoordinationProbe/MusicProbe.cs)、[MusicSlotTests](../../../src/midora-core/Midora.Application.Tests/MusicSlotTests.cs)。
 
@@ -102,7 +102,7 @@ X、Y 用同名不同内容且可比对的快照，Z 用另一类型。A/B/C/D �
 
 ## 5. C4c｜项目、窗口、设置和 Worker 的组合验证
 
-**[C4c 组合验证报告及复跑命令](../../Midora-C4c-Coordination-Verification-2026-12-17.md)** （2026-12-17）。隔离候选完成同用户跨安装、四进程争用、Format 1～4 写保护、实窗和实时 Worker 验证。异账号、跨登录会话、整机重启等未实测项独立保留，不代签普通入口。
+**[C4c 组合验证报告及复跑命令](../../coordination/Midora-C4c-Coordination-Verification-2026-12-17.md)** （2026-12-17）。隔离候选完成同用户跨安装、四进程争用、Format 1～4 写保护、实窗和实时 Worker 验证。异账号、跨登录会话、整机重启等未实测项独立保留，不代签普通入口。
 
 ### 5.1 三种作用域不能互相替代
 
@@ -134,7 +134,7 @@ X、Y 用同名不同内容且可比对的快照，Z 用另一类型。A/B/C/D �
 
 ### 5.3 2026-12-18｜VM 补测与 C4e 前置复核
 
-**11 项通过（含 12 修复后复测），07 缺实测条件，按[用户补充确认](../04-Decisions-and-Preparation.md#d-mi12-vm07)不阻塞 C4e。** 这是对 [C4d §5](../../Midora-C4d-Clipboard-Verification-2026-12-17.md) 的增量记录，不改写原判定，也不代签切换后的 E16 和 UAT-C4-01。
+**11 项通过（含 12 修复后复测），07 缺实测条件，按[用户补充确认](../04-Decisions-and-Preparation.md#d-mi12-vm07)不阻塞 C4e。** 这是对 [C4d §5](../../coordination/Midora-C4d-Clipboard-Verification-2026-12-17.md) 的增量记录，不改写原判定，也不代签切换后的 E16 和 UAT-C4-01。
 
 [验证包和步骤](../../../eng/Testing/C4VM/README.md) · Windows 10.0.17763.0 · 原候选 `eed522d`、C2 `5aae1e2`。原包 `C4-Results-20261218-115457-45aa7e.zip` 有 44 条自动记录、12 条人工结论（10 通过、1 受阻、1 失败）。部分中文备注损坏，采用结构化结果、快照对照及用户补充；快照不代替用户对窗口、粘贴和声音的观察。原始来宾数据不入库。
 
@@ -146,7 +146,7 @@ X、Y 用同名不同内容且可比对的快照，Z 用另一类型。A/B/C/D �
 | 07 SESSION | **未测，非阻塞** | 用户确认没有同账户并行双会话环境。EG-C1-01、EG-C1-12 仍欠这一组合的实际写权与共享范围证据，未判为产品失败。 |
 | 08 LOGOFF、09 REBOOT | 通过 | 分别注销重登和重启来宾，L-before → L-login、W-before → W-boot 的索引、正文和设置摘要保持一致。X-dead 已无活动目录，不据此声称重启清除了特定残留。 |
 | 10 VERSION、11 REJECT | 通过 | 同目录完整桌面包换版；旧版拒绝不支持的内容，V-orbit → V-rejected → V-restored 的槽索引和正文摘要不变，换回后可读。 |
-| 12 AUDIO | 原测失败，**修复后通过** | 修改音频设置前，双窗口并播期间曾两次出现状态读取错误，不限于首次播放。用户确认专项复测通过，另用 9KX2 和大型真实音色库双窗口并播数轮未再现。见 [Worker 状态发布修复及用户原反馈](../../Midora-Audio-Worker-Status-Publication-2026-12-18.md)。 |
+| 12 AUDIO | 原测失败，**修复后通过** | 修改音频设置前，双窗口并播期间曾两次出现状态读取错误，不限于首次播放。用户确认专项复测通过，另用 9KX2 和大型真实音色库双窗口并播数轮未再现。见 [Worker 状态发布修复及用户原反馈](../../audio/Midora-Audio-Worker-Status-Publication-2026-12-18.md)。 |
 
 **保留补测 [07 SESSION](../../../eng/Testing/C4VM/Guide.txt)** ：同一 Windows 系统、同一账户、同一安装根，两个会话号不同且 S1 未注销。S1／S2 双向验证同根音乐剪贴板及设置，App-B 不读 App-A 的槽；S1 占用 `Lock.midora` 时 S2 从两根均不能双写或跨桌面拉窗，S1 释放后 S2 可打开。记录 S1、S2 快照和结果 7。锁屏重连、换账号、两个虚拟机或两个普通窗口均不等价。由具备条件的操作人补测并回填；若发现写权或隔离缺陷，按实际失败重新评估，不能按环境缺口处理。
 
@@ -156,11 +156,11 @@ X、Y 用同名不同内容且可比对的快照，Z 用另一类型。A/B/C/D �
 
 ## 6. C4d｜正式路径、规模、长会话
 
-2026-12-17：[C4d 实测](../../Midora-C4d-Clipboard-Verification-2026-12-17.md) 已按原门登记。正式音乐事务和同根多进程负载使用独立测试根；原入口、候选、历史实窗及尚缺的跨账户和重启实测分列。本次仅 C4d，**不放行 C4e** 。
+2026-12-17：[C4d 实测](../../coordination/Midora-C4d-Clipboard-Verification-2026-12-17.md) 已按原门登记。正式音乐事务和同根多进程负载使用独立测试根；原入口、候选、历史实窗及尚缺的跨账户和重启实测分列。本次仅 C4d，**不放行 C4e** 。
 
-[Direct 音符粘贴 P1＋P2 专项补测](../../Midora-C4d-Direct-Note-Paste-2026-12-17.md) 单列同项目、同进程换文档及跨进程结果，并复核追加选区、失效范围、取消和资源回收。仅更新相关工程证据，不替代下方其他阻塞项。
+[Direct 音符粘贴 P1＋P2 专项补测](../../coordination/Midora-C4d-Direct-Note-Paste-2026-12-17.md) 单列同项目、同进程换文档及跨进程结果，并复核追加选区、失效范围、取消和资源回收。仅更新相关工程证据，不替代下方其他阻塞项。
 
-2026-12-18：[P3～P5 有界批量编辑合并验收](../../Midora-Bulk-Edit-P3-P5-2026-12-17.md#uat-p) 的 UAT-P-01～05 已由用户确认全部通过。结果选区、分割端点、变更范围及 CC 粘贴的复测见同一报告；后续回归可复用[性能验证包](../../../eng/Testing/BulkEditPerformance.md)。C4e 放行条件不变。
+2026-12-18：[P3～P5 有界批量编辑合并验收](../../editing/Midora-Bulk-Edit-P3-P5-2026-12-17.md#uat-p) 的 UAT-P-01～05 已由用户确认全部通过。结果选区、分割端点、变更范围及 CC 粘贴的复测见同一报告；后续回归可复用[性能验证包](../../../eng/Testing/BulkEditPerformance.md)。C4e 放行条件不变。
 
 ### 6.1 回归方式：沿用 23 类，不让用户逐一复测
 
@@ -188,7 +188,7 @@ X、Y 用同名不同内容且可比对的快照，Z 用另一类型。A/B/C/D �
 
 ## 7. C4e｜普通入口已切换，未发布
 
-[实施记录、切后对照和验收步骤](../../Midora-C4e-Desktop-Rollout-2026-12-18.md) · [ADR §22](../../Midora-C1-Coordination-ADR-2026-12-14.md)。下列 §7.2 为判定规则，历史前置门见 C4d 和本页 §5.3。
+[实施记录、切后对照和验收步骤](../../coordination/Midora-C4e-Desktop-Rollout-2026-12-18.md) · [ADR §22](../../coordination/Midora-C1-Coordination-ADR-2026-12-14.md)。下列 §7.2 为判定规则，历史前置门见 C4d 和本页 §5.3。
 
 ### 7.1 把三种状态区分开
 
@@ -214,9 +214,9 @@ X、Y 用同名不同内容且可比对的快照，Z 用另一类型。A/B/C/D �
 
 ## 8. 工程验证交接表
 
-[切后工程验证](../../Midora-C4e-Desktop-Rollout-2026-12-18.md#engineering) 单列 E16、回归和受限实测。VM-07 不再阻塞，仍须按 §5.3 补证。
+[切后工程验证](../../coordination/Midora-C4e-Desktop-Rollout-2026-12-18.md#engineering) 单列 E16、回归和受限实测。VM-07 不再阻塞，仍须按 §5.3 补证。
 
-下表是任务归属，逐门判定见 [C4d 实测](../../Midora-C4d-Clipboard-Verification-2026-12-17.md) 。E16 单列切换前／后，避免混签。
+下表是任务归属，逐门判定见 [C4d 实测](../../coordination/Midora-C4d-Clipboard-Verification-2026-12-17.md) 。E16 单列切换前／后，避免混签。
 
 | 原编号 | 主责 | 需要补齐或复验的证据 |
 |---|---|---|
@@ -232,7 +232,7 @@ X、Y 用同名不同内容且可比对的快照，Z 用另一类型。A/B/C/D �
 
 - **默认静默。** 先核对 [测试分组](../../../eng/Testing/README.md) 与 [协调探针入口](../../../eng/CoordinationProbe/Program.cs)。后续按增量运行受影响项目，交接时覆盖 Common、Application、Persistence、Desktop、Compiler、MIDI、离线音频相关回归。命令模板：`dotnet test <项目文件> -c Release -e MIDORA_INTERACTIVE_TESTS=0 -e MIDORA_REALTIME_AUDIO_TESTS=0`。未展示的模型和离屏布局可测；不得打开真实窗口、抢焦点、修改系统剪贴板或发声。
 - **进程证据。** `dotnet run --project eng/CoordinationProbe -c Release` 不带场景参数运行基础争用；专项在 `--` 后每次选一个：`--project-owners`（C4c，排除旧单例衔接）、`--project-io`、`--resources`（C4c 扩充同根四进程与异根对照）、`--music`、`--music-baseline`（C4a 新增，五种退出对照）、`--music-released`、`--music-faults`（C4b 新增，另有历史换版脚本）、`--timeline`、`--transactions`；负载 `--music-load`、`--marker-load`、`--parameter-load`、`--structure-load`、`--arrangement-load`、`--timing-load`、`--logical-load`。先核对各入口的实际副作用和保护线；现有探针未覆盖的组合由相应增量新增，不宣称这些命令已经能跑完整 C4。
-- **C4d 正式负载（静默）** ：先运行 `--music-guard`，随后依次 `--music-matrix`、`--music-smoke`、`--music-sizes <家族>`、`--music-soak`。各自建根，正式规模运行逐组执行；每次只启动一棵负载树。重跑及样本边界见 [C4d 实测](../../Midora-C4d-Clipboard-Verification-2026-12-17.md) 。
+- **C4d 正式负载（静默）** ：先运行 `--music-guard`，随后依次 `--music-matrix`、`--music-smoke`、`--music-sizes <家族>`、`--music-soak`。各自建根，正式规模运行逐组执行；每次只启动一棵负载树。重跑及样本边界见 [C4d 实测](../../coordination/Midora-C4d-Clipboard-Verification-2026-12-17.md) 。
 - **平台实测独立列项。** 同根原地更换多实例程序版本、异账号／跨登录会话、同用户注销后和 Windows 真重启后读取、真实窗口定位／系统拒绝前台、双窗同时播放／试听及配置延期接管，分别注明版本、平台、操作人和实际观察。只用预备好的隔离环境，交互、发声和涉及系统操作均需独立明确授权或由用户自行验证。多进程退出不等于重启，伪造身份不是跨账号实测，旧协议向量不是旧程序。无相应环境就写未测、影响及补验方法，不能自动重启、注销或以实盘写满制造失败。
 
 **后续证据行模板：** `原门编号｜提交与入口｜命令／步骤与种子｜进程数及版本｜预期／实际后态｜耗时／内存／磁盘｜通过／失败／部分／未跑／不适用及理由｜证据位置｜阻塞与复验人`。历史时序波动单列（含 C1 百万音符远区快照、C2a 同帧合并刷新），不得调松断言换通过率。每次交接只需要用户阅读结论、未解决风险和本轮要做的操作。
@@ -241,7 +241,7 @@ X、Y 用同名不同内容且可比对的快照，Z 用另一类型。A/B/C/D �
 
 ## 9. UAT-C4-01｜普通入口集中验收通过（2026-12-19）
 
-**准备：** 只使用[本轮普通版和可重建 P／Q／P′ 样本](../../Midora-C4e-Desktop-Rollout-2026-12-18.md#uat)。样本 P 有两条音符；Q 有一条；P′ 为含 Orbit 的外改版本。不要用创作原件、旧 `dist` 或 `Midora.C2Candidate.exe`。
+**准备：** 只使用[本轮普通版和可重建 P／Q／P′ 样本](../../coordination/Midora-C4e-Desktop-Rollout-2026-12-18.md#uat)。样本 P 有两条音符；Q 有一条；P′ 为含 Orbit 的外改版本。不要用创作原件、旧 `dist` 或 `Midora.C2Candidate.exe`。
 
 - [x] **01.a 打开和定位。** 无参启动后打开 P，用 File → New Window 新建空窗口再打开 Q，在 Q 做一个易辨认的修改。通过独立启动参数再打开 P。应定位原窗口或在系统不允许时给出可操作的提示，不出现第二个可写 P，不丢 Q 的未保存修改。窗口内 New／Open 仍有原确认流程。
 - [x] **01.b 重开与清空。** 从 P 复制指定对象，在 Q 粘贴。退出所有实例，放弃测试副本中的修改。从同一程序根重开 Q 和 P 两个窗口，Q 无需重新复制即可在指定空位粘贴原内容。Edit → Clear Music Clipboard 后两窗口不能再贴旧内容，Q 本次会话中清槽前已完成的粘贴仍能 Undo／Redo。Windows 注销／重启按 §8 独立留证，可在计划中的重启前复制、重启后验再 Clear，无需重复全套。
@@ -250,4 +250,4 @@ X、Y 用同名不同内容且可比对的快照，Z 用另一类型。A/B/C/D �
 
 **用户原反馈（2026-12-19）：** “UAT-C4-01.a～d 全部验收通过。”
 
-**结论：** [C4e 普通入口](../../Midora-C4e-Desktop-Rollout-2026-12-18.md#uat) 01.a～d 四项均通过，C 专题人工验收完成。仅记录本轮普通版结果，不替代 [E16 工程记录](../../Midora-C4e-Desktop-Rollout-2026-12-18.md#engineering) 或 [VM-07 后续补测](#c4-vm)。R04／OPEN 独立排期，未发布。
+**结论：** [C4e 普通入口](../../coordination/Midora-C4e-Desktop-Rollout-2026-12-18.md#uat) 01.a～d 四项均通过，C 专题人工验收完成。仅记录本轮普通版结果，不替代 [E16 工程记录](../../coordination/Midora-C4e-Desktop-Rollout-2026-12-18.md#engineering) 或 [VM-07 后续补测](#c4-vm)。R04／OPEN 独立排期，未发布。
