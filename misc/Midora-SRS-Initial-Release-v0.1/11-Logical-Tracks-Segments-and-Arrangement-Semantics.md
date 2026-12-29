@@ -34,7 +34,9 @@ Track 和多成员 Usage/Root 组的 Mute / Solo 属播放监听，不是音乐�
 Logical Note / Logical Parameter Lane 必须存在于 Segment 内
 Track 级直接 Note 或直接参数 Lane 不在初版范围内
 ```
+
 ---
+
 ## 11.2 Logical Track 身份、名称与颜色
 ### 11.2.1 稳定 ID
 每个 Logical Track 必须拥有内部稳定 ID。
@@ -65,7 +67,9 @@ Event Instrument 颜色可作为 Logical Track 默认主色
 Logical Track 可设置自己的显示颜色覆盖
 颜色不影响编译、播放、渲染、MIDI 导出语义
 ```
+
 ---
+
 ## 11.3 Logical Track 与 Event Instrument 绑定
 Logical Track 通过一个可空 Usage ID 表达绑定；Usage 唯一引用 Event Instrument Definition。多个 Track 可以引用同一 Usage并共享状态，不同 Usage 即使引用同一 Definition 也相互独立。
 ### 11.3.1 创建时绑定
@@ -85,7 +89,9 @@ Logical Track 通过一个可空 Usage ID 表达绑定；Usage 唯一引用 Even
 ```
 ### 11.3.3 跨 Event Instrument 改绑
 Logical Track 可以 `Make Independent`、`Share Instrument State With...` 或更换 Definition。它们执行第 24.3、24.7 节的影响审查和原子 Usage 变更；保留全部 Track/Segment 内容与稳定 ID，失败时保持原 Usage。
+
 ---
+
 ## 11.4 Logical Track 创建、删除、复制、排序
 ### 11.4.1 空 Track
 Logical Track 允许没有任何 Segment。
@@ -110,7 +116,7 @@ Logical Track 允许没有任何 Segment。
 ```text
 深拷贝 Track 内 Segment、Logical Note、Logical Parameter Lane、裁剪窗口与其他 Track 内容
 新 Track 获得新的稳定 ID
-Segment、Logical Note、Lane、点、曲线等对象生成新的稳定 ID
+Segment、Logical Note、Lane、离散点等对象生成新的稳定 ID
 Event Instrument 定义不复制
 ```
 普通 `Duplicate`：
@@ -126,7 +132,7 @@ Event Instrument 定义不复制
 保留源 Usage，并把副本紧邻插入源 Track 之后、留在同一 Shared block 内
 源 Usage 原为 singleton 时，该命令建立一个两成员 Shared block
 ```
-两种命令都只产生一个 Project Undo，并原子创建/恢复 Track、全部内容、必要 Usage、global order 和 membership。普通空白 Paste 继续创建引用同一 Definition 的独立 Usage；Paste 到明确 Usage target 时加入该 Usage。完整规则见第 24.8 节。 这是单轨规则；多轨副本与整批粘贴按 §24.8.5。
+两种命令都只产生一个 Project Undo，并原子创建/恢复 Track、全部内容、必要 Usage、global order 和 membership。普通空白 Paste 继续创建引用同一 Definition 的独立 Usage；Paste 到明确 Usage target 时加入该 Usage。完整规则见第 24.8 节。这是单轨规则；多轨副本与整批粘贴按 §24.8.5。
 复制后名称：
 ```text
 系统可自动生成便于识别的名称
@@ -148,7 +154,9 @@ UI 显示
 确定性输出的辅助顺序
 ```
 Track 顺序不应直接成为资源分配优先级策略。
+
 ---
+
 ## 11.5 Mute / Solo 播放状态
 ### 11.5.1 状态归属
 初版支持 Track Mute / Solo，但二者均为临时播放监听状态。
@@ -189,7 +197,9 @@ MIDI 导出和音频文件渲染仍由导出 / 渲染设置中的显式 Track �
 当前被 Mute 的 Track 仍可被用户显式选择参与 MIDI 导出或音频文件渲染。
 当前未 Solo 的 Track 仍可被用户显式选择参与 MIDI 导出或音频文件渲染。
 ```
+
 ---
+
 ## 11.6 Segment 系统级定义
 Segment 是 Logical Track 上一段有效时间范围容器。
 系统级规则：
@@ -200,14 +210,16 @@ Segment 位于 Logical Track 时间线上
 Segment 包含 Logical Note
 Segment 包含 Logical Parameter Lane
 Segment 保存完整内容与当前有效裁剪窗口
-Segment 末尾形成 Reset 边界
+段末是本段内容裁剪与逻辑参数继承边界；并非必然清理共享通道（§12.10）
 Segment 有效起点是 Pre-Roll 后实例 origin 的硬左边界
 Segment 不直接绑定 Event Instrument；它通过所在 Logical Track 的绑定被解释
 ```
 Segment 不是 Pattern。
 Segment 不独立存在于 Project 全局库中。
 Segment 跨 Track 复制或移动时，内容由目标 Track 的 Event Instrument 绑定重新解释。
+
 ---
+
 ## 11.7 Segment 身份与时间范围
 ### 11.7.1 稳定 ID
 每个 Segment 必须拥有内部稳定 ID。
@@ -269,14 +281,16 @@ Segment 在主时间线上显示的 start / end：
 表示当前有效裁剪窗口的绝对 start / end
 不表示隐藏内容完整范围
 ```
+
 ---
+
 ## 11.8 Segment 裁剪窗口与隐藏内容
 ### 11.8.1 基本原则
 Segment 缩短后：
 ```text
 Segment 原始内容完整保留
 当前有效范围变小
-有效范围外内容不参与当前编译输出
+有效范围外内容不直接输出；同段参数前驱对起点状态的作用见 §11.8.7
 有效范围外内容在 Segment 编辑视图中仍可见
 有效范围外内容应以裁剪区 / 非活动区视觉样式区分
 保存文件保留完整内容与裁剪窗口
@@ -291,13 +305,13 @@ Segment 原始内容完整保留
 ### 11.8.3 缩短区域仅包含非 Note 输出
 如果被裁剪区域只包含非 Note 输出，例如：
 ```text
-Logical Parameter 点 / 曲线
+Logical Parameter 离散点
 参数映射产生的 CC / Pitch Bend / RPN / NRPN 等非 Note 输出
 生命周期 Release / Tail 中的非 Note 控制输出
 ```
 则：
 ```text
-这些输出在当前编译中被裁剪
+裁掉的是窗口外的输出事件，不是窗口起点所需的参数状态
 原始数据不被删除
 编辑视图中仍可见
 ```
@@ -306,7 +320,7 @@ Logical Parameter 点 / 曲线
 ```text
 编译时在裁剪点视为该 Note 提前结束
 等价于在裁剪点插入必要 Gate End / 实际 MIDI Note Off
-随后执行必要 Reset
+仅在达到 §12.10 的资源或范围终点时进行最终 Reset
 Segment 内原 Note 数据不被修改
 ```
 ### 11.8.5 前部缩短裁掉 Note Start
@@ -344,19 +358,12 @@ Note A 起点在保留区，结束点在裁剪区：Note A 提前结束
 Note B 起点在裁剪区：Note B 不产生
 ```
 ### 11.8.7 裁剪区与参数继承
-位于裁剪区内的 Logical Parameter 点 / 曲线：
-```text
-数据保留
-可见但非活动
-不参与当前编译
-不影响有效区内的参数状态继承
-```
-如果 Segment 前部被裁剪，裁剪区内曾有参数值，新的有效起点之后没有新参数值：
-```text
-不继承裁剪区最后值
-使用 Logical Parameter defaultValue
-```
+裁剪区内的 Logical Parameter 点保留、在编辑器中弱化显示，不当作有效区内的用户点输出，不延长默认结束位置。右裁区的未来点不反向改变窗口内的值。
+
+左裁后按 §12.8.4 在同一 Segment、同一 Lane 中查找，不跨段继承（[Q-SRS03](../maintenance/srs-consistency.md#q-srs03)）。例如默认值为 100，内容 Tick 10 设为 40，下一点在 150。左裁到 100 后，内容区间 `[100,150)` 仍取 40；若 100 处另有显式点，以它为准。起点及之前都没有有效点才使用默认值。仅改变裁剪窗口不创建新点。
+
 ---
+
 ## 11.9 Segment 扩张、移动与复制
 ### 11.9.1 前部重新扩张
 如果 Segment 前部曾被缩短，之后用户向前扩张：
@@ -399,7 +406,7 @@ Logical Parameter Lane 可能变为断裂 / 不适用
 深拷贝当前有效裁剪窗口
 深拷贝隐藏裁剪区数据
 深拷贝 Logical Note
-深拷贝 Logical Parameter Lane、点、曲线、控制点
+深拷贝 Logical Parameter Lane 及其离散点
 生成新的稳定 ID
 ```
 跨 Track 复制时：
@@ -407,7 +414,9 @@ Logical Parameter Lane 可能变为断裂 / 不适用
 目标 Track 绑定同一个 Event Instrument：参数 Lane 正常复制并保持引用
 目标 Track 绑定不同 Event Instrument：参数 Lane 数据保留为断裂 / 不适用
 ```
+
 ---
+
 ## 11.10 Segment 创建、删除、连接、分割
 ### 11.10.1 创建
 新建 Segment 时：
@@ -441,27 +450,29 @@ Logical Parameter Lane 可能变为断裂 / 不适用
 ```text
 不自动连接
 相邻只是相邻
-中间仍存在 Segment 边界与 Reset 语义
+各自保留独立的源内容边界和参数初值；是否共享通道按 §12.10.8 判定
 ```
 ### 11.10.4 手动连接相邻 Segment
 同一 Track 上两个相邻 Segment 可以手动连接。
 连接后：
 ```text
 成为一个 Segment
-移除中间 Reset 边界
+移除中间的内容裁剪与参数继承边界
 内部内容绝对 tick 位置不变
 两侧完整内容与裁剪区都保留
 同一 Logical Parameter 的 Lane 合并成一条
 不同参数 Lane 并存
-同 tick 冲突点由右侧 Segment 点覆盖左侧点
+同一参数在相同绝对 tick 发生精确碰撞时保留左段先到的点，音符的精确起点与 Key 碰撞也保留先到者
 ```
+
+连接先按段的时间位置排定左右，不按用户选取顺序。由隐藏内容重新显露而产生的精确冲突也按此处理；保留非冲突内容，Undo 恢复原两段及其完整内容。非相邻段同理。这不是独立点粘贴或原地事件编辑的后来者覆盖规则。
 ### 11.10.5 手动连接非相邻 Segment
 同一 Track 上两个非相邻 Segment 允许手动连接。
 连接后：
 ```text
 中间空隙被纳入新 Segment 的有效范围
 连接结果是一个更大的 Segment
-原两个 Segment 之间的 Reset 边界被移除
+移除原两段间的内容边界，按新段重新计算通道生命周期
 中间空隙不自动生成 Logical Note 或 Logical Parameter 数据
 内部内容绝对 tick 位置不变
 参数状态可在连接后的单一 Segment 内连续继承
@@ -492,14 +503,16 @@ Logical Parameter Lane 可能变为断裂 / 不适用
 参数 Lane 分割规则：
 ```text
 参数 Lane 按分割点拆成左右两部分
-跨越分割点的曲线由编辑系统按语义拆分
-计算原 Segment 在分割 tick 的每个 Logical Parameter 有效值
+分割点本身的参数点属于右段
+按 §12.8.4 计算原 Segment 在分割 tick 的每个参数有效值，包括由左裁区前驱延续的状态
 右 Segment 保留或生成必要的起点状态数据
-跨越分割点的曲线需要保留右侧曲线形状和分割点有效值
-分割完成后，左右 Segment 仍各自构成独立 Reset 边界
+有精确落点时不得另造同刻重复点；后续按原点序变化
+左右两段独立解析本段参数，连接处不一定是共享通道的最终清理点
 ```
-右 Segment 的起点状态是 Split 命令显式写入或保留的数据，不是编译时跨 Segment 隐式继承。目标是让参数状态及相关曲线的听感不因分割而变化，同时保持一般 Segment 边界不继承状态的规则；本条不改变跨分割点 Logical Note 的提前结束规则。
+右 Segment 的起点状态是 Split 命令显式写入或保留的数据，不是编译时跨 Segment 隐式继承。目标是让参数状态不因分割而变化，同时保持一般 Segment 边界不继承状态的规则；本条不改变跨分割点 Logical Note 的提前结束规则。
+
 ---
+
 ## 11.11 Logical Note 系统
 ### 11.11.1 定义
 Logical Note 是 Segment 内触发 Event Instrument Instance 的高层 Note 对象。
@@ -582,7 +595,9 @@ UI 必须清楚显示超出部分非活动
 ```
 
 Logical Note 的 Pre-Roll 前缀不是隐藏裁剪内容。只有当 `anchor - Pre-Roll Ticks` 仍位于同一 Segment 当前有效窗口内时，该 Note 才可参与正式编译；Segment 左边界不提供隐式前滚空间。
+
 ---
+
 ## 11.12 Logical Parameter 系统入口
 ### 11.12.1 Logical Parameter 编曲控制要求
 Segment 不得被限制为仅编辑 Logical Note。系统要求：
@@ -634,7 +649,9 @@ Segment 中对应参数 Lane 变为断裂 / 不适用
 生成新的稳定 ID
 复制出的 Event Instrument 与原定义独立
 ```
+
 ---
+
 ## 11.13 Logical Parameter 输入类型
 初版支持三种 Logical Parameter 输入类型：
 ```text
@@ -657,8 +674,7 @@ Integer 参数：
 内部建议使用 int
 合法输入范围自定义
 默认显示范围自定义
-允许点、线段、曲线
-曲线插值得到非整数时，四舍五入到最近整数
+只允许整数 Step 点；绘线工具写入一系列独立点，不保存插值线段
 ```
 ### 11.13.2 Double
 Double 参数：
@@ -666,8 +682,8 @@ Double 参数：
 内部使用 Double 浮点数
 合法输入范围自定义
 默认显示范围自定义
-常用于 0.0–1.0 等连续控制
-允许点、线段、曲线
+可表达 0.0–1.0 等浮点值
+只允许 Double Step 点；数值精度不表示时间上连续插值
 ```
 ### 11.13.3 Enum
 Enum 参数：
@@ -691,12 +707,14 @@ Enum 参数在 Segment 上：
 规则：
 ```text
 defaultValue 必须落在该参数合法输入范围内
-当 Segment 有效区没有上一个参数值时，使用 defaultValue
+同一 Segment、同一 Lane 在求值 tick 及之前没有有效点时，使用 defaultValue（§11.8.7）
 ```
+
 ---
+
 ## 11.14 Logical Parameter Lane
 ### 11.14.1 定义
-Logical Parameter Lane 是 Segment 内某个 Logical Parameter 的时间变化数据。
+Logical Parameter Lane 是 Segment 内某个 Logical Parameter 的时间变化数据。三种参数均按 §9.8.3 以离散 Step 点表示。
 同一 Segment 内，对同一个 Logical Parameter：
 ```text
 最多一条 Lane
@@ -704,12 +722,7 @@ Logical Parameter Lane 是 Segment 内某个 Logical Parameter 的时间变化�
 ```
 ### 11.14.2 稳定 ID
 Segment 内每条 Logical Parameter Lane 必须拥有稳定 ID。
-Lane 内以下对象也必须拥有稳定 ID：
-```text
-参数点
-曲线对象
-曲线控制点
-```
+Lane 内每个点必须拥有稳定 ID；存储层共用的点容器不引入独立曲线语义。
 稳定 ID 用于：
 ```text
 撤销 / 重做
@@ -719,23 +732,25 @@ Lane 内以下对象也必须拥有稳定 ID：
 排序稳定
 ```
 ### 11.14.3 时间坐标
-Logical Parameter 点 / 曲线位置使用：
+Logical Parameter 点位置使用：
 ```text
 Segment local tick
 ```
 ### 11.14.4 显示来源
-Segment 编辑器中可编辑的参数 Lane 列表来自：
+Segment 编辑器的 Add Lane 候选来自：
 ```text
 当前 Logical Track 绑定的 Event Instrument 的 Logical Parameters 集合
 ```
 当绑定 Event Instrument 新增 Logical Parameter：
 ```text
-已绑定该 Event Instrument 的 Track / Segment 可立即看到新参数 Lane 入口
+已绑定该 Event Instrument 的 Track / Segment 可立即看到新参数的创建入口；Lane Directory 仍只显示本段实际已有的 Lane（§18.2）
 但不自动创建 Lane 数据
 ```
 ### 11.14.5 Definition / Usage 损坏或未指定
 无内容 Logical Track 可以没有 Usage；此时没有参数 Lane 创建入口。已有内容的 Track 必须拥有有效 Usage 与 Definition。Definition/Usage 使用 Damaged Placeholder 时，已有 Lane 数据以只读损坏状态保留并禁止正式编译；引用索引不可信时 Project 打开失败。
+
 ---
+
 ## 11.15 Logical Parameter Lane 状态继承
 ### 11.15.1 稀疏状态继承规则
 Logical Parameter Lane 是状态型时间数据，不是孤立瞬时事件。
@@ -744,7 +759,7 @@ Logical Parameter Lane 是状态型时间数据，不是孤立瞬时事件。
 某 tick 没有新值时，继承上一个有效值
 没有上一个有效值时，使用 Logical Parameter defaultValue
 ```
-`-` 表示该 tick 没有新值，不表示值为 0。
+`-` 表示该 tick 没有新值，不表示值为 0。“没有新值”是指缺少点，不是有点却越界。后者按 §11.23.5 处理。
 例如：
 ```text
 Logical Parameter Lane:
@@ -760,7 +775,7 @@ SubVoice 内目标非 Note MIDI 事件值 `c` 也采用状态继承：
 某 tick 没有新事件时，继承上一个有效值
 没有上一个值时，使用该 MIDI 参数的 Initial State Defaults / 系统默认值
 ```
-具体默认表由 第 12 章《编译系统与 Canonical Compiled Result》 / 第 15 章《音频文件渲染》 细化。
+MIDI 目标的初始值、内置缺省及编译处理见第 7～9、12 章；音频渲染不另设默认表。
 ### 11.15.3 典型合成示例
 SubVoice 原始 Pitch Bend：
 ```text
@@ -792,19 +807,21 @@ y = c + x
 ```
 也不是把缺省 tick 当作 0 重新写入。
 ### 11.15.4 Segment 边界
-Segment 边界清除参数状态。
+逻辑参数值不跨 Segment 继承。该边界不等于向共享通道发送 Reset（§12.8.3）。
 相邻 Segment 之间：
 ```text
 不继承参数状态
-后一个 Segment 从 Logical Parameter defaultValue 开始
+后一个 Segment 只从本段已有参数状态或 defaultValue 开始（§12.8.4）
 ```
 连接 Segment 后：
 ```text
 连接结果成为一个 Segment
-原中间 Reset 边界消失
+原中间的参数继承边界消失
 参数状态可在连接后的单一 Segment 内连续继承
 ```
+
 ---
+
 ## 11.16 Logical Parameter Mapping
 ### 11.16.1 定义
 Logical Parameter Mapping 是：
@@ -838,16 +855,17 @@ Note Off velocity
 允许 Logical Parameter Mapping 指向 SubVoice 中当前不存在的目标事件。
 此时：
 ```text
-c 使用该目标 MIDI 参数的默认值
+未建立声部目标状态时按 §9.8.5 从合并 Initial State 或目标类型默认值取基值；弯音范围整值与分量共用该状态
 Mapping 可生成该目标事件流
 ```
 ### 11.16.4 数值映射类型
 对于数值目标，设：
 ```text
-c = SubVoice 目标事件该 tick 的原始有效值
+c = 本标量组起始值（§9.8.5），或同组前一条启用映射传入的累计值（§11.16.8）
 x = Logical Parameter 该 tick 的有效输入值
-y = 最终输出值
+y = 本条映射的输出值
 ```
+整链启用但无启用步骤时，直接使用 `y = x`。整链禁用、步骤禁用和 Ignore 的区别见 §9.1.4、§9.3.4。
 初版支持：
 ```text
 y = x
@@ -866,7 +884,7 @@ y = f(c, x, context)
 ```
 Enum 内部整数值参与重绑定和转换，但用户需要理解 Enum 的语义可能不等同于普通数值。
 ### 11.16.6 除零策略
-除零策略归属于每条 Logical Parameter Mapping。
+内置除法和输入范围宽度为 0 的 Remap Range 使用各自 Mapping Step 的除零策略（§9.8.9、§12.9.7）。它不是同一目标共享的越界设置，也不用于挽救表达式产生的 NaN / Infinity。
 默认除零策略：
 ```text
 输出该目标 MIDI 事件参数的最大值
@@ -883,43 +901,36 @@ Enum 内部整数值参与重绑定和转换，但用户需要理解 Enum 的语
 CC value 最大值 = 127
 Pitch Bend 最大值 = +8191
 ```
-如果除零策略选择“输出 0”，但目标参数合法范围不包含 0：
-```text
-先输出 0
-再按该 Mapping 的越界规则处理
-```
+除零策略返回的值成为该步骤的结果，供后续步骤使用；即使选择“输出 0”，也不豁免最终目标的合法性检查。
 ### 11.16.7 越界规则
-每条 Logical Parameter Mapping 必须设置输出值越界规则。
+同一 SubVoice 上指向同一精确 MIDI 目标的多条 Logical Parameter Mapping 必须共用取整与最终越界设置（§9.4.1）。这些设置只作用于整组最终值，不逐条处理（§12.8.7）。这不推迟前一层共享事件链自己的检查与取整（§9.8.5）。
 初版至少支持：
 ```text
 Clamp 到目标 MIDI 参数合法范围
 编译失败
 ```
-快捷新增参数时，越界规则默认 Clamp。
+普通目标默认 Fail；§9.13 的快捷绑定使用 Round / Clamp。此处的目标策略不改变源点的合法范围（§11.23.5）。
 ### 11.16.8 多参数作用同一目标
 多个 Logical Parameter Mapping 作用到同一 SubVoice、同一目标事件参数时：
 ```text
-按 Event Instrument 内显式 Mapping 顺序依次计算
+在同一实例、同一 tick 内，按 Event Instrument 内显式顺序依次计算启用的 Mapping
 用户可手动排序 Mapping
-前一条输出作为后一条的 c
+前一条的有限输出原样传给后一条作为 c；不因暂时超出目标值域而截断、报错或取整
 ```
-如果后一条 Mapping 使用 Mapping Function Expression：
-```text
-其 value 与 context.CurrentValue 是前一条 Mapping 的输出结果；context.TargetOriginalValue 仍是本次目标的原始有效值
-```
+若后一条映射的首个启用步骤是表达式，`value` 和 `context.CurrentValue` 取传入的 `c`；若之前还有启用步骤，则取这些步骤处理后的累计值。`context.TargetOriginalValue` 在整组内保持本 Tick 的标量组起始值（含已生效的共享事件链处理结果），`context.LogicalParameterValue` 取本条绑定的 `x`（§11.16.10）。
 ### 11.16.9 同一参数映射多个目标
 同一个 Logical Parameter 映射到多个目标时：
 ```text
-每条 Mapping 独立计算
+各目标按自己的标量组求值，弯音范围整值先于分量（§9.8.5）
 Mapping 有显式顺序
-不同目标之间顺序通常只用于确定性输出
+同层不同 Bank 入口竞争同一分量时按 §8.55.3 报错，不靠显式顺序裁决
 ```
 ### 11.16.10 Mapping Function Expression 映射
 Logical Parameter 的受限表达式映射概念形式为：
 ```text
 y = f(value, logicalParameterValue, context)
 ```
-ABI v3 中 `value` / `context.CurrentValue` 是当前累计链值，`context.TargetOriginalValue` 是目标原始有效值，`context.LogicalParameterValue` 是当前 Logical Parameter 有效值；可访问的 Context 只能来自第 9.6～9.7 节的精确数值/枚举白名单，包括：
+ABI v3 中 `value` / `context.CurrentValue` 是当前累计链值，`context.TargetOriginalValue` 取 §9.8.5 的标量组起始值（含弯音范围先整值后分量的情形），`context.LogicalParameterValue` 是当前 Logical Parameter 有效值；可访问的 Context 只能来自第 9.6～9.7 节的精确数值/枚举白名单，包括：
 ```text
 ProjectTick
 SegmentLocalTick
@@ -931,11 +942,7 @@ CurrentParameter
 TriggerNote / TriggerVelocity（当场景允许每音符 Context 时）
 ```
 具体签名、白名单、依赖推导和 Mapping Function 复用方式由第 9 章规定。Logical Parameter Mapping 引用 Event Instrument 内的 Mapping Function；不得另存一份自由 C# 方法体或使用不同执行器。
-表达式无法通过 ABI v3 验证或绑定：
-```text
-Event Instrument 定义错误
-被实际使用时编译失败
-```
+表达式无法通过 ABI v3 验证或绑定时，按 §12.6.1、§12.9.1 区分参与定义上的启用引用与其他情况，不以是否有触发音符判定。
 表达式求值失败或产生非法结果：
 ```text
 立即中止当前播放 / 渲染 / 导出流程
@@ -943,27 +950,25 @@ Event Instrument 定义错误
 弹出错误信息
 ```
 ### 11.16.11 快捷新增逻辑参数
-初版允许用户快捷新增最简单参数。
-快捷新增时：
+通过 `Add Event Binding...` 快捷绑定时，遵循 §9.13 的原子创建、冲突与运算规则。最简单的单声部 Override 使用以下配置：
 ```text
-创建一个 Logical Parameter
-创建一条 Logical Parameter Mapping
-输入类型 = Integer
-合法输入范围默认等于目标事件值范围
-默认显示范围默认等于目标事件值范围
-defaultValue 等于目标事件默认值
-映射类型 = y = x
-越界规则默认 Clamp
-除零策略按 Mapping 默认策略
+一个 Integer Logical Parameter、一个 Logical Parameter Mapping
+默认输入及显示范围取自目标的合法范围
+defaultValue 取目标正式默认值
+映射类型 = y = x（显式 Override）
+目标取整与最终越界策略 = Round / Clamp
 ```
+Add 和 Multiply 的默认值与范围见 §9.13.3，不能照搬上述 Override 配置。
+
 ---
+
 ## 11.17 Logical Parameter 与实例作用范围
 ### 11.17.1 Track / Segment 层状态
 Logical Parameter 是 Track / Segment 层状态。
 规则：
 ```text
 它按时间影响该 Track / Segment 内由 Event Instrument 产生的相关 SubVoice 输出
-不是每个 Logical Note 单独存一套参数曲线
+不为每个 Logical Note 单独保存一套参数点
 ```
 ### 11.17.2 重叠 Note 共享参数 Lane
 同一 Segment 内多个重叠 Logical Note：
@@ -1009,12 +1014,18 @@ Logical Parameter 在没有活动 Note / 实例时：
 编译器应在该 Note On 前插入对应参数映射输出事件
 ```
 ### 11.17.7 活动实例期间参数变化
-如果参数点发生在活动实例期间：
-```text
-输出对应目标 MIDI 事件变化
-作用于当前活动实例 / 共享 Channel Group
-```
+参数点先更新段内状态。对有效生命周期内的实例或共享 Channel Group，按 §11.18、§12.8.7 求目标最终值。一次参数求值不等于必须发送一次消息。
+
+**活动实例的 Program。** 判断的是当前音色组最终的 Program 编号，而不是参数源值、某条映射的中间值或待用 Bank：
+
+- 没有显式模板 PC 时，最终编号改变才生成 PC。仅重写同值点、只变 Bank，或中间值改变又被后续映射改回，均不重发。
+- 有显式模板 PC 时，以最终编号执行该组的一次 PC，即使编号与前次相同。不能漏出被覆盖的模板编号，也不能把它和映射结果各发一次。
+- 例：同一实例起始采用 Bank(5,7) 的 PC12；模板 Tick 12 只写 Bank LSB=9。Tick 36 再给 Program 参数写 12，且无模板 PC、最终编号仍为 12，则 Tick 40 仍用 (5,7) 的 12。若 36 有模板 PC14 被映射为 12，则实际发 PC12，40 使用 (5,9) 的 12。写 LSB 可直接用 SubVoice 的 Bank 事件，无须第二个参数。
+
+以上不取消首次激活、复用初始化或范围恢复所需的消息，不改写 Pure MIDI 原始 PC。
+
 ---
+
 ## 11.18 同 tick 系统级排序入口
 本章只定义系统级语义排序入口，不定义最终 MIDI 字节级排序表。
 ### 11.18.1 参数映射输出与 Note On
@@ -1028,38 +1039,35 @@ Logical Note start
 参数映射生成的目标非 Note 事件先于 Note On 输出
 ```
 ### 11.18.2 参数映射输出与 Note Off
-同一 tick 同时存在：
-```text
-Logical Parameter 变化
-Logical Note end / Gate End
-```
-普通非 Release 场景下：
-```text
-参数映射输出先于实际 Note Off
-```
-使该 tick 的释放前状态可生效。
+当普通 Gate End 就是实际实例终点 `T` 时，旧实例的逻辑参数映射只作用于 `[Instance Origin, T)`。在 `T` 精确关音，不为旧实例在 Note Off 前额外求值或发送该 Tick 的新参数。参数点仍按所属 Segment 的规则生效；同 Tick 接续的新实例先遵循旧音关闭及必要的复用规则，再读取自己的有效值并在 Note On 前应用。
+
+例如旧实例在 80 结束，CC11 的逻辑输入在 80 从 70 变为 60。该变化不发给旧实例；同段的新实例在 80 或 85 开始，若没有更新点则都读到 60。点若在 79，则仍作用于旧实例。
+
+本条不以某个模板音符的 Note Off 代替实例终点。仍活动的实例照常求值，Release / Tail、Envelope 终值及段或消费范围硬裁剪分别按 §10.19、§12.8.6、§12.10 执行。
 ### 11.18.3 参数映射与 Initial State Defaults
 实例开始 tick，如果 Initial State Defaults 与参数映射都输出同一目标：
 ```text
-Initial State 先建立基础状态
+Initial State 先提供基础值，不代表先独立发送全部初值消息（§12.10.1）
 参数映射后应用
 参数映射可覆盖 / 调制 Initial State
 ```
 ### 11.18.4 参数映射与 SubVoice 原始事件
 同一 tick，SubVoice 原始事件与逻辑参数映射输出同一目标时：
 ```text
-先解析 SubVoice 原始有效值 c
-再按 Mapping 顺序计算最终 y
+按 §9.8.5 取得本组起始 c（通常为声部目标有效值，含共享事件链自己的目标处理）
+再按 §12.8.7 合成同一精确目标上所有启用的逻辑参数映射，得到最终 y
 最终 MIDI 输出只保留合成后的 y
 ```
-不应先输出原始事件再输出 y 形成不必要重复事件。
+不应先输出原始事件再输出 y 形成不必要重复事件。即使本 Tick 的最终值与前次相同，抑制重复输出也不能让被覆盖的原始事件单独生效（§12.8.6、§12.11.5）。
 ### 11.18.5 同 tick 多个参数点
 同一 Segment、同一 Logical Parameter、同一 tick：
 ```text
 最终只保留一个值
 后者替换前者
 ```
+
 ---
+
 ## 11.19 Logical Parameter 重绑定与修复
 ### 11.19.1 Track 改绑后的断裂数据
 Logical Track 改绑到新 Event Instrument 后：
@@ -1071,7 +1079,7 @@ Logical Track 改绑到新 Event Instrument 后：
 ```
 这些数据本质上是：
 ```text
-time-value 点集 / 曲线数据
+time-value 离散点集
 ```
 不应称为 `y-x` 点集，以避免与映射公式中的 `x` 混淆。
 ### 11.19.2 允许用户重新绑定
@@ -1099,7 +1107,7 @@ Clamp 到新 Enum 合法整数值范围后，再匹配最近的已定义 Enum �
 ```text
 删除不合法点
 合法点保留
-如果曲线控制点被删除，曲线形状相应改变
+删除处的有效值按剩余点与 defaultValue 重新求得
 ```
 ### 11.19.5 类型转换
 Double 转 Integer：
@@ -1125,18 +1133,20 @@ Enum 转 Integer / Double：
 ```text
 Double 转 Integer / Enum 的中点固定 Away From Zero
 Enum Clamp 等距时选较小已定义值
-目标 Enum 的所有保留点使用 Step
+所有目标类型的保留点均使用 Step
 保留点与保留 Enum item 的稳定 ID 不变
 新增 Enum item 在首次提交时分配新 ID
 Definition、Enum items 和全部引用 Lane 形成一个撤销 / 重做项
 失败时不得留下部分迁移结果
 ```
+
 ---
+
 ## 11.20 Logical Parameter 与 Segment 操作
 ### 11.20.1 复制 Segment
 复制 Segment 时：
 ```text
-深拷贝全部参数 Lane、点、曲线、裁剪区数据
+深拷贝全部参数 Lane、离散点及裁剪区数据
 生成新稳定 ID
 引用同一 Event Instrument 参数 ID
 ```
@@ -1161,17 +1171,19 @@ Segment 移动到不同 Event Instrument 的 Track：
 ```text
 同一 Logical Parameter 的 Lane 合并成一条
 不同参数 Lane 并存
-冲突点按右侧 Segment 点覆盖同 tick 左侧点
+同一参数同 tick 冲突按 §11.10.4 保留左段先到的点
 ```
 ### 11.20.5 分割 Segment
 分割 Segment 时：
 ```text
 参数 Lane 按分割点拆成左右两部分
-跨越分割点的曲线由编辑系统按语义拆分
+分割点本身的点归右侧
 右侧保留或生成分割 tick 所需的起点状态数据
-分割前后的有效参数值和右侧曲线形状保持一致
+保留分割处的有效值和右侧后续 Step 变化，不插值（§11.10.6）
 ```
+
 ---
+
 ## 11.21 Project End Marker 与 Segment
 如果 Project End Marker 早于某些 Segment 或 Logical Note：
 ```text
@@ -1179,20 +1191,17 @@ Segment 移动到不同 Event Instrument 的 Track：
 Project End Marker 不改变 Segment 本体
 Project End Marker 不自动裁剪 Segment
 默认导出 / 音频文件渲染范围按 End Marker 截断
-诊断提示 End Marker 后存在内容
+边界正常排除后续内容时不另给提示（§4.7.4）
 ```
 如果 End Marker 截断仍在发声的实例：
 ```text
 操作范围内编译 / 渲染 / 导出应插入必要 Note Off 与 Reset
 具体排序由 第 12 章《编译系统与 Canonical Compiled Result》 / 第 14 章《MIDI 导出》 细化
 ```
-处于临时 Mute / Solo 监听过滤状态的 Track 中，位于 End Marker 后的内容：
-```text
-仍可作为诊断提示来源
-因为内容实际存在
-```
-Mute / Solo 是监听状态，仅可进入独立视图，不影响 End Marker 后内容判断。
+Mute / Solo 仅改变监听，不影响 End Marker 的边界、源数据保留或独立错误诊断。
+
 ---
+
 ## 11.22 Segment 预览与局部播放入口
 ### 11.22.1 Segment 预览范围
 Segment 预览默认只播放：
@@ -1203,9 +1212,9 @@ Segment 预览默认只播放：
 ### 11.22.2 Segment 预览状态
 Segment 预览应像从该 Segment 起点开始编译一样处理：
 ```text
-Logical Parameter defaultValue
+按 §12.8.4 解析本段参数起点值；无有效点才使用 defaultValue
 Initial State Defaults
-Segment 起点 Reset 边界语义
+当前预览上下文的 lane 激活基线（§12.10）
 ```
 默认只预览当前 Segment / 当前 Track。
 其他 Track 默认不播放。
@@ -1219,10 +1228,13 @@ Segment 起点 Reset 边界语义
 具体算法由第 13 章《播放与预览》规定。
 
 该入口继续服从范围冷启动：若某实例的 Pre-Roll origin 早于预览起点，则不补发其范围前 Note On，也不为重建 sample 相位执行隐藏音频预滚。
+
 ---
+
 ## 11.23 诊断入口
 ### 11.23.1 Logical Track Usage / Definition 错误
 有内容 Logical Track 无 Usage、Usage/Definition 引用缺失或 kind 错误属于结构 Error，打开或结构编辑必须失败；无内容且无 Usage 的合法空壳不产生诊断。
+已成功解析定义后，内部错误的等级按 §12.6.1 判断；绑定即可纳入定义校验，不以当前范围有触发音符为条件。
 ### 11.23.2 临时 Mute / Solo 过滤状态下的 Track 内部错误
 处于临时 Mute / Solo 监听过滤状态的 Track 内部错误：
 ```text
@@ -1238,44 +1250,28 @@ Mute / Solo 不隐藏项目数据错误
 
 Logical Note anchor 虽在有效窗口内、但 `anchor - Pre-Roll Ticks` 早于该 Segment 有效起点时，不属于“隐藏内容不参与”的普通裁剪情况；它必须产生可定位到 Logical Note、Segment 与 Event Instrument Definition 的编译 Error。
 ### 11.23.4 断裂参数 Lane
-断裂参数 Lane：
-```text
-诊断等级：警告
-该 Lane 不参与编译
-Project 可保存
-```
+当前绑定的 Event Instrument 能解析，但 Lane 引用的参数定义已找不到时，保留源数据，按 §12.8.5 报 `MIDORA1314 / Warning`，该 Lane 不参与输出或状态继承。不能据此豁免点自身的结构检查，也不能将 §11.23.1 的 Usage / Definition 损坏降级为断裂 Lane。
 ### 11.23.5 参数 Lane 值超出范围
-正常编辑状态下不允许产生超范围参数值。
-如果打开旧项目或重绑定后发现超范围值：
-```text
-诊断为警告
-要求修复或按规则转换
-```
+正常编辑不得写入越界参数值。重绑定需要转换、或收窄范围会使既有数据失效时，须按 §11.19、§9.8.10 的显式迁移规则处理，不能推迟到编译时静默转换。
+
+若参数定义可解析，已有 Integer / Double 点的值有限、类型正确，但小于定义的合法下限或大于合法上限，按 [Q-SRS06](../maintenance/srs-consistency.md#q-srs06) 报 `MIDORA1315 / Error`。上下限本身合法。判断依据是源参数的合法范围，不是显示范围，也不是目标 MIDI 值域。
+
+- 该错误阻断纳入此数据的编译，不受 Warning-as-error 开关影响。即使点在裁剪窗口外、后面已有合法点或未触发映射，也按 §11.23.3、§12.8.1 检查。
+- 不能跳过坏点后沿用前值或默认值，也不能通过 Mapping 的 Clamp、打开或保存来自动修正。源点按 §16.10.2 保留；显式修复并重新编译成功后，结果才可用于播放、预览、MIDI 导出或音频渲染。
+- 找不到参数定义按 §11.23.4 处理。非有限数、非 Step、类型不匹配及非法 Enum 仍按各自规则校验。
 ### 11.23.6 Mapping 目标断裂或非法
-Logical Parameter Mapping 目标 SubVoice 不存在：
-```text
-Event Instrument 定义无效
-被实际使用时编译失败
-未使用时按未引用错误规则诊断
-```
-Logical Parameter Mapping 目标事件参数非法：
-```text
-Event Instrument 定义无效
-被实际使用时编译失败
-```
+Logical Parameter Mapping 的目标 SubVoice 缺失或目标事件参数非法属于定义内部错误，按 §12.6.1 处理。不因当前范围尚无触发而自动降级。
 ### 11.23.7 Mapping Function Expression 错误
-Logical Parameter Mapping 引用的表达式无法通过 ABI v3 验证或绑定：
-```text
-Event Instrument 定义错误
-被实际使用时编译失败
-```
+Logical Parameter Mapping 引用的表达式无法通过 ABI v3 验证或绑定时，按 §12.9.1 检查定义参与情况和启用引用，见 §11.16.10。
 表达式求值失败或产生 NaN / Infinity / 非法结果：
 ```text
 立即中止当前播放 / 渲染 / 导出流程
 保留位置
 弹出错误信息
 ```
+
 ---
+
 ## 11.24 与编译、播放、导出、渲染的边界
 ### 11.24.1 编译
 本章定义高层语义。
@@ -1311,8 +1307,10 @@ MIDI 导出不应被当前 Mute / Solo 状态隐式影响。
 音频文件渲染不应被当前 Mute / Solo 状态隐式影响。
 渲染哪些 Track / 范围应由音频渲染设置显式决定。
 实时播放中的“实时渲染”则遵守 Mute / Solo。
-音频文件渲染系统由 第 13 章《播放与预览》 / 第 14 章《MIDI 导出》 或实现设计确定。
+音频文件渲染由第 15 章规定；实时播放与 MIDI 导出分别见第 13、14 章。
+
 ---
+
 ## 11.25 与 Pure MIDI Track / MIDI Segment 的边界
 
 本章未加限定词的 `Track`、`Segment`、`Note` 与 Parameter Lane 均指 Logical Track 路径中的 Logical Track、Logical Segment、Logical Note 与 Logical Parameter Lane。
@@ -1339,4 +1337,5 @@ MIDI Segment 包含 Direct MIDI Note 与 Direct MIDI Event，不绑定 Event Ins
 ```
 
 MIDI Segment 的 Root 生命周期、跨 Pure MIDI Track 合并、直接事件排序、SMF 导入/导出及缓存归属以第 23 章为准；本章不得被解释为允许消费者把 Pure MIDI Track 强制转换成 Logical Track。
+
 ---

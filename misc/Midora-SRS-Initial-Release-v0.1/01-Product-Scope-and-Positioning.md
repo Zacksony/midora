@@ -34,7 +34,9 @@ Midora 初版的产品定位固定为：
 该定位描述 Midora 自身，不把 BASS、BASSMIDI、BASSWASAPI、用户提供的 SoundFont 或其他第三方材料重新许可为 Midora 的开源组成部分。Midora 自有源代码固定采用 OSI 批准的 MIT License，不增加“禁止商业使用”等自定义限制；根目录 `LICENSE` 使用标准 MIT 全文，版权署名固定为 `Copyright (c) 2026 Midora contributors`。
 
 免费、开源、非商业定位也不自动构成对第三方许可证条件的法律认定。发布包含或依赖第三方二进制的正式产物时，仍须执行第 21.6 节的逐项发布门。
+
 ---
+
 ## 1.2 软件定位
 ### 1.2.1 Midora 是什么
 Midora 是一个 Windows 桌面端 MIDI 1.0 事件乐器与 Pure MIDI Track 编曲、编译、播放、SMF 导入与导出工具。
@@ -68,7 +70,9 @@ Midora 不是：
 * VST 宿主
 * 面向任意第三方播放器完全一致复现的 MIDI 播放标准化工具
 Midora 的目标不是让 MIDI 1.0 变成现代协议，而是在 MIDI 1.0 的限制内，通过编译器和抽象层，提供一种可控、可复用、可预期的事件乐器工作流。
+
 ---
+
 ## 1.3 核心理念
 ### 1.3.1 背景问题
 在普通 MIDI 编辑器中，如果用户想用纯 MIDI 事件设计类似“音色”的结构，需要手动复制大量事件。
@@ -133,7 +137,9 @@ Logical 主线的主要操作：
 
 Pure MIDI 主线中，用户直接编辑 Note 与完整 MIDI 1.0 Channel Voice Event；Root 明确承担共享 Port.Channel、Melodic/Percussion、Channel 状态与硬边界。该主线不经过 Event Instrument、Mapping 或 Logical Parameter，但仍必须经过统一 semantic validation、canonical compilation、播放/渲染和导出管线。
 此外，Event Instrument 可以向 Logical Track / Segment 暴露一组 Logical Parameters。用户在 Segment 中编辑这些参数的时间变化，用于完成 Mod、Expression、Pitch Bend、滤波控制等编曲层动态控制。Logical Parameter 不是裸 MIDI CC / Pitch Bend / RPN / NRPN 编辑，而是 Event Instrument 暴露的有限外部控制接口。
+
 ---
+
 ## 1.4 平台与技术边界
 ### 1.4.1 目标平台
 Midora 只面向 Windows 桌面平台。
@@ -170,7 +176,9 @@ MIDI 2.0
 * 单个 Channel 上的状态会影响该 Channel 上所有 Note。
 * 不使用 MIDI 2.0 的 per-note controllers。
 * 不使用 MIDI 2.0 profiles / property exchange 等机制。
+
 ---
+
 ## 1.5 初版明确不做的内容
 初版不做：
 * MIDI 2.0
@@ -179,8 +187,8 @@ MIDI 2.0
 * FluidSynth 后端
 * XSynth 后端
 * 传统 MIDI OUT 实时发送
-* 自由 SysEx / 任意 Meta payload 创建与字节编辑；SMF 导入的 opaque SysEx / Meta 只读保留和重新导出不属于该排除项
-* 每 Port 独立 SF2
+* 自由 SysEx / 任意 Meta payload 的创建与字节编辑；允许按 §23.6.5 操作和重新导出保留原 payload 的导入事件，音频特例限于 §23.13.2
+* 每 Project、Port、Track 或 Instrument 独立 SoundFont
 * 程序级全局事件乐器库
 * 反向同步 MIDI 到 Midora 抽象层
 * Voice Steal
@@ -189,7 +197,9 @@ MIDI 2.0
 * 冻结事件乐器实例
 * 传统逻辑轨道 Automation 曲线
 * 完整 DAW 混音功能
+
 ---
+
 ## 1.6 总体方向总结
 Midora 的最终大方向可以概括为：
 ```text
@@ -216,6 +226,8 @@ SMF Format 0 / 1 导入
 Midora 不试图替代 DAW，也不试图成为通用 MIDI 播放器。
 它的核心价值是：
 > 把难以维护、难以复用、容易冲突的 MIDI 事件堆，提升为可设计、可复用、可编译、可预渲染、可导出的事件乐器系统。
+
 ---
+
 ## 1.7 一句话定义
 > Midora 是一个面向 MIDI 1.0 的 Windows 桌面编曲与编译工具：它既允许在 Logical Track 中调用 Event Instrument，也允许在 MIDI Channel Root 下直接编写 Pure MIDI Track，并统一完成确定性 Port/Channel 分配、生命周期、Reset、SMF 导入导出和预渲染播放。

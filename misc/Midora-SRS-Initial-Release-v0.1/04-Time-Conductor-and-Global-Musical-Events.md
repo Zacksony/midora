@@ -68,7 +68,9 @@ Tempo Map 的内部索引和查找结构属于实现设计，但不得在 Tempo 
 sampleFrame = RoundAwayFromZero(durationSeconds × sampleRate)
 ```
 只允许在完整区间积分并乘采样率后执行这一次整数取整。不得分别取整 Tempo 段，不得先取整两个绝对 sample 位置再相减。`originTick` 必须精确映射到 sample frame 0。实时播放、预览和音频文件渲染必须共用该语义；若 decimal 运算或最终整数结果溢出可安全表示范围，当前任务明确失败。
+
 ---
+
 ## 4.2 Conductor Track 的系统级定义
 ### 4.2.1 固定存在
 每个 Project 必须有且只有一个 `Conductor Track`。
@@ -142,7 +144,9 @@ Channel Unit 分配
 SoundFont Program 选择
 ```
 除非未来另有明确需求。
+
 ---
+
 ## 4.3 Tempo 事件需求
 ### 4.3.1 Tempo 的语义
 Tempo 表示每分钟多少个四分音符，用户侧显示为 BPM。
@@ -198,7 +202,9 @@ Y 轴范围至少应支持：
 适应当前可见 Tempo 数据
 ```
 具体 UI 控件、鼠标交互、滚轮缩放、输入框格式由 第 17～20 章的 UI 与交互规格 或实现设计阶段细化。
+
 ---
+
 ## 4.4 Time Signature 事件需求
 ### 4.4.1 Time Signature 的语义
 Time Signature 表示项目从某个 tick 开始使用的全局拍号。
@@ -236,7 +242,7 @@ Denominator: 1, 2, 4, 8, 16, 32, 64
 ```text
 4 × TPQ % Denominator == 0
 ```
-因此一个分母拍始终包含正整数个 Project tick，`Bar:Beat:Tick`、自然拍网格和 Snap 可以保持整数、唯一、可逆且无累计漂移。该约束是尚未冻结的开发期 v1 直接修订；不为不兼容组合创建迁移或分数 tick 表示。
+因此一个分母拍始终包含正整数个 Project tick，`Bar:Beat:Tick`、自然拍网格和 Snap 可以保持整数、唯一、可逆且无累计漂移。各支持格式均遵循本约束；不为不兼容组合创建迁移或分数 tick 表示。
 不允许：
 ```text
 Numerator <= 0
@@ -251,7 +257,9 @@ Numerator <= 0
 ```
 初版只支持普通分子 / 分母形式。
 additive meter、拍内分组、重音网格显示等内容可作为未来 UI 和编辑器增强功能。
+
 ---
+
 ## 4.5 Key Signature 事件需求
 ### 4.5.1 Key Signature 的语义
 Key Signature 表示从某个 tick 开始生效的全局调号信息。
@@ -288,7 +296,9 @@ Scale Quantize
 Key Signature 对输入或映射的自动影响
 ```
 Key Signature 开放编辑的目的，是帮助用户形成更良好的工程组织习惯，而不是参与 Midora 的自动音高语义。
+
 ---
+
 ## 4.6 Marker 需求
 ### 4.6.1 Marker 的语义
 Marker 是 Conductor Track 中的全局定位事件。
@@ -331,7 +341,9 @@ Marker 颜色规则
 Marker 列表应与 Conductor Track 中的 Marker 数据一致
 ```
 具体 UI 布局、排序方式、搜索、快捷键、面板位置和交互细节由第 17～20 章规定。
+
 ---
+
 ## 4.7 Project End Marker 需求
 ### 4.7.1 Project End Marker 的语义
 Project End Marker 是可选的项目结束位置标记。
@@ -355,29 +367,20 @@ Project End Marker 存在时决定项目显式结束位置
 如果 Project End Marker 不存在，项目自然结束位置可由以下内容共同决定：
 ```text
 Logical Track / Segment 内容
+入选 Pure MIDI Track 上有效 Midi Segment 的结束位置，含保留的尾部空白（§12.3.4、§23.5.3）
 Event Instrument Instance 编译结果
 尾巴与 Reset
 Conductor Track 中影响导出或定位的全局事件
 其他相关章节规定的项目内容
 ```
-如果 Project End Marker 存在，则系统以其 tick 位置作为显式项目结束位置。
-如果 Project End Marker 早于已有内容，项目内容仍然保留，不因 End Marker 自动删除、销毁或强制改写。
-在这种情况下，Project End Marker 作为导出 / 渲染等操作的默认项目范围依据；End Marker 之后仍存在的内容应通过诊断信息或警告提示用户。
-具体哪些操作默认使用 End Marker 范围、是否提供显式覆盖范围、End Marker 之后内容在特定操作中是否被排除，由播放、渲染、导出和诊断章节继续细化。
+设置 Project End Marker 后，标记位置是项目的默认结束位置。即使遇到跨界音符，或标记处及其后还有内容，也只按选用的范围截断输出，不删除、裁短或改写 Project 源内容。
+正常使用此边界视为有意裁剪，不因此新增 Info、Warning 或额外弹窗。这不取消标记显示、输出范围说明或独立的合法性诊断。
 ### 4.7.5 与导出、播放、渲染的关系
 Project End Marker 直接影响音频渲染和 MIDI 导出等操作的默认项目范围。
-播放与预览系统应能读取 Project End Marker 作为范围信息，但是否默认在 End Marker 处停止、是否允许用户继续播放 End Marker 之后的内容，由 第 13 章《播放与预览》 继续细化。
-但以下细节推迟到相关专项章节：
-```text
-End Marker 是否裁剪其后的 MIDI 事件
-End Marker 之前尚未结束的实例如何处理
-End Marker 是否触发全局 Reset
-End Marker 是否导出为普通 MIDI Marker
-End Marker 早于现有内容时具体诊断等级为信息还是警告
-End Marker 范围是否可被具体导出 / 渲染操作显式覆盖
-```
-这些内容分别由 第 12 章《编译系统与 Canonical Compiled Result》、第 13 章《播放与预览》、第 14 章《MIDI 导出》、第 15 章《音频文件渲染》 和实现设计阶段细化。
+播放、预览、MIDI 导出和音频渲染按第 12～15 章各自的范围规则执行。选用标记作为结束边界时，按 §12.10.3 执行半开区间截断和清理。
+
 ---
+
 ## 4.8 Conductor Track 编辑系统级规则
 ### 4.8.1 Tick 0 初始状态
 Project 必须始终能在 Tick 0 得到有效的初始 Tempo 与 Time Signature。
@@ -428,7 +431,9 @@ Conductor Track 编辑属于项目可撤销编辑行为。
 批量移动或删除全局事件
 ```
 具体撤销命令结构属于实现设计阶段。
+
 ---
+
 ## 4.9 小节 / 拍 / tick 坐标
 ### 4.9.1 坐标显示
 Midora UI 需要能够把 tick 位置显示为：
@@ -466,7 +471,9 @@ Time Signature 变化会影响后续小节线与拍网格显示。
 产生一条 Warning，定位到该 Time Signature 的稳定 ID 和 tick
 ```
 如果变化恰好位于自然小节边界，则不产生截断 Warning。后续 Bar 编号、Beat 网格和 `Bar:Beat:Tick` 均从变化 tick 按新拍号重新计算。
+
 ---
+
 ## 4.10 Conductor Track 事件与项目范围
 ### 4.10.1 超出最后音乐内容的全局事件
 Conductor Track 允许存在超过最后音乐内容的事件。
@@ -477,13 +484,15 @@ Conductor Track 允许存在超过最后音乐内容的事件。
 空项目也允许编译
 Conductor Track 是全局规划轨道，不应受当前 Logical Track 内容限制
 ```
-是否在导出时保留尾部空白、是否裁掉尾部全局事件、是否允许具体操作覆盖 Project End Marker 默认范围，由 第 14 章《MIDI 导出》 和实现设计阶段细化。
+导出范围及零长度处理见 §14.4。全局事件是否写入取决于选用的范围与事件类型，见 §14.9。
 ### 4.10.2 不参与 Segment 裁剪
 Conductor Track 事件不参与 Segment 裁剪。
 Segment 是 Logical Track 的有效时间范围容器。
 Conductor Track 是项目级全局轨道。
 两者语义不同，不应混同。
+
 ---
+
 ## 4.11 与编译系统的关系
 编译器必须读取 Conductor Track，并把其全局音乐事件纳入编译上下文。
 Conductor Track 应参与：
@@ -506,7 +515,9 @@ Segment 裁剪
 事件乐器生命周期策略
 ```
 除非某些后续系统明确需要读取全局音乐状态。
+
 ---
+
 ## 4.12 与播放、预览、音频渲染的关系
 播放、预览和音频渲染必须使用 Conductor Track 的 Tempo 信息计算实际时间。
 中途播放时，系统必须能从当前起播 tick 解析：
@@ -523,10 +534,12 @@ Tempo 影响播放速度和渲染时长
 Time Signature 通常不影响声音本身，但影响时间轴与定位
 Key Signature 初版不影响声音本身
 普通 Marker 不影响声音本身
-Project End Marker 直接影响导出 / 渲染等操作的默认范围；播放 / 预览是否默认受其限制、以及具体裁剪 / Reset / 停止行为由实现设计确定
+Project End Marker 决定默认结束位置；任务另有显式范围时按相应规则执行。裁剪与清理见 §12.10，播放与预览见第 13 章。
 ```
 中途播放上下文解析的具体算法属于实现设计阶段。
+
 ---
+
 ## 4.13 与 MIDI 导出的关系
 MIDI 导出必须包含 Conductor Track 的全局音乐事件。
 已确定导出模式均应包含 Conductor Track 或其副本：
@@ -536,10 +549,12 @@ MIDI 导出必须包含 Conductor Track 的全局音乐事件。
 按 Port 导出：每个文件包含 Conductor Track 副本
 ```
 Conductor Track 副本应保证分开导出后仍能保留一致的 Tempo、拍号、调号、Marker 等全局信息。
-具体导出事件顺序、Meta Event 字节编码、Project End Marker 是否导出为普通 Marker、文件结构由 第 14 章《MIDI 导出》 / 实现设计阶段细化。
+导出顺序、Meta Event 编码和文件结构见第 14 章。Project End Marker 是内部边界，默认不作为普通 Marker 写出（§14.9.4）。
 
 SMF 的四字节 delta-time VLQ 上限不限制 Project/canonical 的绝对 Tick、Gate 或事件间隔。超长间隔仅在导出编码时按 §14.12.2 插入零长度 Text Meta；MTrk 的 `0xFFFFFFFF` 字节上限仅在导出时检查，超限不拆分、不作为编译错误。TPQ、Tempo、拍号/调号及 Int64 Tick 运算的既有合法性要求不变。
+
 ---
+
 ## 4.14 错误、警告与诊断
 ### 4.14.1 错误
 以下情况应作为错误：
@@ -562,7 +577,7 @@ Project 中存在多个 Project End Marker
 ### 4.14.2 警告
 初版不因为 Tempo 极端偏低或偏高而产生警告。
 每个发生在旧小节中途并截断旧小节的 Time Signature 变化必须产生 Warning；该 Warning 不修改事件 tick，且服从编译请求的 Warning-as-error 策略。
-以下情况是否作为警告，后续由 第 15 章《音频文件渲染》 统一细化：
+下列情况不因本节自动新增编译 Warning。End Marker 正常裁剪见 §4.7.4；其他提示按 §12.19、第 14 章或相应 UI 规格处理。
 ```text
 拍号极端复杂，可能导致网格显示难以阅读
 Conductor Track 存在超过实际音乐内容很远的尾部全局事件
@@ -577,7 +592,9 @@ Time Signature 改变只影响小节 / 拍网格，不改变已有事件 tick �
 Tempo 改变只影响秒时间，不改变 tick 位置
 Marker 仅用于定位，不影响声音
 ```
+
 ---
+
 ## 4.15 规则、限制与失败条件
 ### 4.15.1 强制规则
 1. 每个 Project 必须有且只有一个 Conductor Track。
@@ -624,9 +641,10 @@ Marker 仅用于定位，不影响声音
 42. 一个 Project 最多只能有一个 Project End Marker。
 43. Project End Marker 早于已有内容时，项目内容仍然保留。
 44. Project End Marker 早于已有内容时，其作为导出 / 渲染等操作的默认范围依据，不自动销毁其后内容。
-45. Project End Marker 早于已有内容时，系统应给出信息或警告，具体诊断等级由第 15 章《音频文件渲染》规定。
+45. 合法的 Project End Marker 截断输出或排除后续内容时，不额外提示，也不因裁剪触发 Warning-as-error（[Q-SRS01](../maintenance/srs-consistency.md#q-srs01)）。
 ### 4.15.2 失败条件
 以下情况应导致相应操作失败或进入错误状态：
+
 | 场景 | 结果 |
 |---|---|
 | Project 缺失 Conductor Track | 打开失败或项目结构错误 |
@@ -642,4 +660,5 @@ Marker 仅用于定位，不影响声音
 | 创建后尝试修改 TPQ | 阻止操作 |
 | Conductor Track 事件位于负 tick | 阻止输入或编译失败 |
 | 一个 Project 中存在多个 Project End Marker | 阻止输入或项目结构错误 |
+
 ---

@@ -54,7 +54,7 @@ Track 的 Mute / Solo 固定可见，属于播放期运行状态：
 - 不影响 Audio Render。
 Track 高度属于 UI 状态；Track 正式顺序属于 Project Content。
 
-Header 是独立交互目标。鼠标悬停时使用低强调高亮，按下时背景变暗，松开恢复；越过通用拖动阈值后才开始重排并显示准确插入线。全部 Logical / Pure MIDI Track 平铺且右侧承载 Segment。连续共享 Auto Root 或共享 Usage 的 Track 在 Header 左侧以 brace gutter 表示一个共享块；Fixed route 只作为 Pure MIDI Track 的路由属性呈现。完整 Header 字段、菜单、复制删除、拖动、加入/移出共享组和命中区见第 24.3～24.7 节。 两栏共用 §24.6 的多选和 §24.7 的单行设置、批量操作。M/S 左侧为本轨 Properties，手柄、眼睛、标签和开关不得触发选轨。
+Header 是独立交互目标。鼠标悬停时使用低强调高亮，按下时背景变暗，松开恢复；越过通用拖动阈值后才开始重排并显示准确插入线。全部 Logical / Pure MIDI Track 平铺且右侧承载 Segment。连续共享 Auto Root 或共享 Usage 的 Track 在 Header 左侧以 brace gutter 表示一个共享块；Fixed route 只作为 Pure MIDI Track 的路由属性呈现。完整 Header 字段、菜单、复制删除、拖动、加入/移出共享组和命中区见第 24.3～24.7 节。两栏共用 §24.6 的多选和 §24.7 的单行设置、批量操作。M/S 左侧为本轨 Properties，手柄、眼睛、标签和开关不得触发选轨。
 
 Logical Track 可处于未绑定空壳状态，也可绑定独立或共享 Event Instrument Usage；Header 菜单提供选择 Definition、共享状态与拆分为独立 Usage。Pure MIDI Track 名称左侧必须显示 MIDI 图标；Header 菜单与拖放可改变 Auto 共享组或 Fixed route。Track Mute/Solo 不改变 Usage/Root 源数据。
 ### 18.1.4 Segment 显示
@@ -120,7 +120,9 @@ Arrangement 中只有 Draw 模式允许拖动 Segment 主体或调整边缘；Dr
 Draw 模式下，`Alt + Left Drag` 在 Segment 的任意命中位置强制执行 Move，即使指针位于左/右 Resize 边界；`Ctrl + Alt + Left Drag` 强制执行复制并移动。该替代手势仍服从当前 Snap 设置。操作类型及复制意图在按下时冻结，拖动途中改变修饰键不得在 Move、Copy 与 Resize 之间切换。
 
 Draw 模式下在 Segment 主体执行 `Ctrl+Drag` 时，复制当前 Segment 选择集并以一个共同时间/Track delta 放置完整副本；原 Segment 不移动。复制成功后只选择副本，一次完整手势形成一个 Project Undo。
+
 ---
+
 ## 18.2 共享 Segment Editor
 ### 18.2.1 布局
 ```text
@@ -141,7 +143,7 @@ Draw 模式下在 Segment 主体执行 `Ctrl+Drag` 时，复制当前 Segment �
 ### 18.2.2 时间坐标
 Logical Segment Editor 与 Midi Segment Editor 均以 Segment local tick 作为编辑、命中和命令坐标；左上角不重复显示 `(MIDI) Segment: <Name> @ <Tick>` 摘要。Timeline Ruler 可以把 local tick 通过 `ProjectStartTick - ContentOffsetTick` 映射到正式 Project Time Signature Map，并显示对应的一基小节号，但不得改变 local tick 数据语义或把 local tick 本身伪装成 Project `Bar:Beat:Tick`。
 
-Logical Segment、Midi Segment 与 SubVoice Piano Roll 的顶部工具栏必须显示当前指针的 `(local tick, MIDI Key Number)`，并在读数右侧以分割线隔开后续工具；读数使用 Primary text 前景色，与 Event/Parameter Lane 坐标读数一致。tick 使用当前 Operation Grid/Snap 的正式目标坐标，Key Number 使用 `0..127`。指针不在对应 Piano Roll 内容区，或落在 128 键之外的空白区时，分割线与读数整体隐藏。该读数是会话期 transient UI state，不进入 Project、Undo/Redo、编译、缓存或持久化。
+Logical Segment、Midi Segment 与 SubVoice Piano Roll 的顶部工具栏必须显示当前指针的 `(local tick, MIDI Key Number)`，并在读数右侧以分割线隔开后续工具；读数使用 Primary text 前景色，与 Event/Parameter Lane 坐标读数一致。tick 使用当前 Operation Grid/Snap 的正式目标坐标，Key Number 使用 `0..127`。上方 Segments 使用同一位置，仅显示全曲 Tick（§18.2.11）。两处均无有效读数时（含落在 128 键之外的空白处）隐藏分割线和读数。该读数是会话期 transient UI state，不进入 Project、Undo/Redo、编译、缓存或持久化。
 
 用户从 Arrangement 显式打开 Logical 或 Pure MIDI Segment 时，若 Arrangement Edit Cursor 位于该 Segment 的 Project 范围 `[ProjectStartTick, ProjectStartTick + LengthTicks)`，Segment Editor 必须把它映射为 `ContentOffsetTick + (EditCursorTick - ProjectStartTick)` 的local edit cursor，并把该位置水平置于当前viewport中央；靠近local tick 0而无法严格居中时只允许把viewport起点clamp到0。该规则同样适用于显式重新打开已有Segment Tab；仅通过Tab切换返回既有编辑器时保留原viewport。Arrangement Edit Cursor不在Segment范围内时不得因此改动Segment Editor的既有viewport。
 ### 18.2.3 Pitch Ruler
@@ -157,19 +159,21 @@ Logical Segment、Midi Segment 与 SubVoice Piano Roll 的顶部工具栏必须�
 
 新建单个 Logical Note 的放置手势按 §13.24.5 试听纯音高。Draw 模式显示当前 pitch、位置和默认长度的虚线视觉预览；该视觉预览不是 Project 数据。点击已有 Note 时，将该 Note 的长度复制为后续创建的默认 Note 长度，但不修改该 Note。
 
-只有 Draw 模式允许拖动或 Resize Logical Note；Select 模式的单次左键按下始终发起框选，即使起点位于 Note 上也不得先命中或单独选择该 Note，并且不得直接移动、Resize 或双击创建 Note。移动和 Resize 期间必须显示位置与长度预览，并隐藏创建预览。
+只有 Draw 模式允许直接从 Logical Note 上启动拖动或 Resize；Select 模式的单次左键按下始终发起框选，即使起点位于 Note 上也不得先命中或单独选择该 Note，并且不得直接移动、Resize 或双击创建 Note。Select 下可从 §20.4.12 浮动工具发起适用的变换。移动和 Resize 期间必须显示位置与长度预览，并隐藏创建预览。
 
-Draw 模式下在 Logical Note 主体执行 `Ctrl+Drag` 时，复制当前 Note 选择集并以一个共同时间/pitch delta 放置副本；原 Note 不移动，相对时间、音程、长度和 velocity 保持不变。复制成功后只选择副本，一次完整手势形成一个 Project Undo。边缘 `Ctrl+Drag` 仍按 Resize 处理，不隐式复制。
+Draw 模式下在 Logical Note 主体执行 `Ctrl+Drag` 时，复制当前 Note 选择集并以一个共同时间/pitch delta 放置副本；原 Note 不移动，相对时间、音程、长度和 velocity 保持不变。按 §20.5.6.1 处理越界与碰撞，只选择幸存副本，一次完整手势形成一个 Project Undo。边缘 `Ctrl+Drag` 仍按 Resize 处理，不隐式复制。
 
 Draw 模式下，`Alt + Left Drag` 在 Logical Note 的任意命中位置强制执行 Move，`Ctrl + Alt + Left Drag` 强制执行复制并移动；这两种手势均仍服从当前 Snap。操作类型及复制意图在按下时冻结。SubVoice Template Note 复用同一规则。
 
-Segment Toolbar 必须提供共享 piano-roll 的可见分割线粒度、操作粒度、Snap、默认 Note 长度（tick）与默认 velocity。默认长度和 velocity 独立于 Grid；默认长度允许小于操作粒度。
+Segment Toolbar 必须提供共享 piano-roll 的 Grid 开关、操作粒度、Snap、默认 Note 长度（tick）与默认 velocity。默认长度和 velocity 独立于 Grid；默认长度允许小于操作粒度。
 
 piano roll 左上角 ruler header 不显示 `BAR` 文本，而是提供紧凑的 Fluent `zoom_out` / `zoom_in` 按钮以逐 device-pixel 调整纵向 Key 高度。完整 `52 × 24` header 必须直接分成 `3 + 22 + 2 + 22 + 3` 水平列和 `3 + 18 + 3` 垂直行，两个按钮分别占用对称单元，不再使用嵌套容器的 Center 与布局取整推导位置。图标必须采用 Fluent 原生 `16 × 16` Geometry 和固定 `16 × 16` 设计画布，禁止按 Geometry 实际包围盒裁切后拉伸；按钮内容与设计画布均居中。由于 Segment 与 SubVoice 宿主的周边分割线造成不同光学中心，Logical/Pure MIDI Segment 共用 header 的整组按钮相对数学中心上移 2 device pixels，SubVoice 上移 1 device pixel。右侧与底部分割线必须作为不参与布局测量的 1 device-pixel 覆盖层绘制。新建或重置的 Segment piano roll 默认 `N = 15`（100% DPI），SubVoice piano roll 使用相同默认值。工具栏右侧的水平缩放按钮也使用相同 Fluent 图标，但不得与左上角纵向缩放命令混用。
 
 共享 piano roll 的 Grid 与 Arrangement 一样只提供开关、不提供可见粒度选择；启用时固定使用 `Bar`，小节主线与每个分母拍的低强调子线必须通过上述 local→Project 映射与 Arrangement 精确对齐。SubVoice local tick 0 直接按 Project tick 0 的 Time Signature Map 显示。水平极端缩小时执行相同的 device-pixel 密度上限。顶部 Ruler 显示小节号。
 
 piano roll 的每 Key 高度 `N` 固定为 device-pixel 整数，`N >= 3`；纵向缩放每一步只改变该整数。Note 的顶部 1 device pixel border 精确覆盖所在 Key 的上分割线，Note 总高度精确为 `N`，底部 border 停在下一条分割线前一 device pixel。左右 border、上下 border 与至少一 device pixel fill 在最小纵向缩放下均必须可辨；DPI 换算不得重新引入半像素高度或跨 Key 漂移。
+
+三种可编辑钢琴卷帘的普通音符填充、边框和极短线按原始 NoteOn velocity 显示亮度（设置见 §17.2.2）。开启时各自的基础 RGB 乘以 `[min + (velocity − 1) × (max − min) / 126] / 100`，alpha 不变；关闭时保留原色。同一音高、同一设备列重叠时取该格最高力度，不跨键、不依赖遍历顺序。选择、警告、Velocity 条、洋葱皮、All Tracks 和概览不套用该变换；不改变原始值、命中、编译或音频。
 
 active crop window 外内容：
 - 保留；
@@ -195,17 +199,17 @@ Delete Lane Data
 ```
 Hide 不删除 Project 数据；Delete Lane Data 删除该 Lane 的用户内容，并按破坏性规则确认。
 
-下部编辑区使用 target Tabs 和单个活动 Lane 编辑器，不得把所有参数 Lane 垂直压缩堆叠。该区域可隐藏、恢复和调整高度；显隐与高度只属于当前 Project Session UI State。高度分隔条必须位于“Piano Roll + Timeline Overview”整体上部区域与下部编辑区之间；拖动必须实际改变下部编辑区高度，不得只调整固定高度的 Timeline Overview。
+下部编辑区使用 target Tabs 和单个活动 Lane 编辑器，不得把所有参数 Lane 垂直压缩堆叠。该区域可隐藏、恢复和调整高度；显隐与最后有效高度按 §20.1.4 记忆及保存，不写音乐源。高度分隔条必须位于“Piano Roll + Timeline Overview”整体上部区域与下部编辑区之间；拖动必须实际改变下部编辑区高度，不得只调整固定高度的 Timeline Overview。
 
-三种宿主共用同一 Tab 行：`Vel.` 固定第一，MIDI Segment/SubVoice 的 `Inst.` 固定第二，二者不能隐藏；其余按正式 target 标识。首次发现普通 targets 使用确定顺序，新建追加，允许拖拽重排及滚轮水平滚动；关闭只隐藏，不删除点、Curve 或 Mapping owner。最右侧目录可搜索并虚拟化显示全部已有 targets，列出名称、精确数量、显隐及无点 Curve/Mapping 标记；未知数量明确显示统计中，失败显示不可用，不报假零。
+三种宿主共用同一 Tab 行：`Vel.` 固定第一，MIDI Segment/SubVoice 的 `Inst.` 固定第二，二者不能隐藏；其余按正式 target 标识。首次发现普通 targets 使用确定顺序，新建追加，允许拖拽重排及滚轮水平滚动；关闭只隐藏，不删除点、Curve 或 Mapping owner。左侧 `Lane Directory`可搜索并虚拟化显示全部已有 targets，Logical Segment 只列本段实际存在的 Lane（包括已创建的空 Lane），仅有 Definition 时留在 Add Lane 候选中。目录列出名称、精确数量、显隐及无点 Curve/Mapping 标记；未知数量明确显示统计中，失败显示不可用，不报假零。
 
-右侧 `+` 在所有 target（包括 Inst.）统一执行 Add Lane，不因活动 Tab 改成创建包装。普通 Tab 的整个头部都能作为重排目标，不得要求命中狭小缝隙；基础 Tab 固定在排序前部，拖放只作用于当前 owner 的 Lane 会话，不冒泡为外层 Workspace 重排。
+左侧 `+`（Add Lane）在所有 target（包括 Inst.）统一执行 Add Lane，不因活动 Tab 改成创建包装。普通 Tab 的整个头部都能作为重排目标，不得要求命中狭小缝隙；基础 Tab 固定在排序前部，拖放只作用于当前 owner 的 Lane 会话，不冒泡为外层 Workspace 重排。
 
-显式 Add/Locate/目录点击显示并激活目标，布局后焦点进入相应画布；普通刷新、选择变化、Properties、后台结果和 Undo 不自动显示已隐藏目标或抢回旧目标。切换不清除原选择。每个 target 独立记忆纵轴、共同水平时间轴；Piano Snap 与底部事件 Snap 独立，底部 targets 共用事件 Snap。顺序、显隐、活动目标和纵轴是 owner-local 会话状态，不写音乐 Source/Modified/Undo/canonical；本切片不新增 presentation 持久化字段。
+显式 Add/Locate/目录点击显示并激活目标，布局后焦点进入相应画布；普通刷新、选择变化、Properties、后台结果和 Undo 不自动显示已隐藏目标或抢回旧目标。切换不清除原选择。每个 target 独立记忆纵轴、共同水平时间轴；Piano Snap 与底部事件 Snap 独立，底部 targets 共用事件 Snap。顺序、显隐、活动目标和纵轴按 owner 记忆；批准的字段随 §16.7.5 独立视图保存，不写音乐源、Modified、Undo 或 canonical。
 
 目录摘要不得常驻第二份完整点数组。缺少摘要时仅允许一次有界、可取消后台补建，热读取按 target 数量工作，编辑/覆盖碰撞/Undo 的计数必须对应实际最终结果。隐藏项只保留轻量描述和状态，不各自建立画布；旧修订、卸载和关闭任务不能恢复旧选择或目标。
 
-Velocity 视图按 Note start tick 绘制固定窄柱，高度表示 velocity；柱宽不表达 Note 长度，柱顶必须显示明显大于柱宽的方形 onset marker，以同时明确 Note start tick 和 velocity 顶点。同 tick 存在多个 pitch 时，按 pitch 从低到高绘制，使高 pitch 对应柱位于最上层；pitch 相同时按稳定 ID 确定顺序。
+Velocity 视图按 Note start tick 绘制固定窄柱，高度表示 velocity；柱宽不表达 Note 长度，柱顶必须显示明显大于柱宽的方形 onset marker，以同时明确 Note start tick 和 velocity 顶点。同 tick 存在多个 pitch 时，按 pitch 从低到高绘制，使高 pitch 对应柱位于最上层；pitch 相同时按稳定 ID 确定顺序。Select 模式悬停点或柱不改变为调值指针；不改变 Draw 的命中与调节规则。
 
 Draw 下在空白处左拖执行当前 Free / Line / Horizontal 形态：分别为自由轨迹、起止点直线、原点力度的水平线；右拖只框选对应 Note。无选择时绘线作用于轨迹经过的全部柱，存在选择时只作用于经过且已选择的柱。按住期间只显示轻量轨迹覆盖层，不逐柱重绘、不更新 Velocity tile，也不提交 Project；松开时根据完整轨迹一次性计算最终值、提交一次 Project Undo，并异步重建受影响 tile。单击而未移动仍以该点作为单点轨迹，包括 tick 0。Escape 或 mouse capture 丢失取消轨迹且不提交。
 
@@ -231,7 +235,7 @@ Pure MIDI `Add Lane` 使用与 SubVoice `Add Event` 一致的分步目标选择�
 
 Pure MIDI 与 SubVoice 的 Pitch Bend Event Lane 统一使用 `−8192..8191` 显示标尺及指针坐标；中性刻度必须标为实际值 `0`，不能将非对称范围的算术中点 `−0.5` 标成 `−1`。Direct MIDI 正式 scalar 仍为 `0..16383`，显示值等于 scalar 减 8192；SubVoice 正式值仍为 `−8192..8191`。此显示转换不改变持久化、编码、编译结果或批量编辑的正式输入值域。
 
-Pure MIDI 的 opaque SysEx/Meta 只在 Event List 中选择、移动和删除，并通过只读 `Properties...` 查看 payload 摘要；不提供自由 payload 编辑。两种变体必须共享 Grid/Snap/zoom/pan/scroll、tile cache、临时编辑覆盖层、批量选择与 Segment Content Window 行为；修复共享交互缺陷不得要求分别修改复制实现。
+Pure MIDI 的 opaque SysEx/Meta 可从 `Imported Meta / SysEx` Lane 和事件列表定位、选择；允许通过正式命令移动 Tick 或删除。`Properties...` 只读展示 payload 摘要；不得自由编辑字节或将 payload 当作数值点变换。两种变体必须共享 Grid/Snap/zoom/pan/scroll、tile cache、临时编辑覆盖层、批量选择与 Segment Content Window 行为；修复共享交互缺陷不得要求分别修改复制实现。
 
 Pure MIDI 编辑器提交 Direct Note 创建、移动、复制、粘贴或其他位置变更时，若产生同 start tick + key exact collision，则静默保留原先/更早进入结果的 Note 并丢弃后来对象。提交 Direct Channel Event 创建、画线、移动、复制、粘贴或其他位置变更时，若产生同 tick + 同正式事件类型 exact collision，则后来编辑对象覆盖原对象。上述归并属于一次编辑事务并随 Undo 恢复；SMF 导入后尚未触及该 exact key 的重复 Direct 数据必须继续原样显示和保存。
 
@@ -245,7 +249,7 @@ Logical 与 Pure MIDI Segment Editor 的水平滚动 extent 必须同时覆盖�
 
 ### 18.2.8 三种钢琴卷帘的 Timeline 对象列表
 
-Logical Segment、MIDI Segment 与 SubVoice 共享左侧 owner-data 对象列表实现，开关位于 `Lanes` 左侧、默认隐藏。B1 的显隐/宽度按 Track 共享（SubVoice 独立），行位置按 Segment/SubVoice 局部记忆；只捕获标量，不保留 source/factory/分页请求，不进入音乐 Project、Undo、Modified 或新增文件字段。
+Logical Segment、MIDI Segment 与 SubVoice 共享左侧 owner-data 对象列表实现，开关位于 `Lanes` 左侧、默认隐藏。B1 的显隐/宽度按 Track 共享（SubVoice 独立），行位置按 Segment/SubVoice 局部记忆；只捕获标量，不保留 source/factory/分页请求，已批准的布局与行位置按 §20.1.4 保存，不进入音乐源、Undo 或 Modified。
 新建列表状态的默认宽度为 400 DIP；用户已经调整的宽度在同一会话隐藏/重开时保留，不因新默认值被覆盖，继续使用既有 240～700 DIP 范围。
 
 列表按 local tick 和确定性同 tick 顺序合并当前 owner 的所有音符和非音符事件：Logical 包含全部参数 Lane point，MIDI 包含 Channel Event 与 Opaque SysEx/Meta，SubVoice 包含 Template Note/MIDI Event。音符每个对象一行，不拆 NoteOn/NoteOff；展示 Tick、Gate/Length、Key、Velocity，内部 Stable ID 不显示。
@@ -256,7 +260,17 @@ Value 列按正式事件类型显示数值，不拼接无意义的 `Number · Va
 列表与图形共用 Selection。单击、Ctrl toggle、Shift 冻结 ordinal 范围及拖动范围遵循 §20.3；双击只针对被双击对象打开 `Properties...`。`Locate` 定位到对象，事件必须自动打开 Lanes 并选择对应 Lane。右键目标在打开时冻结；无效/旧修订后台结果不能恢复旧选区。Opaque payload 仅可读，不得作为普通数值点执行表达式工具。
 
 隐藏列表不得扫描或建立索引；显示时只创建可见行，排序/选区解析在可取消的有界后台任务完成。允许使用可回收的临时 scalar 排序目录，但不得建立百万项 WPF 控件、全量行字符串或第二份常驻对象数组。列表隐藏、Tab 卸载、owner 改变及 Project 关闭必须停止旧请求；图形编辑不得依赖列表目录是否已经生成。
+
+**定位。** 图形区 `Locate in List` 或列表顶部 Locate 以有效主项为先，仅在主项失效时取正式顺序中第一个有效选择。必要时打开 List，按身份定位、居中并短暂强调；不改变选择、不自动双向跟随。目标被筛掉时只提示，不清条件、不改找次项。Inst. 单成员可定位到包装行，不补选其他成员。
+
+**筛选。** Filter 只作用于本 Segment / SubVoice 的列表。可按类型、局部起始 Tick、Key、Gate、Velocity、已有的 NoteOff Velocity、目标编号或参数、值、枚举及明确存在的 Bank、Program 等字段筛选。不解析 opaque 字节。使用界面显示域，区间包含两端，支持单值、逗号备选、`5..10`、`..10` 和 `5..`。同字段取并集、不同字段取交集，缺字段不匹配，空条件不限。错误不替换旧结果；Reset 只清条件。条件限本 owner 的当前会话，持久化的行位置以未筛选列表为准。Conductor 独立事件表不在此范围。
+
+**选择与命令。** 筛选不更改图形选择。List 发起的单击、Ctrl、Shift、拖选、全选、取消全选及编辑命令只作用于筛选命中的部分，不限于已加载或屏内的行。显示命中、已选和隐藏数量；选中数按实际对象统计，Inst. 行全部成员选中时才作为完整包装参与。混合选择只有明确的类型子命令可取子集。未参与且仍存在的隐藏选择保留；若碰撞会替换隐藏对象，提交前须说明，提交后不保留失效 ID。例：选 100、筛中 30、屏内 8，List 删除 30，清筛选后余下 70 仍被选中。画布不受该筛选限制。
+
+筛选与反查复用有界排序索引，按需生成可见行。换源、条件或修订时取消并隔离过期结果，不得因滚动、异步完成或切页还原旧选择。
+
 ---
+
 ### 18.2.9 指定 CC 的编辑显示域
 
 CC10 与 CC71～78 的外侧显示／数值编辑统一为 `display = raw - 64`，范围 `−64..63`，中性值为 0。适用图形标尺、坐标、值提示、对象列表、Properties、Initial State／Reset Defaults，以及该 target 的 Batch Edit／Batch Create；提交时恰好一次编码为 `raw = display + 64`。普通入口不额外显示 raw 数字，也不提供 raw/display 切换。
@@ -277,13 +291,20 @@ MIDI Segment、Logical Segment、SubVoice 除 Vel.／Inst. 外的全部 Lane 默
 
 密集点可按设备列聚合 first/last/min/max，但原点、命中和正式顺序不得删改。使用范围指纹、前驱依赖及有界异步摘要／瓦片，不得在 UI 帧内扫描整个 owner 或另建全量点数组；仅改前驱时也须使依赖它的可见线更新。点／选择工作优先，开关不重建音乐索引；关闭线、换目标／修订、卸载时取消过期任务，迟到结果不得串 owner 或恢复旧线。开关统一保存于程序级 Appearance（§17.2.2），对当前及后续全部适用 Lane 生效，不提供逐 Lane 工具栏开关，不进入 Project、Undo、Modified 或 canonical。
 
+按目标的实际事件、正式次序和前驱依赖判定辅助线失效。首屏及时请求可见范围；无关的 Note 编辑和选择变化不触发重扫，纵向变换可复用不变的水平摘要。目标重定向、前驱改变、覆盖碰撞及 Undo / Redo 必须带来正确更新；不同工程或过期修订不得串用。
+
 ### 18.2.11 Segment 页的 Tracks 与 Segments
 
-Logical／MIDI Segment 页仍只编辑一个 Segment 的内容。Tracks 侧栏默认显示，按真实轨导航、监听及切换洋葱皮，不将侧栏的操作选轨用作段条目标。可收起的上方 Segments 默认隐藏，按全曲 Tick 只显示本页所属实际轨的全部段，独立水平视口、蓝线、选区和手动工具；与下方共用主卷帘工具及网格，不读 Lane 网格。下方仍按本段局部坐标编辑。收起清除上层选择与浮动工具，不改音乐和下方选择。 侧栏按实际轨、段条按 Segment 独立恢复；段条蓝线是唯一获准随该区保存的编辑指针，不影响播放指针。见 §16.7.5。 侧栏和 Arrangement 共用同一选轨、主项和范围锚点；不借此改下方内容选择。
+Logical／MIDI Segment 页仍只编辑一个 Segment 的内容。Tracks 侧栏默认显示，按真实轨导航、监听及切换洋葱皮，不将侧栏的操作选轨用作段条目标。可收起的上方 Segments 默认隐藏，按全曲 Tick 只显示本页所属实际轨的全部段，独立水平视口、蓝线、选区和手动工具；与下方共用主卷帘工具及网格，不读 Lane 网格。下方仍按本段局部坐标编辑。收起清除上层选择与浮动工具，不改音乐和下方选择。侧栏按实际轨、段条按 Segment 独立恢复；段条蓝线是唯一获准随该区保存的编辑指针，不影响播放指针。见 §16.7.5。侧栏和 Arrangement 共用同一选轨、主项和范围锚点；不借此改下方内容选择。
+
+指针在上方段条内容区时，按该区横向变换及当前 Snap 显示 `(absolute Project tick)`，不附 Key。离开时停止显示该读数，回到卷帘时改用本地 Tick 和 Key。读数跟随指针，不改变上、下蓝线或正式选择。
 
 段条直接编辑沿用 Arrangement 的建段、移动、复制拖动、裁剪和擦除。空位建段可截至下个段开始前的正空隙；上方单段右界及下方本段结束手柄在原始拖动到达或吸附越过时恰停在同轨下一段起点。多段、左界、移动、复制不使用此例外。下方手柄不代理上方多选。Select 单击段条定位蓝线，双击非当前段可打开并定位对应页。整段命令见 §20.4.8、§20.7.10.3；不创建跨段 Note／Event／List 选区。
 
+上、下水平视口只在显式 Locate 时单次定位。`Locate ↑` 使上方能看到下方当前视口；`Locate ↓` 取上方可视区与本段半开范围的交集中心，完全在段左侧取段头、完全在右侧取段尾前 1 Tick。按当前裁剪偏移换算为本段 local tick，尽量在下方居中。无有效投影时禁用。反向定位不切段、不改上栏、缩放、音高、选择或两条指针；不得持续联动。滚动条缩放与本段结束手柄、时间范围的分区见 §20.1.3、§20.1.5。
+
 ---
+
 ## 18.3 Event Instrument Editor 总体框架
 ### 18.3.1 布局
 ```text
@@ -345,7 +366,9 @@ Preview Mute / Solo 只影响预览任务，不属于 Project。
 - 不按名称自动修复；
 - 相关编译和播放缓存失效。
 UI 不显示或允许用户指定固定 Port / Channel。
+
 ---
+
 ## 18.4 SubVoice Event Editor
 ### 18.4.1 布局
 ```text
@@ -372,7 +395,7 @@ Initial State
 - Note 使用独立 piano roll；
 - CC 和 Pitch Bend 使用连续点或曲线；
 - Program、Bank、RPN、NRPN 和 Pitch Bend Range 使用离散高级事件；
-- 不展开 RPN / NRPN 底层 CC 序列；
+- 不将高级 RPN / NRPN 展开为可独立编辑的内部字节。已存在的普通 CC 入口不是这些内部字节的编辑器；
 - Bank/Program 使用程序级 Catalog 名称与数值回退；不得隐式扫描 SoundFont；
 - Program 统一显示 0～127，与正式 MIDI 值一致。
 
@@ -398,30 +421,33 @@ A user event at tick 0 may override the corresponding Initial State.
 ```
 
 同一 SubVoice Section 的 `Initial State` 子页还必须提供该 SubVoice 的 Name、Root Note inherited/override 与全部现有 Initial State target 的精确编辑。添加新的 CC/RPN/NRPN target 使用显式选择器；空值表示删除该 Initial State override。提交失败恢复最后合法值。
+高级目标选择与写值分开校验：RPN 不得选 16383，NRPN 可选 16383。RPN 0 的打包值与弯音范围专用分量使用同一合法性规则；历史非法记录必须能识别和修正，不得仅因打开界面就覆盖（§8.56～57、§8.61）。同样适用于事件、映射及快捷绑定的对应字段。
 ### 18.4.4 Template 与 Root Note
 Template Length 属于 Event Instrument，不是每条 SubVoice 独立长度。
 SubVoice 主钢琴卷帘的顶部时间尺在 Template Length 位置提供窄拖动手柄，并在旁边以同款蓝色显示 `Template <Tick>`（例如 `Template 192`）；标签复用 Loop/Pre-Roll 的低缩放合并布局，合并后仍保留各自颜色。按下时冻结原长度、Snap 和当前内容/Loop/Pre-Roll 的合法最小长度；只对 delta 吸附，新长度不得小于该下界。达到下界时停止缩短，显示实际生效的新长度和 delta，不因继续向左拖报错，不裁剪/删除事件，不移动 Loop/Pre-Roll。Template 标签在拖动时同步预览值，取消后恢复；下界摘要绑定当前修订，拖动期间不得全扫内容。松开时复用正式长度命令重新验证并一次提交，Undo/Redo 沿用正式历史。Escape、失捕获、切换 owner 或修订过期不提交。手柄优先于该命中区域的普通尺导航，不影响尺的其余区域；标签不增加命中区域。
-可视模板末端不是 SubVoice 普通事件的创建上界。单击、Shift 单点、左键 Free/Line/Horizontal 绘线、批量创建、粘贴、复制拖动，以及已有事件 Move/Properties 等正式入口，创建或移到模板外的点必须在同一原子命令中把 Template Length 扩至至少 `tick + 1`；原有 Value Curve 点创建遵循同一边界但不转换为离散事件。所有打开的同 Definition 视图随成功提交刷新；一次 Undo 同时恢复内容与旧模板长度，Redo 恢复结果。负 tick、溢出、取消、过期 owner/revision 或资源失败不得部分发布。不要为扩模板重建已删除的可选 Mapping；Initial State 无 tick，不参与扩长。Logical/Pure MIDI Segment 的 crop 和合法编辑边界不由此改变。
+可视模板末端不是 SubVoice 普通事件的创建上界。单击、Shift 单点、左键 Free/Line/Horizontal 绘线、批量创建、粘贴、复制拖动，以及已有事件 Move/Properties 等正式入口，创建或移到模板外的点必须在同一原子命令中把 Template Length 扩至至少 `tick + 1`；原有 Value Curve 点创建遵循同一边界但不转换为离散事件。所有打开的同 Definition 视图随成功提交刷新；一次 Undo 同时恢复内容与旧模板长度，Redo 恢复结果。负 tick、溢出、取消、过期 owner/revision 或资源失败不得部分发布。不要为扩模板重建已删除的可选 Mapping；Initial State 无 tick，不参与扩长。Logical/Pure MIDI Segment 的 crop 和合法编辑边界不由此改变。独立点粘贴以 §20.6.8.3 的最终落点为准，不按来源区分。
 Configurations 的 Template 区必须提供 `Pre-Roll Ticks` 非负整数编辑，显示范围 `0..当前 Template Length`、默认 0。Configuration 输入留空或仅含空白时，提交前静默将输入框及待提交值归为 `0`；原正式值已为 `0` 时不产生 History edit。提交只在 `0 <= value <= Template Length` 时通过一个正式原子 Definition 命令生效；非空非法输入仍拒绝并恢复打开/提交前的合法值，不进行 Clamp。Properties Dialog 同时修改 Template Length、Pre-Roll Ticks、Loop 边界与 Per-Note Instance Isolation 时，必须按最终 draft 一次验证并作为一个 History edit 提交。帮助文本须说明 Logical Note start 是 Gate anchor、模板 origin 会提前，并提示实例 origin 越过 Segment 左边界将导致编译 Error。
 SubVoice 显示 Root Note 的 inherited / override 状态和 Effective Value。
 Loop 除 Lifecycle Editor 外，也可通过 SubVoice 主钢琴卷帘顶部时间尺编辑。
 
 顶部时间尺为 Loop Start、Loop End 和已启用的 Pre-Roll 各提供与模板尾同款的双向拖动手柄：Loop 为黄色，Pre-Roll 为紫色，模板尾保持蓝色。四种手柄的圆角矩形须平滑抗锯齿，平移和不同 DPI 下不得因逐边硬取整而丢失圆角像素；该显示处理不得改变 Tick、命中范围、竖线或其他 Timeline 内容的像素规则。拖动冻结 owner/revision/Snap，只量化 delta，不反复提交 Domain；Loop Start 不超过 End−1（缺 End 时为 Template Length−1），Loop End 不小于 Start+1（缺 Start 时为 1），两端均限制在模板内；Pre-Roll 为 `0..Template Length`。达到边界时饱和，预览同时更新三个 panel 的语义覆盖层，松开一次正式命令。取消或过期零提交。重合/低缩放相邻手柄仍须能分别命中，可错开 cap 并用连线指向准确 Tick；不得移动正式坐标。
 
-右键任意手柄使用通用主题菜单：`Delete`、`Set Value…`。模板尾 Delete 禁用；Pre-Roll Delete 还原为 0 并隐藏其手柄；Loop Delete 只清该端，另一端保留，沿用不完整 Loop 可编辑但编译 Error 的合同。Set Value 弹窗只有一个 Tick 输入框，初始化当前精确整数并全选，显式 OK/Cancel；OK 沿用正式字段验证，非法输入显示原因且保留弹窗和输入，不 Clamp、不部分提交。未开启 Per-Note Instance Isolation 时仍遵守 Loop 编辑限制。
+右键任意手柄使用通用主题菜单：`Delete`、`Set Value…`。模板尾 Delete 禁用；Pre-Roll Delete 还原为 0 并隐藏其手柄；Loop Delete 只清该端，另一端保留，按 §10.9.4、§12.6.1 保留可编辑草稿并校验参与定义。Set Value 弹窗只有一个 Tick 输入框，初始化当前精确整数并全选，显式 OK/Cancel；OK 沿用正式字段验证，非法输入显示原因且保留弹窗和输入，不 Clamp、不部分提交。未开启 Per-Note Instance Isolation 时仍遵守 Loop 编辑限制。
 
 SubVoice 主钢琴卷帘顶部时间尺空处菜单增加 `Add Loop Start+End` 和 `Add Pre-Roll Point`。前者不弹配置窗，直接以一个原子命令置为 `[0, Template Length]`；即使未开启隔离仍显示为可用，点击后明确提示需先启用 Per-Note Instance Isolation，不隐式修改隔离。后者使用右键处实际 local tick（不额外 Snap），越出 `[0,L]` 时取合法模板中点（长度为 1 时取 1）。0 仍代表未启用 Pre-Roll，不引入新“存在”字段。操作失败必须显式报错，不崩溃或留下半完成状态。全局编辑锁仍适用。
 
 SubVoice piano roll、Velocity 与 Event Lane 使用同一 local tick 变换绘制只读语义覆盖层：`[0, Pre-Roll Ticks)` 压暗；Loop Start/End 各自为贯穿 panel 的黄色 device-pixel 对齐竖线。仅最上方 piano ruler 显示 Pre-Roll/Loop 的 Tick 标签和完整 Loop 范围带；Pre-Roll 文本为紫色，Loop 文本与范围带仍为黄色，低缩放合并标签时也必须保留各自颜色。单端 Loop 只画存在的端点，不虚构另一端或合法范围。覆盖层不截获输入，配置变化不得使 Note/Event 内容瓦片失效。
 ### 18.4.5 Lane 生命周期
-空 Lane 不持久化。
+SubVoice 不保存独立的空 UI Lane 对象。对应的共享 Mapping owner、空链与显式绑定仍是源数据（§8.50.2、§9.10.1）。Lane Tab 显隐和顺序仅按 §16.7.5 的视图白名单保存。
 必须区分：
 ```text
 Hide Lane
 Delete All Events
 ```
 Mapping Chain 标记与 Logical Parameter Mapping 必须使用不同名称和视觉语义，不能混为同一种“Mapping”。
+
 ---
+
 ## 18.5 Logical Parameter、Mapping 与 Function Editor
 ### 18.5.1 布局
 ```text
@@ -478,7 +504,9 @@ Mapping Function 使用由 Event Instrument Structure Panel 打开的模态编�
 名称和表达式只存在于当前对话框本地缓冲。`Validate` 不修改 Project；`OK` 必须重新使用与 Full/Incremental Compile 相同的 ABI v3 语法、白名单、限制和依赖分析完成验证，成功后将名称、表达式及推导 Context 依赖作为一次原子 Project edit 提交，形成一次 Project Undo 并标记 Modified；正式命令失败时对话框保持打开并显示错误。`Cancel`、标题栏关闭、Project 切换或退出直接丢弃本地缓冲，不显示 Apply/Discard Draft 提示。Global Save Button、`File > Save Project` 与 `Ctrl+S` 始终保存 Project，不提交对话框缓冲。
 ### 18.5.5 Function 诊断
 模态对话框的 Validate/OK 错误只对应其本地缓冲并显示在结果栏；Project Diagnostics 始终对应已成功提交的 Project 版本。诊断定位到 Mapping Function 时，应激活所属 Event Instrument、选中目标 Function，并打开同一模态编辑对话框；不得创建 Function Tab。
+
 ---
+
 ## 18.6 Lifecycle、Loop、Envelope 与 Overlap Editor
 ### 18.6.1 布局
 ```text
@@ -512,16 +540,10 @@ Overlap Strategy
 ```
 本界面不重新定义 第 10 章《实例生命周期、Loop、Envelope 与重叠》 已确定的生命周期语义。
 ### 18.6.3 Per-Note Instance Isolation
-关闭后，依赖该能力的数据：
-- 保留；
-- 显示为 Incompatible；
-- 不可编辑；
-- 不生效；
-- 重新启用后恢复。
-不得显示为空集合或删除数据。
+关闭后保留既有值并显示限制，禁用不兼容的新增、启用与编辑，不得把原集合显示为空。关闭开关本身不删除数据，不替用户禁用现有 Step。保留的配置是否阻止编译见 §12.16.2；恢复隔离后按原值继续编辑。
 ### 18.6.4 Loop
 初版 Loop 是固定单一设置，不是多个对象。
-关闭 Loop 时保留边界数据。
+关闭实例隔离不等于清除 Loop。显式清除两端才表示无 Loop；仅删除一端保留为 §10.9.4 的单端草稿。受限时仍允许显式禁用整个 Loop。
 ### 18.6.5 Envelope
 初版 Envelope Preset 编辑器必须直接编辑第 10.11 节规定的固定 ADSR-like 结构：
 ```text
@@ -543,7 +565,9 @@ Optional hard boundary
 ```
 Lifecycle Preview Timeline 和 Scenario Preview 只用于解释和测试，不创建 Project 事件。
 声音预览与所有其他播放任务互斥。
+
 ---
+
 ## 18.7 Conductor Track Editor
 ### 18.7.1 布局
 ```text
@@ -587,18 +611,22 @@ Project End Marker 使用贯穿 Lane 的特殊竖线：
 无显式 End Marker 时可以显示 Natural End 只读参考。
 ### 18.7.5 Event List
 Event List 与 Timeline Selection 同步。
-播放期间允许查看和导航，不允许编辑 Conductor 事件。
+播放期间允许查看和导航，不允许编辑 Conductor 事件。Meta 标尺的时间范围手势与共用水平概览的拖边缩放见 §20.1.3、§20.1.5；Tempo 不另建时间范围。
 
-Event List 双击或右键 `Properties...` 打开当前单个 Conductor event 的固定目标模态编辑器。Tempo、Time Signature、Key Signature、Marker 与 Project End Marker 的 tick 和类型专属字段在 `OK` 时通过一个正式 Project command 提交；不显示 Stable ID。列表位于左侧，可调整宽度；右侧 Tempo 与其余 lane 之间可调整高度并保留两侧硬最小值。列表采用修订绑定的分页/ordinal 查询及虚拟行，不得为百万事件建立完整 ObservableCollection 或 WPF 控件。单击、Ctrl 多选、Shift 连续范围与拖动范围选择与时间线同步；`Locate` 定位对应事件。异步读取或选择完成必须校验来源修订和当前选择修订，旧请求不得覆盖新选择。宽度、滚动和显示轴仅属于工作区会话状态。
+Event List 双击或右键 `Properties...` 打开当前单个 Conductor event 的固定目标模态编辑器。Tempo、Time Signature、Key Signature、Marker 与 Project End Marker 的 tick 和类型专属字段在 `OK` 时通过一个正式 Project command 提交；不显示 Stable ID。列表位于左侧，可调整宽度；右侧 Tempo 与其余 lane 之间可调整高度并保留两侧硬最小值。列表采用修订绑定的分页/ordinal 查询及虚拟行，不得为百万事件建立完整 ObservableCollection 或 WPF 控件。单击、Ctrl 多选、Shift 连续范围与拖动范围选择与时间线同步；`Locate` 定位对应事件。异步读取或选择完成必须校验来源修订和当前选择修订，旧请求不得覆盖新选择。已批准的时间视口及下部高度可随导航恢复，其他临时布局和选择不保存（§17.2.3）。
 
 ### 18.7.6 Arrangement 概览
 
 Conductor 在 Arrangement 第一行直接按 absolute Project tick 显示事件圆点，不使用 Segment。不同类型使用稳定不同颜色，Project End Marker 保持专用竖线。极端内容必须使用固定 device-size glyph、可视 tile、按 event type/device-pixel column 聚合和局部失效；完整规则见第 24.11 节。
+
 ---
+
 ## 18.8 Event Instruments 管理栏
 
 初版不提供独立 Library Workspace、Folder、Unfiled 或 Card Library。Arrangement 左侧 ruler header 使用 Fluent guitar 单图标 toggle 切换左侧 Event Instruments 管理栏；该栏按独立 Definition order 浏览、创建、复制、粘贴、Duplicate、删除、重命名、编辑和排序 Event Instrument Definition，并提供 `Add Logical Track Using This Instrument`。Definition 可没有任何 Usage；删除仍被 Usage 引用的 Definition 必须拒绝。Event Instrument 详细内容在对象 Editor 中编辑，完整规则见第 24 章。
+
 ---
+
 ## 18.9 Project Settings Workspace
 ### 18.9.1 分类
 Project Settings 只呈现 Project Source Data 与只读派生信息：
@@ -760,11 +788,12 @@ Raw 叠加 Project 暴露音符。按 2026-09-08 的用户更正，Compiled 是�
 
 必须包含起点在可视范围之前而 Gate 延续到范围内的 Note。编译失败或音乐修订过期时保留 Logical 的最后成功展开并显著标记 `Logical stale`；不得显示为 Current。尚无成功结果时明确 Logical 不可用，但 Pure MIDI 源音符仍显示。逻辑索引准备在后台执行，可取消、重试；旧结果保持到新结果完整提交。被删除 Logical 来源的旧 canonical 音符仍属于 stale 结果，保留已知来源色；首次打开旧结果且来源元数据已不存在时可用中性外观。Pure MIDI 来源删除立即反映到混合视图，不保留旧 canonical MIDI 层。
 
-All Tracks 在 Raw/Compiled 下均显示绝对播放指针，并遵守全局 Follow Playback：明确中键/水平概览拖动期间暂停跟随，释放后立即恢复；跟随播放期间在底部概览上禁用滚轮横向移动。时间标尺或音符内容区左键单击设置绝对播放游标，Playing/Buffering 时复用第 13 章既有 Seek 和范围限制；不做隐藏 Snap 量化、不改变选择，不启用连续 scrub。左侧钢琴尺和右键不跳转。坐标定位不查询音符，指针更新不得重建音符投影或瓦片。
+All Tracks 在 Raw/Compiled 下均显示绝对播放指针，并遵守全局 Follow Playback：明确中键或水平概览平移、拖边缩放（§20.1.5）期间暂停跟随，释放后立即恢复；跟随播放期间在底部概览上禁用滚轮横向移动。时间标尺或音符内容区左键单击设置绝对播放游标，Playing/Buffering 时复用第 13 章既有 Seek 和范围限制；不做隐藏 Snap 量化、不改变选择，不启用连续 scrub。左侧钢琴尺和右键不跳转。坐标定位不查询音符，指针更新不得重建音符投影或瓦片。
 
 ### 18.11.3 缓存与持久化
 
 来源查询、分页读取、密集列聚合和 Logical compiled FIFO 索引均在有界后台执行；WPF 线程不得为绘制全量枚举音符。来源分块局部失效，洋葱皮使用独立缓存身份，不污染已验收的普通 Note/Selection/Velocity/Event 缓存。允许每 Key 一行的只读占用缓存，垂直缩放/滚动复用；不得使其成为领域数据或编辑命中来源。Raw/Compiled 可复用未改变的 Pure MIDI 来源快照与相同内容块缓存。缓存必须有明确预算及取消、Workspace/Project 关闭后的释放时机。
 
 配置复用 §16.7.5 的 Format 4 presentation schema 5（保留 schema 3 的洋葱皮与工作区分区）：目标、手选来源、sourceMode、enable、opacity、默认 Raw/Compiled，以及 B2 批准的 workspace profile/local view/lane/monitoring 状态，随显式 Save / Save Copy 保存，不增加 Undo、不设置音乐 Modified、不引发关闭保存提示。来源顺序在保存快照中按当前正式顺序过滤、排序。删除来源时，仍存活目标的来源引用在会话中 dormant，Undo 恢复同身份时重新生效；保存过滤仍悬空的来源引用但不破坏该会话恢复。删除目标自身时立即释放其配置，不保留目标自身的 dormant profile，音乐 Undo 不复活该配置或自动重开 Tab。Duplicate Track/SubVoice 复制该目标配置，Definition 深复制重映射内部 SubVoice 引用；视图配置本身不随音乐 Undo 回退。损坏隔离沿用 §16.33，不阻止音乐加载。自 schema 3 起，workspace 分区按独立预算保存，损坏或超预算时完整省略该分区并报告，不静默截断。
+
 ---

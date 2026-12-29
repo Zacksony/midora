@@ -70,7 +70,7 @@ abstract Channel Unit = 独立的单声道 synth 与 raw PCM 缓存语义
 ```
 因此，任何 Unit 之间都不得共享可污染的 MIDI Channel-Wide 状态；物理 Port / Channel 号不得进入抽象 Unit PCM 缓存身份。
 未被当前编译结果或当前播放 / 渲染上下文使用的 Unit，不应强制创建对应 BASSMIDI Stream。
-具体 BASSMIDI Stream 创建、销毁、SF2 加载、混音、buffer 拉取等由 第 13 章《播放与预览》 和实现设计阶段细化。
+具体 BASSMIDI Stream 创建、销毁、SoundFont 加载、混音、buffer 拉取等见第 13 章《播放与预览》。
 ### 5.1.6 Port 与 MIDI 导出的关系
 MIDI 导出系统必须能够表达 Midora 的 Port 概念。
 已确定导出模式包括：
@@ -81,7 +81,9 @@ MIDI 导出系统必须能够表达 Midora 的 Port 概念。
 ```
 其中按 Port 导出时，一个实际使用的 Port 对应一个 MIDI 文件。
 具体 Port meta event、Device / Port Name、文件命名和事件排序由第 14 章《MIDI 导出》规定。
+
 ---
+
 ## 5.2 Channel 需求
 ### 5.2.1 Channel 的定义
 Channel 是 MIDI 1.0 在单个 Port 内的 16 个通道之一。
@@ -112,15 +114,19 @@ Midora 不再对全部数据强制单一 Channel 10 模式，而是按来源明�
 
 ```text
 Logical Track / Event Instrument allocation -> Channel 10 始终显式初始化为 Melodic
-Pure MIDI Root                          -> 由 Root 的 Melodic / Percussion 源字段决定
+Pure MIDI Root                          -> 由 Root 的 Melodic / Percussion 字段决定初始化模式
 SMF import Channel 10 Root              -> 默认 Percussion
 ```
 
 同一个 Channel Unit 不能同时属于 Logical allocation 与 Pure MIDI Root，因此模式不会在同一 Unit 上产生歧义。初版仍不允许 Event Instrument/SubVoice 通过 SysEx 将其获配 Channel 10 改为 drum mode；导入后 opaque SysEx 的保留不构成 Event Instrument 自由 SysEx 编辑。
 
+Pure MIDI 在活动区间内可按 §23.13.2 的受限 Part Mode 消息切换模式。初始化规则既不屏蔽该事件，也不开放任意 SysEx 给音频后端。
+
 ### 5.2.4 Channel 10 的资源分配地位
 Channel 10 继续作为 256 Unit 池中的普通地址参与 Root 预留、Auto Root 分配和 Logical 分配。它不被系统全局保留为鼓通道；只有占用该 Unit 的 Pure MIDI Root 可以把该 Root 的合成/导出模式设为 Percussion。
+
 ---
+
 ## 5.3 Channel Unit 需求
 ### 5.3.1 Channel Unit 的定义
 Channel Unit 是 Midora 资源分配的最小唯一单位。
@@ -165,7 +171,7 @@ Logical/Event Instrument 分配只使用剩余 Unit
 实际使用的 Port / Channel Unit 由 Root 源路由和编译结果共同决定。
 ```
 ### 5.3.4 Channel Unit 的生命周期占用
-Event Instrument Instance 在其 Rendered Instance Length 范围内要求独立或共享的 Channel Group。对于产生 Note 的 Segment，为保证精确 NoteOff 后的 SoundFont 原生 release 不被音频 Unit fragment 窗口裁断，编译器还必须把该 Segment 已启用的 Channel Unit lane 保留到 Segment End；同一 Segment 内后续不重叠 instance 可以复用同一保留 lane，但每次非重叠复用都必须先按目标闭包建立 Reset Defaults 与 Initial State。普通 instance 结束本身不执行通用目标 Reset。
+实例在 Rendered Instance Length 内需要独立或共享的 Channel Group。为保留精确 NoteOff 后的 SoundFont 原生 release，发声 lane 的分配与音频片段还须覆盖到该 lane 的清理边界。隔离 lane、共享 Usage 与 Pure MIDI Root 的边界按 §12.10 区分；不能一律取单个实例或成员 Segment 的终点。
 占用范围由以下后续系统共同决定：
 ```text
 Template Length
@@ -181,7 +187,9 @@ Project End Marker 范围规则
 ```
 本章只确认：Channel Unit 是否可被复用，取决于占用时间范围、Channel-Wide 状态污染风险和 Reset 规则。
 具体实例生命周期计算由 第 10 章《实例生命周期、Loop、Envelope 与重叠》、第 11 章《Logical Track、Segment 与编曲语义》、第 12 章《编译系统与 Canonical Compiled Result》 细化。
+
 ---
+
 ## 5.4 Channel Group 需求
 ### 5.4.1 Channel Group 的定义
 Channel Group 是一个 Event Instrument Instance 在编译后占用的一组 Channel Unit。
@@ -254,7 +262,9 @@ Note-only SubVoice 共享 Channel Unit
 ```
 是否在 Event Instrument 编辑阶段限制 SubVoice 数量，由 第 8 章《SubVoice 与 MIDI 事件编辑》 或实现设计阶段细化。
 本章只确认：资源系统不会尝试通过自动合并 SubVoice 来规避该失败。
+
 ---
+
 ## 5.5 Channel-Wide 状态污染规则
 ### 5.5.1 Channel-Wide 的系统级含义
 MIDI 1.0 中，很多事件不是作用于单个 Note，而是作用于整个 Channel。
@@ -294,6 +304,7 @@ Reset All Controllers
 ```
 CC91（Reverb Send）与 CC93（Chorus Send）属于合法 Channel-Wide 事件：Pure MIDI Track 可以创建、导入、编译和导出它们。Event Instrument/SubVoice 的创建与 Mapping 面仍不开放 CC91/CC93；正式 BASSMIDI 音频路径继续使用 `NOFX`，因此不呈现其 Reverb/Chorus 效果。
 其中某些事件是否允许用户在 Event Instrument 中直接编辑，由第 8～9 章细化；Pure MIDI Track 的完整 Channel Voice 面由第 23 章固定。
+Channel-Wide 不表示必然持有到下一 Tick。Pure MIDI 中途恢复按 §12.4.3 区分参数状态、一次性命令、重置和有效模式；恢复通道压力而不补历史逐键压力。
 本章只定义：一旦某事件被视为 Channel-Wide，它就会影响 Channel Unit 共享安全性。
 初版不允许用户编辑事件作用域表。
 ### 5.5.3 Channel-Wide 状态污染的时间条件
@@ -301,10 +312,10 @@ Channel-Wide 状态污染主要在时间重叠或状态未被 Reset 时发生。
 系统级规则：
 ```text
 重叠实例共享同一 Channel Unit 时，必须检查 Channel-Wide 状态污染风险
-同一 Segment 内的非重叠实例在旧实例已结束后可以复用同一保留 Channel Unit lane；新实例起点必须先执行 lane 激活 Reset Defaults，再应用 Initial State/用户状态和 NoteOn
+同一 Logical lane 内的非重叠复用按 §12.10.5 重新激活；先执行目标闭包的 Reset Defaults，再建立合并后的激活状态并触发 Note On（§12.10.1）
 共享 lane 内仍存在重叠实例时，后续 Gate Start 不重复执行 lane 激活 Reset；需要独立 Channel-Wide 起点状态时必须使用 Channel Isolation
-不同 Segment / Track 不得在前一 Segment End 之前取得该保留 lane；否则无法在不误杀新实例的情况下于前一 Segment End 执行 CC120，也无法保持 Track Mute/Solo 与 Segment PCM 的尾音归属
-前一 Segment 已到达 Segment End 后，不要求后续实例必须是同一 Event Instrument 才能复用 Channel Unit
+同一未隔离 Usage 的成员即使分属不同 Segment 或 Track，也在一个活动连通区间内共享；这不是将 Unit 释放给另一个生命周期。
+不同生命周期不得提前取得保留的 Unit；原生命周期结束且最终清理完成后，后继不必属于相同 Definition。Pure MIDI Root 的编译上下文预留另见 §23.8。
 ```
 因此，本章不采用以下规则：
 ```text
@@ -315,7 +326,7 @@ Channel-Wide 状态污染主要在时间重叠或状态未被 Reset 时发生。
 两个实例或两个运行状态要安全共享同一个 Channel Unit，至少需要满足：
 ```text
 时间占用范围不发生会造成污染的重叠
-共享期间不存在互相影响的 Channel-Wide 状态写入
+共享状态写入遵循该 Usage 或 Root 的顺序，不承诺同一 Unit 上有互相独立的 Channel-Wide 状态
 必要 Reset 已在释放前完成
 共享不违反 Event Instrument 的音符实例隔离规则
 共享不违反重叠策略
@@ -330,7 +341,9 @@ Channel-Wide 状态污染主要在时间重叠或状态未被 Reset 时发生。
 关闭音符实例隔离的简单和弦型事件乐器可能允许多个 Note 共用同一 Channel Group。
 但只要存在依赖每音符独立 Channel-Wide 状态的行为，就不能安全共享同一个 Channel Unit。
 具体哪些场景允许重叠共享，需要由音符实例隔离、事件作用域、重叠策略和编译系统共同细化。
+
 ---
+
 ## 5.6 音符实例隔离与资源系统
 ### 5.6.1 开启音符实例隔离
 当 Event Instrument 开启 Per-Note Instance Isolation 时：
@@ -351,7 +364,7 @@ Channel-Wide 状态污染主要在时间重叠或状态未被 Reset 时发生。
 ```
 但此时应禁止依赖每音符独立 Channel-Wide 状态的功能，例如：
 ```text
-Note → Event 映射
+需要逐音符独立上下文的映射（边界和直接力度例外见 §9.9）
 事件循环段
 每音符独立 envelope
 每音符独立 loop phase
@@ -377,32 +390,22 @@ Usage 是用户明确建立的共享执行身份，可以有一个或多个 Logi
 Usage 的跨 Track Segment 活动连通区间是正式 Channel Group 生命周期边界
 ```
 完整 membership、连通区间、同 tick 顺序和成员 Segment End 规则见第 24.4 节。
+
 ---
-## 5.7 空项目、无 SF2、父节点损坏与资源系统
+
+## 5.7 空项目、音色可用性与 Usage 错误
 ### 5.7.1 空项目
 空项目允许编译。
 空项目没有 Event Instrument Instance，因此通常不需要分配 Channel Group。
 是否仍生成全局初始化事件、空 Port 流或仅生成 Conductor Track 相关结构，由 第 12 章《编译系统与 Canonical Compiled Result》 和 第 14 章《MIDI 导出》 细化。
-### 5.7.2 无 SF2 状态
-无 SF2 状态下：
-```text
-不创建 BASSMIDI 实例
-不能播放
-不能预览
-不能音频渲染
-```
-但无 SF2 不影响 MIDI 导出。
-因此，资源系统本身不应因为无 SF2 而改变 Port / Channel / Channel Unit 的编译语义。
-确认规则：
-```text
-无 SF2 不影响 MIDI 编译
-无 SF2 不影响资源分配语义
-无 SF2 不影响 MIDI 导出
-无 SF2 只影响播放、预览和音频渲染
-```
+### 5.7.2 无启用音色库
+
+第 6 章的 Enabled SoundFont 列表为空时不创建发声用的 BASSMIDI 实例，不能播放、预览或音频渲染。不影响编译、Port / Channel / Channel Unit 分配或 MIDI 导出。只启用合法 SFZ 并不属于空列表。
 ### 5.7.3 Logical Track Usage 错误
-有内容的 Logical Track 必须且只能引用一个有效 Event Instrument Usage，Usage 必须非空且引用一个有效 Definition。空壳未绑定 Track 不参与编译且不产生诊断；有内容无 Usage、空 Usage或 kind/Definition 错误是结构 Error。
+有内容的 Logical Track 必须且只能引用一个有效 Event Instrument Usage，Usage 必须非空且引用一个有效 Definition。空壳未绑定 Track 不参与编译且不产生诊断；有内容无 Usage、空 Usage 或 kind/Definition 错误是结构 Error。
+
 ---
+
 ## 5.8 资源不足、警告与失败规则
 ### 5.8.1 资源不足
 以下情况应导致编译失败：
@@ -426,7 +429,7 @@ Tick
 可用 Channel Unit 数量
 可能冲突的实例或时间范围
 ```
-具体诊断格式由第 15 章《音频文件渲染》规定。
+编译诊断来源与等级见 §12.19，显示与导航见 §17.5、§20.11。
 ### 5.8.2 不支持 Voice Steal
 Midora 不支持 Voice Steal。
 系统不得通过以下方式自动解决资源不足：
@@ -457,7 +460,7 @@ Midora 不支持 Voice Steal。
 ```
 第 12 章《编译系统与 Canonical Compiled Result》、第 15 章《音频文件渲染》和 UI 章节必须把 `>= 248 Channel Units` 显示为 `Info`，不应重新引入 80% / 95% 双阈值，除非修订本章或更高层需求。
 ### 5.8.4 资源使用量计算口径
-资源使用量按“Root 全局预留/分配数 + 整曲任一 tick 的 Logical/Event Instrument 峰值同时占用数”计算。
+按本次 CompileContext 统计资源。Root 的预留或分配在本次上下文内全程有效，再加上所选 Logical/Event Instrument 的同时占用峰值。只有全项目整曲请求才按整曲统计。
 计算口径：
 ```text
 CombinedPeakChannelUnits = AllocatedRootUnits + PeakLogicalUnits
@@ -465,8 +468,8 @@ ResourceUsage = CombinedPeakChannelUnits / 256
 ```
 其中：
 ```text
-AllocatedRootUnits = 全部非空 Fixed Roots + 含可编译内容的 Auto Roots
-PeakLogicalUnits = 整曲任一 tick 同时占用的最大 Logical/Event Instrument Channel Unit 数
+AllocatedRootUnits = 本次纳入的 Fixed Root 数 + 至少有一个入选段与请求有正长度交集的 Auto Root 数（§23.8.1）
+PeakLogicalUnits = 本次范围内同时占用的最大 Logical/Event Instrument Channel Unit 数
 ```
 不采用以下口径作为初版资源 Info 依据：
 ```text
@@ -488,7 +491,9 @@ PeakLogicalUnits = 整曲任一 tick 同时占用的最大 Logical/Event Instrum
 ```
 允许在复杂情况下给出近似定位或主要冲突范围。
 初版不要求所有情况下都证明数学上的最小不可满足集合。
+
 ---
+
 ## 5.9 与编译系统的关系
 编译系统负责实际执行 Channel Unit 与 Channel Group 分配。
 本章只规定编译系统必须满足的资源语义：
@@ -518,7 +523,9 @@ Logical 路径的 Channel 10 强制 melodic；Pure MIDI Root 遵守其 Melodic/P
 Channel Unit 使用量 >= 248 时产生资源使用量 Info
 ```
 具体编译阶段、扫描顺序、排序规则、分配启发式、回溯策略、动态 Port 数判断、增量编译稳定策略或失败定位算法，由 第 12 章《编译系统与 Canonical Compiled Result》 和实现设计阶段细化。
+
 ---
+
 ## 5.10 与播放、预览、音频渲染的关系
 播放、预览和音频渲染依赖编译结果中的 Port-separated MIDI event streams 和 Channel Unit 分配结果。
 播放系统必须遵守：
@@ -530,7 +537,7 @@ Pure MIDI Root Unit 必须按 Root 的 Melodic/Percussion Mode 初始化；不�
 同一 Port 内的 Channel-Wide 状态按编译结果生效
 不同 Port 的同号 Channel 不互相污染
 ```
-无 SF2 状态下不创建 BASSMIDI 实例，不能播放、预览或音频渲染。
+播放条件按 §6.5 判定；没有启用的 SoundFont 时不得创建替代发声后端。
 随机位置播放 / 预渲染时需要解决：
 ```text
 如何确定当前位置所需 Port 数
@@ -538,7 +545,9 @@ Pure MIDI Root Unit 必须按 Root 的 Melodic/Percussion Mode 初始化；不�
 如何与编译缓存和局部重编译结果保持一致
 ```
 这些问题由 第 13 章《播放与预览》 和实现设计阶段细化。
+
 ---
+
 ## 5.11 与 MIDI 导出的关系
 MIDI 导出必须能够表达编译后的 Port / Channel 结果。
 导出系统应遵守：
@@ -546,15 +555,18 @@ MIDI 导出必须能够表达编译后的 Port / Channel 结果。
 UI 显示编号从 1 开始
 MIDI 内部 Channel 编码使用 0–15
 Logical/Event Instrument 输出中，每个实际有事件的 Channel Unit 严格对应一个 MIDI 事件 Track
-Pure MIDI 输出中，每个 Pure MIDI Track 严格对应一个单 Channel MIDI 事件 Track；同 Root 的多个 Track 可以共享一个 Port.Channel
+每条入选 Pure MIDI Track 对应一个独立 MTrk；已预留或获配 Unit 时为单 Channel 事件轨，同 Root 可共享 Port.Channel
+没有获配 Unit 的 Auto 组按 §23.12.3 各成员保留无通道结构轨，不借用任何地址
 每个 MIDI 事件 Track 仍严格只包含一个 Port.Channel 的 Channel Event
 Program Change 等数据值按 MIDI 标准编码
-Logical Channel 10 与 Melodic Pure MIDI Root 的 Normal Part 初始化写入导出结果；Percussion Root 不写
-按 Port 导出时，每个实际使用 Port 输出为独立 MIDI 文件
+获配 Channel 10 的 Logical Unit 和路由到 Channel 10 的 Melodic Pure MIDI Root 写 Normal Part 初始化；Percussion Root 不写
+按 Port 导出时，每个实际使用 Port 输出为独立 MIDI 文件；无通道结构轨按 §14.3.3 归档一次，不增加实际 Port
 按 Logical Track 导出和整曲导出时，通过 Unit Track Name 与 Port Meta 保留 Port / Channel 语义
 ```
 如果目标播放器不支持或忽略 Port 相关 Meta Event，可能无法正确复现多 Port 语义。该问题由 第 14 章《MIDI 导出》 的导出警告和 Readme 规则细化。
+
 ---
+
 ## 5.12 规则、限制与失败条件
 ### 5.12.1 强制规则
 1. Midora 初版最多支持 16 Ports。
@@ -579,31 +591,32 @@ Logical Channel 10 与 Melodic Pure MIDI Root 的 Normal Part 初始化写入导
 20. Channel Group 始终允许跨 Port 分配。
 21. 开启音符实例隔离时，每个逻辑音符生成独立 Event Instrument Instance，并独占一组 Channel Group。
 22. 关闭音符实例隔离时，Channel Group 共享范围固定为同一 Event Instrument Usage 的活动连通区间；可跨该 Usage 的多条 Logical Track。
-23. 非重叠实例在旧实例结束后可以复用同一 Segment-owned Channel Unit lane；新实例起点先执行目标闭包的 lane 激活 Reset/Initial State。
+23. 同一 Logical lane 的非重叠实例复用须重新激活；隔离和非隔离的 lane 归属见 §12.10。
 24. Channel-Wide 状态污染按生命周期重叠、lane 激活初始化和硬边界最终 Reset 共同判断。
 25. 单个 Event Instrument Instance 所需 Channel Unit 超过 256 时编译失败。
 26. 实际所需 Port 数超过 16 时编译失败。
 27. Channel Unit 不足时编译失败。
 28. 不支持 Voice Steal。
-29. 资源使用量按整曲任一 tick 的峰值同时占用 Channel Unit 数计算。
+29. 资源使用量按 §5.8.4 的本次合计峰值计算。
 30. Channel Unit 使用量大于等于 248 时产生资源使用量 Info；该 Info 不受“Warning 视为 Error”策略影响。
-31. 无 SF2 不影响 MIDI 编译和资源分配语义。
-32. 无 SF2 只影响播放、预览和音频渲染。
+31. 没有启用的 SoundFont 不影响 MIDI 编译、资源分配或 MIDI 导出。
+32. 音色加载失败阻止相应音频操作，不改变 Project。
 33. 无内容 Logical Track 可以不指定 Usage且不分配资源；含内容 Logical Track 必须引用唯一有效 Usage/Definition。Damaged Definition/Usage/Track Placeholder 不产生 Event Instrument Instance 或 Channel Unit。
 34. Conductor Track 不参与 Channel Unit 分配。
-35. 每个 Pure MIDI Track 必须属于一个 MIDI Channel Root；一个 Root 对应一个 Unit，一个 Unit 不得属于两个 Root。
+35. 每个 Pure MIDI Track 必须属于一个 MIDI Channel Root；在一次 CompileContext 中一个 Root 最多对应一个 Unit（未参与分配的 Auto Root 不占 Unit，§23.8.1），一个 Unit 不得属于两个 Root。
 36. 纳入 CompileContext 的非空 Fixed Root 先占用精确 Unit；Fixed 冲突为 Error；含参与 Segment 内容的 Auto Root 后按最早成员 global Track order 低号分配。
 37. Root/Usage 均不得为空；所有已分配 Root Unit 在本次 CompileContext 内不得与 Logical Usage/instance 时间复用。
-38. Root Units 数量与 Logical/Event Instrument 峰值占用之和不得超过 256。
+38. Root Units 数量与 Logical/Event Instrument 峰值占用之和不得超过 256。未分配 Auto 组的数量和 SMF 轨数不等于 Unit 占用。
 ### 5.12.2 Info 情况
 以下情况应产生资源系统相关 Info：
 ```text
-整曲任一 tick 的峰值同时占用 Channel Unit 数 >= 248
+本次合计峰值 CombinedPeakChannelUnits >= 248
 资源使用量接近系统上限，可能很容易因后续编辑导致编译失败
 ```
 该诊断保持为 Info；文字、定位和 UI 呈现由第 12、15、17～20 章规定。
 ### 5.12.3 失败条件
 以下情况应导致编译失败或相应操作失败：
+
 | 场景 | 结果 |
 |---|---|
 | 某一时间范围内所需 Channel Unit 超过可用资源 | 编译失败 |
@@ -618,4 +631,5 @@ Logical Channel 10 与 Melodic Pure MIDI Root 的 Normal Part 初始化写入导
 | 两个 Fixed MIDI Channel Root 指向同一 Port.Channel | 编译失败 |
 | Root 预留/分配数加 Logical 峰值超过 256 | 编译失败 |
 | 用户尝试通过 Event Instrument 自由 SysEx 绕过其 melodic 规则 | 初版不支持该编辑入口，应阻止 |
+
 ---

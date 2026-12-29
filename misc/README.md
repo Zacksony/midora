@@ -5,7 +5,7 @@
 | 要查什么 | 从哪里开始 |
 |---|---|
 | 现在待验、延期还是未触发？ | [播放收尾、阶段 D 与补测](STATUS.md) · [VI 验收](Midora-Editing-and-Playback-2026-12-21/19-Batch-VI-Verification.md#uat) · [阶段 D 交接](Midora-Next-Development-Requirements-2026-09-11/execution/00-Execution-Plan.md#track-handoff) |
-| 哪条规定生效？ | [SRS 文控与目录](Midora-SRS-Initial-Release-v0.1/00-Table-of-Contents-and-Document-Control.md) · [主题与 INV](Midora-SRS-Initial-Release-v0.1/22-Requirement-Locator-and-Cross-System-Invariants.md) · [已确认待衔接、局部替代与旧口径](alignment.md) |
+| 哪条规定生效？ | [SRS 文控与目录](Midora-SRS-Initial-Release-v0.1/00-Table-of-Contents-and-Document-Control.md) · [主题与 INV](Midora-SRS-Initial-Release-v0.1/22-Requirement-Locator-and-Cross-System-Invariants.md) · [衔接与历史读法](alignment.md) · [一致性修订与实现差异](maintenance/srs-consistency.md) |
 | 当时怎么决定、做到了哪一步？ | [按编号查原答、实施与验收](workstreams.md) · [Editing and Playback](Midora-Editing-and-Playback-2026-12-21/README.md) · [Next Development](Midora-Next-Development-Requirements-2026-09-11/execution/00-Execution-Plan.md) |
 | 哪些可以复测？ | [验证包、探针与发布门](verification.md) · [测试分组](../eng/Testing/README.md) · [发布与授权](delivery/README.md) |
 

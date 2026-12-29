@@ -99,7 +99,7 @@ Root 成员 Track 重排是可听语义变更；Track Mute/Solo 必须按来源�
 
 对同一 Root 的已选择 Midi Segments 求 `[startTick,endTick)` 并集；无正 tick 间隙的连通区间是一个真正 Channel 生命周期。子 Segment End 只精确结束该 Segment 拥有的 Note，保留共享 Channel state 与 sibling Notes；只有 Root interval end、Project End Marker 或消费者 range end 执行 Root 级剩余 NoteOff、CC120、final Reset 和释放。
 
-相邻 Segment 在同一 tick 交接属于同一 interval，不能先 Reset 再开始。Root 初始化只在 idle→active 边界发生。
+相邻 Segment 在同一 tick 交接属于同一 interval，不能先 Reset 再开始。Root 初始化只在 idle→active 边界发生。这不是文件开头按 MTrk 写入的 CC91/93。独立 CC6、38、98～101 不能仅因曾使用就逐号补零（[Q-SRS24](../maintenance/srs-consistency.md#q-srs24)，§12.10.4）。
 
 ### 理由
 
@@ -127,7 +127,7 @@ validate and reserve all Fixed Roots
 → allocate Logical/Event Instrument groups from remaining Units
 ```
 
-空 Fixed Root 仍保留 Unit；空 Auto Root 不分配。Root 在本次上下文内不与 Logical instance 做时间复用。总需求是 Root reserved/allocated count 加 Logical peak，最大 256；`>=248` 仍是 Info。
+Root 必须有成员。成员均无本次参与的 Segment 时，Fixed Root 仍预留 Unit，Auto Root 不分配（§23.8.1）。Root 在本次上下文内不与 Logical instance 做时间复用。总需求是 Root reserved/allocated count 加 Logical peak，最大 256；`>=248` 仍是 Info。参与按入选段与请求范围的正长度交集判断，不按事件数或轨数判断。未分配组不占 256 个 Unit 的预算，不能把资源分配错误降级成无分配。
 
 Channel 10 的 mode 来自消费者身份：Logical/Event Instrument 固定 Melodic；Pure MIDI Root 使用显式 Melodic/Percussion，导入 Channel 10 默认 Percussion。
 
@@ -158,11 +158,11 @@ Execution Projection
 
 SMF Track Projection
   events grouped by ExportTrackId
-  frozen descriptor: name/order/port/channel/root mode/EOT/source
+  frozen descriptor: name/order/root identity and mode/assigned address or explicitly unassigned/EOT/source
   MIDI export consumer input
 ```
 
-Pure MIDI 原始事件总序为 `absolute tick → Track explicit order → event explicit order`，不使用 Logical 同目标折叠。编译器生成的 Root initialize/boundary events具有显式 role 与确定 MTrk 归属。导出器不得回读 Project 推断 Track 拓扑。
+Pure MIDI 原始事件总序为 `absolute tick → global Arrangement order filtered to this Root → event explicit order`，不使用 Logical 同目标折叠。编译器生成的 Root initialize/boundary events 具有显式 role 与确定 MTrk 归属。导出器不得回读 Project 推断 Track 拓扑。[Q-SRS26](../maintenance/srs-consistency.md#q-srs26) 要求空的入选成员仍有 descriptor。没有 Unit 的结构轨不占用执行投影资源，不允许通过停用的 Fixed 字段或默认地址表示缺席。
 
 ### 理由
 
@@ -208,9 +208,15 @@ Root PCM key 必须包含 composite/start-state/mode/SF2/Tempo/sample/native/voi
 
 `Open MIDI as New Project` 支持 SMF 1.0 Format 0/1 与 TPQN `1..32767`，拒绝 Format 2、SMPTE division 和畸形/超限输入。读取器支持合法 Running Status，但 Project 不保存省略 status 的 wire 决定。
 
-每个源 MTrk 维护 effective MIDI Port，并按 `(Port,Channel)` 拆分 Channel Events；一个多 Channel MTrk 不被拒绝。Track Name/Port/EOT 进入结构，Tempo/Time Signature/Key Signature/Marker 进入 Conductor，其他合法 SysEx/Meta 以 opaque payload 保存且不得因拆分而复制：每个 source MTrk/effective Port 的 opaque 内容归属到同 Port 首个派生 Track；没有 Channel bucket 时建立 structure-only Track，并确定性挂到该 Port 最低既有 Root 或新的 `Fixed(Port, Channel 1) / Melodic` Root。纯 Conductor 的 Format 1 MTrk 0 不制造空 Pure MIDI Track；其他需保留的空源 Track 使用 structure-only 规则。NoteOn velocity 0 规范化为 NoteOff；按源 MTrk/Port/Channel/key FIFO 配对，未配对消息保留为 raw direct event 并汇总 Warning。
+每个源 MTrk 维护 effective MIDI Port。Channel Voice 及可识别的 GS/XG Part Mode 按各自有效地址确定拆分和标记一致性；后者的 Channel 取 payload 目标（§23.13.2）。Track Name/Port/EOT 进入结构，Tempo/Time Signature/Key Signature/Marker 进入 Conductor。已采纳的结构标记与可核实的固定初始化见下文。应保留的 SysEx/Meta 不复制：模式消息归目标轨，其他 opaque 内容归同一源 MTrk、同 Port 的首个派生 Track。没有 Channel bucket 时按 §23.11.3 建立 structure-only Track。纯 Conductor 的 Format 1 MTrk 0 不制造空 Pure MIDI Track，其他普通空轨不能因无消息消失。
 
-导入边界负责把常见但不影响 SMF 结构可解析性的外部差异归一化为合法 Project：缺失 tick 0 Tempo / Time Signature 分别补 120 BPM / 4/4；同 tick Tempo 按 source MTrk index 再按 Track 内 event order 使用后来者；缺失、空白或非法 UTF-8 Track Name 不使导入失败，非法名称事件被丢弃，并在需要时使用一基 source MTrk index 的确定性回退名称。这些决定在 semantic validation 之前完成，不改变内部 Project 不变量。同值 Tempo 重复是 `Info`，值冲突是 `Warning`；其他兼容修复为 `Info`。结构化结果只属于当次导入任务，成功后以一份可复制报告呈现，不持久化。
+> **Q-SRS26 的导入例外。** 两遍导入先在计划中区分有路由、合法且显式未分配、普通空轨。第二类按 §23.12.3 恢复 Auto 身份和文件内成员，不按空地址聚合，不创建 Segment 或参与 Port Mapping。旧标记不因缺地址变成新标记。第三方剥离、损坏或改写标记时按实际内容和文件顺序回退，不能用私有信息吞掉真实事件；不连续成员另按 §24.12 处理。
+
+> **[Q-SRS27](../maintenance/srs-consistency.md#q-srs27) 选 A。** 先把零力度 NoteOn 规范化为 NoteOff，按源 MTrk/Port/Channel/key 做 FIFO 配对。正长度关音端点本身不需要延段；配不成正长度的消息按原序保留为 raw，按源 MTrk 汇总 Warning。若派生轨在源 EOT 仍有普通点，仅其段长加 1 Tick，零终点同理。溢出原子失败。这样在不动全局半开区间的前提下保住越界点。按实际延长的派生轨数汇总 Info，保留首处源位置（§23.5.3、§23.11.5）。不迁移已有工程。
+
+> **[Q-SRS28](../maintenance/srs-consistency.md#q-srs28) 选 B。** 恢复分组不授权按值删事件。不加消息来源标记，按 §23.12.8 核实至多一组固定开头。既有 v2 对 CC91/93 有歧义，末尾 CC120、Reset 也没有可辨身份；均按原始消息保留，再用同一段长规则。重复往返可能累积初始化，或每轮推后轨尾。见[版本对照与反例](../maintenance/srs-consistency.md#固定开头与版本对照)。
+
+导入兼容归一化在 semantic validation 前按 §23.11.5 执行。缺失 Tick 0 Tempo / Time Signature 分别补 120 BPM / 4/4；同 Tick 的 Tempo、Time Signature、Key Signature 各按源 MTrk 顺序再按原事件顺序取最后一条。Track Name / Marker 的解码与问题报告以 ADR-PMIDI-012 为准，不能仅因 UTF-8 解码失败就丢弃。归一化结果进入新工程，结构化报告只属于当次导入任务。
 
 导入构建 detached candidate，经过 Port Mapping Review 和完整验证后原子替换当前 Project；成功结果是使用源 TPQN 的未保存新 Project。不提供导入当前 Project。
 
@@ -224,6 +230,8 @@ Running Status 几乎是必需输入兼容能力，但是否省略 status 不是
 - 保留完整源文件 blob并旁路领域模型。
 - 自动缩放后导入当前 Project。
 - 给未配对 Note 发明 gate 或静默丢弃。
+- 看到 EOT 为 0 就跳过该轨，或让全局段和导出范围一律包含右端点。
+- 通过同值、序列相似或一条分组标记猜测消息来源，或用新增来源标记保证重复读写不延长。
 
 ## 8. ADR-PMIDI-007（已接受）：SMF Type 1 保留 Pure MIDI MTrk 拓扑
 
@@ -233,17 +241,25 @@ Running Status 几乎是必需输入兼容能力，但是否省略 status 不是
 
 ```text
 Conductor
-→ selected Pure MIDI Tracks in Root/Track order
+→ selected Pure MIDI Tracks placed in this file, in global Arrangement order
 → Logical Unit Tracks in Port/Channel order
 ```
 
-Pure MIDI 每 Track 一个独立单 Channel MTrk，保留冻结名称、顺序、Port.Channel 与自身 EOT；同 Root 的多个 MTrk 共享 Port.Channel。Logical/Event Instrument 继续每实际 Unit 一个 MTrk。Pure MIDI 可写版本化、可忽略的 Midora Sequencer-Specific Meta 辅助精确 Root round-trip，但标准 Track Name/Port/Channel 始终是基础。
+对于已预留或获配 Unit 的 Root，Pure MIDI 每 Track 一个独立单 Channel MTrk，保留冻结名称、顺序、Port.Channel 与自身 EOT；同 Root 的多个 MTrk 共享 Port.Channel。Logical/Event Instrument 继续每实际 Unit 一个 MTrk。这些有路由的 Pure MIDI 轨可写版本化、可忽略的 Midora Sequencer-Specific Meta 辅助精确 Root round-trip，但标准 Track Name/Port/Channel 始终是基础。
 
-该 Pure MIDI 拓扑用于 Whole Project 与 Per Port；既有 Per Logical Track 模式继续只输出 Logical/Event Instrument，不能把 Pure MIDI Track 复制到每个 Logical Track 文件。单独导出 Pure MIDI Track 使用 Whole Project 的显式选择。
+> **[Q-SRS26](../maintenance/srs-consistency.md#q-srs26) 选 A。** 已获配组的空成员仍用上述方案。整组未分配时，为每个入选成员写一个只含标准轨名、必需的版本化未分配标记和自身 EOT 的 MTrk。没有真实通道，禁止发送 Port、模式或 CC 初始化；使用停用地址会改写其他组的状态，按地址回读还会误并组。标记保留 Root 身份和模式，不保证其他软件保存分组。无 `.midora` 格式变化，软件差异见 [GAP-SRS20](../maintenance/srs-consistency.md#gap-srs20没有分配-unit-的-auto-root-误用停用的-fixed-地址)。
 
-导出继续每个 Channel Event 显式写 status。Pure MIDI CC91/CC93、Channel Mode、Poly/Channel Pressure 与 opaque event 必须导出。Logical Channel 10 与 Melodic Root Channel 10 写 GS→XG Normal Part；Percussion Root 不写。
+该 Pure MIDI 拓扑用于 Whole Project 与 Per Port；既有 Per Logical Track 模式继续只输出 Logical/Event Instrument，不能把 Pure MIDI Track 复制到每个 Logical Track 文件。单独导出 Pure MIDI Track 使用 Whole Project 的显式选择。Per Port 将无通道轨按全局相对顺序一次归入原始编号最小的实际文件；只有无通道轨时用 `Unassigned.mid`。归档不改变路由，按最终文件预检容量和路径（§14.3.3）。
+
+导出继续每个 Channel Event 显式写 status。Pure MIDI CC91/CC93、Channel Mode、Poly/Channel Pressure 与 opaque event 必须导出。Logical Channel 10 与 Melodic Root Channel 10 写 GS→XG Normal Part；Percussion Root 不写。本次导出只根据冻结结果确定 EOT，不预留回读用的额外 Tick。Q-SRS28 不扩展消息来源字段；Q-SRS26 的显式未分配结构不受影响。再次导入产生的是新工程，保留范围和代价见 ADR-PMIDI-006。
 
 同 Root 跨 MTrk 的同 tick 顺序敏感组合产生一条 Root 汇总 Warning；不移动 tick、不合并 Track、不拒绝普通导出。字节一致、Type 0 保持和所有第三方播放器采用 Midora tie 顺序均不保证。
+
+> **2026-12-29 · Q-SRS10、11 已确认。** 这里的轨序按 ADR-CORE-046 的全局 Arrangement 顺序。自连续活动 Root 中途截入时，编译器将新生成的已采用音色和待用 Bank 恢复消息按顺序放在起点有活动 Segment 的第一条参与子轨上（[§23.7.5](../Midora-SRS-Initial-Release-v0.1/23-Pure-MIDI-Tracks-and-SMF-Import.md#2375-smf-生命周期事件归属)）。只改这些派生消息的 SMF 归属，不改变原始事件或 EOT，不以承载轨代替来源。仍按实际输出检查组外的跨轨顺序风险。
+
+> **[Q-SRS18](../maintenance/srs-consistency.md#q-srs18)、[19](../maintenance/srs-consistency.md#q-srs19) 均选 A，扩展上条。** 每个 Root 在范围起点新生成且实际导出的**全部通道恢复**共用上述承载轨，包括普通 CC、压力、参数选择与数据、必要的重置上下文；不是把原始事件挪轨。跨轨兼容诊断按实际投影逐 Root 汇总，每个有风险的工程 Tick 只计一次，并给最早位置。不同文件的 Tick 归零、轨对数、消息数和报告展示上限都不改变这个计数。
+
+> **[Q-SRS25](../maintenance/srs-consistency.md#q-srs25) 选 A。** 最终预检还要纳入同一文件中 CC91/93 零值及适用的 GS/XG 模式初始化，位于工程起点。保持各 MTrk 内部顺序，只比较跨轨先后可能改变结果的组合。不对相同零值本身报警，不跨文件比较，不解释未知 SysEx。默认 Warning，严格导出按合并结果阻止。无通道结构轨没有此类消息。
 
 ### 理由
 
@@ -303,7 +319,9 @@ Pure MIDI 的领域层级和语义不变，但大量 Direct records 不再由 `L
 
 `.midora` 使用小型 `midi-tracks/mt_<id>.pb` + 单 Track `midi-content/mt_<id>.mpk`。后者内部有版本化 header/directory、deterministic compressed pages、per-page checksum 与 footer；不按 page 建 Zip entry。打开时顺序复制 pack 到 session backing file后释放原 Zip；保存时流式合并 base + overlay 到新 pack，并参与既有临时包—自校验—原子替换事务。本次仍是开发期破坏性格式，不读旧 direct-record-in-protobuf 布局。
 
-SMF 导入固定两遍流式解析：第一遍只冻结结构、Conductor、Port/Channel bucket、EOT 与 metadata plan；第二遍直接进行 FIFO Note pairing并写 transactional page builders。禁止 `File.ReadAllBytes`、完整 parsed graph、全量 paired-order set和导入后第二份 Pure MIDI 深拷贝。
+> **2026-12-29 · 版本范围说明。** 这里的“不读旧布局”及 ADR-PMIDI-011 的旧页包版本指正式冻结前的内部存储，不能据此拒绝已冻结的 Project Format 1～3。音乐格式、页包和 presentation 各自版本化，读写与升级按 §16.7.5、§16.24.2、§16.30～35、§23.15。
+
+SMF 导入固定两遍流式解析。第一遍冻结结构、Conductor、Port/Channel bucket、源 EOT、标记校验和可消费的固定开头位置。第二遍进行 FIFO 配对并写入事务页包，收齐待配对消息后才按 §23.5.3 确定各段终点；只需按派生轨维护有界摘要，不因零 EOT 丢掉写入目标。禁止 `File.ReadAllBytes`、完整 parsed graph、全量 paired-order set 和导入后第二份 Pure MIDI 深拷贝。
 
 Canonical对Pure MIDI保留延迟range source、aggregate metadata与source-aware fingerprint；Execution/SMF/audio各自从同一正式source生成最多16,384 records的紧凑consumer pages。非有序source通过131,072-record固定sort run、session临时文件和最多64-way多轮merge形成逻辑总序，不建立全Project canonical arrays。Project compilation snapshot分享immutable source page root并冻结overlay generation。UI preview/piano/Velocity/event lanes直接使用tick/pitch/target range query与page-local LOD，不建立全Segment render-item arrays/indexes。
 
@@ -332,6 +350,12 @@ Page pack 保留 SSD 顺序吞吐优势，同时把常驻内存约束为活动 F
 `MIDMPK3` v3在原始Note/Event/Opaque source pages之外，确定性写入每Segment局部有序的NoteOn endpoint、NoteOff endpoint和Channel Event endpoint pages。原始source page继续使用最多65,536 records或4 MiB decoded的双重上限；endpoint page固定最多16,384 records。每个NoteOn endpoint page另保存该页Note的最大end tick，组成用于active-note查询的页级interval index。Reader只接受v3，旧开发期v1/v2直接拒绝，不提供迁移或运行期回退扫描。
 
 Track内按tick查询先用目录bounds裁剪相交endpoint pages，再对page-local sorted runs做`PriorityQueue`有界k-way merge；跨Track/Root继续由canonical merge保持正式same-tick key。中途起播的Channel状态按每16,384个Channel Event建立checkpoint，恢复时只扫描最近checkpoint后缀；active Notes只解码满足`minimumStart < cursor < maximumEnd`的NoteOn endpoint pages并在页内二分start边界，不触碰普通Note page，也不从Segment起点重扫全部历史Note。
+
+> **2026-12-29 · Q-SRS10 补充。** 有界查询须能区分上次 Program Change 采用的 Bank 和此后的待用 Bank（§12.4.3、§23.10.3）。分轨各留三个末值不能代替合并后的状态；该补充不是对现有 checkpoint 正确性的验收。
+
+> **[Q-SRS15](../maintenance/srs-consistency.md#q-srs15)～[17](../maintenance/srs-consistency.md#q-srs17) 均选 A。** 查询结果应等价于在当前 Root 活动区间按正式顺序合并参与轨道到起点之前。检查点不能只存各 CC 末值：需要区分参数身份、值、仍有效的选择、未定影响、重置分界与有效模式。保留通道压力，不补逐键压力、历史清音或猜测的增减量。残留不确定性按 Root 汇总 Info，非 Warning。不得靠回放完整前缀或缓存全部命令历史满足要求，不能复用语义不足的旧检查点（§12.4.3、§12.25.3）。
+
+> **[Q-SRS24](../maintenance/srs-consistency.md#q-srs24) 选 A。** 显式的选择和数据、已知参数值、待续写的选择上下文，与“在未来见过某编号”必须分开。禁止给独立 CC6、38、98～101 逐号补零；必要的无选择状态用 RPN Null 建立，不能冲掉范围起点要使用的选择。
 
 ### 理由与边界
 

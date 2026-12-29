@@ -11,9 +11,9 @@
 `.midora` 初版本质上是 Zip package。
 用户可以将 `.midora` 改名为 `.zip` 后解包检查。这属于诊断便利，不表示 Midora 正式支持用户手工编辑包内容。
 手工修改后的项目必须仍通过严格格式校验，否则可能无法打开。
-Midora 打开文件时不只依赖后缀名：
+外部单文件请求先按 §19.2.2 选择读取器，再做完整格式验证：
 ```text
-只要 Zip 包内 magic 正确，即使文件后缀为 .zip，也允许作为 Midora Project 打开。
+`.midora` 和 `.zip` 都由项目读取器校验；magic 正确只是必要条件。其他后缀不因内容像 Zip 而改判为 Project。
 ```
 新建项目首次保存默认后缀为：
 ```text
@@ -59,9 +59,11 @@ Mapping Function Expression 委托 / 编译缓存
 诊断结果
 Undo / Redo 栈
 ```
+
 ---
+
 ## 16.2 包内固定结构
-初版 `.midora` 包内固定使用以下结构：
+当前 Format 4 的写出结构如下。对象路径按索引实例化，空集合不要求创建 Zip 空目录。旧包按声明版本读取，不能把新文件反向列为旧格式的必需项（§§16.31～35）。
 ```text
 .midora  // Zip package
 ├─ manifest.json
@@ -72,9 +74,13 @@ Undo / Redo 栈
 │  ├─ project-settings.json
 │  ├─ global-reset-defaults.json
 │  ├─ global-event-scope-defaults.json
-│  └─ project-presentation.json        // Format 3+
+│  ├─ project-presentation.json        // Format 3 起，独立视图
+│  └─ instrument-changes.pb           // Format 4 起，必需音乐源
 ├─ event-instruments/
 │  ├─ ei_<id>.pb
+│  └─ ...
+├─ event-instrument-usages/
+│  ├─ eiu_<id>.pb
 │  └─ ...
 ├─ logical-tracks/
 │  ├─ lt_<id>.pb
@@ -99,19 +105,22 @@ settings/project-settings.json
 settings/global-reset-defaults.json
 settings/global-event-scope-defaults.json
 settings/project-presentation.json
+settings/instrument-changes.pb
 ```
 固定目录名：
 ```text
 settings/
 event-instruments/
+event-instrument-usages/
 logical-tracks/
 midi-channel-roots/
 midi-tracks/
 midi-content/
 ```
-Event Instrument 对象文件路径模板：
+Event Instrument Definition 与 Usage 的对象路径分别为：
 ```text
 event-instruments/ei_<id>.pb
+event-instrument-usages/eiu_<id>.pb
 ```
 Logical Track 对象文件路径模板：
 ```text
@@ -124,8 +133,10 @@ midi-tracks/mt_<id>.pb
 midi-content/mt_<id>.mpk
 ```
 `.pb` 扩展名固定表示 protobuf 对象文件；`.mpk` 表示第 16.30 节定义的、单 Pure MIDI Track 一个文件的版本化 immutable source page pack。它不是 canonical、编译缓存或音频缓存。
-初版允许未来通过新的 `fileFormatVersion` / `schemaVersion` 增加新的顶层目录或结构性文件类型。但旧版软件遇到过新的版本时应拒绝打开，而不是忽略。
+包结构或组件升级按 §16.12、§16.24 及冻结契约处理。未知外层版本、过新的必要音乐组件不得猜读；独立视图损坏或不支持按 §16.7.5 隔离。
+
 ---
+
 ## 16.3 JSON 与 protobuf 持久化策略
 ### 16.3.1 JSON 使用范围
 以下内容初版使用 JSON：
@@ -145,7 +156,8 @@ settings/*.json
 ### 16.3.2 protobuf 使用范围
 以下内容初版使用 protobuf 二进制文件：
 ```text
-Event Instrument 定义
+Event Instrument 定义与独立 Usage
+Instrument Change 编辑关联（Format 4）
 SubVoice 数据
 Event Instrument 内事件与曲线
 Logical Parameters
@@ -156,17 +168,15 @@ Envelope Presets
 Logical Track
 Segment
 Logical Note
-Logical Parameter Lane / Point / Curve
+Logical Parameter Lane / Step Point
 MIDI Channel Root
 Pure MIDI Track
-Midi Segment
-Direct MIDI Note / Channel Event
-Opaque imported event payload
+Midi Segment 的描述与分页引用
 裁剪窗口
 大量事件数据
 大量曲线数据
 ```
-protobuf 是初版重数据的默认二进制序列化格式。
+以上是对象及关联数据的编码。Pure MIDI 的 Direct Note、Channel Event 与 opaque payload 使用 §16.30 的 `.mpk` 分页源，不在 Track protobuf 中再写一份。
 
 Pure MIDI Track 的身份、Segment 元数据和 content-pack 路径仍使用 protobuf；page directory、aggregate count、tick / Stable ID bounds 与 Direct Note/Event/opaque payload 的大规模记录体固定放入 `midi-content/mt_<id>.mpk`。该例外用于流式打开、范围查询和有界内存，不能把 page pack 当作派生缓存或允许其脱离 Track protobuf 独立存在。
 初版 protobuf 兼容基线固定为：
@@ -188,7 +198,9 @@ conductor-track.json
 ```
 但如果未来 Conductor Track 数据量显著增大，允许通过新的文件格式版本迁移为二进制格式。
 初版不得写死为“Conductor Track 永远 JSON”。
+
 ---
+
 ## 16.4 manifest.json
 ### 16.4.1 定位
 `manifest.json` 是 `.midora` 包入口文件。
@@ -203,7 +215,7 @@ conductor-track.json
 记录结构性文件 schemaVersion
 记录文件 kind
 记录文件 SHA-256
-记录资源文件完整性信息
+记录包内音乐源与独立视图的完整性信息
 支持打开前版本预检
 支持文件一致性校验
 ```
@@ -237,6 +249,7 @@ createdWithSoftwareVersion
 lastSavedWithSoftwareVersion
 ```
 含义：
+
 | 字段 | 含义 |
 |---|---|
 | `fileFormatVersion` | 当前 `.midora` 包采用的文件格式版本。 |
@@ -244,16 +257,14 @@ lastSavedWithSoftwareVersion
 | `manifestSchemaVersion` | `manifest.json` 自身结构版本。 |
 | `createdWithSoftwareVersion` | 创建该 Project 文件时的 Midora 软件版本。 |
 | `lastSavedWithSoftwareVersion` | 最近一次保存该 Project 文件时的 Midora 软件版本。 |
+
 `createdWithSoftwareVersion` 与 `lastSavedWithSoftwareVersion` 用于诊断、迁移提示和用户支持，不替代文件格式兼容判断。
-初版中：
-```text
-minimumReadableVersion 通常可以等于 fileFormatVersion。
-```
-如果 `minimumReadableVersion` 高于当前软件支持版本：
+当前写出版本组合见 §16.35，不能按产品版本推断。
+如果 `minimumReadableVersion` 高于当前读取器支持的文件格式版本：
 ```text
 打开失败。
 ```
-如果 `manifestSchemaVersion` 高于当前软件支持版本：
+如果 `manifestSchemaVersion` 高于当前支持的 manifest 版本：
 ```text
 打开失败。
 ```
@@ -270,6 +281,8 @@ file kind 至少应能区分：
 ```text
 core-json
 settings-json
+project-presentation-json
+instrument-changes-pb
 conductor-json
 event-instrument-pb
 event-instrument-usage-pb
@@ -297,22 +310,16 @@ Zip comment
 ```
 压缩方式、大小等属于 Zip 容器元数据，不以 manifest 为唯一真相。
 ### 16.4.6 hash
-manifest 对以下文件记录 SHA-256：
-```text
-核心 JSON 文件
-settings JSON 文件
-conductor-track.json
-Event Instrument .pb 文件
-Logical Track .pb 文件
-内嵌资源文件，例如 SF2
-```
+每个列入 manifest 的文件（包括独立视图、关联、Usage、Root、两种 Track 和 MIDI 内容包）均记录 SHA-256。SoundFont 不属于包内资源。
 SHA-256 计算对象为：
 ```text
 包内文件未压缩原始内容
 ```
 manifest 自身不通过额外 manifest hash 校验。manifest 自身依赖 Zip CRC、JSON 解析、magic、schemaVersion 和字段校验。
 保存时必须重新计算所有写出文件的 hash 并写入 manifest。
+
 ---
+
 ## 16.5 project.json
 ### 16.5.1 定位
 `project.json` 是 Project 语义入口。
@@ -380,7 +387,9 @@ Project 内所有稳定 ID 全局唯一
 产生一致性警告。
 保存时更新 project.json 快照。
 ```
+
 ---
+
 ## 16.6 metadata.json
 ### 16.6.1 定位
 `metadata.json` 只保存用户作品元数据。
@@ -445,7 +454,9 @@ totalEditingTimeMilliseconds
 上述字段全部必须存在；允许为空的用户文本仍写为空字符串，不使用 `null` 或缺字段替代。时间和累计值服从第 16.13.9 节；`modifiedAtUtc` 不得早于 `createdAtUtc`。未知字段、重复字段、非法文本、非 canonical 时间或负累计值使现有 `metadata.json` 无效，并按第 16.18.3 节导致打开失败。
 
 保存事务获取 metadata 快照前，必须先把当前活动打开会话截至快照瞬间的单调 elapsed time 合并进 `totalEditingTimeMilliseconds`。读取累计值、保存、Save Copy、播放、Buffering、导出和渲染都不建立独立计时器，也不得重复累计同一时间区间。
+
 ---
+
 ## 16.7 settings 文件
 ### 16.7.1 拆分
 当前开发格式只包含：
@@ -494,7 +505,7 @@ schema 5 根新增两个必需数组。各以实际 owner 稳定 ID 升序唯一
 - `segmentStrips`：`segmentId` 为实际 Logical/MIDI Segment，`expanded` 为布尔，`height` 为画布有限 64～240 DIP，不含底部滚动条；`startTick`、`tickSpan`、`editCursorTick` 为整数，起点和蓝线取非负 Int64，全曲坐标，跨度 16～2^50，起点加跨度不得超出 Int64。蓝线无需在本段或屏内。无记录收起，首次展开才从本段初始化；有记录优先，收起保留有效值。
 - `monitoring`：只记轨道及组 M/S；成员计数不依赖可听性、内容或相邻位置。先做既有分区及引用校验，坏引用仍按原隔离规则处理；合法但已只剩一轨的组不是损坏。首次下发前剔除这种组的已开开关；在打开成功后一次提示轨道序号、名称、忽略项和可能的听感影响。仅忽略实际打开的开关时记一笔独立视图待保存，不补写源文件，不转移给单轨。普通 Save 成功且该区已写入才清此待保存状态；取消、失败、省略该区和 Save Copy 均不得清原件基线。
 
-workspace 的稳定 ID 只作为 owner/reference 保存，绝不把 ViewModel、WPF 控件、选择、Undo、任务、位图、编译结果或缓存写入项目。当前 presentation JSON 总预算为 64 MiB，profiles/views/lanes 各最多 131,072 条，单 owner 的 Lane target 总数最多 65,536。writer 在预算内确定排序并输出，超出时必须保留音乐及仍可表达的 presentation section，并以 `MIDORA-PERSIST-PRESENTATION-SECTION-OMITTED` 明确记录被省略的完整 section，不得静默截断。 接纳顺序为 Onion/All-Tracks、profiles、views、lanes、monitoring、导航、trackSidebars、segmentStrips；后续小区仍可保留。运行时 registry 另按 64 MiB、131,072 项计费，侧栏并入轨道 profile，段条按已有 Segment 局部条目另计 64 字节。
+workspace 的稳定 ID 只作为 owner/reference 保存，绝不把 ViewModel、WPF 控件、选择、Undo、任务、位图、编译结果或缓存写入项目。当前 presentation JSON 总预算为 64 MiB，profiles/views/lanes 各最多 131,072 条，单 owner 的 Lane target 总数最多 65,536。writer 在预算内确定排序并输出，超出时必须保留音乐及仍可表达的 presentation section，并以 `MIDORA-PERSIST-PRESENTATION-SECTION-OMITTED` 明确记录被省略的完整 section，不得静默截断。接纳顺序为 Onion/All-Tracks、profiles、views、lanes、monitoring、导航、trackSidebars、segmentStrips；后续小区仍可保留。运行时 registry 另按 64 MiB、131,072 项计费，侧栏并入轨道 profile，段条按已有 Segment 局部条目另计 64 字节。
 
 opacity 必须是有限 `0..1`。target 必须存在且唯一，source 必须存在、同类、唯一且不得等于 target。写出按 target stable ID 确定排序；source 顺序保存为当次正式 Arrangement / SubVoice 顺序过滤后的叠加顺序，而非另建用户可重排的顺序。运行时跟随正式轨道 / SubVoice 顺序，首项最底层。保存快照过滤已经删除的 target/source，不得为 presentation 引用复活 Project 对象。
 
@@ -563,7 +574,9 @@ Project 可打开，但应产生错误诊断。
 这类问题不是文件结构损坏，而是 Project 语义错误。
 
 Format 1 的 TPQ/Time Signature 整除约束是例外：它同时决定 `Bar:Beat:Tick` 能否按 v1 固定整数语义读取。若单个文件各自结构有效、但二者组合不满足 `4 × TPQ % Denominator == 0`，持久化读取必须拒绝该 Conductor 内容，并按第 16.18.5 节的 Conductor 损坏/缺失有界回退规则处理；不得以分数 tick、量化或静默改拍号继续。
+
 ---
+
 ## 16.9 Event Instrument protobuf 文件
 ### 16.9.1 文件粒度
 初版采用：
@@ -605,6 +618,10 @@ SubVoice 不拆独立文件。
 Mapping Function 单行表达式 / 定义保存于对应 Event Instrument `.pb` 内。
 每个 Mapping Function 定义必须保存 `abiVersion`、单行表达式文本和由正式分析器推导的 Context 字段集合。初版新建函数固定写 `abiVersion = 3`；未知 ABI 可以作为源数据打开和保留，但实际参与编译时必须明确失败。自由 C# ABI v1/v2 同样只可识别和保留，绝不执行或自动改写为 ABI v3。`System.Linq.Expressions` 委托、语法/绑定缓存及任何编译产物不得写入 `.midora`。
 Logical Parameter Definition 保存于对应 Event Instrument `.pb` 内。
+
+**旧高级参数数据。** 结构可读但含 RPN 参数号 16383 或 RPN 0 数据低 7 位 100～127 的既有记录，按原目标、数值和来源保留，允许定位、修正或删除。适用于保存该数据的各层（含工程默认值），不要求统一改存到 Definition。不得在打开、升级或未修正的保存中改号、改低位、删除记录或将其变为 NRPN。结构损坏仍按原有读取门处理；新编辑与纳入编译时的错误另见 §8.61、§12.6.1。解除选择是生成的消息，不是新增的持久化事件。
+
+**不同入口的源数据。** 同层普通 CC0/32 与专用 Bank 争用同一分量时，保留双方原始记录、引用及显式顺序，允许打开并修正，参与校验时报错（§8.55.3）。通用 RPN 0 与弯音范围分量的合成也只决定有效状态，不改存源对象。不得因缺省规则变化删去用户明确写入的 CC 或向源数据插入系统初始化。
 ### 16.9.3 Event Instrument Definition 与 Usage Index
 Event Instrument 的集合级信息保存于 `project.json`，包括：
 ```text
@@ -622,7 +639,9 @@ Event Instrument 颜色属于 Event Instrument 定义级元数据，保存于对
 不保留孤立文件。
 不写删除标记。
 ```
+
 ---
+
 ## 16.10 Logical Track protobuf 文件
 ### 16.10.1 文件粒度
 初版采用：
@@ -646,13 +665,15 @@ Track 名称
 可空 Event Instrument Usage ID
 Segment 集合
 Segment 内 Logical Note
-Logical Parameter Lane / Point / Curve
+Logical Parameter Lane / Point（Step，§9.8.3）
 Track 内部对象 ID
 Segment 裁剪窗口
 其他属于 Logical Track / Segment 的内容
 ```
 Segment 不拆独立文件。
 Logical Parameter Lane 属于 Segment / Logical Track 编曲内容，保存于对应 Logical Track `.pb` 内。
+
+只要包结构、字段编码及其他读写条件有效，§11.23.5 的遗留越界值不阻止打开、保存或另存。未显式修复时须保留点的稳定 ID、Tick 和原值，不能在读写时自动调整、删除或替换。这里指相对参数定义的语义越界，不是 §16.12.5 的 wire 标量越界，也不放宽 §16.13.4 对非有限数的限制。
 ### 16.10.3 Track 改绑 / 断裂参数 Lane
 Logical Track 跨 Event Instrument Definition / Usage 改绑后，Track 中已有 Logical Parameter Lane 可能变为断裂 / 不适用。
 保存时：
@@ -679,7 +700,9 @@ Logical Track 颜色覆盖保存于对应 `.pb` 内。
 不保留孤立文件。
 不写删除标记。
 ```
+
 ---
+
 ## 16.11 对象路径、ID 与一致性
 ### 16.11.1 文件名使用稳定 ID
 对象文件名必须基于稳定 ID，而不是用户可见名称。
@@ -732,17 +755,21 @@ project.json 路径
 ```
 必须一致。
 不一致时按本章打开失败 / 损坏占位规则处理。
+
 ---
+
 ## 16.12 schemaVersion 与严格 schema 策略
 ### 16.12.1 双层 schemaVersion
-每个结构性文件都必须拥有 schemaVersion。
+每个结构性文件都必须拥有 schemaVersion。本节的整包拒绝规则适用于必要音乐结构；独立 `project-presentation-json` 始终按 §16.7.5 隔离。可恢复设置、可隔离对象仅按 §16.18 明列条件降级，不把未识别数据当有效内容。
 结构性文件包括：
 ```text
 project.json
 metadata.json
 conductor-track.json
 settings/*.json
+settings/instrument-changes.pb（Format 4）
 event-instruments/*.pb
+event-instrument-usages/*.pb
 logical-tracks/*.pb
 midi-channel-roots/*.pb
 midi-tracks/*.pb
@@ -780,7 +807,7 @@ manifest 中的 schemaVersion：打开前预检与兼容性判断入口。
 ```
 如果 manifest 已显示 schemaVersion 过新，不需要继续校验 hash，直接拒绝打开。
 ### 16.12.4 低版本 schema
-如果某个结构性文件 schemaVersion 低于当前软件支持版本：
+对于有明确兼容读取路径的旧组件版本：
 ```text
 使用迁移流程迁移到当前内存结构。
 保存时写为当前 schema。
@@ -788,7 +815,7 @@ manifest 中的 schemaVersion：打开前预检与兼容性判断入口。
 ### 16.12.5 未知字段
 结构性 JSON / protobuf 文件中出现当前 schema 不认识的字段：
 ```text
-打开失败。
+拒绝该文件的无效内容；按 §16.18 判定整包失败或局部恢复，独立视图按 §16.7.5。
 ```
 不采用：
 ```text
@@ -813,7 +840,9 @@ JSON 已发布字段名不复用为不同语义。
 应在该格式阶段冻结后确定版本。
 ```
 这要求项目数据结构设计保持严谨。
+
 ---
+
 ## 16.13 持久化数据类型规则
 ### 16.13.1 tick
 tick 值持久化使用：
@@ -862,7 +891,7 @@ Infinity
 protobuf Double 类型字段也不允许持久化 NaN / Infinity。
 保存前必须诊断失败或规范化。
 ### 16.13.5 路径
-包内路径、相对资源路径在项目文件中保存为 UTF-8 相对路径字符串，并统一使用：
+包内路径使用 UTF-8 相对路径字符串，分隔符统一为：
 ```text
 /
 ```
@@ -877,7 +906,7 @@ Windows 盘符路径
 反斜杠
 NUL 或控制字符
 ```
-SoundFont 外部引用进一步限制为第 6.4.4 与 16.15 节的两种直接子路径；大小写回退、hash 不匹配处置与验证时机按这些章节执行。
+此处仅约束包内路径，不定义项目外部资源引用。音色库不在包内，也不在包内记录路径或 hash（§16.15）。
 ### 16.13.6 字符串规范化
 初版不强制 Unicode normalization。
 用户可见字符串保持用户输入。
@@ -916,7 +945,9 @@ yyyy-MM-ddTHH:mm:ss.fffffffZ
 ```
 
 不得接受本地时间、时区偏移或不同小数位数作为 v1 canonical 表示。工程总耗时字段固定命名为 `totalEditingTimeMilliseconds`，使用非负 signed 64-bit integer；本节只固定存储表示，哪些运行阶段计入累计仍由独立工程总耗时决定固定。
+
 ---
+
 ## 16.14 JSON / protobuf 输出确定性
 ### 16.14.1 JSON
 保存 JSON 时要求尽量确定性输出：
@@ -942,16 +973,20 @@ LF
 ```
 并行序列化只影响执行计划，不得改变最终文件内容或 Zip entry 顺序。
 每个已发布 protobuf schema 必须有 descriptor 基线和代表性 golden bytes；升级库、工具或生成 profile 时必须执行兼容性评审，不得仅因新版本仍声明 deterministic 就自动采用。
+
 ---
+
 ## 16.15 SoundFont 资源持久化
 ### 16.15.1 包内禁止项
-SoundFont 已脱离 Project。`.midora` 不得包含 SF2 字节、Embedded/External 引用、本机路径、文件名、大小、内容 hash、列表顺序或 Enabled 状态；不得生成 `settings/soundfont-settings.json` 或 `resources/soundfonts/` entry。
+SoundFont 已脱离 Project。`.midora` 不得包含 SF2/SFZ 字节、Embedded/External 引用、本机路径、文件名、大小、内容 hash、列表顺序或 Enabled 状态；不得生成 `settings/soundfont-settings.json` 或 `resources/soundfonts/` entry。
 
 ### 16.15.2 打开与保存
-Project 新建、打开、Save、Save Copy、自校验和确定性 Zip 写出均不得访问程序级 SF2 文件。程序级 SoundFont 列表变化不标记 Project Modified，不进入 Project Undo/Redo，也不改变相同 Project 源数据的 package bytes。
+Project 构建、包读取、Save、Save Copy、自校验和 Zip 写出均不访问程序级音色文件。项目会话提交后的 Worker 预热是独立的运行时步骤（§6.4、§19.3.3）。程序级 SoundFont 列表变化不标记 Project Modified，不进入 Project Undo/Redo，也不改变相同 Project 源数据的 package bytes。
 
 开发期格式破坏后不提供旧 Project SoundFont 字段、settings 或资源的兼容读取、迁移和双写；带旧字段的 source JSON 继续服从未知字段严格拒绝，旧未索引资源不提升为当前 Project 语义。
+
 ---
+
 ## 16.16 Zip 容器合法性
 ### 16.16.1 Zip64
 `.midora` 允许使用 Zip64。
@@ -1019,7 +1054,9 @@ magic 不放 Zip comment，只放 `manifest.json`。
 Midora `.midora` 是自身项目文件格式，不是通用安全沙箱文件格式。
 初版不把抵御恶意构造 Zip bomb / 超大包攻击作为核心需求。
 用户打开不可信来源 `.midora` 文件时，风险由文件来源本身带来。
+
 ---
+
 ## 16.17 打开流程
 ### 16.17.1 分阶段打开
 打开 `.midora` 应按阶段处理：
@@ -1037,7 +1074,7 @@ Midora `.midora` 是自身项目文件格式，不是通用安全沙箱文件格
 ```
 打开失败时：
 ```text
-不创建内存 Project。
+不提交半成品，不替换原活动会话；候选内存与临时资源必须释放。
 不改变原 .midora 文件。
 ```
 打开成功但存在诊断时：
@@ -1048,7 +1085,7 @@ Midora `.midora` 是自身项目文件格式，不是通用安全沙箱文件格
 Project 成功打开并反序列化到内存后：
 ```text
 不应长期占用原 .midora 文件。
-打开完成后释放文件句柄。
+读取完成后释放包的读取句柄；不因此释放 §3.3 的跨进程写资格。
 ```
 Pure MIDI page pack 必须从 Zip entry 顺序流式复制到本次 Project session 私有的只读 backing file，再关闭原 `.midora`。不得为了满足本条而把完整 `.mpk` 解压到托管 byte array。session backing file 只承载已持久化 source bytes，Project 关闭时删除；它不属于 audio cache，也不改变 `.midora` 的唯一持久源身份。
 
@@ -1080,7 +1117,9 @@ session backing root 固定为 `<ProgramRoot>\.tmp\SessionContent`。当前版�
 打开失败，提示不是有效 Midora 项目包。
 ```
 初版不扫描恢复、不创建默认 manifest。
+
 ---
+
 ## 16.18 打开失败与损坏处理
 ### 16.18.1 manifest 损坏
 如果 `manifest.json` 缺失、无法解析、magic 不匹配、manifest schemaVersion 过新或包含未知字段：
@@ -1106,7 +1145,7 @@ Project 标记为已修改。
 整个 Project 打开失败。
 ```
 ### 16.18.4 settings 损坏或缺失
-settings JSON 缺失、损坏或 hash 不匹配：
+仅指 `project-settings.json`、`global-reset-defaults.json` 与 `global-event-scope-defaults.json` 等可恢复的音乐设置。缺失、损坏或 hash 不匹配时：
 ```text
 Project 可打开。
 对应 settings 回退当前软件默认值。
@@ -1114,6 +1153,7 @@ Project 可打开。
 Project 标记为已修改。
 保存时写出完整 settings。
 ```
+`settings/` 不代表统一的失败策略：独立视图只按 §16.7.5 警告和恢复，不置音乐 Modified；Format 4 的 `instrument-changes.pb` 必须按 §16.35 严格读取，坏关联不允许默认化或当作一般对象占位。
 ### 16.18.5 conductor-track 损坏或缺失
 `conductor-track.json` 缺失、损坏或无法解析：
 ```text
@@ -1172,7 +1212,9 @@ Project 可打开。
 project.json 认为是 Event Instrument，
 但对象内部类型是 Logical Track。
 ```
+
 ---
+
 ## 16.19 损坏占位对象
 ### 16.19.1 Event Instrument 损坏占位
 如果 Event Instrument `.pb` 无法作为正常对象加载，但 `project.json` 中存在索引：
@@ -1231,7 +1273,9 @@ Track 保留 Usage ID；Usage 保留 Definition ID。
 禁止保存副本。
 ```
 损坏占位没有对应 `.pb` 写出格式。
+
 ---
+
 ## 16.20 诊断系统边界
 ### 16.20.1 打开诊断
 打开诊断不保存进 Project。
@@ -1280,7 +1324,9 @@ project.json 将引用不存在对象
 清除本次保存诊断。
 仍然适用的项目诊断需要重新计算。
 ```
+
 ---
+
 ## 16.21 保存禁止条件
 ### 16.21.1 禁止保存
 以下状态禁止普通保存和保存副本：
@@ -1305,7 +1351,9 @@ conductor-track 缺失 / 损坏并已回退默认值
 无内容 Logical Track 处于合法无 Usage 空壳状态
 ```
 保存这些状态时，应写出当前内存 Project 表示。
+
 ---
+
 ## 16.22 普通保存事务
 ### 16.22.1 基本流程
 普通保存必须采用安全保存事务。首次保存、新建立即保存、普通保存、副本与备份目的地都要防抢占。发布前复核授权、版本与所有权，原子替换交接新旧文件身份时不得产生双写窗口。普通外改冲突可取消、另存副本，或明确确认后先创建可见的磁盘当前版本永久原字节副本再覆盖；确认绑定具体版本与副本路径，二次变化须重新处理，不得自动改名。无法验证时安全失败。旧格式迁移仍执行更严格的来源保护，不可借此覆盖变化后的来源。永久副本不是下列临时备份，不得清理。
@@ -1413,7 +1461,9 @@ Project 标记为未修改。
 保存失败时只显示错误，不额外提供保存副本入口。
 ```
 用户可手动执行保存副本。
+
 ---
+
 ## 16.23 保存副本 / Save Copy As
 ### 16.23.1 不采用传统 Save As
 初版不提供传统“另存为 / Save As”语义。
@@ -1476,10 +1526,12 @@ manifest lastSavedWithSoftwareVersion 写为当前软件版本。
 不改变原路径。
 ```
 Save Copy 始终写当前 Format 4；它不建立或切换 CurrentProjectPath，不清除 migration-dirty，也不替代第 16.24.2 节要求的旧来源原字节永久副本。目标若等于受保护旧来源路径，必须拒绝并要求使用普通 Save 的专用原路径升级流程。
+
 ---
+
 ## 16.24 版本迁移
 ### 16.24.1 打开旧版本项目
-如果文件格式版本低于当前软件版本：
+若 `fileFormatVersion` 低于当前写出格式且存在支持的读取路径（现为 1、2、3 → 4）：
 ```text
 打开时在内存中迁移。
 不自动保存。
@@ -1536,48 +1588,26 @@ Project 仍保持已修改 / 已迁移未保存状态。
 按已修改 Project 处理。
 提示保存 / 不保存 / 取消。
 ```
+
 ---
+
 ## 16.25 Zip 写出策略
 ### 16.25.1 写出顺序
 保存 `.midora` 时，Zip entry 写出顺序必须稳定。
-建议顺序：
-```text
-manifest.json
-project.json
-metadata.json
-conductor-track.json
-settings/*.json
-event-instruments/*.pb
-logical-tracks/*.pb
-midi-channel-roots/*.pb
-midi-tracks/*.pb
-midi-content/*.mpk
-```
-但由于 manifest 需要记录所有文件 hash，实际内容生成顺序为：
-```text
-先生成除 manifest 外的所有文件内容并计算 hash。
-最后生成 manifest。
-再按稳定 Zip entry 顺序打包。
-```
-Event Instrument / Logical Track / MIDI Channel Root / Pure MIDI Track 对象文件写出顺序：
-```text
-按 project.json 中各集合的显式顺序；Pure MIDI Track 按 Root 显式顺序，再按 Root 内 Track 显式顺序。
-```
+生成 manifest 之前先计算非 manifest 条目的未压缩内容 hash；允许流式生成。当前包按以下顺序写出：
+
+1. `manifest.json`、`project.json`、`metadata.json`、`conductor-track.json`。
+2. `settings/` 下依次为项目、Reset、作用域、独立视图、Instrument Change 关联（路径见 §16.2）。
+3. 其余对象及内容包按完整包内路径以 Ordinal 排序。
+
+物理条目顺序不定义音乐顺序。Definition、Usage、Root、两类 Track 的索引与引用以 §16.5.1 为准，绝不从 Zip 条目或目录重建父子排序。
 ### 16.25.2 时间戳
 Zip entry 时间戳应统一写固定值或规范化值，避免同内容多次保存产生无意义差异。
 Project 修改时间属于 metadata。
 Zip entry 时间戳只是容器元数据。
 manifest 不记录 Zip entry 时间戳。
 ### 16.25.3 压缩
-初版默认压缩包内所有文件，包括：
-```text
-JSON
-protobuf
-SF2
-```
-SF2 不应默认视为已压缩资源。大量 SF2 内部采样可能是原始 PCM，Zip 压缩可能获得显著体积收益。
-压缩等级不作为用户设置，由实现选择合理默认值。
-系统语义上不要求每个 entry 必须压缩；具体压缩方式属实现细节。
+JSON、protobuf 等按实现选取合理压缩方式，不提供用户级压缩设置。`.mpk` 可直接存入 Zip，不要求再次压缩。容器压缩不改变 §16.4.6 的 hash 对象；SoundFont 不参与打包。
 manifest 不记录压缩等级。
 ### 16.25.4 并行序列化
 保存时允许并行序列化 Event Instrument / Logical Track / MIDI Channel Root / Pure MIDI Track 等对象到临时目录。
@@ -1605,7 +1635,7 @@ project.json 可生成合法索引
 settings 可序列化
 metadata 可序列化
 conductor-track 可序列化
-TPQ 与全部 Time Signature 分母满足开发期 v1 整除约束
+TPQ 与全部 Time Signature 分母满足 §4.4.3 的整数拍约束
 ```
 一致性检查失败：
 ```text
@@ -1613,7 +1643,9 @@ TPQ 与全部 Time Signature 分母满足开发期 v1 整除约束
 产生保存诊断。
 不进入 Undo / Redo。
 ```
+
 ---
+
 ## 16.26 保存期间锁定
 保存或保存副本期间：
 ```text
@@ -1630,7 +1662,9 @@ TPQ 与全部 Time Signature 分母满足开发期 v1 整除约束
 不自动恢复播放。
 ```
 保存期间禁止后台继续编辑，避免保存快照一致性复杂化。
+
 ---
+
 ## 16.27 关闭 Project 时的保存提示
 ### 16.27.1 未保存新项目
 新建但从未保存过的 Project，关闭时如果已修改：
@@ -1678,20 +1712,22 @@ Project 仍视为未修改。
 关闭不提示保存。
 保留清理警告。
 ```
+
 ---
+
 ## 16.28 不保存内容清单
-`.midora` 初版不保存：
+除 §16.7.5 逐项列出的独立视图白名单外，以下内容不写入 `.midora`：
 ```text
 Undo / Redo 栈
 Project 修改状态
 诊断结果
-诊断面板展开 / 过滤状态
+诊断对象、行缓存与未批准的面板状态（诊断导航见 §17.5）
 当前选中对象
-当前视图滚动 / 缩放
+未列入视图白名单的滚动、缩放与布局
 播放光标位置
 最近播放位置
 播放进度
-Mute / Solo
+临时监听与 SubVoice 试奏开关（Track / Usage / Root 的视图开关除外）
 播放设备选择
 Render-Ahead Buffer
 Device Buffer Request
@@ -1710,8 +1746,10 @@ BASSMIDI Stream 状态
 音频设备信息
 窗口布局
 ```
-如果未来需要恢复 UI 状态或本机偏好，应作为本机会话状态或用户偏好另行设计，不写入 Project 文件语义。
+新增视图字段必须独立版本化；不得混入音乐源、改变音乐 Modified 或用会话对象代替可校验的纯值。
+
 ---
+
 ## 16.29 初版不支持内容
 初版 `.midora` 文件格式 / 持久化系统不支持：
 ```text
@@ -1731,18 +1769,17 @@ BASSMIDI Stream 状态
 保存孤立对象文件
 保存编译结果 / 播放缓存 / 导出产物
 打开时自动编译 Mapping Function Expression
-打开时将 SoundFont 加载到 BASSMIDI
+由包读取器加载、校验或猜测 SoundFont
 ```
-打开项目只负责：
+项目包读取与候选构建负责：
 ```text
 读取并校验 .midora 包。
-反序列化 Project 源数据。
+反序列化 Project 源数据，按版本迁移并隔离独立视图。
 生成内存 Project。
 生成打开诊断。
 ```
-Mapping Function Expression 验证与编译由后续诊断、编译、播放或导出流程触发。
-SoundFont 实际加载由播放、预览或音频渲染触发。
-打开时可以检查外部 SF2 文件存在性与 last known hash，但不加载到 BASSMIDI。
+包读取不为播放执行 Mapping Function。项目提交后的正式编译另走第 12 章；前台打开任务在交接后按 §19.3.3 接管或预热 Worker，音色失败不回滚已提交项目。
+
 ---
 
 ## 16.30 Pure MIDI 对象持久化
@@ -1829,13 +1866,14 @@ Fixed Root 的用户 Port.Channel、Root Channel Mode、global Arrangement Track
 编辑 loaded/imported Pure MIDI record 时，Project session 在 immutable base pages 上记录 replacement/new record 与 tombstone overlay；Undo/Redo 冻结 overlay generation，不复制 base pack。保存时按正式顺序流式合并 base pages 与 overlay，写入新的临时 `.mpk`，校验 Track protobuf、manifest hash、pack directory 与 page checksums 后再参与 §16.22 的 package 原子发布。保存成功后允许把新 pack 提升为 session 的只读 base generation；失败继续保留旧 base 与 overlay，不得部分提交。
 
 Track Copy/Duplicate 可以在内存中共享 immutable base extents，但保存输出必须为副本自己的确定 `.mpk` 和新稳定 ID 记录；不得持久化跨 Track 文件引用。
+
 ---
 
 ## 16.31 Format 1 正式兼容冻结
 
 ### 16.31.1 冻结点
 
-自 2026-08-25、Midora 产品版本 `1.0.0-dev` 起，当前 `.midora` Format 1 是第一首完整 Midora 作品和 1.0.0 的正式兼容基线。此前未发布开发包仍不属于兼容范围；此后由 Midora 写出的有效 Format 1 必须被所有后续 1.x 新版本可靠读取。
+自 2026-08-25、Midora 产品版本 `1.0.0-dev` 起，首个冻结的 `.midora` Format 1 是第一首完整 Midora 作品和 1.0.0 的正式兼容基线。此前未发布开发包仍不属于兼容范围；此后由 Midora 写出的有效 Format 1 必须被所有后续 1.x 新版本可靠读取。
 
 ### 16.31.2 不可原地改变的契约
 
@@ -1866,7 +1904,7 @@ Open → Compile → Edit → Save Copy → Reopen
 
 不能由 Format 1 无损表达的新源数据或 wire 语义必须使用单调递增的新 `fileFormatVersion`。新软件按文件版本分派独立 reader，把旧 Project detached 迁移到当前 Domain，完整验证后一次提交；打开阶段不得覆盖源文件。用户保存时明确告知升级，并只通过安全保存事务写当前格式。初版不提供保存回旧格式。
 
-当前严格 reader 不提供前向兼容，因此 Format 1 固定：
+冻结的 Format 1 reader 不提供前向兼容。该版的版本字段固定为：
 
 ```text
 minimumReadableVersion = fileFormatVersion = 1
@@ -1922,14 +1960,14 @@ V2 reader 必须要求字段存在并执行严格有符号 Int64、范围和 unk
 2. 在未发布的独立候选 Project 中复制全部源数据。
 3. 为每个 Event Instrument Definition 显式设置 Pre-Roll Ticks = 0。
 4. 保留全部 stable ID、Definition/Usage/Root/Track membership、顺序、Segment 内容、Pure MIDI page pack 语义和用户 metadata。
-5. 对完整候选执行当前 Domain 与 Format 2 语义验证；全部成功后才一次提交为活动 Project。
+5. 验证 Format 2 候选后继续后续迁移，不发布中间状态。仅在完整迁移和当前校验成功后一次提交活动 Project。
 ```
 
 迁移不得覆盖、重写或在原 Format 1 包中追加字段。迁移成功后 Project 处于“已迁移未保存”状态；当前软件的普通 Save 与 Save Copy 写 Format 4，Format 2 是该迁移链中的冻结中间契约而非当前输出。迁移失败必须保留当前 Project 与源文件不变，不得提交部分 Definition 或把缺失字段解释为损坏 V2。
 
-### 16.32.4 当前格式测试门
+### 16.32.4 Format 2 冻结兼容测试门
 
-除第 16.31.3 节持续保留的 Format 1 自动兼容门外，Format 2 必须增加：
+除第 16.31.3 节的 Format 1 兼容门外，还应保留以下 Format 2 基线。历史写入用例只用于兼容验证，不是普通 Save 的目标格式。
 
 ```text
 Format 2 JSON schema set 与 protobuf v2 descriptor hash
@@ -1972,7 +2010,7 @@ Format 1 先按第 16.32.3 节显式补 `Pre-Roll Ticks=0`；Format 2 保留其�
 
 ### 16.33.4 自动测试门
 
-Format 3 必须持续覆盖：
+持续覆盖 Format 3 冻结读写基线及迁移场景。当前产品升级、Save 与 Save Copy 的目标为 Format 4；下列旧格式样本不得随当前 writer 一并重写。
 
 ```text
 manifest-v3 与 project-presentation-v1/v2 schema set hash
@@ -1984,9 +2022,9 @@ schema 3 分区损坏只回退对应 section，显式 Save 才修复 recovery-di
 workspace 条目/字节预算超限时保留音乐和可表达 section，并报告省略 section
 Mute/Solo 只影响 presentation baseline，不改变 canonical、MIDI/WAV 或 Project Modified
 Format 1/2 detached migration + default presentation
-Format 1/2 -> confirmed in-place Format 3 upgrade + exact-byte permanent backup
+Format 1/2/3 -> confirmed in-place current-format upgrade + exact-byte permanent backup
 source identity mutation, backup collision/reuse, staging/self-validation/backup/publish fault injection
-Format 3 Save/Save Copy/reopen and canonical equivalence
+Frozen Format 3 fixtures -> current Save/Save Copy/reopen and canonical equivalence
 ```
 
 不得通过改写 Format 1/2 golden 或隐藏双写完成 Format 3 测试。
@@ -2035,7 +2073,7 @@ manifest 缺失/损坏、裸 GUID、未知文件、活动锁、越界或 reparse
 
 ## 16.35 Format 4：Instrument Change 编辑关联
 
-依据 2026-09-14 已确认 R27。当前 writer 固定 `fileFormatVersion=minimumReadableVersion=manifestSchemaVersion=4`；旧 1/2/3 独立 reader、schema、descriptor、golden 均冻结并持续可读。新 writer 不更改其音乐字段布局，复用 EI protobuf v2、其他 source v1、Pure MIDI content pack 和 独立 presentation（当前写 5，读 1～5）。
+依据 2026-09-14 已确认 R27。当前 writer 固定 `fileFormatVersion=minimumReadableVersion=manifestSchemaVersion=4`；旧 1/2/3 独立 reader、schema、descriptor、golden 均冻结并持续可读。新 writer 不更改其音乐字段布局，复用 EI protobuf v2、其他 source v1、Pure MIDI content pack 和独立 presentation（当前写 5，读 1～5）。
 
 新增必需 `settings/instrument-changes.pb`，manifest kind 为 `instrument-changes-pb`、schemaVersion=1。它是正式 source，不走 presentation 损坏回退：缺失、hash 不符、未知/重复字段、坏身份/owner/成员/target/Tick/重复占用必须拒绝该新 source 的加载，不默默降成无包装。文件使用 protobuf Edition 2024 显式 presence；根字段为版本 `1` 与 repeated 关联 `2`，关联字段依次为包装 ID `1`、owner ID `2`、directMidi `3`、Bank成员 `4`、可选Direct LSB成员 `5`、Program成员 `6`；其余字段号保留。
 

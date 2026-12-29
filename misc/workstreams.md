@@ -2,7 +2,7 @@
 
 [文档入口](README.md) · [只看未完成事项](STATUS.md) · [查验证工具](verification.md)
 
-同一字母或数字在不同计划中会重复。先认编号前缀，再读最后一次明确修订；**计划表、工程实测、用户签收、正式发布是四件事**。查正式要求仍回到 [SRS](Midora-SRS-Initial-Release-v0.1/00-Table-of-Contents-and-Document-Control.md)。未同步处见[衔接说明](alignment.md)。
+同一字母或数字在不同计划中会重复。先认编号前缀，再读最后一次明确修订；**计划表、工程实测、用户签收、正式发布是四件事**。查正式要求仍回到 [SRS](Midora-SRS-Initial-Release-v0.1/00-Table-of-Contents-and-Document-Control.md)。规格差异见[衔接说明](alignment.md)和[本轮决策单](maintenance/srs-consistency.md)（[已定 Q-SRS01～28 总览](maintenance/srs-consistency.md#决策进度) · [22～25 数值与输出](maintenance/srs-consistency.md#已确认的双入口与导出边界) · [26 无通道空轨](maintenance/srs-consistency.md#q-srs26) · [27～28 轨尾与消息回读](maintenance/srs-consistency.md#已确认的轨尾与回读决定) · [实现差异](maintenance/srs-consistency.md#实现差异)）。
 
 ## EP：编辑体验、批量操作与播放
 

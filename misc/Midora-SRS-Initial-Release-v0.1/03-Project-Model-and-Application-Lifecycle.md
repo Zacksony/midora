@@ -11,9 +11,12 @@ Midora Project 是用户在 Midora 中进行完整工作的最高层单位。
 一个 Project 不是普通文件夹，也不是单个乐器定义，而是包含项目级设置、唯一 Conductor、有序 Event Instrument Definitions、内部非空 Usage / MIDI Channel Roots、混排的 Logical / Pure MIDI Arrangement Tracks、两类 Segment、全局音乐事件和 Reset 默认值的完整上下文。Playback、SoundFont 和本次导出/渲染任务参数均不属于 Project。
 编译、播放、预览、渲染和 MIDI 导出均以 Project 为上下文。
 单独的 Event Instrument、Logical Track、MIDI Channel Root、Pure MIDI Track 或 Segment 不构成完整项目上下文。
+
 ---
+
 ## 3.2 Project 的必要组成
 每个有效 Midora Project 必须包含以下顶层对象或集合：
+
 | 顶层对象 / 集合 | 是否必须存在 | 是否可删除 | 说明 |
 |---|---:|---:|---|
 | Project Settings | 是 | 否 | 项目级设置入口 |
@@ -25,13 +28,17 @@ Midora Project 是用户在 Midora 中进行完整工作的最高层单位。
 | MIDI Channel Root Index | 是 | 否 | Pure MIDI 共享执行身份；每个 Root 非空，可为空 |
 | Global Reset Defaults | 是 | 否 | 项目级 Reset 默认值 |
 | Global Event Scope Defaults | 是 | 否 | 初版不可编辑的版本化空 marker；事件作用域由各正式事件语义固定 |
+| Instrument Change 关联 | 是 | 可删单项 | 显式包装及成员稳定 ID 关联，可为空；Format 4 独立源文件见 §16.35 |
+
 说明：
 - 顶层对象必须存在，不代表其中必须已有用户内容。
 - Arrangement Track Order 与 Definition Index 都可以为空。
 - 每个 Pure MIDI Track 必须且只能引用一个 Root。Logical Track 可以是无内容、无 Usage 的待指定空壳；一旦包含 Segment/Note/Parameter 内容，就必须且只能引用一个 Usage。
 - Definition 顺序、Usage/Root membership 与混排 Track 顺序彼此独立；Definition/Root 不保存第二套 child order。
 - Conductor Track 必须存在，且创建新项目时至少包含默认 Tempo 与默认拍号。
+
 ---
+
 ## 3.3 单进程单项目与多实例边界
 
 同一安装允许启动多个独立 UI 进程。每个 UI 进程只有一个持久主窗口，同时至多持有一个活动 Project。无参数启动和 New Window 创建独立空窗口；当前窗口 New/Open 替换本窗口项目。各实例可独立播放、试听，互不停止；不做单窗口多项目、跨项目实时引用或共享播放上下文。音频子进程不计作项目窗口。
@@ -52,7 +59,9 @@ Midora Project 是用户在 Midora 中进行完整工作的最高层单位。
 不保存
 取消打开操作
 ```
+
 ---
+
 ## 3.4 新项目默认状态
 创建新 Project 时，系统必须生成结构完整的项目。
 新项目默认包含：
@@ -91,11 +100,14 @@ Conductor Track 具体事件编辑规则由 第 4 章《时间、Conductor Track
 ```
 空项目编译应产生结构上有效的编译结果。
 具体编译结果是否仅包含 Conductor Track、是否插入全局初始化事件、是否生成空事件流，由 第 12 章《编译系统与 Canonical Compiled Result》 和输出章节细化。
-空项目在无 SF2 状态下仍不能播放、预览或音频渲染。
+空项目也适用第 6 章的程序级音色条件；没有启用的 SoundFont 时不能播放、预览或音频渲染。
+
 ---
+
 ## 3.6 Project Metadata 与系统级文件信息
 ### 3.6.1 用户 Project Metadata
 初版用户 Project Metadata 应包含以下内容：
+
 | 元数据 | 初版要求 | 编辑性 |
 |---|---|---|
 | 项目名称 | 必须支持 | 用户可编辑 |
@@ -146,12 +158,14 @@ MIDI 导出
 系统进入睡眠或休眠后暂停累计，恢复后从恢复通知完成时继续；应用未运行期间不累计。当前会话必须使用不受系统墙钟校时影响的单调 elapsed-time 时钟，不能用 `DateTime.Now` 差值承担累计。
 
 自动累计本身不进入 Undo / Redo、不改变 metadata 修改时间，也不使 Project 单独进入 Modified；普通保存或 Save Copy 只写入取保存快照时已经累计的非负整毫秒值。自动累计不影响音乐编译语义、canonical fingerprint 或任何音乐消费者缓存。
+
 ---
+
 ## 3.7 项目内对象名称与 ID 规则
 ### 3.7.1 内部稳定 ID
 项目内所有需要被引用的对象都必须拥有内部稳定 ID。
 内部引用必须基于稳定 ID，不得依赖用户可见名称。
-具体 ID 格式、生成方式、迁移策略属于实现设计实现细则。
+稳定 ID 的取值、分配及持久化分别受 §16.5.3 和 §16.13.2 约束；具体内部类型可由实现选择。
 ### 3.7.2 Event Instrument 名称
 Event Instrument 名称在当前 Project 内必须唯一。
 该限制的目的不是内部引用，而是迫使用户形成清晰命名习惯，降低项目维护成本。
@@ -165,14 +179,14 @@ Logical Track 名称允许重复。
 Beautiful Pad
 Beautiful Pad
 ```
-这两个 Logical Track 可以引用同一个 Event Instrument，但它们的运行状态互不影响。
-### 3.7.3A Arrangement 父节点与 Pure MIDI Track 名称
-MIDI Channel Root 与 Pure MIDI Track 名称允许重复，均不构成身份。Event Instrument / Root 的混排父节点顺序、各 Event Instrument 内 Logical Track 顺序和各 Root 内 Pure MIDI Track 顺序属于正式源数据；Pure MIDI Track 的重排可能改变同 Root 的同 tick 事件顺序，因此属于音乐语义编辑。完整顺序见第 24 章。
+同名或引用同一 Definition 都不意味着共享执行状态。不同 Usage 独立；同一 Usage 的共享边界取决于实例隔离设置（§3.8、§12.10.8）。
+### 3.7.3A Arrangement 顺序与 Pure MIDI Track 名称
+MIDI Channel Root 与 Pure MIDI Track 名称允许重复，不构成身份。§24.2.4 的全局混排顺序是两类 Track 的唯一正式顺序。Definition 有自己的管理顺序，Usage / Root 不另存子轨顺序。重排可改变同 Root 同 tick 事件顺序，属于音乐语义编辑。
 ### 3.7.4 Segment 名称
 Segment 不持有名称。
 Logical Segment 是 Logical Track 上一段可以放置 Logical Note 和 Logical Parameter 的有效时间范围；Midi Segment 是 Pure MIDI Track 上保存 Direct MIDI Note、Channel Event 与 opaque imported event 的有效范围。
-在 Logical Track / Segment 层，初版“事件”主要指 Logical Parameter Lane / Point / Curve，而不是直接裸 MIDI CC / Pitch Bend / RPN / NRPN。
-Segment 内的 Logical Parameter 数据属于 Project 内容。保存、复制、移动、分割、连接 Segment 时，Logical Parameter Lane / Point / Curve 应随 Segment 保留。
+在 Logical Segment 中，非音符控制使用 Logical Parameter Lane 上的离散 Step 点，不直接编辑裸 MIDI CC / Pitch Bend / RPN / NRPN；不要与乐器内部的 Value Curve 混淆。
+Segment 内的 Logical Parameter 数据属于 Project 内容。保存、复制、移动、分割、连接 Segment 时，Logical Parameter Lane 及其 Step 点应随 Segment 保留。
 Segment 不是 FL Studio 中 Pattern 的等价概念。
 Segment 直接存在于 Logical Track 的时间线上。
 Segment 可以被用户进行以下操作：
@@ -185,11 +199,7 @@ Segment 可以被用户进行以下操作：
 分割成两段
 两个相邻 Segment 连接成一段
 ```
-Logical Segment 的关键语义是：
-```text
-每个 Segment 末尾都会将该 Segment 使用过的事件全部 Reset
-```
-Midi Segment 不能独立执行会影响同 Root sibling Track 的 Channel-wide Reset；它在 End 只关闭自身 Note，Root 活动连通区间结束才执行完整 Root Reset。两类 Segment 的详细编辑、裁剪与边界规则分别由第 11 章和第 23 章细化。
+Segment 结束是其内容的硬裁剪边界，并不总是 Channel 的结束。未隔离的同 Usage、同 Root 各自按参与的 Segment 活动连通区间管理共享资源；成员结束不得重置仍活动的共享状态。两类 Segment 的裁剪、清理和顺序分别见 §§11～12、23～24。
 ### 3.7.5 Envelope Preset 名称
 Envelope Preset 名称可选，且允许重复。
 Envelope Preset 的作用范围在 Event Instrument 内部。
@@ -206,12 +216,14 @@ Logical Track 通过可空 Usage ID 间接引用 Event Instrument Definition。�
 新建带乐器 Track 默认创建独立 Usage；用户显式执行 `Share Instrument State With...` 或拖入 Shared block 后，多个 Track 才共享同一 Usage。改绑 Definition、加入/离开 Usage、全局重排及空 Usage 清理必须作为一个失败原子 Undo，保留 Track 内容与稳定 ID。
 
 Definition 可在没有任何 Usage/Track 时独立存在。删除 Track 或最后 Usage 绝不删除 Definition；删除仍被 Usage 引用的 Definition必须阻止。单个 Definition、Usage 或 Logical Track 文件损坏时的隔离、索引可信度与保存禁止规则由第 16、24 章规定；不得按名称静默修复引用。
+
 ---
+
 ## 3.9 项目保存、打开与关闭
 ### 3.9.1 保存
-普通保存覆盖当前 `.midora` 的完整已提交 Project Source Data：Project Settings/Metadata、Conductor、Arrangement 与 Definition/Usage/Root indexes、Logical/Pure MIDI Tracks、两类 Segment、Event Instruments、Reset Defaults 与已 Apply 的 Mapping Function 源码。
+普通保存覆盖当前 `.midora` 的完整已提交 Project Source Data：Project Settings/Metadata、Conductor、Arrangement 与 Definition/Usage/Root indexes、Logical/Pure MIDI Tracks、两类 Segment、Event Instruments、Reset Defaults、显式 Instrument Change 关联及已确认的 Mapping Function 表达式。另按 §3.11 写入独立视图快照。
 
-Playback Preferences、SoundFont 列表、MIDI Export 参数、Audio Render 参数、最近目录、未提交的模态编辑缓冲、运行缓存和 UI 会话状态不属于 Project，不得写入包。安全事务、覆盖、临时文件、自校验和路径规则由第 16 章定义。
+Playback Preferences、SoundFont 列表、MIDI Export 参数、Audio Render 参数、最近目录、未提交的模态编辑缓冲、运行缓存和未列入 §3.11 白名单的 UI 会话状态不属于 Project，不得写入包。安全事务、覆盖、临时文件、自校验和路径规则由第 16 章定义。
 ### 3.9.2 保存副本 / Save Copy
 初版不提供传统 Save As。
 Save Copy 把当前内存 Project 快照写出为新的 `.midora` 文件，但不改变：
@@ -242,7 +254,7 @@ Save Copy 不更新当前打开 Project 的对应内存字段。
 文件格式版本是否可被当前软件版本处理
 必要顶层对象是否存在
 关键对象引用关系是否可解析
-外部资源引用是否可用
+本格式需要的包内源文件与引用是否有效（不检查外部音色）
 Project 是否存在兼容性、迁移或损坏问题
 ```
 初版不提供扫描式 Project Repair Mode，也不猜测或重建未知音乐语义。
@@ -292,7 +304,7 @@ Save Copy 禁止
 用户必须先删除全部 Damaged Placeholder，或放弃当前 Project 会话。
 该行为属于有界降级打开，不等于 Project Repair Mode。
 ### 3.9.6 缺失与损坏文件的分级规则
-`metadata.json` 缺失时可用空 Metadata 恢复并产生 Error/Modified；既有 metadata 损坏或 hash 不匹配则打开失败。当前三个正式 settings 文件（project/reset/event-scope）缺失或损坏时按第 16.18 节恢复默认、产生 Error 并标记 Modified。Conductor 缺失或损坏时恢复 tick 0 Tempo 120 BPM 与 4/4 并产生 Error/Modified。当前格式不存在 Playback/Export/Audio Render settings 文件。
+`metadata.json` 缺失时可用空 Metadata 恢复并产生 Error/Modified；既有 metadata 损坏或 hash 不匹配则打开失败。三个基础设置文件（project/reset/event-scope）缺失或损坏时按第 16.18 节恢复默认、产生 Error 并标记 Modified。Conductor 缺失或损坏时恢复 tick 0 Tempo 120 BPM 与 4/4 并产生 Error/Modified。当前格式不存在 Playback/Export/Audio Render settings 文件。独立视图损坏仅按 §16.7.5 隔离；必需的音乐关联损坏按 §16.35 拒绝，不是可省略的设置。
 ### 3.9.7 未知与孤立包文件
 Zip 包中存在但未被 `project.json` 纳入当前 Project 语义的未知或孤立文件：
 ```text
@@ -303,12 +315,14 @@ Zip 包中存在但未被 `project.json` 纳入当前 Project 语义的未知或
 ```
 再次保存时，系统从当前内存 Project 重新生成完整包，因此这些未知或孤立文件不会被保留。
 初版不提供“保留未知包文件”选项。
+
 ---
+
 ## 3.10 项目修改状态
 任何正式 Project Source Data 编辑都必须标记 Modified，包括 Metadata、Conductor、Event Instrument/Usage/Root/Track/Segment/Note/Event/Parameter、正式顺序与 Reset Defaults。播放位置、选择、缩放、试听、诊断筛选、Save Copy、Application Preferences，以及 MIDI Export / Audio Render Task Draft 不标记 Project Modified。
 ## 3.11 Project Presentation 与会话 UI 状态
 
-Format 3 允许在 `.midora` 的独立 `settings/project-presentation.json` 中保存规格明确批准的 Project presentation 数据。该数据不是 Project Source Data，不进入 Project Domain、编译、canonical fingerprint、音频缓存或 Undo/Redo；presentation revision 与 Project Modified/save baseline 分离，presentation 的后台或显式保存不得令标题出现音乐内容修改星号，也不得触发关闭前保存提示。
+从 Format 3 起，只有规格明确批准的视图纯值才可在显式 Save / Save Copy 时写入独立的 `settings/project-presentation.json`。它不是 Project Source Data，不进入 Domain、编译、canonical fingerprint、音频缓存身份或 Undo/Redo。独立跟踪视图修订与保存基线，不使音乐标星或触发关闭前保存提示；不做后台自动写回，Save Copy 不清原件基线。
 
 首个 Project presentation schema 固定以下容器；正式 Onion / All Tracks UI 见 §18.11：
 
@@ -322,23 +336,12 @@ All-Tracks overlay mode: raw | compiled
 
 打开时只立即物化 Arrangement 与 Active Workspace，其余已保存 Tab 由有限的纯值描述占位，用户激活时再物化实际 Workspace。失效 owner、重复/非法 key 或无效活动项不得创建幽灵 Tab；活动项统一回退 Arrangement 并报告独立状态提示。Project Settings 与 Diagnostics 的批准页面状态随当前 Project 保存；Selection、Undo/Redo、任务、焦点、菜单、缓存、编译结果、音频资源和任何临时交互状态仍不得保存。导航 section 参与既有 64 MiB presentation 总预算，超限时完整省略 section，不静默截断数组。
 
-引用已删除对象的 dormant presentation entry 在保存快照时过滤；presentation 文件损坏、引用失效或 schema 不合法时恢复默认 presentation 并报告 Warning，音乐 Project 仍按其正式源数据打开且不因此标记 Project Modified。
+保存快照过滤已删除对象的视图引用，不复活对象。根级损坏与局部分区损坏分别按 §16.7.5 回退并独立警告，不据此丢弃有效分区、拒绝合法音乐或标记音乐 Modified。
 
-除上述显式白名单外，初版不把一般 UI 会话状态保存进 Project。包括但不限于：
-```text
-当前打开的编辑器
-时间轴缩放
-选中对象
-面板宽度
-当前播放位置
-错误面板筛选条件
-滚动位置
-临时展开 / 折叠状态
-```
-这些状态不得影响编译、播放、预览、渲染或导出结果。
+按 §17.2.3 区分记忆与持久化。导航可以恢复打开顺序、活动页及批准的显示位置；监听开关只影响运行时监听。不得保存选区、Time Range、当前播放位置、焦点、临时展开或拖动中间态。上方 Segments 的静态编辑线属于 §16.7.5 明列的段条描述，不是播放位置。
 
-上述“当前打开的编辑器、缩放、面板、筛选和滚动位置”在 B3 已按批准白名单细化为 schema 4 起的 `workspaceNavigation` 纯值；禁止持久化的 Selection、播放位置、焦点、临时展开/折叠、任务和交互中间态仍保持不保存。该导航恢复只影响 Workspace 展示和打开顺序，不改变音乐内容或正式消费者。
 ---
+
 ## 3.12 项目级撤销 / 重做
 初版应提供完整的、全项目统一的撤销 / 重做框架。
 要求：
@@ -352,7 +355,9 @@ All-Tracks overlay mode: raw | compiled
 撤销 / 重做的数据结构与实现规则由实现设计工程细则细化。
 
 分配稳定 ID 的创建、复制、粘贴或分割命令遵守：当前打开会话中的 `nextStableId` 高水位永不因 Undo、失败尝试或丢弃 Redo 分支而回退。Redo 恢复同一个对象图及原稳定 ID；新分支只分配更高 ID。若 Undo 回到保存点且除此之外没有变化，单纯的瞬态 allocator 空洞不保持 Modified，也不单独要求保存；以后因其他编辑保存时，当前更高高水位随 Project 一并持久化。关闭 otherwise-clean Project 后丢弃的、从未持久化且不再被任何对象或 History 引用的瞬态身份不构成跨会话兼容承诺。
+
 ---
+
 ## 3.13 自动保存与崩溃恢复
 初版不做自动保存。
 初版不做崩溃恢复系统。
@@ -371,7 +376,9 @@ All-Tracks overlay mode: raw | compiled
 项目数据结构优先考虑运行时内存性能
 ```
 自动保存、临时备份、崩溃恢复、恢复提示和扫描式修复模式均不属于初版；未来版本如需支持，必须另行定义。
+
 ---
+
 ## 3.14 项目模板与跨项目导入
 初版不提供项目模板。
 初版不支持：
@@ -382,7 +389,9 @@ All-Tracks overlay mode: raw | compiled
 模板库
 ```
 不提供独立 Event Instrument 文件导入、导出、从未打开的项目抽取或程序级全局乐器库。第 20.6 节的项目间不可变对象快照复制不属于实时引用或独立文件导入。
+
 ---
+
 ## 3.15 项目与编译的关系
 Project 是编译器完整输入。编译读取正式 Project Settings/Metadata（仅适用字段）、Conductor、Arrangement 与 Definition/Usage/Root indexes、Logical/Pure MIDI Track、两类 Segment、Direct/Opaque MIDI、Reset Defaults、Event Instrument、Mapping 与 Lifecycle/Overlap policies。编译不得读取 Application Playback/SoundFont Preferences 或当前 Export/Render Dialog Draft。
 
@@ -405,7 +414,7 @@ MIDI 导出消费 canonical/SMF projection 及本次导出 Draft；不读取 Sou
 10. 无 Enabled SoundFont 时不能播放、预览或音频渲染，但允许 MIDI 导出。
 14. 初版不提供项目模板。
 15. Event Instrument 独立文件导入/导出与项目间快照复制按 §3.14 区分。
-16. 初版不保存 UI 视图状态。
+16. 只按 §3.11 保存获准的 Project presentation，不保存一般工作会话。
 17. 初版不做自动保存。
 18. 初版不做崩溃恢复。
 19. 初版不提供扫描式 Project Repair Mode；无法建立可信 Project Object Graph 的结构性损坏必须打开失败，但第 16、23、24 章明确允许隔离的单个 Event Instrument / Logical Track / MIDI Channel Root / Pure MIDI Track 损坏可形成 Damaged Placeholder。
@@ -437,6 +446,7 @@ MIDI 导出消费 canonical/SMF projection 及本次导出 Draft；不读取 Sou
 `Channel Unit` 峰值达到 248 不属于 Warning；它按第 12.15.3 的专门规则产生 `Info`，不得因“Warning 视为 Error”而阻止编译。
 ### 3.18.3 失败条件
 以下情况应导致相应操作失败：
+
 | 场景 | 失败结果 |
 |---|---|
 | 文件无法识别为 Midora Project | 打开失败 |
@@ -450,4 +460,5 @@ MIDI 导出消费 canonical/SMF projection 及本次导出 Draft；不读取 Sou
 | 项目内部引用断裂且影响编译 | 编译失败 |
 | C# 映射源码缺失或无法编译 | 编译失败 |
 | 项目配置违反本规格强制边界 | 应阻止保存、阻止编译或标记为错误，具体场景由实现设计确定 |
+
 ---

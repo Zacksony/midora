@@ -127,7 +127,7 @@ Make Independent
 
 ### 24.4.1 Usage 活动连通区间
 
-对一个 Usage 的全部参与 Logical Tracks，将其 Segment Project ranges 求并集；重叠或首尾相接的 ranges 形成一个 `[startTick, endTick)` 活动连通区间。该区间是真正的共享 Channel Group 生命周期。
+对一个 Usage 的全部参与 Logical Tracks，将其 Segment Project ranges 求并集；重叠或首尾相接的 ranges 形成一个 `[startTick, endTick)` 活动连通区间。计算须计入 §12.10.8 的 Pre-Roll。未隔离时该区间是真正的共享 Channel Group 生命周期。
 
 当 Event Instrument 未启用 Per-Note Instance Isolation：
 
@@ -138,7 +138,7 @@ Usage 内所有成员 Track 的实例共享该 SubVoice 的 Channel 状态；
 Overlap Policy / Scope 在整个 Usage 内验证，不能通过拆成多条 Track 绕过；
 成员 Segment End 只精确关闭该 Segment 拥有的 Note/Instance；
 成员 Segment End 不发送 Usage 级 CC120/Reset，不杀死 sibling Track 的 Note；
-Usage 活动区间结束才执行精确 NoteOff、CC120、最终 Reset 和 Unit 释放。
+Usage 活动区间结束才按 §12.10 执行必要的精确 NoteOff、CC120、最终 Reset 和释放。
 ```
 
 启用 Per-Note Instance Isolation 时，每个 Note 仍使用独立 Channel Group；Usage 继续承担 Definition 绑定、顺序、Overlap 域、监控来源与缓存 dirty owner，但不把并发 Note 合并到同一 Unit。
@@ -180,7 +180,7 @@ Auto→Fixed 时解除连续约束且不自动改动全局顺序。Fixed→既�
 
 ### 24.5.3 新建 MIDI Track
 
-Arrangement `+ → New Raw MIDI Track...` 提供：
+Arrangement `+ → New MIDI Track…` 提供：
 
 ```text
 New Auto MIDI Channel
@@ -222,7 +222,7 @@ Arrangement 顶部工具栏必须显示指针当前所在的 `(absolute Project 
 ```text
 New Logical Track
 New Logical Track with Instrument...
-New Raw MIDI Track...
+New MIDI Track…
 ```
 
 主菜单 Project 也提供等价入口。播放或其他 Project 编辑锁期间创建/结构编辑命令禁用。
@@ -308,8 +308,6 @@ singleton Usage/Auto Root 没有 brace，因此其 Instrument/Auto chip 是显�
 - 单改 Port 或 Channel 要求全 Fixed，各自保留另一分量。含 Auto 可只改模式或统一 Auto，转 Fixed 需完整地址。最终同址必须共用唯一 Root；逐地址列入组者、原成员、模式与共享状态影响；并入已有组须明确接受该模式，新合并冲突先指定唯一模式。连续分配从给定地址按原首位参与顺序每个源组子集或独立轨占一格，Ch16 后进下一 Port。以最终占用为准，可交换地址；有非本批占用或越过 P16.Ch16 则整批拒绝，不跳号、回绕或偷偷合并。
 - 用户确认影响后，一次提交全部字段、成员和顺序；取消、过期、拒绝、准备失败及无实际变化均不产生部分写入或空历史。全程不得暴露内部 ID。
 
-
-
 ## 24.8 Copy / Cut / Paste / Duplicate / Delete
 
 ### 24.8.1 Event Instrument Definition
@@ -363,6 +361,8 @@ Logical Note 与 Direct MIDI Note 只转换共同字段：relative Tick、Gate L
 
 Pure MIDI Segment 的 Note 与 non-Note event、Logical Segment 的 Note 与 Logical Parameter point 分别使用独立 tile/layer。event / parameter 线位于 Note 上层、透明度 50%、至少 1 device pixel，高度按各自正式值域归一化；同 device column 使用最大高度聚合。Logical Parameter 不得为该概览恢复曲线插值，只投影正式离散点。
 
+Arrangement 与 Segment 页上方 Segments 使用同一规则。以整段对齐后的最终设备列确定红线，每个有事件投影的列至少覆盖 1 device pixel 宽，同列取最大高度、只合成一次。缩小、分数位平移、跨 tile 和粗细层交接均不得因重采样漏线或双绘加深。稀疏位置保持分离，极密范围允许有界聚合，不用实心跨度填补空列；聚合不改变事件或命中。此规则不替换下方滚动概览。
+
 Conductor 固定第一行，直接显示按类型着色且大小不随缩放变化的圆点；End Marker 仍为专用竖线。
 
 Arrangement ruler 另从 Conductor Marker 建立只读、不可命中的标签投影。标签左边界精确定位到 Marker tick，使用低强调浅灰圆角边框与 secondary text；小节号贴近 ruler 底部刻度，Marker 标签使用其上方空间。该投影不替代 Conductor Editor 的正式选择、命中或编辑入口。
@@ -375,7 +375,7 @@ Event layer：只在 non-Note MIDI event / Logical Parameter point 的真实 tic
 Event layer 位于 Note layer 上方，且必须与播放指针红色可辨。
 ```
 
-普通内存内容与分页 Direct MIDI 内容必须产生一致投影。不得把 Note Gate End、Note 持续区间、page min/max/count 跨度或已删除/移动对象的旧位置当作新 onset/event；没有对象的 tick 区间必须保持空白。缓存键至少区分内容指纹、extent 和 device-column width，Copy-on-write overlay 必须在叠加当前编辑值前排除被替换/删除的源 stable ID。
+普通内存内容与分页 Direct MIDI 内容必须产生一致投影。不得把 Note Gate End、Note 持续区间、page min/max/count 跨度或已删除/移动对象的旧位置当作新 onset/event；没有对象的 tick 区间必须保持空白。缓存键至少区分内容指纹、extent 和 device-column width，Copy-on-write overlay 必须在叠加当前编辑值前排除被替换/删除的源 stable ID。水平概览的导航与视口缩放按 §20.1.5；不得把上方 Segments 的段级投影与下方音符/事件投影混用。
 
 Logical / Pure MIDI Segment Arrangement 概览与 Conductor row 概览均必须：
 
@@ -386,7 +386,7 @@ Segment 的正式 tick 长度与 Project TPQN 决定固定基准总宽度，禁�
 固定 raster 以 256-pixel tile 分块；viewport 选择第一个 source-pixel 比例不大于当前显示比例的固定 LOD，禁止向下采样一像素对象，也不得为每个精确缩放值产生一套 tile；完整 Segment 目标矩形只执行一次 device-pixel 对齐，所有 tile 边界必须从该矩形的同一 device width 派生，使 pan 只能做整 device-pixel 平移而不能改变最近邻取样相位；
 Arrangement Snapshot 发布后，以最多两个后台 raster worker 持续预热全部 Segment；每个 Segment 的完整预热层必须选择不超过 4 个 tile 的固定 LOD，前台 Draw 不等待预热完成；
 当前 viewport 内的 Segment 必须先使用 `max(0, warmup LOD - 2)` 取得同内容指纹、同颜色身份的完整粗略 fallback；固定 LOD 每八度含两级，因此该 fallback 相对后台 warmup 层提高一倍水平分辨率，完整 Segment 最多 8 个 tile。fallback LOD 只由 Segment 长度与 Project TPQN 决定，不得随 display LOD 或 viewport 缩放改变。单个 Segment 只有在该 fallback 的全部 tile 就绪后才一次性可见，禁止暴露半幅粗略图；
-当前显示层比 fallback 更粗时，允许以最近邻缩放该已缓存 fallback 作为临时底图；缩小视图不得为 fallback 生成新的 cache identity，也不得让已有概览重新变为空白。全部可见 Segment 的 fallback 就绪前，不得启动新的当前目标 LOD 请求；barrier 完成后，当前目标 LOD tile 就绪一个即独占其横向目标范围，该范围内禁止继续绘制 fallback，以免透明像素同时暴露两层。未被目标 tile 接管的范围继续显示 fallback，且粗缓存不得因替换而删除。不可见 Segment 的低并发预热可继续进行；
+当前显示层比 fallback 更粗时，允许缩放复用已缓存的 fallback 作为临时底图，音符可用最近邻，事件线仍须满足最终设备列覆盖规则；缩小视图不得为 fallback 生成新的 cache identity，也不得让已有概览重新变为空白。全部可见 Segment 的 fallback 就绪前，不得启动新的当前目标 LOD 请求；barrier 完成后，当前目标 LOD tile 就绪一个即独占其横向目标范围，该范围内禁止继续绘制 fallback，以免透明像素同时暴露两层。未被目标 tile 接管的范围继续显示 fallback，且粗缓存不得因替换而删除。不可见 Segment 的低并发预热可继续进行；
 内容指纹或颜色变化只失效对应 Segment 的固定 LOD tile，未变化 Segment 在相同固定 LOD 间直接命中；
 使用有界分块缓存和局部失效；
 不创建逐对象 WPF Controls；
@@ -399,11 +399,11 @@ Arrangement Snapshot 发布后，以最多两个后台 raster worker 持续预�
 
 ## 24.12 SMF 导入与导出顺序
 
-`Open MIDI as New Project` 按源 MTrk index 排列导入 Track；单 MTrk 被 Port/Channel 拆分时，派生 Track 按该 MTrk 中 effective Port.Channel 首次出现顺序紧随排列。标准 MIDI 无法表达 Auto Root，因此普通外部导入产生 Fixed Roots。
+`Open MIDI as New Project` 按源 MTrk index 排列导入 Track；单 MTrk 被 Port/Channel 拆分时，派生 Track 按该 MTrk 中 effective Port.Channel 首次出现顺序紧随排列。标准 MIDI 无法表达 Auto Root，普通外部导入按实际地址或 §23.11.3 的空轨规则产生 Fixed Roots。使用合法 Midora 结构标记恢复 Auto 是明确例外。
 
-Pure MIDI SMF Track Projection 过滤全局 Arrangement Track Order 中的 Pure MIDI Tracks；Root 不再决定 MTrk 分组顺序。同 Root 同 tick canonical merge 也使用该全局顺序。Logical Unit MTrk 继续按分配后的 Port/Channel 顺序位于 Pure MIDI MTrks 之后。
+Pure MIDI SMF Track Projection 过滤全局 Arrangement Track Order 中归入本文件的 Pure MIDI Tracks（含 §14.3.3 的无通道结构轨）；Root 不再决定 MTrk 分组顺序。同 Root 同 tick canonical merge 也使用该全局顺序。Logical Unit MTrk 继续按分配后的 Port/Channel 顺序位于 Pure MIDI MTrks 之后。同一 Pure MIDI Root 在范围起点新生成并导出的全部通道恢复消息按 §23.7.5 确定承载轨，不改变全局轨序或原始消息的来源。编码时为每条有路由的轨道写入的文件初始化消息不属于集中承载的恢复组；其跨轨风险见 §23.12.7。
 
-Midora Sequencer-Specific Meta 可以保存 Track/Root stable ID、membership、routing、mode 和 Auto identity，以支持 Midora→MIDI→Midora 结构恢复。若第三方重排使恢复出的 Auto members 不连续，导入必须保留文件 Track order、放弃该 Auto 恢复并按实际 Fixed Port.Channel 重建，同时给出一次性 Warning。
+Midora Sequencer-Specific Meta 按 §23.12.3 保存分组、路由和模式信息。无通道结构轨依有效标记恢复 Auto 成员，不靠归档位置推断归属。若第三方重排使恢复出的 Auto 成员不连续，导入必须保留文件轨序，放弃该组的 Auto 恢复并给出一次性 Warning：有路由的按实际 Port.Channel 重建 Fixed，未分配的按 §23.11.3 普通空轨规则回退。不得把轨移到一起或依标记补回文件中不存在的成员。
 
 ## 24.13 持久化
 
@@ -424,7 +424,7 @@ Event Instrument：Definition 本体，不保存 Track child list；
 Event Instrument Usage：ID + Definition ID；
 Logical Track：可空 Usage ID + Track/Segment 内容；
 MIDI Channel Root：Routing/Port/Channel/Mode，不保存 Track child order；
-Pure MIDI Track：Root ID + Track/Segment/direct/opaque 内容。
+Pure MIDI Track：Root ID、显示字段、Segment 元数据和包路径保存在 .pb；direct/opaque 内容保存在该轨的 .mpk（§16.30）。
 ```
 
 membership 由 Track 的 owner ID 表达，顺序仅由 Arrangement Track index 表达；不得再保存 parent ordered child arrays 形成第二套顺序。以下结构均拒绝打开/编译：

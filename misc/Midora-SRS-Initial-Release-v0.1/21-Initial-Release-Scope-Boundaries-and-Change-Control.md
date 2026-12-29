@@ -13,7 +13,7 @@
 设计 Event Instrument 与 SubVoice MIDI 事件
 在 Logical Track / Segment 中编写 Logical Notes 与 Logical Parameters
 创建 MIDI Channel Root，并在 Pure MIDI Track / Midi Segment 中直接编辑 MIDI Notes 与 Channel Events
-把 SMF 1.0 Format 0/1、TPQN `.mid` 原子打开为新的未保存 Project
+把 SMF 1.0 Format 0/1、TPQN `.mid` / `.midi` 原子打开为新的未保存 Project
 执行确定性编译与资源分配
 使用程序级有序多 SF2/SFZ 列表及目标 Bank/Program 映射进行播放、预览和音频渲染
 导出标准 MIDI 1.0 SMF Type 1
@@ -59,7 +59,7 @@ BASSMIDI / BASSWASAPI 的具体封装与安全调用顺序和音频线程模型�
 内部音频子进程的类型拆分、轮询细节和共享内存字段打包，但不得改变第 13.30 节固定的完整子进程所有权、Native AOT、二进制 ABI 与零分配约束
 Limiter 的循环展开、SIMD 和状态存储实现，但算法与参数必须符合第 13.17.6 节版本 2 语义
 Roslyn Expression-mode 解析与 `System.Linq.Expressions` 绑定/缓存的具体类型拆分；但 Mapping Function ABI v3 的白名单、资源上限、Context 依赖和“不 Emit/加载 Project 源码程序集”不属于实现自由度
-JSON Schema、protobuf .proto 的其他最终字段名、字段号与代码生成方式；16.5.3 已固定的 `nextStableId`、16.13.2 已固定的稳定 ID 表示和既有外层 ID 字段号除外
+JSON Schema、protobuf 的内部实现和代码生成方式；已冻结的字段语义、编号、类型、descriptor 和兼容门按 §§16.12～13、16.31～35 执行，不得作为实现细节变更。
 具体 WPF 控件、Visual Tree、MVVM 类型和 Timeline 虚拟化实现
 错误码编号和自动化测试框架
 ```
@@ -84,8 +84,9 @@ JSON Schema、protobuf .proto 的其他最终字段名、字段号与代码生�
 产品达到初版范围至少要求：
 ```text
 所有强制 Project 对象和编辑流程可用
-Pure MIDI Root/Track/Segment 可编辑、可保存、可编译、可播放并保持独立 SMF MTrk 拓扑导出
+Pure MIDI Root/Track/Segment 可编辑、可保存、可编译、可播放；导出保留独立 SMF MTrk，含 §23.12.3 未分配 Auto 成员的归档与回读
 Format 0/1 + TPQN、Running Status、多 Channel MTrk、MIDI Port 与 opaque event 导入通过兼容/畸形输入测试
+同一 MTrk 拆分后按实际归属保留 EOT 同 Tick 的点和正常关音；重复回读不得误删用户消息（§23.5.3、§23.12.8）
 核心对象可保存并无损重新打开
 全量编译在相同输入下确定一致
 播放、预览、MIDI 导出、音频渲染共享同一编译语义

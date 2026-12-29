@@ -29,6 +29,7 @@ Project Domain、Compiler 与 Canonical Compiled Result 不得包含、解析或
 Application Preferences 必须保存一个有序 SoundFont 列表。每项只包含：
 
 ```text
+稳定、非空的 SoundFontEntryId（程序级 GUID，仅用于 §6.10.3 的 Catalog 关联）
 本机 SF2 或 SFZ 绝对路径
 Enabled / Disabled
 可选的 Target Bank MSB、Target Bank LSB、Target Program 完整三元组
@@ -44,7 +45,7 @@ Disabled 项保留在程序设置中，但不传给音频 Worker、不参与缓�
 
 ## 6.3 文件选择与校验边界
 
-程序设置 Draft 和程序设置文件持久化只验证路径和映射字段的结构：路径必须是本机完全限定路径且扩展名为 `.sf2` 或 `.sfz`，目标三元组必须符合第 6.2 节。这一持久化阶段不得：
+程序设置 Draft 和程序设置文件持久化验证条目身份、顺序、启用状态、路径和映射字段的结构：路径必须是本机完全限定路径且扩展名为 `.sf2` 或 `.sfz`，目标三元组必须符合第 6.2 节。这一持久化阶段不得：
 
 ```text
 复制 SoundFont 或 SFZ sample/include 依赖
@@ -64,13 +65,13 @@ Midora 不监控并自动接受运行中被替换的 SoundFont。SFZ sample/incl
 
 持久实时 Worker 在音频相关 Application Preferences 成功持久化后立即重建，按列表顺序创建并持有全部 Font handle；同一 Worker 内的 Pitch Audition、Held Preview、普通 Preview 和主播放共用该冻结列表。无 Project 时也允许保留已加载 Worker，并由后续新建、打开或 MIDI 导入形成的 Project 会话接管；若接管前文件元数据已变化，则丢弃旧加载状态并按新身份重新加载。列表变化时销毁并重建 Worker，不在活动任务中热替换 handle。
 
-任何新建 Project、打开 Project 或 `Open MIDI as New Project` 完成 Project 会话切换后，只要存在 Enabled SoundFont，就必须在对应前台任务结束前立即创建或接管持久 Worker并完成加载；不得把首次 Worker 创建推迟到用户按下 Play 或开始 Preview。为保持 Project 打开/创建的失败原子性，Project 会话先完成提交并释放旧会话 Worker，再预热新会话 Worker；预热失败不得撤销或伪装 Project 打开失败，而应保留已打开 Project、明确报告音频初始化错误并允许后续播放 Preparing 重试。`Reset Playback Engine` 完成清理后也必须立即重新探测/预热当前 Worker。
+任何新建 Project、打开 Project 或 `Open MIDI as New Project` 完成 Project 会话切换后，只要存在 Enabled SoundFont，就必须在对应前台任务结束前立即创建或接管持久 Worker 并完成加载；不得把首次 Worker 创建推迟到用户按下 Play 或开始 Preview。为保持 Project 打开/创建的失败原子性，Project 会话先完成提交并释放旧会话 Worker，再预热新会话 Worker；预热失败不得撤销或伪装 Project 打开失败，而应保留已打开 Project、明确报告音频初始化错误并允许后续播放 Preparing 重试。`Reset Playback Engine` 完成清理后也必须立即重新探测/预热当前 Worker。
 
 每个实际 Unit 的 1-channel BASSMIDI Stream 必须通过一次 `BASS_MIDI_StreamSetFonts` 和 `BASS_MIDI_FONTEX2` 接收完整有序 Font handle 配置。较早的列表项具有更高优先级；相同目标映射允许存在，并依靠该顺序确定声音。
 
 未指定目标的 SF2 使用全部原始 presets/banks，保持原 Program/Bank MSB 并使用 Bank LSB 0。指定目标的 SF2 把 `source preset = target Program, source bank = target Bank MSB` 映射到完整目标三元组；若精确 source 不存在，继续使用 BASSMIDI 对 individual preset 的 first-preset fallback。SFZ 的 source 固定为其名义 `preset 0 / bank 0`，映射到必填目标三元组。
 
-Preparing 从正式计划收集引用的 Bank/Program；未映射 SF2 按引用组合预载，映射 SF2 预载上述 source，SFZ 预载名义 source `0/0`。缺失 SF2 精确 preset 继续服从前述 fallback，不成为 Project/Compiler Error；SFZ sample/include 无法读取或格式不受 BASSMIDI/已加载 add-on 支持时属于音频任务 Error。
+Preparing 从正式计划收集引用的 Bank/Program，不能以待用 Bank 替代 Note On 所用的已采用音色（§12.4.3、§13.12.9）；未映射 SF2 按引用组合预载，映射 SF2 预载上述 source，SFZ 预载名义 source `0/0`。缺失 SF2 精确 preset 继续服从前述 fallback，不成为 Project/Compiler Error；SFZ sample/include 无法读取或格式不受 BASSMIDI/已加载 add-on 支持时属于音频任务 Error。
 
 离线音频渲染同样直接读取冻结的原路径列表，不建立“冻结 SF2 文件副本”。任务期间文件被外部修改、删除或变得不可读造成的失败属于外部资源竞争；已有输出仍服从临时文件—校验—原子发布事务。
 

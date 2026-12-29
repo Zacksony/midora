@@ -23,7 +23,7 @@ Playback Cursor
 Edit Cursor
 Time Range Selection
 ```
-三者可以共存，不能使用同一种视觉标记。
+三者可以共存，不能使用同一种视觉标记。同时有播放和编辑指针的视图先画播放实线，再画编辑虚线。重合时保持同一设备坐标，虚线间隙必须可见播放色；不得为指针刷新而重绘音乐层。
 ### 20.1.3 Ruler
 Stopped 时：
 ```text
@@ -34,9 +34,13 @@ Drag ruler  -> create Time Range Selection
 Playing 时，单击 Ruler 按播放系统规则跳转。
 Ctrl+左单击只改变蓝色 Edit Cursor，不 Seek、不清选；tick 使用所在 Project / Segment local / SubVoice template 上下文并按当前操作 Snap 定位。Ctrl 按下和指针起点在 Pointer Down 冻结；移动超过既有 drag threshold 时不作为该单击，也不降级为 Time Range。只读 All Tracks 保留其独立导航规则，不获得编辑游标。
 初版不支持 Scrubbing；拖动 Ruler 不连续试听。
-上述 Time Range 拖选不适用于 SubVoice 的任一 ruler，也不适用于 Logical/MIDI Segment 的底部 Velocity/Event/Parameter ruler；这些位置不创建时间范围。SubVoice 的右键 Time Range 命令亦禁用，对象框选和列表范围选择不受影响。
+只有 Arrangement、Logical / MIDI Segment 主标尺及 Conductor 的 Meta 标尺提供上述时间范围拖选。SubVoice（包括右键时间范围命令）、下部各 Lane、辅助 Segments、只读 All Tracks 和 Tempo 不新增该操作；对象框选和列表范围选择不受影响。
 
-低水平缩放下，时间标尺标签必须以全局 0 / 全局一基小节序号确定抽样相位，不得从当前可视左边界重新贪心抽样。保持缩放平移时，仍在可视范围内的标签不能换成另一套序列。Segment 使用 Project tick offset 与正式拍号图，包含变拍号和截短小节；极密拍号变化允许进一步按全局锚定位置限密。只改变标签显示密度，不改变 Snap、音乐时间、网格语义或已经正确的普通 Tick 尺分支；极端 Tick 运算有界且不得按所有隐藏小节逐个遍历。
+范围以标尺底部 7 DIP 窄带显示，不铺满编辑区。同一横坐标上方仍可单击定位或 Ctrl+单击移动蓝线；本段结束手柄在中层，范围手柄在下层。刻度和标记保持可读。绘制与命中使用同一裁剪结果，短至 1 Tick 仍能区分两端与中部；屏外端点不得在可视边缘伪造手柄。
+
+拖两端只移动相应边界，保持半开范围、至少 1 Tick 且不反转；拖中部保长平移。按下冻结网格、原范围和命中部分，调整按相对 delta 吸附。拖动中仅预览，放开按预览一次提交；Esc、失捕或目标失效不发布。仅改变范围，不移动对象、对象选择或指针。播放中预览沿用旧循环，提交或清除来源后按 §13.7.2 更新。
+
+低水平缩放下，时间标尺标签必须以全局 0 / 全局一基小节序号确定抽样相位，不得从当前可视左边界重新贪心抽样。保持缩放平移时，仍在可视范围内的标签不能换成另一套序列。Segment 使用 Project tick offset 与正式拍号图，包含变拍号和截短小节；根据候选位置的有效拍号、完整小节显示宽度及实际编号宽度选取稳定的二次幂标号步距；不得用全曲最短小节压低普通段的标号密度。极密拍号变化允许进一步按全局锚定位置限密。只改变标签显示密度，不改变 Snap、音乐时间、网格语义或已经正确的普通 Tick 尺分支；极端 Tick 运算有界且不得按所有隐藏小节逐个遍历。
 ### 20.1.4 Grid 与 Snap
 每个 tick 时间线同时具有相互独立的：
 ```text
@@ -73,6 +77,10 @@ Middle-button Drag  -> pan
 ```
 不使用 `Space + Drag` 平移，因为 Space 在 Timeline Context 中用于 Play / Stop。
 同一 Workspace 中共享时间坐标的 Ruler、Lane 和 Canvas 必须同步横向缩放和滚动。
+
+Arrangement、三种钢琴卷帘、上方 Segments、All Tracks 和 Conductor 的水平概览条支持拖边缩放。拖左边固定右侧 Tick，拖右边固定左侧 Tick，中部平移。按下冻结原视口、音乐总范围、对边和条柄几何，按音乐时间轴计算缩放，视口跨度限制在 16～2⁵⁰ Tick。正常宽度下最小条柄为 18 DIP，中部至少保留 8 DIP；满宽可向内缩窄，没有调整余量时不伪造移动。SubVoice 总范围包括模板及实际内容。
+
+主卷帘与下部 Lane、Tempo 与 Meta 分别同轴；上方 Segments 独立。只调整水平视口，手势中暂停 Follow Playback，结束按原策略恢复。松开才记忆正式值，Esc、失捕或切换目标时取消，不得把预览写入其他编辑器。普通列表滚动条不适用。
 在 piano roll 左侧 Pitch Ruler 上使用 `Ctrl + Mouse Wheel` 时只改变垂直音高缩放，并以指针下音高为锚点；不得同时改变横向缩放。
 
 Piano Roll 的纵向视口必须限制在 MIDI pitch `0..127`，不得滚动到范围外。Velocity、Parameter 和 Event Lane 的纵向缩放与平移必须限制在其数值范围内；缩放后的滚轮步长按当前可见范围计算，不能使用固定大跨度。上述编辑器右侧必须提供与当前纵向视口双向同步的 Scrollbar。
@@ -85,7 +93,7 @@ Split
 Erase
 ```
 只在支持的编辑器中显示。
-Current Tool 在 B1 不跨应用重启保存；尚无会话记忆的 owner 默认 Select，有记忆时使用 Track/SubVoice profile，不因关闭重开 Tab 重置。主区与底部仍共享主 ToolMode，绘线形态独立记忆。
+没有有效记忆时使用 Select。Segment 与 SubVoice 主工具按 §20.1.4 的 profile 共享或独立记忆，并按 §16.7.5 随显式保存恢复，不写为全局偏好。主区与底部共享主 ToolMode，绘线形态独立记忆。
 
 Arrangement、Segment Piano Roll 与 SubVoice Piano Roll 的工具按钮必须互斥，且始终恰有一个激活；再次点击当前工具不得清空工具状态。上述直接编辑视图中的工具语义固定为：
 
@@ -96,7 +104,7 @@ Arrangement、Segment Piano Roll 与 SubVoice Piano Roll 的工具按钮必须�
 
 上述工具按钮使用 Fluent System Icons：Draw=`pen`、Select=`select_object`、Split=`split_vertical`、Erase=`eraser`；Tooltip 分别为 `Draw (D)`、`Select (S)`、`Split`、`Erase (E)`。Arrangement 的 Split 图标固定为 `16 × 16`、在原按钮内水平和垂直居中，按钮外部尺寸不得改变。水平与纵向缩放按钮均使用 `zoom_out` / `zoom_in`，但必须通过所在位置和 Tooltip 明确区分缩放轴。
 
-`Draw` 在空白处使用默认指针，在可直接编辑对象的主体和边缘分别使用移动与水平 Resize 指针；`Select` 使用十字指针，但命中对象时不改变为移动或 Resize 指针；`Split` 命中 Segment 时始终使用文本选择形 I-beam 指针。`Draw` 悬停在可直接编辑的 Segment、Logical Note 或 Template Note 上时，始终绘制低强调 transient 外轮廓，不要求按住 Alt；该轮廓不得重建或失效基础 raster tile。`Draw` 命中已有对象或执行移动/Resize 时隐藏创建预览；移动/Resize 的 transient 预览必须显示提交后的位置与长度。
+`Draw` 在空白处使用默认指针，在可直接编辑对象的主体和边缘分别使用移动与水平 Resize 指针；`Select` 使用十字指针，命中对象时不改变为移动或 Resize 指针，经过 Velocity 点或柱也不显示调值指针；`Split` 命中 Segment 时始终使用文本选择形 I-beam 指针。`Draw` 悬停在可直接编辑的 Segment、Logical Note、Direct MIDI Note 或 Template Note 上时，始终绘制低强调 transient 外轮廓，不要求按住 Alt；该轮廓不得重建或失效基础 raster tile。`Draw` 命中已有对象或执行移动/Resize 时隐藏创建预览；移动/Resize 的 transient 预览必须显示提交后的位置与长度。
 ### 20.1.7 Drag Preview
 拖动必须显示：
 ```text
@@ -141,7 +149,9 @@ Delete
 Cut
 Paste Project objects
 ```
+
 ---
+
 ## 20.2 Global Focus Rules
 ### 20.2.1 核心概念
 严格区分：
@@ -170,17 +180,13 @@ Delete in an object Properties text field
     -> delete text
     -> do not delete an Arrangement Segment
 ```
-### 20.2.3 F6 区域导航
-```text
-F6       -> next main UI region
-Shift+F6 -> previous main UI region
-```
-顺序：
-```text
-Global Toolbar
-Active Workspace
-```
-隐藏或折叠区域跳过。
+### 20.2.3 活动命令区域
+
+每个主窗口独立维护当前命令区域。焦点指示使用区域边缘的四角标记，不拦截输入、不叠加整圈虚线。命令仍先按 §20.2.2 路由；区域标记不接管文本、菜单、模态对话框或捕获中的手势。初版不注册 `F6` / `Shift+F6` 轮换区域。
+
+- 单击编辑区所属的标题、工具栏或 Tab 条空白（包括 Arrangement 轨道栏顶部、Lane Tab 后方）可激活该区；不得仅因切换区域而清空选择、移动编辑线或触发编辑。
+- 点击 Event Instruments 标题或列表空白后，该区可接收适用的音乐剪贴板粘贴；无需先选中定义或打开右键菜单。
+- 独占滚动条归所属区域；共享水平滚动条保留可用的原区域，无可用归属时回到对应主编辑区。滚动结束才恢复键盘焦点，期间若已有新的输入目标、Workspace 或模态状态，不得抢回焦点。
 ### 20.2.4 Tab
 Tab / Shift+Tab 只在当前焦点范围内导航普通控件。海量 Timeline 对象不逐个成为 Tab Stop。
 Mapping Expression Editor 仍是单行语义，Tab / Shift+Tab 用于离开控件并导航模态对话框，不插入缩进字符。
@@ -194,7 +200,9 @@ Workspace 记住当前 Project 会话中的最近焦点位置。目标失效时�
 不得恢复到已删除或失效对象。
 
 由 Timeline Surface 发起的模态编辑在关闭后，若原 Surface、Workspace 与 Project revision 仍有效，必须优先把键盘焦点恢复到该 Surface，使 `D`、`S`、`E`、`A`、`Ctrl+E` 等焦点敏感命令可继续使用；不得把焦点遗留在已经关闭的 Dialog、Lane ComboBox 或无关 Toolbar 控件。
+
 ---
+
 ## 20.3 Selection Model
 ### 20.3.1 Workspace Selection
 每个 Workspace 独立保存：
@@ -215,18 +223,22 @@ Workspace Context Object 与子对象选择分离。
 ### 20.3.4 异类对象
 允许异类对象同时选择，但普通命令只有所有对象共同支持且语义一致的操作可用。Timeline 对象列表的显式类型子菜单按 §20.7.7 冻结子集；不得静默忽略不兼容对象。
 ### 20.3.5 单击
+
+以下是允许单击选取对象时的默认规则。Select 从单击进入框选准备的画布按 §20.1.6、§20.3.8；轨头按 §24.6；上方段条按 §18.2.11。
 ```text
 Click unselected object -> replace Selection
 Click selected object   -> preserve multi-selection and make it Primary
 ```
 ### 20.3.6 修饰键
-Timeline Canvas：
+支持单击选择的 Timeline Canvas（非框选手势）：
 ```text
 Ctrl+Click  -> toggle item
 Shift+Click -> add item when range semantics are not defined
 ```
 一维有序列表使用标准连续范围选择。
 ### 20.3.7 空白区域
+
+未进入创建、导航、标尺或框选等专用手势时：
 ```text
 Left-click empty canvas  -> clear Object Selection only
 Right-click empty canvas -> preserve Selection; full selection menu if non-empty, otherwise container/position menu
@@ -244,26 +256,28 @@ Alt         -> remove
 Ctrl+Alt    -> toggle
 ```
 该框选修饰键表沿用 ADR-UI-023；不能套用一维列表的 Ctrl+Click toggle。右拖框选按 §20.7.9.1 在各主工具下可用，Velocity 框选对应正式 Note 而非新建 Velocity 对象。
+
+在以 Select 左键发起框选的 Arrangement 与三类主卷帘中，未达到框选阈值的普通单击只定位编辑线，不因点到对象或空白而改变对象选择。
 ### 20.3.9 Select All
 `Ctrl+A` 只选择当前 Active Selection Scope，不存在“选择整个 Project”。
 ### 20.3.10 不可见对象
+
 | 不可见原因 | Selection 行为 |
 |---|---|
 | Off-screen | 保留 |
 | Collapsed parent | 保留 |
 | Collection Search 隐藏 | 保留并提示 |
+| List 结构化筛选隐藏 | 保留；仅限定 List 命令参与范围（§18.2.8） |
 | Editor Content Filter 隐藏 | 从 Active Selection 移除 |
 | 对象真正删除 | Selection 失效 |
+
 active crop window 外对象保持可选择和编辑。
 ### 20.3.11 重叠对象
-重叠对象默认选顶层。
-```text
-Alt+Click -> cycle overlapping objects
-```
+在进入对象命中分支时，重叠对象默认选顶层。已有主项且命中多个候选时，Alt 单击按命中顺序循环。该规则不把 Select 框选改成单击选取，也不改变 Draw 的强制移动和强制绘线。
 Context Menu 可以列出重叠对象供用户选择。
 ### 20.3.12 创建与删除后的 Selection
-Create、Duplicate 和 Paste 成功后选择新对象。
-Timeline Delete 后默认清空当前 Object Selection。
+Create、Duplicate 和 Paste 成功后选择实际幸存的新对象。
+Timeline Delete 后默认清空当前 Object Selection。筛选中的 List 及明确的类型子命令只替换本次参与的部分，保留其余仍有效的选择（§18.2.8、§20.7.7）。
 ### 20.3.13 Object Selection 与 Time Range
 二者独立共存，并提供显式相互转换命令；不得隐式互相覆盖。
 ### 20.3.14 播放期间
@@ -273,7 +287,9 @@ Timeline Delete 后默认清空当前 Object Selection。
 稳定 ID 始终是对象业务身份。对于百万级 Timeline source，Selection 可以使用绑定到 `owner + source revision` 的 ordinal page interval/bitmap 与 sparse include/exclude 表达，不要求为每个对象建立 boxed ID、独立 WPF item 或完整 HashSet；少量选择可以继续使用 compact inline stable-ID path。
 
 ordinal 只在被冻结的 owner revision 内有效，不得持久化、跨 revision 复用或代替 stable ID。命令、Properties、渲染和 Selection 恢复按需分页、流式解析 stable ID；revision 已变化时必须拒绝旧 descriptor 或重新建立选择，不得把旧 ordinal 静默解释为新对象。范围解析必须有界并周期检查取消，不能因框选、Shift 范围或 `Ctrl+A` 同步物化整个 source。
+
 ---
+
 ## 20.4 Multi-selection 与 Batch Editing
 ### 20.4.1 原子原则
 ```text
@@ -281,9 +297,9 @@ One user gesture
 -> one valid batch result
 -> one Project Undo operation
 ```
-任一对象不兼容或结果非法时整体拒绝，不允许部分成功；第 20.4.4 节的 Note pitch 越界删除、第 20.4.14 节的 Humanize Tick 越 owner 硬边界删除，以及第 20.4.14～20.4.17 节明确规定的 exact-collision reducer，都属于相应命令的正式批量结果，不视为静默跳过或部分失败。
+任一对象不兼容或结果非法时整体拒绝，不允许部分成功；第 20.4.4 节的 Note pitch 越界删除、第 20.4.14 节的 Humanize Tick 越 owner 硬边界删除，第 20.4.14～20.4.17 节的碰撞归并，以及 §20.5.6.1、§20.6.8 明确约定的副本丢弃、数值策略和同刻决胜，都属于相应命令的正式批量结果，不视为静默跳过或部分失败。
 ### 20.4.2 Primary Selection
-Primary Selection 是 Snap、对齐和直接拖动的参考对象。
+Primary Selection 是 Snap 和直接拖动的参考对象。
 批量 Snap：
 ```text
 Snap Primary Selection
@@ -305,8 +321,8 @@ Velocity
 ```
 时间、Track/Lane 与所属容器边界仍使用整组共同合法边界。普通移动 Logical Note、Direct MIDI Note 或 Template Note 时，pitch 使用用户请求的共同 delta；结果 pitch 小于 0 或大于 127 的 Note 直接从 Project 删除，其余 Note 保持共同 delta 和相对关系继续移动。该删除与移动构成一个原子 Project command 和一个 Undo；Undo 必须按原顺序恢复被删除 Note。不得把越界 Note 存入模型，也不得弹出逐 Note 错误 Dialog。
 
-Note 的 `Ctrl+Drag` 复制仍按第 20.5.6.1 节使用选择集共同 pitch clamp，不删除源对象或生成部分副本。其他可移动 Timeline 选择若请求 delta 越过时间、Track/Lane 或所属容器硬边界，使用共同 clamp 后的 delta 使整个选择贴合边界。
-多选边缘调整采用同一请求 Edge Delta；初版不做比例时间伸缩。缩短时每个对象独立在 `1 tick` 最小长度处饱和：某个较短对象先达到最小长度，不得限制其他较长对象继续应用同一请求 delta。调整左边缘时对象的右边缘保持不变，调整右边缘时对象的左边缘保持不变；时间、内容窗口和 Segment 不重叠等其他硬约束仍须满足，整批提交保持原子性并只产生一个 Undo。
+Note 的 `Ctrl+Drag` 和 `Ctrl+Alt+Drag` 复制按 §20.5.6.1 仅丢弃越界或碰撞失败的副本，保留原音符；不对整组选用共同 pitch clamp。事件值的共同边界另见 §20.4.5。
+多选边缘调整应用同一请求 Edge Delta，不按比例伸缩。各对象独立饱和到 §20.1.4 的最小长度（原长度与本次有效操作步长中的较小者）；不得让某个短对象限制其他对象。另一边缘保持不变，仍须满足时间、内容窗口及 Segment 不重叠等硬约束。整批原子提交，只产生一个 Undo。
 ### 20.4.5 数值编辑
 必须区分：
 ```text
@@ -316,6 +332,8 @@ Relative Adjust
 Enum 只支持统一设值，不支持相对数值 Delta。
 Parameter Point 只有同 Definition、同类型、同值域和同语义时才能共同纵向调整。
 SubVoice 数值 MIDI 点、Logical 数值参数点、Pure MIDI Channel Event 的纵向批移/复制批移必须保持整组形状：根据完整选区的最小/最大值求一个共同合法 delta，任一点先触边时整组停止，不逐点分别压平。预览、delta 提示和 Pointer Up 提交使用同一有效 delta。Direct Pitch Bend 使用 `0..16383` scalar、SubVoice Pitch Bend 使用 `-8192..8191`；必须在对应标量域调整后再编码，不能把主点高/低字节的增量套到其他点。目标 selector、Bank/Range 的未编辑分量、精确碰撞规则与 Undo/Redo 均保留。Enum 的相对纵向调整禁用，水平移动和精确设值仍可用。
+
+通用 RPN 0 的数值调整还须满足 §8.56.2。共同 delta 计算后的值若有任一低 7 位为 100～127，按 §20.4.1 整批拒绝，不把某个点改到相邻的合法值。
 ### 20.4.6 Segment 跨 Track
 保持 Track 相对间距，并保留全部内容和 crop 外数据。
 同类型跨 Track 保留全部源内容，Midi Segment 可改变 parent Root。跨类型与混合选择的跨 Track 移动/复制遵循第 20.6.14 节；未确认不可转换数据损失时不得提交。
@@ -324,21 +342,9 @@ SubVoice 数值 MIDI 点、Logical 数值参数点、Pure MIDI Channel Event 的
 - 不按名称匹配；
 - 不删除；
 - 在预览中显示影响。
-### 20.4.7 对齐命令
-初版有限支持：
-```text
-Align Starts to Primary
-Align Ends to Primary
-Set Same Length as Primary
-```
-初版不做：
-```text
-General Batch Rename
-Proportional Stretch
-Normalize
-Randomize
-Independent Snap
-```
+### 20.4.7 批量命令边界
+
+初版不提供以 Primary 为基准的起点对齐、终点对齐或统一长度命令。共同位移、边缘调整、Properties 统一设值与 Scale 是不同操作。轨道批量重命名、音符 Humanize 等只在各自明确规定的范围内提供，不据此推导出通用对象重命名、Normalize、任意随机化或逐对象独立吸附。
 ### 20.4.8 混合 Segment Properties 与变换
 
 Arrangement 同时选择 Logical Segment 与 Midi Segment 时，`Properties...` 必须展示两类 Segment 语义一致的共同字段；Mixed 字段按第 17.4.3 节显式开始统一值并可还原。一次 `OK` 对全部目标形成一个原子 Project command。
@@ -358,7 +364,7 @@ Arrangement 同时选择 Logical Segment 与 Midi Segment 时，`Properties...` 
 
 大型编辑默认执行预算为：page 4,096 records；每 256 records 检查取消；单页 decoded/encoded working buffers 合计 64 MiB；resident staging 64 MiB；owned spill 16 GiB；candidate/result 100,000,000 records。预算属于运行时 profile，不持久化；spill 只能写入 `<ProgramRoot>\.tmp\CompilerRuns` 的 owned run，失败、取消和 Dispose 必须回收本次 run。实现可采用更低的具体工具上限，但不得静默突破这些全局上限或退化为无界内存。
 ### 20.4.12 Selection 浮动工具
-仅 Select 下，适用的非空 Selection 默认自动显示浮动工具，单个对象也显示。Draw / Erase / Split 默认不显示，创建、再点同一对象、拖动、右拖框选、全选、粘贴和批量生成均不例外。此规则适用于 Arrangement、三种钢琴卷帘、Velocity、事件／参数 Lane、Inst. 和 Conductor。是否显示不改变选择、命令能力、右键菜单或原快捷键。 上方 Segments 例外：即使 Select 也只通过 T 或按钮手动显示，命令能力仍受段条限制。
+仅 Select 下，适用的非空 Selection 默认自动显示浮动工具，单个对象也显示。Draw / Erase / Split 默认不显示，创建、再点同一对象、拖动、右拖框选、全选、粘贴和批量生成均不例外。此规则适用于 Arrangement、三种钢琴卷帘、Velocity、事件／参数 Lane、Inst. 和 Conductor。是否显示不改变选择、命令能力、右键菜单或原快捷键。上方 Segments 例外：即使 Select 也只通过 T 或按钮手动显示，命令能力仍受段条限制。
 
 主工具组旁以分隔线独立放置 `Selection Tools (T)` 开关，按钮与无修饰键 `T` 使用同一命令，仅作用于当前活动编辑区域的有效选区。无适用目标时不可切换，不借用其它区域的旧选择。点击按钮不切换命令区域或工具，不改变 Pin 或选中对象。显隐覆盖只在当前 Workspace 的本次会话有效，不写 Project、presentation、偏好或历史。
 
@@ -388,7 +394,7 @@ Conductor Tempo 沿用 Event Lane 的左键 Free / Line / Horizontal 绘制形�
 
 保留 Piano 与下部 Lane 共享的 Draw / Select / Split / Erase 主 ToolMode。在适用的 Event / Logical Parameter / Velocity / Tempo 区增加 Free、Line、Horizontal 纯图标形态组（PenRegular、LineFilled、SubtractFilled），非 Draw 禁用。左拖执行当前形态；普通命中已有点/柱优先原直接编辑，Alt+左拖强制当前形态，原 Shift 锁 tick / 单点行为不变。Line 在原点与终点之间采样；Horizontal 以原点 y 固定。切 D/S/E 不清除形态，D 仅回到 Draw。Note / Segment 不获得沿线创建，Inst. 固定 y 包装不获得数值绘线。
 
-采样密度、选区过滤、tick/value 合法范围、碰撞、取消和单 Undo 继续使用同一正式操作。形态本身是会话显示/工具状态，不是 Music Source；Track profile 的共享及显式保存按后续已批准状态方案整合，A3 不私写既有 presentation schema。
+采样密度、选区过滤、tick/value 合法范围、碰撞、取消和单 Undo 继续使用同一正式操作。绘线形态是编辑偏好，不是音乐源；Track / SubVoice 的记忆与显式保存见 §20.1.4。
 
 ### 20.4.13 受限数值工具表达式与 Preset
 
@@ -507,7 +513,9 @@ Tick 可倒退。必须使用有界候选页与排序归并，不得以无限集
 生成、归并、验证与结果选择均属于第 20.4.11 节可取消事务；错误、预算、磁盘失败或 revision race 零发布。成功选择全部幸存新对象，Undo/Redo 恢复完整 old/new root 与选择，不重跑表达式。进度显示候选数和保留数，归并前尚未知的保留数不得伪造。
 
 Note/Event Generator Preset 分别保存于 `Data\Presets\NoteGenerationPresets` / `EventGenerationPresets`，包含表达式、Initial、首对象复选框、Maximum Candidates、可选 max relative tick 和严格版本元数据。不保存 Base Tick、owner 或 lane target；应用到当前目标并重新验证。Help 必须解释上述递推、DAG、停止及碰撞规则并提供实用示例。
+
 ---
+
 ## 20.5 Drag and Drop Conventions
 ### 20.5.1 分类
 ```text
@@ -526,7 +534,7 @@ Drag      -> Move
 Ctrl+Drag -> Copy only when target explicitly supports Copy
 Alt+Drag  -> force the approved alternate gesture for the target
 ```
-在 Draw 模式的 Segment、Logical Note 与 Template Note 上，`Alt+Drag` 强制 Move，`Ctrl+Alt+Drag` 强制 Copy+Move；在 Velocity 上，`Alt+Left Drag` 强制自由轨迹。Alt 本身不承担复制或引用语义，且不绕过 Snap。
+在 Draw 模式的 Segment 和三类 Note 上，`Alt+Drag` 强制 Move；`Ctrl+Alt+Drag` 强制 Copy+Move。在支持数值绘线的目标（包括 Velocity）上，`Alt+Left Drag` 强制使用当前绘线形态（§20.4.12.2）。Alt 本身不承担复制或引用语义，也不绕过 Snap。
 ### 20.5.3 Feedback
 拖动反馈显示：
 ```text
@@ -547,7 +555,7 @@ Automatically repairing references
 ```
 Escape、Pointer Capture 丢失、源对象失效等取消拖动并完整恢复，不产生 Undo。
 ### 20.5.5 自动滚动
-Timeline 和列表支持边缘自动滚动。Folder 可停留后临时展开。
+Timeline 和列表支持边缘自动滚动。Arrangement 按第 24 章的平铺轨道顺序和共享块处理插入位置。
 普通及浮动 Move / Resize 共用捕获状态下的世界坐标 delta；viewport 只控制显示裁切，不截断 pointer tick / key / value。捕获后鼠标停在边缘外、没有新 MouseMove 时仍需持续滚屏及更新有效 delta；回到内部、松开、Escape、失捕获、卸载、owner/source/selection 失效或编辑锁定时停止。Snap、共同饱和与预览/提交一致；三种 Note Move/Copy 均不 clamp pitch delta，越界目标删除（Copy 只丢弃副本，源对象不变）。事件点 value 的共同 Clamp 不变。该 UI 调度不承担音乐时序。
 初版不通过悬停 Workspace Tab 自动切页，也不直接跨 Workspace 拖动内部内容。
 ### 20.5.6 具体对象
@@ -558,15 +566,15 @@ Segment Note body Ctrl+Drag       -> copy selected Logical Notes
 Pure MIDI Note body Ctrl+Drag     -> copy selected Direct MIDI Notes
 SubVoice Note body Ctrl+Drag      -> copy selected Template Notes
 ```
-Segment 全部子对象获得新稳定 ID；Logical Note 获得新稳定 ID；Template Note 及其 Mapping Chain/Step 获得新稳定 ID。跨 Track 不自动重绑或删除 Lane。Note 副本使用一个共同时间/pitch delta，并保持相对时间、音程、长度、velocity、Mapping 与目标设置。成功后只选择副本，一次完整手势只形成一个 Project Undo。
+Segment 副本及其拥有的内容对象、三类 Note 副本均按各自规则分配新稳定 ID。复制 Template Note 不复制 SubVoice 的共享 Mapping Chain / Step。跨 Track 不按名称重绑或删除 Lane；跨类型转换另按 §20.6.14。Note 副本使用共同时间和音高 delta，保留相对时间、音程、长度和 velocity。成功后只选择幸存副本，一次手势只形成一个 Project Undo。
 
 复制意图在 Draw 模式的主体拖动越过阈值时确认；未越过阈值的 `Ctrl+Click` 仍按选择切换处理，边缘 `Ctrl+Drag` 仍是 Resize。时间与 Track 越界请求使用选择集共同 clamp；Logical/Direct/Template Note 的目标 key 越过 0–127 时，只丢弃该副本，保留源对象，不报错、不 clamp 音高。合法副本仍按同 tick+key 后来者丢弃规则归并，只选择幸存副本；全部越界或碰撞时清空选择且无新增。普通直接操作和浮动工具的 Ctrl / Ctrl+Alt 行为一致，小集合与有界批量路径一致。Escape、Pointer Capture 丢失、Segment overlap、选择集不兼容或其他非法结果时整体取消；越界副本丢弃属于明确编辑规则，而不是失败后的部分提交。
 
-在上述三类对象上，`Alt+Left Drag` 无视 Body / Resize 边界命中分区并强制 Move；`Ctrl+Alt+Left Drag` 强制 Copy+Move。操作类型、修饰键及复制意图在 Pointer Down 时冻结，拖动途中按下或松开修饰键不得切换语义。强制手势仍按当前 Snap 执行；Resize 继续通过不按 Alt 的普通边界拖动访问。
+在上述 Segment 与三类 Note 上，`Alt+Left Drag` 无视 Body / Resize 边界命中分区并强制 Move；`Ctrl+Alt+Left Drag` 强制 Copy+Move。操作类型、修饰键及复制意图在 Pointer Down 时冻结，拖动途中按下或松开修饰键不得切换语义。强制手势仍按当前 Snap 执行；Resize 继续通过不按 Alt 的普通边界拖动访问。
 #### 20.5.6.2 Event Instrument Definition Browser
 Event Instruments pane 内的 Definition 越过通用阈值后只重排独立 Definition order，不移动任何 Track/Usage。拖 Definition 到 Arrangement 全局 gap 会原子创建独立 Usage + Logical Track；拖动取消或失败不创建对象。Definition Copy/Paste/Duplicate 只复制定义本体。
 #### 20.5.6.3 Arrangement Track 与 Shared block
-Track Header 越过通用阈值后在唯一 global mixed Track order 中拖动；初版不使用 Ctrl+Drag Track 复制。Logical 与 Pure MIDI Track 不能互相加入共享组。 多轨手势按 §24.7.4 先判排序或共享；多选排序不复用单轨离组语义。
+Track Header 越过通用阈值后在唯一 global mixed Track order 中拖动；初版不使用 Ctrl+Drag Track 复制。Logical 与 Pure MIDI Track 不能互相加入共享组。多轨手势按 §24.7.4 先判排序或共享；多选排序不复用单轨离组语义。
 
 Shared Usage / Auto Root block 的 brace 是整体移动 hit target；Track body、上下约 8 DIP 外部插入区、singleton Instrument/Auto chip 与 Fixed route chip 的加入/脱离语义、hysteresis、失败原子性按第 24.7 节执行。不同 Definition 的 Logical 加入显示不同颜色预览并执行 rebind 审查。Fixed Root 不显示 brace且成员可分散。hover、pressed、join outline 与插入线只属于 transient UI state。
 #### 20.5.6.4 SubVoice、Mapping 等有序结构
@@ -589,7 +597,9 @@ Standalone Event Instrument file
 ### 20.5.8 播放期间
 内部对象只允许 View-only Drag。所有 Project 修改拖放 Disabled。外部文件放手是单独的 Open 命令，按 §19.2.2、§19.10.9～10 处理，不向轨道追加内容。
 重要拖放必须有可见按钮、菜单或其他正常键鼠入口，但不要求纯键盘完整替代。
+
 ---
+
 ## 20.6 Clipboard Object Formats
 ### 20.6.1 Clipboard 上下文
 ```text
@@ -617,6 +627,8 @@ Clipboard 是 Copy 时的不可变快照。
 
 多轨完整快照按 §24.8.5。混合整轨使用独立类型能力（结构协议 v3，0x3308），同一包要求两种 Track 同时存在且根与依赖闭合。新版继续接受已有单类，未实现此能力的读者必须明确拒绝，不得当作混合段、只读一类、清槽或降级。
 
+独立逻辑参数点序列（结构协议 v3，`0x3008`）携带值域和来源顺序；有明确分量的 SubVoice 事件（时间线协议 v2，`0x2005`）必须与分量标记一致。仍可读的原有精确载荷按其原能力处理；信息不足以证明转换安全时拒绝转换，不能猜测值域、分量或回查源窗口。这些版本不是 `.midora` 格式版本。
+
 上述规则同样适用于 Cut 先写入的快照；Cut 后 Paste 创建新稳定 ID。只有 Header/brace 拖动这种单一原子 Move 保留原 stable ID；Cut、Paste 各自是独立 Undo，且 Undo Cut 后仍然 Paste 时不得制造 ID 冲突。
 ### 20.6.5 初版支持的普通对象
 ```text
@@ -626,20 +638,20 @@ Direct MIDI Note / Channel Event / opaque imported event
 Event Instrument Definition
 Logical Track（含 Segment 内容及 Usage/Definition binding snapshot）
 Pure MIDI Track（含 Segment 内容及 route snapshot）
-Logical Parameter Lane, Point and Curve content
+Logical Parameter Lane and discrete Step points
 SubVoice timeline events
 Ordinary Conductor events
 Compatible ordered content
 ```
 普通入口覆盖现有可复制对象，包括已有 SubVoice、参数定义与映射、Mapping Step/Chain/Function、Envelope、曲线和乐器变化包装入口，保留必需依赖、raw 关联和 ABI v3 限制。不新增原先没有的入口，不复制 Project Settings、SoundFont 或整个项目。
 
-Logical Note 与 Direct MIDI Note 允许跨类型 Paste，只转换 relative tick、gate、key 和 NoteOn/instance velocity；Logical→Direct 的 NoteOff velocity 为 0，Direct→Logical 丢弃 NoteOff velocity。Segment 使用第 20.6.14 节的正式转换；独立 Parameter/Event 不做跨类型猜测转换。
+Logical Note 与 Direct MIDI Note 允许跨类型 Paste，只转换 relative tick、gate、key 和 NoteOn/instance velocity；Logical→Direct 的 NoteOff velocity 为 0，Direct→Logical 丢弃 NoteOff velocity。Segment 使用第 20.6.14 节的正式转换；独立数值事件点只按 §20.6.8 的明确目标转换。
 ### 20.6.6 Segment Payload
 包含：
 ```text
 Active crop window
 All Logical Notes
-All Logical Parameter Lanes, Points and Curves
+All Logical Parameter Lanes and discrete Step points
 Hidden content outside the crop window
 Broken and inapplicable data
 ```
@@ -653,15 +665,32 @@ Other source Tracks     -> preserve relative track offsets
 
 Segment 编辑页的上方 Segments 是独立的**单轨**入口。Copy／Cut 仅取上方所选本轨的段，保留同样的完整快照。Paste 只收来自一条实际源轨的一个或多个段，忽略侧栏操作选轨和 Arrangement 回退目标；最早段对齐上方全曲蓝线，Paste Here 取按下的绝对 Tick，不再吸附。来自多条实际轨的整包（含同名、同 Root 或 Usage）拒绝，提示去 Arrangement；不拆包、换轨或退回下方。类型、依赖、时间与损失仍按 §20.6.11/14。菜单、快捷键和工具一致；目标修订、页、轨、区域、选区与槽代不匹配拒绝，确认不能改投新代。成功只选上方实际新段，不自动开页。Cut 删除本页时按 owner 失效关页，不向接替页发布选择。
 ### 20.6.8 Logical Parameter 内容
-不按名称、类型或显示范围自动匹配。
-独立 Parameter 内容只有 exact target 有效时才可 Paste。
-必须区分：
-```text
-Whole Lane
-Lane Content
-```
+整条 Lane、其结构内容和独立事件点是不同的载荷。前两者仍须验证正式目标与依赖，不按名称、显示范围或相似类型自动匹配。以下只规定独立点，不迁入来源 Definition、Usage、Mapping 或模板。
+
+#### 20.6.8.1 接收目标
+
+MIDI Segment、Logical Segment 和 SubVoice 的可表示数值点支持三者内及彼此间粘贴，包括同项目、跨项目、跨窗口和不同 TPQN。使用原有 `Ctrl+V`、Paste 和有坐标时的 Paste Here。Lane 上直接指定目标和分量；主卷帘或 List 只能借用本页已展开、当前可见、已建且可写的数值 Lane，List 不提供 Paste Here。提示实际去向。收起、未建、失效、只读或处于 Vel. / Inst. 时，不得暗建、退回来源或借用另一页。
+
+- CC、压力、Pitch Bend、逻辑 Integer / Double 和目标模型支持的指定 RPN / NRPN 等只转时间和数值，目标决定 CC、Key 和参数编号。Program、Bank 分量、模式切换和协议命令等有副作用时须提示并确认；原始 CC 不按相邻次序拼成别的类型。
+- 复合记录只转明确且可独立写入、不破坏其他字段的分量，否则仅限原有精确路径。枚举只允许数值与名称对应表一致的枚举。完整 Inst.、Vel.、Opaque、音符、Conductor 和曲线不作标量转换。不得绕开宿主合法目标、只读或完整性限制。
+
+#### 20.6.8.2 数值策略
+
+同域同语义保留原值和精度。比较各来源与目的的完整合法域；若按值可用范围不同，或等比与按值可能产生不同结果，整批询问一次并允许取消，即使本批数值恰好相同。仅显示偏移且结果等价不问。每个来源按自身定义换算：
+
+1. **等比**：使用完整值域而非选区极值。两端均为双极时按各自中点分两段，保持中点和两端；否则按端点比例。没有有效跨度时不捏造比例。
+2. **按值丢弃越界** 或 **按值夹限**：使用底层值。偏移显示的 CC 还原到 0～127，Pitch Bend 统一到 0～16383（SubVoice 加 8192），逻辑参数用自身定义。先以原精度判界，再丢弃或夹限。
+3. 整数目标只在最终数值域取最近整数，半值远离零；Double 不取整。按目标模型反向编码一次。例如 CC74 显示 0 对应 raw 64，贴到 CC11 为 64；贴到弯音等比显示 0、按值显示 −8128。
+4. 通用 RPN 0 的目标结果还须符合 §8.56.2。即使转换后的整数在 14 位范围内，低 7 位 100～127 也不能直接写入，不能用普通数值夹限把它变成相邻的弯音范围。
+
+#### 20.6.8.3 时间、碰撞与提交
+
+- 按 §20.6.11 从原最早 Tick 投影，再丢弃授权舍弃的点，不能重新锚定。非法来源、时间溢出和无效目标拒绝整批。只处理命中的目标及 Tick，不清理无关导入重复项。
+- 多来源合入一条 Lane 时，新碰撞取较晚原 Tick。同一原 Tick 有正式先后则取后；无正式先后时，逻辑参数取源 Segment 参数 Lane 顺序中靠后的有效来源，同优先级普通模板数值目标按固定目标类型、编号取后。保留获胜来源中原本合法的同刻组，不拆组、不凭 UI 顺序、临时 ID 或容器遍历决定。
+- 向 SubVoice 写独立点时，不论来源，按最终幸存点最小扩长至至少 `最后 Tick + 1`，不缩短、不改原 Loop，不用已丢弃点撑长。整个 SubVoice 的规则另见 §10.14.5。
+- 以同一不可变计划汇总去向、写入、丢弃、夹限、归并、覆盖、解组与有限示例；多来源、损失或特殊风险须按批确认。完整包装关联按 §8.55.4 的最终成员状态处理。持有的槽代按 §20.6.3 隔离；提交前复核页面、目标、筛选、选择及修订。全部丢弃、取消、失效或失败均不改原项目、选择和历史。成功一次提交内容、关联及扩长，只选中实际幸存结果（List 未参与选择按 §18.2.8 保留）；Undo / Redo 不重读公共槽。
 ### 20.6.9 SubVoice
-现有同项目跨 SubVoice 粘贴仍按既有 owner 规则；跨项目须满足目标限制、重建合法依赖，不能让来源成为活引用。
+现有同项目跨 SubVoice 粘贴仍按既有 owner 规则；跨项目须满足目标限制、重建合法依赖，不能让来源成为活引用。独立点依 §20.6.8，Mapping Chain 与结构复制依 §8.52.5。
 ### 20.6.10 Cut
 Cut 可靠发布完整快照后才按冻结修订一次删除源对象。发布失败不删源；删除失败保源、提示仅已复制，不反向回滚公共槽。目标粘贴失败不撤销源 Cut。
 Cut + Paste 是 snapshot + Delete + Create，不保持对象身份；Definition/Logical Track/Pure MIDI Track 也遵循该规则。Header/brace Drag Move 才保持原对象及 owner stable IDs，并在一个失败原子 Undo 中完成；失败时保留原位置。
@@ -674,10 +703,10 @@ Paste 后 Clipboard 保留；不自动增加 Grid Step 偏移。
 
 - 异 TPQN 默认保节拍，可明确选择保留原 Tick。按原时间边界计算 Q(x) = x × 目标 TPQN / 源 TPQN，精确取最近整数，半值远离零；保 Tick 为恒等。整轨、模板各从零开始，独立内容从最早 Tick 起，落点不换算。段相对起止 s、e 及内容原点 o = s − ContentOffsetTick（可负）给出新相对起点 Q(s)、长度 Q(e) − Q(s)、偏移 Q(s) − Q(o) 和局部时间 Q(o + u) − Q(o)。音符由投影后起止相减，Gate 至少一 Tick。段零长仅在可合法补至一 Tick 时确认，不推移相邻段。
 - 模板长度、Loop、Pre-Roll、模板事件及曲线按模板边界投影。包络 Delay、Attack、Hold、Decay 按累计端点作差，Release 独立投影。保留非时间值、插值类型和表达式原文。不得补齐单端 Loop 草稿。模板或完整 Loop 压扁、非法边界、溢出、段重叠、歧义曲线或无法保持完整的模板 Inst. 组拒绝整批。独立 SubVoice 的宿主扩长依 §10.14.5。
-- 新碰撞以原时间及正式顺序决定：音符留先，参数和同目标标量事件留后；原本合法的同刻组不因此拆散。新增模板碰撞丢点、合法的阶段或提前量归零、循环归属、段显隐和截断变化须汇总确认。两种模式均按普通步骤实际来源及 ABI v3 的已验证依赖识别 GateLength、TemplateTick、ProjectTick 和表达式的 SegmentLocalTick，区分当前与潜在（禁用或未引用）影响；发现时汇总确认，不运行、改写表达式或猜测常数含义。
-- 确认显示模式、两侧 TPQN、总量和有限示例。拒绝、取消、过期或超预算不改目标选择、身份或历史；换模式从原快照重新准备。Redo 不再读槽或询问。相同 TPQN 沿用原路径。
+- 新碰撞以原时间及正式顺序决定：音符留先，参数和同目标标量事件留后；原本合法的同刻组不因此拆散。独立数值点同原 Tick 无正式先后时依 §20.6.8.3。新增模板碰撞丢点、合法的阶段或提前量归零、循环归属、段显隐和截断变化须汇总确认。两种模式均按普通步骤实际来源及 ABI v3 的已验证依赖识别 GateLength、TemplateTick、ProjectTick 和表达式的 SegmentLocalTick，区分当前与潜在（禁用或未引用）影响；发现时汇总确认，不运行、改写表达式或猜测常数含义。
+- 确认显示模式、两侧 TPQN、总量和有限示例。拒绝、取消、过期或超预算不改目标选择、身份或历史；换模式从原快照重新准备。Redo 不再读槽或询问。相同 TPQN 不作时间换算；目标、数值转换及碰撞规则仍适用。
 ### 20.6.12 Code Editor
-C# Code Editor 只粘贴 Plain Text 到 Draft Buffer，不自动 Apply。
+Mapping Function 表达式输入区只向对话框本地缓冲粘贴纯文本，不提交 Project；表达式限制和提交见 §18.5.4。
 外部文本、文件和未知格式不被 Workspace 猜测转换成 Midora 对象。
 ### 20.6.13 播放期间
 允许 Copy；禁止 Cut 和 Project Paste。
@@ -689,7 +718,9 @@ Arrangement 的拖动、Ctrl 复制拖动和 Segment Clipboard Paste 共用一�
 跨类型时按类型统计整个内容中的 Logical Parameter Lane/Point、Direct Channel Event、opaque Meta/SysEx，以及 MIDI→Logical 的非零 NoteOff velocity。空参数 Lane 仍是会丢失的内容。任何损失必须一次汇总确认；全零 NoteOff velocity 不额外警告。Logical→MIDI NoteOff velocity 固定 0。转换的 Note exact start+key 碰撞按冻结 source formal order 保留最早者，并把丢弃数量列入确认；不同 start 的同 key overlap 不折叠。
 
 先在后台冻结来源修订并分析，用户确认后才建立完整 detached target。非法目标 Track、未绑定的 Logical Track、Segment overlap、range/结构错误、取消或修订失效均保持源不变。Move 的源删除与目标发布属于同一事务，不能先删后尝试。成功只产生一个 Undo，选择转换后的目标；Copy/Paste 使用新 ID，Move 保持可保留对象身份并提供确定结果映射，Undo 完整恢复旧模型和选择。
+
 ---
+
 ## 20.7 Context Menus
 ### 20.7.1 定位
 Context Menu 是现有命令的辅助入口，不建立第二套命令语义。
@@ -749,7 +780,9 @@ Resolve Broken Reference
 
 三种钢琴卷帘的混合 Note/Event 选择提供显式 `For Notes >` 与 `For Events >` 子菜单；这些命令只处理打开菜单时冻结的对应类型子集，不是隐式部分成功。普通 Copy/Cut 及类型专属 Ctrl+E/Q/T 禁用；Delete 对全部选中对象一次原子删除。非音符内部再按共同合法能力开放命令；混合 Lane/数值域或含 Opaque 时不得套用错误的单值解释。
 
-显式类型操作成功后，未处理类型保持选中；结果对象按既有碰撞/删除规则选择。Undo 恢复操作前完整选择，Redo 恢复结果与未处理子集。菜单准备、Properties、复制/剪切、编辑与选择投影都必须在 source/selection 修订边界内，取消或失效时零发布；播放/任务锁下只允许选择、Locate 和只读 Properties。
+显式类型操作成功后，未处理类型保持选中；结果对象按既有碰撞/删除规则选择。Undo 恢复操作前完整选择，Redo 恢复结果与未处理子集。菜单准备、Properties、复制/剪切、编辑与选择投影都必须在 source/selection 修订边界内，取消或失效时零发布；播放/任务锁下仍须按 §20.3.14、§20.6.13 和具体任务互斥规则判定可用的只读操作。
+
+当前事件画布参与同一 owner 跨 Lane 的纯事件选择时，`Ctrl+C`、`Ctrl+X`、`Ctrl+P` 和 Delete 使用完整选择及共同能力，与菜单和浮动工具一致。Batch Edit、水平翻转、Scale 等不适用时只禁用对应按钮，不只取当前 Lane，也不整体禁止其他可用命令。List 发起的命令先限定 §18.2.8 的筛选作用域。
 ### 20.7.8 Clipboard
 Paste 是否可用由以下共同决定：
 ```text
@@ -891,7 +924,9 @@ Close Other Tabs
 ### 20.7.11 播放与任务锁定
 播放期间允许 Open、只读 Properties、Go to Source、Copy 和纯查看命令；Project 编辑命令 Disabled，Properties 内全部 Project-backed 输入 Disabled。
 模态任务和 Audio Render 完全锁定期间，主窗口 Context Menu 不可用。
+
 ---
+
 ## 20.8 Naming and Inline Rename
 ### 20.8.1 Inline Rename
 ```text
@@ -937,6 +972,7 @@ Control characters that break single-line or persistence semantics
 ```
 第 17～20 章的 UI 与交互规格 不任意规定最大长度；若最终 schema 有上限，所有入口统一验证并禁止静默截断。
 ### 20.8.4 名称表
+
 | 对象 | 是否可空 | 唯一性 | Rename |
 |---|---:|---|---:|
 | Project Name | 是 | 不适用 | Project Settings |
@@ -954,6 +990,7 @@ Control characters that break single-line or persistence semantics
 | Fixed top-level node | 固定名称 | 不适用 | 否 |
 | Damaged Placeholder | 名称快照只读 | 不适用 | 否 |
 | Broken Last Known Name | 只读提示 | 不适用 | 否 |
+
 要求唯一的名称比较：
 ```text
 Trimmed
@@ -1009,21 +1046,24 @@ Export and Render name preview
 ### 20.8.9 Undo
 一次成功 Rename 形成一次 Project Undo。
 Inline 字段有焦点时 Ctrl+Z / Ctrl+Y 操作本地文本；提交后由 Project Undo 撤销名称。
+
 ---
+
 ## 20.9 Search Behavior
 ### 20.9.1 初版搜索类型
 ```text
 Collection Filter
 Diagnostics Search
+Structured Filter in current piano roll List (§18.2.8)
 ```
 初版不提供：
 ```text
 Global Project Search
 Full-text Project Search
-Search all MIDI events
-Search Notes by pitch or velocity
+Project-wide MIDI event search
+Project-wide Note search by pitch or velocity
 Search Segments by content
-Search Logical Parameter Points
+Project-wide Logical Parameter Point search
 Find in all Mapping Functions
 Saved Search
 Fuzzy Search
@@ -1039,10 +1079,10 @@ Trim query leading and trailing whitespace
 Preserve current view order
 No relevance reordering
 ```
-不解释通配符、逻辑运算符、字段语法或正则表达式。
+普通集合文本查询不解释通配符、逻辑运算符、字段语法或正则表达式。List 使用 §18.2.8 的专用字段筛选，不是通用文本查询。
 支持 Unicode。
 ### 20.9.3 状态归属
-搜索词和筛选属于 Project Session UI State：
+普通集合查询及 List 筛选仅在会话中生效。§17.2.3 批准的导航值（如 Diagnostics 当前搜索、筛选与页码）可随视图保存，不含历史或结果。其他搜索状态：
 - 不保存进 `.midora`；
 - 不进入 Undo / Redo；
 - 不标记 Modified；
@@ -1054,15 +1094,10 @@ No relevance reordering
 - 通过稳定 ID 保持 Selection；
 - 不自动选择其他结果；
 - Workspace Selection 继续按稳定 ID 保留；所属编辑器可显示 Hidden Selection Notice；
-- 显示 Hidden Selection Notice；
 - `Show Selected` 可清除文字查询以重新显示对象。
 ### 20.9.5 键盘
-```text
-Ctrl+F in Function Editor -> Find in Draft Buffer
-Ctrl+F in searchable collection -> focus local Search field
-Ctrl+F in Diagnostics -> focus Diagnostics Search
-Other context -> No Action
-```
+普通可搜索集合和 Diagnostics 保留各自的搜索框和搜索行为，初版不要求 `Ctrl+F` 聚焦搜索框，也不在此为它另配命令（[Q-SRS02](../maintenance/srs-consistency.md#q-srs02)）。此决定与 Mapping Function 输入区、全局查找和诊断导航无关。
+
 Search Field：
 ```text
 Escape with query -> clear text query
@@ -1088,23 +1123,20 @@ Global Status Bar 的 Whole Project 计数不受搜索影响。
 Picker 搜索只作用于当前合法对象类型。
 名称可能重复时显示足够上下文，例如 Track 顺序、绑定 Instrument 或 Envelope 所属 Instrument。
 多选 Picker 中，被搜索隐藏的已勾选对象保持选中，并显示总选择数量。
-### 20.9.9 Function Find
-作用于当前 Draft Buffer：
-```text
-Ctrl+F       -> open Find
-Enter        -> next match
-Shift+Enter  -> previous match
-Escape       -> close Find
-```
-初版至少支持 Plain Text、Case-sensitive Toggle 和 Whole Word Toggle，不要求 Regex。
+### 20.9.9 Mapping Function 输入区
+
+§18.5.4 的单表达式模态编辑器不提供独立 Find 命令或 `Ctrl+F` 查找条。不得把输入区的按键转送给背景集合。
 ### 20.9.10 播放与任务
 播放期间允许搜索和导航结果，但 Project 编辑命令仍 Disabled。
 模态任务期间主窗口搜索不可用；Dialog 可以拥有自己的本地搜索。
 Audio Render 完全锁定期间不允许主窗口搜索。
+
 ---
+
 ## 20.10 Empty、Disabled、Loading、Error 与 Damaged States
 ### 20.10.1 状态分类
 必须严格区分：
+
 | 状态 | 含义 |
 |---|---|
 | Empty | 合法对象或集合当前无内容 |
@@ -1113,6 +1145,7 @@ Audio Render 完全锁定期间不允许主窗口搜索。
 | Error | 操作或资源失败 |
 | Damaged | 持久化内容无法正常读取 |
 | No Results | 搜索或筛选无匹配 |
+
 同一空白画面不得同时表达这些不同状态。
 ### 20.10.2 Empty State 统一结构
 ```text
@@ -1223,7 +1256,9 @@ This object could not be loaded as a normal project item.
 Remove Object
 ```
 不得显示普通空编辑器，也不允许在 Placeholder 中创建正常子对象。
+
 ---
+
 ## 20.11 Error and Validation Presentation
 ### 20.11.1 呈现层级
 ```text
@@ -1305,15 +1340,14 @@ Outcome: Compile Blocked by Policy
 ### 20.11.6 诊断过期
 Project 发生相关修改后，旧结果必须显示为 Outdated、Resolved、Previous Compile 或 Runtime History，不能继续伪装为当前结果。
 旧结果不得决定当前 Play、Export 或 Render 是否允许开始。
-### 20.11.7 C# Draft 与 Applied Version
-Draft 本地错误显示在 Code Editor，并标注 Draft。
-Project Diagnostics 对应 Applied Version。
-未引用 Function 的代码错误不阻止整曲编译；实际编译路径使用的 Function 错误按编译规则成为 Error；运行时异常中止当前流程并进入 Runtime History。
+### 20.11.7 Mapping Function 验证
+
+输入中及 Validate / OK 的反馈属于 §18.5.4 当前对话框。Project Diagnostics 只针对已提交版本；是否影响消费由第 9、12 章按引用和实际参与范围判定。不得将尚未提交的表达式错误写成正式编译结果。
 ### 20.11.8 Broken、Incompatible 与 Damaged
 #### 20.11.8.1 Broken Reference
 目标不存在；显示 Last Known Name 和预期类型，可选择 Replacement 或删除 Broken Data。
 #### 20.11.8.2 Incompatible
-数据存在，但当前设置使其不可用；保留并 Disabled，兼容设置恢复后继续使用。
+保留源值，限制不兼容的编辑；恢复兼容设置后可继续使用。Disabled 是控件状态，不表示已禁用底层数据或可跳过 §12.16.2 的编译校验。
 #### 20.11.8.3 Damaged
 持久化内容无法读取；使用专用 Damaged 页面，不能显示为空对象。
 ### 20.11.9 Task Validation
@@ -1325,7 +1359,11 @@ Project Diagnostics 对应 Applied Version。
 - 不连续弹多条错误 Dialog。
 正式任务阶段：问题进入 Task Log、Task Diagnostics 和 Output Item Status。
 ### 20.11.10 Blocking Dialog
-仅用于无法安全继续且用户必须确认或选择的情况，例如：
+明确发起的命令被拒绝、失败、仅部分完成或提交结果不确定时，必须在撤下相关进度界面后明确告知一次，不能只显示右下角提示。适用范围包括菜单、快捷键、浮动工具、拖动和剪贴板；即使在 §17.5 的延迟内结束也适用。
+
+- 使用所属模态对话框、既有结果窗或一次阻塞提示；失败状态标红并给出原因，权限、占用、损坏、不兼容等不得伪装为空。区分「只复制未剪切」「已提交但刷新失败」「项目已打开但音频不可用」等真实结果，不能引导盲目重复提交。
+- 主动取消、空剪贴板、无操作、输入中内联校验不算执行失败。后台刷新、预取、被替换的结果与可恢复状态不主动反复弹窗。诊断、警告和导出结果仍按各自章节呈现，不重复通知。
+- 需要用户确认或决定如何继续的典型情况：
 ```text
 Project cannot be opened
 Save failed
@@ -1352,7 +1390,7 @@ Temporary device issue
 Audio cache retention disabled
 Audio cache entry corrupt and rebuilt
 ```
-显示于 Status Bar、Bottom Runtime Panel 或 Runtime History；不自动成为 Project Error。
+可恢复的状态显示于 Status Bar、相关运行时详情或 Runtime History；不自动成为 Project Error。
 不可恢复错误执行 Stop 类清理，保留来源和上下文，不修改 Project。
 Buffering 是可恢复播放状态，不弹 Error Dialog。
 ### 20.11.12 非干扰
@@ -1375,9 +1413,12 @@ No celebration animations
 No general-purpose toast system requirement
 ```
 短暂成功信息使用 Status Bar；持续状态使用 Notice Bar。
+
 ---
+
 ## 20.12 Shortcut Conflict Resolution
 ### 20.12.1 初版快捷键表
+
 | 快捷键 | 命令 | 作用范围 |
 |---|---|---|
 | `Ctrl+N` | New Project | Global |
@@ -1391,23 +1432,27 @@ No general-purpose toast system requirement
 | `Ctrl+V` | Paste | Focus-sensitive |
 | `Ctrl+A` | Select All | Focus-sensitive |
 | `Ctrl+D` | Duplicate Selection | Focused object scope |
-| `Ctrl+F` | Local Search / Find | Focus-sensitive |
 | `Ctrl+P` | Open Properties for the active supported target | Focus-sensitive |
+| `Ctrl+E` | Batch Edit | 支持该操作的完整选择 |
+| `Ctrl+Q` | Scale | 支持该操作的完整选择 |
+| `Ctrl+T` | Transpose | 支持移调的完整选择 |
+| `Ctrl+Shift+A` | Deselect All | 当前可取消选择的对象范围或轨道操作选区 |
 | `Ctrl+Tab` | Next Workspace Tab | Main Window |
 | `Ctrl+Shift+Tab` | Previous Workspace Tab | Main Window |
 | `F2` | Rename Focused Object | Focused object scope |
 | `Delete` | Delete Focused Selection | Focused object scope |
-| `F4` | Next Active Diagnostic | Main Window |
-| `Shift+F4` | Previous Active Diagnostic | Main Window |
-| `F6` | Next Main UI Region | Main Window |
-| `Shift+F6` | Previous Main UI Region | Main Window |
+| `F4` | Next Active Diagnostic（延期） | Main Window |
+| `Shift+F4` | Previous Active Diagnostic（延期） | Main Window |
+| `F12` | About | Main Window |
+| `A` | Toggle Snap | 当前支持 Snap 的编辑区；区分钢琴卷帘与下部 Lane，包含 Conductor |
 | `D` | Draw Tool | Active Arrangement / Segment / SubVoice Timeline Workspace |
 | `S` | Select Tool | Active Arrangement / Segment / SubVoice Timeline Workspace |
 | `E` | Erase Tool | Active Arrangement / Segment / SubVoice Timeline Workspace |
 | `T` | Selection Tools 显示／隐藏（§20.4.12） | 当前活动编辑区域存在适用选择时，包括适用的 Lane 与 Conductor |
-| `Space` | Play / Stop | Explicit Timeline Context only |
+| `Space` | Play / Stop | 主窗口全局，受 §20.12.6 的输入例外约束 |
 | `Escape` | Cancel innermost temporary state | Context-sensitive |
 | `Alt+F4` | Close active window / Exit request | Application or active Dialog |
+
 初版不增加表外的其他默认全局快捷键。
 ### 20.12.2 Ctrl+S
 `Ctrl+S`、Global Save Button 和 `File > Save Project` 始终保存 Project。Mapping Function 模态对话框只由其 `OK` 提交本地编辑缓冲；对话框内不得把 `Ctrl+S` 重新解释为 Apply。
@@ -1426,14 +1471,16 @@ Project 对象区域使用 Project Clipboard 命令。
 ### 20.12.5 Ctrl+D、Delete、F2
 只针对当前焦点区域。
 Text / Code Editor 不触发 Project Duplicate、Delete 或 Rename。
-F2 在 Segment、Project End Marker、Conductor 固定行、Damaged Placeholder、多选或文本编辑器中 No Action。Event Instruments pane 的 Definition 与 Arrangement Logical/Pure MIDI Track 支持 F2 Rename；Usage/Root 不可直接重命名。
+F2 在 Segment、Project End Marker、Conductor 固定行、Damaged Placeholder、多选或文本编辑器中 No Action。Event Instruments pane 的 Definition 与两栏的单条 Logical/Pure MIDI Track 支持 F2 Rename；Usage/Root 不可直接重命名。
 
-`Ctrl+D` 作用于单条 Logical Track 时执行普通独立 `Duplicate`，不得隐式加入源 Usage。`Duplicate and Share State` 是显式 Track 命令，初版不为其注册默认全局快捷键。 在两栏轨头多选时执行 §24.8.5 就近副本。Ctrl+A / Ctrl+Shift+A 全选 / 取消操作选轨；Ctrl+P 编辑这些轨的共同属性。
+`Ctrl+D` 作用于单条 Logical Track 时执行普通独立 `Duplicate`，不得隐式加入源 Usage。`Duplicate and Share State` 是显式 Track 命令，初版不为其注册默认全局快捷键。在两栏轨头多选时执行 §24.8.5 就近副本。Ctrl+A / Ctrl+Shift+A 全选 / 取消操作选轨；Ctrl+P 编辑这些轨的共同属性。
 ### 20.12.6 Space
 主窗口没有活动 Modal、Popup、Menu 或本地编辑会话，且焦点不在 TextBox、PasswordBox、RichTextBox 或代码编辑器时：
 ```text
 Stopped                    -> Play
 Preparing / Playing / Buffering -> Stop
+Active keyboard preview    -> Stop preview only
+Stopping                   -> No new playback
 ```
 Button、Checkbox、Tree、List、非文本 Properties 表面、Diagnostics、Settings 与 Status Bar 不再优先消费 Space；这些区域的 Space 执行全局 Play / Stop。文本输入、代码输入、打开的菜单/Popup 和 Modal Dialog 仍优先处理 Space。
 初版没有 Pause。
@@ -1471,12 +1518,12 @@ Tab / Shift+Tab 在当前焦点范围内移动；单行 Mapping Function 表达�
 F4       -> Next Active Diagnostic
 Shift+F4 -> Previous Active Diagnostic
 ```
-使用 Global Active Diagnostics，不受 Diagnostics Workspace 当前搜索隐藏影响。
+使用 Global Active Diagnostics，不受 Diagnostics Workspace 当前搜索隐藏影响。这对快捷键保留为延期需求，不表示当前版本已注册。
 ### 20.12.10 Alt
 ```text
 Alt+Drag on Segment / Note -> force Move regardless of Body / Resize hit region
 Ctrl+Alt+Drag              -> force Copy+Move where Copy Drag is supported
-Alt+Left Drag in Velocity  -> force free trace regardless of direct bar hit
+Alt+Left Drag (Draw, value trace supported) -> force current trace shape over a direct hit
 Alt+F4                     -> system close or task-specific close request
 ```
 Alt 不绕过 Timeline Snap。需要 1 tick 操作粒度时关闭 Snap。
@@ -1499,9 +1546,7 @@ Backspace 不删除 Project 对象、不返回导航、不关闭 Tab。
 ```text
 Ctrl+W
 Ctrl+Shift+W
-Ctrl+Q
 Ctrl+R
-Ctrl+E
 Ctrl+M
 Ctrl+Shift+F
 Alt+Left
@@ -1515,13 +1560,15 @@ Global Reset Playback Engine shortcut
 ```
 特别是 `Ctrl+W` 在任何 Workspace、Dialog 或 Project 状态都完全不注册。
 
-`D`、`S`、`E` 是上一表批准的主模式单键快捷键。它们只在无修饰键、主窗口无活动 Modal / Popup / Menu / Inline Editing Session，且焦点不在 TextBox、PasswordBox、RichTextBox、ComboBox 或代码编辑器时生效；否则按焦点控件的文本输入或本地交互处理，不得切换背景 Workspace 工具。 `T` 只控制浮动工具而非主模式，同样受上述输入限制；输入法组合输入、已有手势捕获、键盘自动重复时不响应。`Ctrl+T` 与 Esc 语义不变。
+`D`、`S`、`E` 是上一表批准的主模式单键快捷键。它们只在无修饰键、主窗口无活动 Modal / Popup / Menu / Inline Editing Session，且焦点不在 TextBox、PasswordBox、RichTextBox、ComboBox 或代码编辑器时生效；否则按焦点控件的文本输入或本地交互处理，不得切换背景 Workspace 工具。`A` 只切换当前编辑区的 Snap，`T` 只控制浮动工具，均不切换主模式，同样受上述输入限制；输入法组合输入、已有手势捕获、键盘自动重复时不响应。`Ctrl+T` 与 Esc 语义不变。
 
 主窗口必须按当前键盘焦点控制 Windows Input Method：`TextBox`、`RichTextBox`、`PasswordBox`、可编辑 `ComboBox` 及其内部编辑元素启用 IME，其他焦点目标禁用 IME。焦点进入或离开真实文本编辑控件时必须立即恢复对应状态，使中文输入法不能截获非文本 Workspace 的 `D` / `S` / `E`，同时不妨碍文本输入。该规则只设置当前 WPF 焦点目标的 `InputMethod.IsInputMethodEnabled`，不得切换、关闭或持久修改用户的系统输入法、Preferred IME State 或输入语言。
 ### 20.12.14 无效快捷键反馈
 可预期的 No Action 不弹窗、不播放声音。
 持续锁定导致命令不可用时，可在 Status Bar 短暂显示原因。
+
 ---
+
 ## 20.13 UI Language and Numeric Formatting
 ### 20.13.1 界面语言
 初版固定 English UI：
@@ -1551,6 +1598,7 @@ Integer 和 Double 是明确字段类型；Integer 不接受 `1.0` 并静默转�
 非法输入不提交、不 Clamp、不创建 Undo；失焦恢复最后合法值。
 
 唯一已批准例外是 Event Instrument 与 SubVoice 的 Initial State MIDI 数值：输入必须先满足整数语法；语法正确但超出该正式 MIDI target 值域时，在提交前自动 Clamp 到目标下/上界。格式错误、目标类型不支持或引用失效仍拒绝；Clamp 后与原值相同时不创建 Undo，发生实际变化时整个 Dialog 仍只提交一个原子命令。
+参数号属于身份，不适用数值 Clamp。通用 RPN 0 按 14 位数值域处理后仍须检查组合合法性；低 7 位为 100～127 则拒绝，不能当作专用音分输入自动修成 99。单独填写专用音分字段时仍按该字段的 0～99 边界处理（§8.56.2、§8.61）。
 
 Double 显示去除无意义尾随零并避免浮点噪声，但显示格式不得修改内部值。
 单位显示在字段外。
@@ -1590,7 +1638,9 @@ Mixed、Inherited、Default 和 Override 使用状态文字，不用特殊数值
 ### 20.13.8 排序
 数值列按真实数值排序；音乐位置按 absolute tick 排序。
 UI 格式与 `.midora` 序列化格式严格分离。
+
 ---
+
 ## 20.14 UI Preference Persistence
 ### 20.14.1 保存位置
 Application Preferences 自动保存于 `<ProgramRoot>\Data\Preferences`；Recent、Catalogs、Presets 与 Diagnostics 分别保存于 `<ProgramRoot>\Data\Recent|Catalogs|Presets|Diagnostics`。Midora 不探测、不读取、不迁移旧 `%LOCALAPPDATA%\Midora`，也不在写失败时 fallback 到用户目录或系统临时目录。
@@ -1600,7 +1650,6 @@ Preference 自动保存不等于 Project Autosave。
 Window position and maximized state
 Major splitters
 Follow Playback preference
-Default lane height
 Recent directories by picker purpose
 Selected playback output device ID or System Default choice
 Playback Master Volume
@@ -1611,11 +1660,11 @@ Device Buffer Request
 Realtime Maximum Sample Voices per Unit Stream
 Maximum Reusable Audio Cache Bytes
 Ordered SoundFont list and target mappings
-Appearance Language
+Appearance Language, event lane lines and velocity brightness settings (§17.2.2)
 ```
 ### 20.14.3 不持久化内容
 
-以下内容不进入 Application Preferences；除第 3.11、16.33 节显式允许的 Project presentation 外，也不进入 `.midora`：
+以下内容不进入 Application Preferences；除第 3.11、16.7.5 节显式允许的 Project presentation 外，也不进入 `.midora`：
 ```text
 Current Tool
 Zoom
@@ -1647,15 +1696,22 @@ Audio cache transient 当前与峰值占用
 Audio cache session 路径、retention 状态和 Warning
 ```
 ### 20.14.4 Recent Directories
-分别保存：
-```text
-Open Project
-Save and Save Copy
-SoundFont
-MIDI Export
-Audio Render
-```
-仅作为 File Picker 起始位置，不是 Project 默认输出路径。
+以选择器的**业务用途**为键，保存在程序根目录下 `Data/Preferences/file-picker-directories.json`，与 Recent Projects、任务参数和 Project 分离。以下十项彼此独立：
+
+1. 打开 Project（含 ZIP）；
+2. 打开 MIDI 为新项目；
+3. 新建时立即保存；
+4. 首次保存；
+5. 保存副本；
+6. 添加 SoundFont（含多选）；
+7. Catalog 导入；
+8. Catalog 导出；
+9. MIDI 导出；
+10. 音频导出。
+
+同类导出的文件和目录选择共用一个起始目录。确认时取最终文件所在目录或所选文件夹；取消时只可记住本次实际进入且仍可访问的最后一个本地目录。初始定位、仅高亮、未提交的文件名、外部拖入、命令行或 Recent 打开均不算导航。不可用、虚拟或离线位置不强行连接；无适用目录时保留原记忆。
+
+每种用途独立处理并发更新。确认即更新修订（即使路径相同）；取消仅在该用途自对话框打开后未变时写入。旧五类路径只作缺项时的只读回退。记录失败不覆盖损坏数据、不重做打开或保存；目录不表示最近项目、默认文件名或覆盖授权。
 ### 20.14.5 禁止持久化的决定
 以下决定绝不保存：
 ```text
@@ -1704,7 +1760,9 @@ Playback Limiter: Enabled
 Stop Cursor Behavior: Return to Playback Start
 Language: English
 ```
+
 ---
+
 ## 20.15 Window Sizing and 100% DPI Boundary
 ### 20.15.1 正式验收环境
 ```text
@@ -1748,7 +1806,7 @@ Timeline Toolbar 的 Grid / Snap 选择框只显示 `Bar` 或简写分数（例�
 
 主菜单置于标题栏时，固定 29-pixel 高的一级菜单容器必须作为整体在 36-pixel 标题栏内纵向居中；标题栏不显示额外 `MIDORA` 文本或 Main Menu 两侧竖向分割线，Application mark、Main Menu 与 Project display name 通过留白分组。Project display name 与 Main Menu 保持 8-pixel 外间距并使用 12-pixel 字号；外框不固定高度且不设置 Padding，按水平居中的文本 `8,2` Margin 与 1-pixel 边框自动测量，整体垂直居中，文本和圆角外框分别使用 `Brush.Text.Tertiary` 与 `Brush.Border`。Hover、键盘高亮和子菜单打开状态使用完整四角圆角背景。菜单和窗口控制按钮必须标记为 WindowChrome 交互区域，点击不得触发窗口 DragMove；标题栏其余空白仍可拖动。
 
-Arrangement Segment 使用较深的低饱和蓝灰色；选中 Segment 使用同色系强调边框和更深背景，Note Preview 使用高亮但低饱和的蓝灰色。Segment Piano Roll 的 active range 保留基础键位底色，界外范围进一步压暗；未选中 Note 使用高亮蓝灰色，选中 Note 的红色填充与红色边框保持不变。Velocity 未选中柱使用相同蓝灰色，选中 Note 对应柱使用红色；每个 Note 只在 start tick 显示固定窄柱，柱顶显示明显更宽的方形 onset marker，柱宽不得随 Note 长度变化。Piano Roll 白键行使用较亮底色、黑键行使用较暗底色；Segment 与 SubVoice Pitch Ruler 使用完整白键和较短黑键的钢琴外观，并且只在每个八度 C 键显示符合 MIDI 60 = C4 的音名。空 Timeline 不显示覆盖画布的 `No timeline content` 卡片。Disabled Ghost Button 不保留背景或边框。Transport 的位置与 BPM 使用亮色并以竖向分割线分隔；Play 图标不得裁切。Parameter / Event Lane 不显示额外白色外框。数值标尺顶部和底部标签不得被视口裁切。
+Arrangement Segment 使用较深的低饱和蓝灰色；选中 Segment 使用同色系强调边框和更深背景，Note Preview 使用高亮但低饱和的蓝灰色。Segment Piano Roll 的 active range 保留基础键位底色，界外范围进一步压暗；未选中 Note 以蓝灰色为基色并按 §18.2 显示力度亮度，选中 Note 的红色填充与红色边框保持不变。Velocity 未选中柱使用蓝灰色基色，选中 Note 对应柱使用红色；每个 Note 只在 start tick 显示固定窄柱，柱顶显示明显更宽的方形 onset marker，柱宽不得随 Note 长度变化。Piano Roll 白键行使用较亮底色、黑键行使用较暗底色；Segment 与 SubVoice Pitch Ruler 使用完整白键和较短黑键的钢琴外观，并且只在每个八度 C 键显示符合 MIDI 60 = C4 的音名。空 Timeline 不显示覆盖画布的 `No timeline content` 卡片。Disabled Ghost Button 不保留背景或边框。Transport 的位置与 BPM 使用亮色并以竖向分割线分隔；Play 图标不得裁切。Parameter / Event Lane 不显示额外白色外框。数值标尺顶部和底部标签不得被视口裁切。
 
 Velocity 低水平缩放时，onset marker 仍保持固定 device-size、不得因 Note 长度压缩或相邻柱合并而选择性消失。Event Instrument 底部 Preview Keyboard 的 velocity 必须按实际命中的键自身可见长度归一化；黑键不能复用白键全高计算，否则黑键底端无法达到最大 velocity。
 
@@ -1793,7 +1851,9 @@ Mixed DPI
 Non-100% DPI validation
 Special layout tuning for scaled displays
 ```
+
 ---
+
 ## 20.16 初版基础交互可用性边界
 初版正式范围：
 ```text
@@ -1831,13 +1891,15 @@ Touch-first interaction
 Voice control
 Braille or sonification support
 ```
-现有 F6、Tab、常规快捷键和清晰焦点属于基础桌面交互能力，不代表完整辅助功能支持。
+Tab、常规快捷键和清晰焦点属于基础桌面交互能力，不代表完整辅助功能支持。
+
 ---
+
 ## 20.17 初版明确不支持的 UI 与工作流能力
 ```text
-Multiple open Projects
-Multiple Midora processes
-Multiple Main Windows
+Multiple active Projects in one UI process
+Multiple persistent Main Windows in one UI process
+Concurrent ownership of the same Project file
 Floating or detachable Workspaces
 Docking system
 Traditional Save As
@@ -1846,8 +1908,8 @@ Crash recovery
 Project repair scanner
 Global Project Search
 Project-wide Replace
-Project object clipboard across Projects
-Workspace restoration across application restart
+Live object references shared across Projects (music clipboard transfers snapshots)
+Automatic restoration of arbitrary window/session state beyond §16.7.5
 Pause
 Scrubbing
 Count-in
@@ -1864,9 +1926,11 @@ Custom UI sounds
 Non-100% DPI acceptance commitment
 Touch-first controls
 Drag-out export to Windows Explorer
-MIDI, audio or arbitrary-file import by generic drag-and-drop
+Generic file drop beyond the explicit targets and extensions of §20.5.7
 ```
+
 ---
+
 ## 20.18 跨界面一致性规则
 ### 20.18.1 Segment
 - 同一所属 Logical Track 或 Pure MIDI Track 内不允许 Segment 重叠；
@@ -1894,12 +1958,12 @@ MIDI, audio or arbitrary-file import by generic drag-and-drop
 - 不影响 MIDI Export 或 Audio Render；
 - 正式输出只服从显式 Track Selection。
 ### 20.18.5 Search 与 Selection
-Collection Search 隐藏对象时保留稳定 Selection；Editor Content Filter 隐藏对象时可从 Active Selection 移除。
+Collection Search 隐藏对象时保留稳定 Selection；Editor Content Filter 隐藏对象时可从 Active Selection 移除。List 结构化筛选属于 §18.2.8 的独立投影，不从图形选择移除对象。
 ### 20.18.6 Broken / Incompatible / Damaged
 三者不得合并：
 ```text
 Broken      -> target reference no longer exists
-Incompatible -> data exists but current setting disables its semantics
+Incompatible -> data retained; editing restrictions and compile diagnostics depend on the rule (§12.16.2)
 Damaged     -> persistent source content could not be loaded
 ```
 ### 20.18.7 SoundFont
@@ -1917,7 +1981,9 @@ Compile 和 MIDI Export 不依赖 SoundFont 加载。
 内置标签和消息为 English；用户作品文本允许 Unicode。
 ### 20.18.9 自动修复
 不得通过 UI 自动改变音乐语义、删除数据或按名称重绑。
+
 ---
+
 ## 20.19 实现与验收边界
 本章要求实现时至少保证：
 1. 主要 Workspace 的职责不重叠；
@@ -1929,16 +1995,16 @@ Compile 和 MIDI Export 不依赖 SoundFont 加载。
 7. 批量编辑、Paste 和 Drag 的 Project 修改保持原子；
 8. Broken 和 Damaged 数据不被静默删除或按名称修复；
 9. MIDI Export 和 Audio Render 显示各自不同的结果原子性；
-10. 无 SF2、空 Definition Index、空 Arrangement Track order、合法无 Usage 空壳 Track、空 Track 和空 Segment 均显示为合法空状态；
+10. 无启用的 SoundFont、空 Definition Index、空 Arrangement Track order、合法无 Usage 空壳 Track、空 Track 和空 Segment 均显示为合法空状态；
 11. 状态和错误不只依赖颜色；
 12. 后台更新不抢焦点或改变 Selection；
-13. `.midora` 只保存第 3.11、16.33 节显式版本化的 Project presentation 白名单，不保存其他 UI View State；
+13. `.midora` 只保存第 3.11、16.7.5 节显式版本化的 Project presentation 白名单，不保存其他 UI View State；
 14. 初版所有正式 UI 文案使用 English；
 15. 初版正式尺寸与布局验收以 Windows 100% DPI 为准；
 16. 三种卷帘的 Pitch Ruler 按下、换音、松开和取消使用独立纯音高提示，不创建 Project Note；
 17. Draw 放置时虚线草稿与纯音高反馈同步；输出设置有效且音频失败不改变编辑；
 18. Event Instrument / SubVoice 虚拟键盘保持因果 Gate、`Int64.MaxValue` 哨兵、未渲染前沿和实际按住时长；有效短按与取消可区分。纯音高与正式试听都遵守互斥、输出保护、零分配和清理规则；
-19. 无 SF2、已有播放任务或输出不可用时，合法单音符放置仍可提交，并且只形成一个 Project Undo。
+19. 无启用的 SoundFont、已有播放任务或输出不可用时，合法单音符放置仍可提交，并且只形成一个 Project Undo。
 20. Instrument Catalog Editor 不显示内部 ID，Cancel 零写入，Replace/Merge 在一次确认后原子保存；SF2 scan 不读取 sample payload、不重建 Worker。
 21. `Add Event Binding...` 对 current/multiple/all SubVoice 一次提交；缺 owner只建空入口、不建 tick 0 event，任一失败无 partial Project edit。
 22. Pure MIDI Track 新建/导入颜色按固定 palette 确定轮换，Duplicate继承；Logical Track override 继续只影响本 Track。

@@ -61,7 +61,7 @@ RIFF/WAVE 容器
 CompileContext
 Track 选择
 范围
-SF2 资源
+程序级启用的 SoundFont 列表、目标映射及运行时身份（§15.18）
 Playback Master Volume
 用于渲染的 Limiter 语义与参数
 本次文件采样率
@@ -73,7 +73,9 @@ Playback Master Volume
 系统级只要求语义固定，不强制通过完整 Project 深拷贝实现。
 未保存 Project 允许渲染。渲染不要求先保存，也不自动保存 Project。
 磁盘上的 `.midora` 在任务中被外部修改，不影响当前内存 Project 的本次渲染，系统不得在任务中重新读取并合并该文件。
+
 ---
+
 ## 15.2 初版渲染模式
 初版支持两种互斥模式：
 ```text
@@ -120,7 +122,9 @@ Mute / Solo 不与 Track 选择取交集。
 分轨模式中生成与范围等长的静音 WAV。
 ```
 结构合法但内容为空的 Event Instrument 不视为错误。
+
 ---
+
 ## 15.3 输出规格与可选采样率
 初版音频文件渲染规格为：
 ```text
@@ -134,7 +138,7 @@ Sample layout: stereo interleaved frames
 Byte order: RIFF/WAVE 标准 little-endian
 ```
 
-新 Project 和旧格式迁移的默认文件采样率为：
+每次打开音频渲染对话框时，任务草稿的初始文件采样率为（§15.20）：
 ```text
 48,000 Hz
 ```
@@ -189,7 +193,9 @@ DC Offset 后处理
 自动首尾静音裁剪
 ```
 输出应由文件专用音频后端直接以本次选择的采样率生成，不得先固定生成另一采样率再做最终转换。
+
 ---
+
 ## 15.4 渲染范围
 ### 15.4.1 范围表示
 音频渲染范围统一使用：
@@ -213,9 +219,10 @@ endTick 不包含普通事件
 自然结束位置应包含：
 ```text
 有效实例输出
+本次有效的 Pure MIDI 段及 Root 生命周期终点（§12.3.4）
 必要 Note Off
 允许范围内的 Release / Tail
-Segment lane 激活所需 Reset，以及 Segment End / 渲染范围硬边界的资源安全 Reset
+正式 lane 激活所需 Reset，以及实际资源或渲染范围终点的最终清理（§12.10）
 ```
 如果默认自然范围为零，例如空 Project 或 End Marker 位于 tick 0：
 ```text
@@ -249,7 +256,9 @@ Release、Tail 和合成器内部残余发声不得越过边界写入 WAV。
 WAV 首个采样对应所选范围的 `startTick`。
 非零 `startTick` 前不补从 Project tick 0 到起点的静音。
 文件内部不保存 Project 绝对 tick 偏移。
+
 ---
+
 ## 15.5 Tempo Map 与采样位置
 ### 15.5.1 tick 到 sample
 渲染使用 Conductor Track 完整 Tempo Map：
@@ -291,7 +300,9 @@ tick 顺序
 不自动拆分文件。
 不自动缩短范围。
 ```
+
 ---
+
 ## 15.6 范围起点状态与 Pre-roll
 ### 15.6.1 非音符状态恢复
 当 `startTick > 0` 时，使用 第 12 章《编译系统与 Canonical Compiled Result》 范围起点恢复规则，恢复必要状态，包括：
@@ -304,8 +315,11 @@ Pitch Bend
 Pitch Bend Range
 RPN
 NRPN
+Channel Pressure（仅 Pure MIDI）
 Logical Parameter Mapping 后的非 Note 状态
 ```
+按 §12.4.3 先恢复已采用的音色，再放回待用 Bank，最后执行范围内的原始事件。使用编译器提供的分组与顺序，不从音频流旧状态、SMF 承载轨或各字段末值重建音色。
+Pure MIDI 的参数与选择上下文、重置分界、有效模式和通道压力按同一规则消费，不补历史逐键压力；无法确定的参数影响沿用编译 Info，不由渲染器另行推断。
 ### 15.6.2 不补发范围前 Note On
 如果 Note On 已在范围开始前发生：
 ```text
@@ -322,7 +336,9 @@ Logical Parameter Mapping 后的非 Note 状态
 ```
 不会被重建到输出起点。Reverb / Chorus 本身在初版已禁用。
 实现可以在文件起点前进行不包含音乐历史的内部 DSP / 后端预热，但预热内容不得写入 WAV，也不得引入范围前音乐或合成器历史发声。
+
 ---
+
 ## 15.7 离线渲染后端
 ### 15.7.1 离线任务
 初版音频文件渲染是离线渲染：
@@ -358,12 +374,12 @@ BASS_MIDI_NOTEOFF1 启用
 BASS_ATTRIB_MIDI_SRC = 1
 BASS_ATTRIB_MIDI_CPU = 0
 每个 Unit Stream 使用本次冻结的同一 Offline Maximum Sample Voices per Unit Stream 值
-在 Preparing 预加载计划引用的 SF2 presets 或其 fallback
+Preparing 按 §6.4 预载引用的 SF2 preset / fallback、映射 source 或 SFZ 名义 source
 按本次文件采样率直接创建 / 配置
 compiled result 所需初始状态应用
 ```
 
-Event Instrument/SubVoice 路径出现 CC91 / CC93 仍表示 compiled result 不一致并导致任务级 Error。Pure MIDI Track 的合法 CC91 / CC93 必须被计划接受；由于 `BASS_MIDI_NOFX`，文件音频投影确定性忽略其 Reverb/Chorus 效果，不产生诊断。opaque imported SysEx/Meta 不送入 synth。
+Event Instrument/SubVoice 路径出现 CC91 / CC93 仍表示 compiled result 不一致并导致任务级 Error。Pure MIDI Track 的合法 CC91 / CC93 必须被计划接受；由于 `BASS_MIDI_NOFX`，文件音频投影确定性忽略其 Reverb/Chorus 效果，不产生诊断。不直接发送 opaque imported SysEx/Meta。唯一特权是编译器按 §23.13.2 识别并输出的 GS/XG Part Mode，按 §13.12.2 在正式顺序点应用，不能因离线消费而丢弃。
 ### 15.7.3 不共享活动播放状态
 音频渲染不得继承：
 ```text
@@ -418,12 +434,14 @@ Limiter 状态
 
 文件渲染使用第 13.30 节固定的内部音频子进程拓扑：
 ```text
-子进程接收冻结的 canonical compiled result、文件采样率、输出链设置、SF2 资源信息和已授权临时目标。
+子进程接收冻结的 canonical compiled result、文件采样率、输出链设置、冻结的 SoundFont 配置和已授权临时目标。
 子进程不得读取或解释 Project 源对象。
 文件专用 OutputDevice、BASS/BASSMIDI、Limiter 和流式样本写入必须位于音频子进程内；文件事务授权、最终发布结果和用户任务状态仍由主应用协调。
 控制 IPC 的轮询或批次大小不得改变采样位置、事件顺序、最终 frame 数或 RIFF/WAVE 内容语义。
 ```
+
 ---
+
 ## 15.8 音频输出链
 ### 15.8.1 统一链路
 每个输出文件采用：
@@ -438,7 +456,7 @@ canonical compiled result
 ```
 各 Unit 不因 Unit 数量自动平均、降低或归一化增益。
 ### 15.8.2 Playback Master Volume
-音频渲染使用 Project 当前正式生效的 `Playback Master Volume`。
+音频渲染使用任务开始时 Application Playback Preferences 中已生效的 `Playback Master Volume`（§13.16）。
 不使用：
 ```text
 未提交的 UI 临时滑块值
@@ -456,7 +474,7 @@ Master Volume 为静音值时，允许成功生成静音 WAV。
 不提供 Limiter bypass。
 Limiter 无法初始化时，渲染准备失败。
 ```
-即使实时播放未来允许关闭监听 Limiter，初版音频文件渲染链仍不提供绕过该最终保护处理的能力。
+§13.17 的实时监听开关即使关闭，文件渲染仍强制使用最终 Limiter。
 如果未来播放 Master / Limiter 链发生版本化变化，音频文件渲染必须同步采用相同系统语义，并通过设置或格式版本处理兼容，不得长期维护另一套隐式输出链。
 ### 15.8.4 处理顺序
 必须先按稳定 Unit key 顺序混合所有实际使用 Unit，再统一应用：
@@ -481,7 +499,9 @@ Playback Master Volume
 不得让整首音乐整体后移。
 到达硬边界后不得因内部 buffer 额外延长文件。
 ```
+
 ---
+
 ## 15.9 样本合法性与精度
 ### 15.9.1 内部精度
 本章不固定内部必须使用 float32 或 float64，只要求：
@@ -517,7 +537,9 @@ Denormal 的抑制属于实现层，但不得造成渲染失败或可感知语�
 不改变 Completed 状态。
 完整逐采样静音扫描不是初版必要条件。
 ```
+
 ---
+
 ## 15.10 文件命名
 ### 15.10.1 整曲默认名称
 整曲固定候选文件名为 `<ProjectStem>.wav`。`ProjectStem` 的来源优先级为：
@@ -573,7 +595,9 @@ Unicode 规范化别名
 用户输入 `.mp3`、`.flac` 等其他最终扩展名时，必须提示并修正或要求确认使用 `.wav`；不得把 RIFF/WAVE 内容写到误导性扩展名中。
 只要最终扩展名是 `.wav`，`song.mp3.wav` 之类名称可保留。
 分轨文件统一由系统追加 `.wav`。
+
 ---
+
 ## 15.11 输出路径与目标列表
 ### 15.11.1 目标选择
 整曲模式：
@@ -585,7 +609,7 @@ Unicode 规范化别名
 用户选择输出目录。
 系统生成每条 Track 的完整目标路径。
 ```
-输出路径不保存进 Project。整曲与分轨最近目录可以分别作为用户级或会话级状态记忆。
+输出路径不保存进 Project。目录记忆见 §15.20.4。
 ### 15.11.2 目标列表冻结
 分轨开始前，系统必须根据：
 ```text
@@ -628,7 +652,9 @@ Project 当前 Track 排序
 允许网络盘和可移动磁盘，按普通文件系统处理；断开、权限变化或写入失败正常报告，不自动切换目录。
 完整路径超过目标文件系统能力时，该输出失败并报告路径错误。整曲目标如果实际指向目录而不是文件路径，则为非法；分轨目标则必须是目录。
 符号链接、重解析点和路径规范化的安全处理属于实现层，但不得写入用户未授权目标。
+
 ---
+
 ## 15.12 文件事务
 ### 15.12.1 临时写入
 每个输出必须：
@@ -706,7 +732,9 @@ stereo
 产生文件系统 Warning。
 ```
 初版不要求全盘扫描历史临时文件，只能在明确可识别且安全的 Midora 临时位置或当前操作相关路径中处理。
+
 ---
+
 ## 15.13 多文件独立成功 / 失败
 按 Logical Track 分轨不采用整体原子性。
 规则：
@@ -719,8 +747,7 @@ Mapping Function 运行时异常：当前输出失败；分轨模式只影响实
 ```
 公共前置条件失败时，整个任务失败，例如：
 ```text
-SF2 缺失或无法加载
-内嵌 SF2 损坏
+程序级列表没有启用项，或任一启用的 SF2/SFZ、SFZ 依赖或映射加载失败
 Limiter 强制链无法初始化
 无法建立公共渲染环境
 ```
@@ -737,15 +764,19 @@ Failed
 Cancelled
 ```
 定义：
+
 | 状态 | 条件 |
 |---|---|
 | Completed | 整曲唯一输出成功；或分轨所有正式输出成功。 |
 | Completed With Errors | 多输出任务中至少一个正式输出成功、至少一个正式输出失败。 |
 | Failed | 整曲唯一输出失败；分轨全部正式输出失败；或任务级公共前置失败。 |
 | Cancelled | 用户确认取消，不论此前是否已有完整成功文件。 |
+
 Track 缺少唯一合法 parent 属于 Project 结构 Error，并在任务级公共前置阶段阻止渲染；不得忽略后继续。
 Warning 本身不触发 `Completed With Errors`。
+
 ---
+
 ## 15.14 渲染任务与模态锁定
 ### 15.14.1 单任务
 初版同一时间只允许一个音频渲染任务。
@@ -797,7 +828,9 @@ Windows 关机
 ```
 不要求阻止关机或睡眠，也不保证这些情形下完成临时文件清理。
 本节不规定渲染任务在系统睡眠后的恢复能力；工程总耗时仍按第 3.6.4 节在睡眠 / 休眠期间暂停，不能把暂停时间计入 Project。
+
 ---
+
 ## 15.15 取消
 ### 15.15.1 取消确认
 点击取消后弹出确认。
@@ -844,7 +877,9 @@ Cancelling
 不额外逐项汇总成功、失败、取消或未开始文件。
 已完整成功发布的文件仍保留。
 初版不支持断点续渲或自动恢复中断任务。
+
 ---
+
 ## 15.16 进度与结果窗口
 ### 15.16.1 进度
 初版显示：
@@ -912,7 +947,9 @@ Project 打开累计工程总耗时在渲染准备、执行和取消清理期间
 用户主动关闭后返回主窗口。
 本次诊断可以继续保留在运行期诊断面板中，直到后续操作替换或用户清除，但不保存进 Project。
 初版不提供持久化任务历史。
+
 ---
+
 ## 15.17 诊断
 ### 15.17.1 级别
 音频渲染诊断至少区分：
@@ -933,7 +970,7 @@ Info：不阻止输出。
 ```text
 编译系统
 Event Instrument / Mapping Function
-SF2 与资源验证
+程序级 SoundFont 配置与音频后端加载
 BASSMIDI 后端
 Port 混音
 Limiter / 输出链初始化
@@ -959,6 +996,7 @@ Mapping Function 或源对象
 默认先按严重级别，再按输出文件 / Logical Track 顺序和源对象位置稳定排序。
 相同诊断可以合并并显示影响次数或对象，但不得隐藏不同源对象的重要定位。
 ### 15.17.5 特定提示
+
 | 情况 | 级别 / 结果 |
 |---|---|
 | 计划文件超过 RIFF/WAVE 大小上限 | Preparing Error，整个任务不开始 |
@@ -968,10 +1006,13 @@ Mapping Function 或源对象
 | Enabled SoundFont 主路径缺失、SFZ 依赖失败或 BASSMIDI 加载/映射失败 | Preparing Error，整个任务不开始 |
 | 正式输出成功但临时文件残留 | 文件系统 Warning |
 | Warning 存在但所有正式输出成功 | 顶层仍为 Completed |
+
 Info 默认折叠展示，用户可以展开查看。
 初版不默认额外生成 `.log` 文件，也不把诊断写入 WAV 或 `.midora`。
 是否提供“导出诊断文本”留给 第 17～20 章的 UI 与交互规格 或实现层。
+
 ---
+
 ## 15.18 SoundFont 资源规则
 ### 15.18.1 无 SoundFont
 程序级 SoundFont 列表无任何 Enabled 项时禁止音频文件渲染。
@@ -1000,7 +1041,9 @@ Preparing 开始时冻结当前 Enabled 项的有序绝对路径与目标映射�
 不必使纯 MIDI canonical compiled result 失效。
 ```
 该缓存身份只是避免完整文件读取的本机性能键，不是内容完整性验证；用户在保持路径、长度和时间戳不变的情况下原地替换文件属于未检测的外部修改。
+
 ---
+
 ## 15.19 缓存与确定性
 ### 15.19.1 缓存允许范围
 可以缓存：
@@ -1052,9 +1095,9 @@ Segment/Unit raw PCM 位于 Track 选择求和、Master 和 Limiter 之前。未
 
 相同 Project revision、Audio Render CompileContext、范围和完整 key 的 exact replay 命中时，不得再次执行语义编译或 BASSMIDI 合成。跨范围复用必须包含范围冷启动上下文，不能切片包含范围前持续 Note 的连续 PCM。
 ### 15.19.4 结果稳定性
-相同 Project、SF2、CompileContext、输出链配置和软件环境下，渲染应尽量稳定一致。
+相同 Project、有效 SoundFont 配置与文件、CompileContext、输出链配置和软件环境下，渲染应尽量稳定一致。
 Midora 不主动注入随机性。
-如果 BASSMIDI 或 SF2 自身存在无法控制的随机行为：
+如果 BASSMIDI 或 SoundFont 自身存在无法控制的随机行为：
 ```text
 不承诺逐采样或逐字节完全一致。
 不要求重复渲染文件 hash 相同。
@@ -1062,7 +1105,9 @@ Midora 不主动注入随机性。
 buffer / chunk 大小不得改变音乐时间、事件顺序或可感知输出语义。
 
 涉及逐采样、逐字节或不同 block 完美一致性的音频测试，必须使用实际活动 sample voices 不超过本次 `Offline Maximum Sample Voices per Unit Stream` 的输入。达到配置上限时，允许 BASSMIDI 的固定 voice-limit 行为改变音频；不得把这种资源上限行为误判为编译器或 block-size 不确定性。
+
 ---
+
 ## 15.20 Audio Render 任务参数
 ### 15.20.1 归属
 渲染模式、范围、Track 选择、文件采样率、Offline Maximum Sample Voices per Unit Stream、输出位置与覆盖授权只属于当前 Audio Render Dialog / Task Draft。它们不是 Project 顶层对象，不进入 `.midora`、Project Undo / Redo、canonical fingerprint 或 Application Preferences。
@@ -1083,7 +1128,7 @@ Offline Maximum Sample Voices per Unit Stream = 500
 Project Default Range、Manual Range、Whole Mix 与 Per Logical Track 的正式语义保持本章前文定义。Track 删除、排序或编辑不得维护任何“默认渲染选择”集合，因为该集合不再存在。本次任务开始前必须对当前 Project 重新解析并冻结选择。
 
 ### 15.20.4 本机路径
-Whole Mix 与 Per Logical Track 的最近输出位置可以按用途保存为 Application Preference；它们不属于 Project，不进入 Undo / Redo，也不得参与音频内容 identity。
+整曲与分轨共用 §20.14.4 的音频导出目录记忆；它不属于 Project，不进入 Undo / Redo，也不得参与音频内容 identity。
 ## 15.22 RIFF/WAVE 写出系统级要求
 初版必须正确声明：
 ```text
@@ -1121,7 +1166,9 @@ Midora 私有 Chunk
 Project stable ID
 ```
 文件系统创建 / 修改时间由操作系统和写入过程自然生成，不从 Project Metadata 复制。
+
 ---
+
 ## 15.23 性能与长任务
 初版不设置人为最大渲染时长。
 实际限制由：
@@ -1165,7 +1212,9 @@ Master Volume / Limiter
 每条 Track 状态隔离
 ```
 不要求并行所有 Track，也不提供用户线程数设置。
+
 ---
+
 ## 15.24 初版明确不支持的功能
 初版不支持：
 ```text
@@ -1202,4 +1251,5 @@ Release / Tail / 合成器残余发声越过硬范围
 把 WAV 嵌入 .midora
 默认生成渲染日志文件
 ```
+
 ---

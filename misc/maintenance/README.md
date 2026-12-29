@@ -8,6 +8,8 @@
 2. 先按根 §1 读 [00 文控](../Midora-SRS-Initial-Release-v0.1/00-Table-of-Contents-and-Document-Control.md)、[22 索引](../Midora-SRS-Initial-Release-v0.1/22-Requirement-Locator-and-Cross-System-Invariants.md) 和相关正文。按 [§22.3 推荐引用方式](../Midora-SRS-Initial-Release-v0.1/22-Requirement-Locator-and-Cross-System-Invariants.md#223-推荐引用方式) 写章节号加标题或 INV 编号，附相对链接；代码位置优先用稳定符号，行号注明基线。
 3. 变更正式范围按 [§21.4 范围变更规则](../Midora-SRS-Initial-Release-v0.1/21-Initial-Release-Scope-Boundaries-and-Change-Control.md#214-范围变更规则)：记录事实、失败条件、受影响条文、方案和用户可见代价。需要决定时在原任务页提问；未经授权不改 SRS。已确认未衔接的差异标在[衔接说明](../alignment.md)，修订后注明替代范围和去处，保留原文。
 
+本轮跨章核对、已确认决策与实现差异见 [SRS 一致性修订](srs-consistency.md)。同一条规则只指定一处正文为权威定义，其他章节写适用范围、必要例外和交叉引用。更新时一并检查 00、INV、主题索引、关联决定和读取方；修订摘要、旧检查单和实现记录不得反向充当现行条款。
+
 ## 只同步变动处
 
 - `misc/` 根层只留五个导航页和非 UI 测试脚本固定读取的 JSON 基线。单篇放到最合适的主题目录，在该目录 README 加用途和入口。大型独立专项可用 `misc/<稳定短名>/README.md` 和同目录子页；在[工作索引](../workstreams.md)登记一次。仅顶层分类或入口改变才动总页。不要因完成或延期再搬家。工具说明跟工具走。

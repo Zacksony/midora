@@ -15,13 +15,15 @@ SubVoice 不独立存在于 Event Instrument Library 中
 SubVoice 不属于 Logical Track
 SubVoice 不属于 Segment
 SubVoice 不属于程序级 SoundFont 列表配置
-SubVoice 不是 SF2 preset
+SubVoice 不是 SoundFont preset
 SubVoice 不是 MIDI Track
 SubVoice 接近于 Event Instrument 内部的一条原始 MIDI Channel 抽象
 ```
 每条 SubVoice 可以拥有自己的事件内容入口。
 这些事件在编译后只作用于该 SubVoice 被分配到的 Channel Unit。
+
 ---
+
 ## 8.2 SubVoice 与 Channel Unit 的关系
 初版采用严格的一一对应资源模型：
 ```text
@@ -44,7 +46,9 @@ Note-only SubVoice 自动合并
 ```text
 只要 SubVoice 存在，系统级语义上原则计入 SubVoice 数量与单实例 Channel Unit 需求。
 ```
+
 ---
+
 ## 8.3 SubVoice 数量上限
 初版在编辑阶段硬限制单个 Event Instrument 最多包含：
 ```text
@@ -61,7 +65,9 @@ Midora 初版最多支持 256 个 Channel Units
 操作失败，并提示已达到初版上限。
 ```
 如果未来引入 SubVoice 共享、冻结、分层渲染或特殊优化，必须重新设计该限制。
+
 ---
+
 ## 8.4 SubVoice 稳定 ID
 每条 SubVoice 必须拥有内部稳定 ID。
 稳定 ID 用于：
@@ -78,7 +84,9 @@ Initial State 归属
 系统不得只依赖数组顺序识别 SubVoice。
 SubVoice 重排不应破坏内部引用。
 复制 SubVoice 时必须生成新的稳定 ID。
+
 ---
+
 ## 8.5 SubVoice 名称
 SubVoice 支持用户可见名称，但名称可选。
 规则：
@@ -101,7 +109,9 @@ SubVoice 3
 ```text
 用户名称 + 自动序号
 ```
+
 ---
+
 ## 8.6 创建 SubVoice
 用户可以在 Event Instrument 内新增 SubVoice。
 新增 SubVoice 时：
@@ -117,7 +127,9 @@ SubVoice 3
 新增操作使 Project 进入已修改状态
 ```
 新增空 SubVoice 是合法状态。
+
 ---
+
 ## 8.7 新建 Event Instrument 的默认 SubVoice
 创建新的 Event Instrument 时，系统默认生成一条 SubVoice。
 该默认 SubVoice 为空。
@@ -131,7 +143,9 @@ SubVoice 3
 可进入编辑器
 但可能不发声
 ```
+
 ---
+
 ## 8.8 删除 SubVoice
 用户可以删除 SubVoice，但初版不允许删除最后一条 SubVoice。
 删除规则：
@@ -149,7 +163,9 @@ SubVoice 3
 只允许删除空 SubVoice
 删除后保留隐藏恢复槽
 ```
+
 ---
+
 ## 8.9 复制 SubVoice
 初版支持在同一个 Event Instrument 内复制 SubVoice。
 复制规则：
@@ -163,7 +179,9 @@ SubVoice 3
 ```
 复制内容应包括该 SubVoice 内部的事件内容、显示相关设置、Initial State 设置，以及相关章节规定属于 SubVoice 的其他数据。
 具体字段由 第 16 章《.midora 文件格式与持久化》 或实现层细化。
+
 ---
+
 ## 8.10 SubVoice 手动排序
 初版支持用户手动排序 SubVoice。
 规则：
@@ -182,7 +200,9 @@ Channel Group 中 SubVoice 映射顺序
 ```
 SubVoice 顺序不应直接成为资源分配优先级策略。
 具体 Channel Unit 分配算法由第 12 章《编译系统与 Canonical Compiled Result》规定。
+
 ---
+
 ## 8.11 SubVoice 顺序与编译语义
 SubVoice 顺序可以影响确定性输出中的排序稳定性，但不应改变事件乐器的音乐语义本身。
 系统级规则：
@@ -192,7 +212,9 @@ SubVoice 顺序可用于诊断和导出可读性
 SubVoice 顺序不等于用户指定 Channel Unit 分配优先级
 SubVoice 顺序不允许绕过编译器资源分配规则
 ```
+
 ---
+
 ## 8.12 Event Instrument Root Note 与 SubVoice Effective Root Note
 Event Instrument 级仍保留 `Root Note`。
 但 第 8 章《SubVoice 与 MIDI 事件编辑》 对本规格其他章节进行细化修正：
@@ -209,7 +231,9 @@ Event Instrument 级只提供 Root Note，作为默认基准。
 如果 SubVoice 独立设置了 Root Note，则 SubVoice Effective Root Note = SubVoice Root Note
 ```
 当 SubVoice 使用独立 Root Note 时，界面上必须有明确的视觉标记，用于提示用户该 SubVoice 不再继承 Event Instrument Root Note。
+
 ---
+
 ## 8.13 Event Instrument Root Note 修改时的继承规则
 当用户修改 Event Instrument Root Note 时：
 ```text
@@ -221,7 +245,9 @@ Event Instrument 级只提供 Root Note，作为默认基准。
 继承 Event Instrument Root Note 的 SubVoice
 独立设置 Root Note 的 SubVoice
 ```
+
 ---
+
 ## 8.14 SubVoice Root Note 修改规则
 当用户修改 SubVoice Root Note 时：
 ```text
@@ -235,7 +261,9 @@ Event Instrument 级只提供 Root Note，作为默认基准。
 默认弹窗询问是否重写
 ```
 如果未来需要“修改 Root Note 并重映射已有事件”的能力，应作为显式命令设计，而不是 Root Note 修改的默认副作用。
+
 ---
+
 ## 8.15 SubVoice 默认音高映射规则
 实际音高映射规则归属于 SubVoice。
 默认 pitchDelta 计算规则：
@@ -265,7 +293,9 @@ pitchDelta = +4
 SubVoice 内模板 Note = 36
 编译后 Note = 40
 ```
+
 ---
+
 ## 8.16 默认音高映射的作用范围
 初版默认音高映射只作用于 SubVoice 内的 Note number。
 规则：
@@ -282,7 +312,9 @@ Logical Track 上 Note 音高改变
 只改变 Pitch Bend
 ```
 这种情况不应被当作 Note number 越界处理。
+
 ---
+
 ## 8.17 Note 事件是否跟随 pitchDelta
 初版允许每个 Note 事件设置是否跟随 pitchDelta。
 系统级规则：
@@ -298,7 +330,9 @@ SubVoice 内的 Note 事件也可以选择固定音高，不跟随 pitchDelta
 只通过 Pitch Bend / CC / 其他事件表达音高变化的特殊事件乐器
 ```
 具体 UI、默认值、批量设置方式和事件字段结构由 第 9 章《曲线、Logical Parameter 与映射》 / 第 17～20 章的 UI 与交互规格 细化。
+
 ---
+
 ## 8.18 Note 编译结果越界
 如果默认 Note 平移或显式音高映射最终产生非法 MIDI note number：
 ```text
@@ -324,8 +358,10 @@ SubVoice
 该规则只针对最终实际要输出的 MIDI Note number 越界。
 如果用户通过映射规则选择不改变 SubVoice 的 Note 音高，而是改用 Pitch Bend 等方式表达逻辑音高变化，则不适用本条 Note 越界规则。
 ```
-Pitch Bend、CC、RPN、NRPN 等其他事件值的合法范围与越界处理由 第 9 章《曲线、Logical Parameter 与映射》 / 第 12 章《编译系统与 Canonical Compiled Result》 / 第 15 章《音频文件渲染》 细化。
+Pitch Bend、CC、RPN、NRPN 等事件的值域与越界处理见本章、第 9 章的映射规则及第 12 章的编译校验。
+
 ---
+
 ## 8.19 音高映射归属澄清
 正式规则如下：
 ```text
@@ -334,7 +370,9 @@ Event Instrument 级只保留 Root Note 作为默认基准。
 每条 SubVoice 使用自己的 Effective Root Note 计算 pitchDelta。
 ```
 这不是删除 Root Note，也不是删除 Note → Event 映射能力，而是明确映射规则的实际归属层。
+
 ---
+
 ## 8.20 Template Length 与 SubVoice
 SubVoice 不拥有独立 Template Length。
 规则：
@@ -351,7 +389,9 @@ SubVoice 事件位置不得要求独立延长模板长度语义
 SubVoice 局部长度影响 Rendered Instance Length
 ```
 这样可以避免 Template Length、Gate Length、Rendered Instance Length 在生命周期系统中出现多层冲突。
+
 ---
+
 ## 8.21 生命周期策略与 SubVoice
 初版不允许 SubVoice 覆盖 Event Instrument 的生命周期策略。
 规则：
@@ -370,22 +410,27 @@ Hold Last State Until Note Off
 End At Template Length
 ```
 具体生命周期状态机由第 10 章《实例生命周期、Loop、Envelope 与重叠》规定。
+
 ---
+
 ## 8.22 Reset Defaults 与 Initial State Defaults 的概念拆分
 本章修正本规格其他章节中关于 Event Instrument / SubVoice 级 Reset 覆盖的表述。
 必须区分两个概念：
+
 | 概念 | 归属 | 作用时机 | 作用 |
 |---|---|---|---|
-| Reset Defaults | Project / 系统级 | Segment 所属 lane 首次激活、非重叠复用激活，以及裁剪、Segment End、消费者范围结束等硬边界 | 在 lane 开始被消费前建立确定基线，并在硬边界完成安全清理 |
-| Initial State Defaults | Event Instrument / SubVoice 可定义 | 实例开始时 | 建立该实例期望的初始 MIDI 状态 |
+| Reset Defaults | Project / 系统级 | lane 首次激活、非重叠复用激活和 §12.10 的资源或范围清理边界 | 激活前建立基线，结束时清理；不得误重置仍在使用的共享通道 |
+| Initial State Defaults | Event Instrument / SubVoice 可定义 | 激活 lane 的实例开始时 | 建立该实例期望的初始 MIDI 状态 |
+
 ---
+
 ## 8.23 Lane 激活与硬边界 Reset 的归属
 Reset 是 lane 激活基线或硬边界资源清理语义，不是事件乐器个性语义。
 因此：
 ```text
 Event Instrument 不覆盖 Project Reset Defaults
 SubVoice 不覆盖 Project Reset Defaults
-Segment 所属 lane 首次激活、非重叠复用激活，以及裁剪、Segment End 或消费者范围结束处的 Reset 目标值，由 Project 级 / 系统级 Reset Defaults 统一管理
+Logical lane 激活和最终清理时的 Reset 目标值，由 Project / 系统级 Reset Defaults 统一管理（§12.10）
 普通 Gate/Release/Tail/instance/allocation-group 结束只执行必要的精确 NoteOff，不执行通用目标 Reset
 ```
 理由：
@@ -403,7 +448,9 @@ SubVoice 结束后把 Expression Reset 到 90
 Event Instrument 自己定义 Channel Unit 释放状态
 ```
 这种设计会污染资源层职责，使 Channel Unit 的复用状态变得混乱。
+
 ---
+
 ## 8.24 Initial State Defaults
 Event Instrument 和 SubVoice 初版均开放 Initial State Defaults 编辑。
 Initial State Defaults 表示该实例开始时希望主动写入的默认 MIDI 状态。
@@ -418,7 +465,9 @@ Pitch Bend Range = 12 semitones
 ```
 Initial State Defaults 属于模板开始语义。
 它不是结束后 Reset。
+
 ---
+
 ## 8.25 Initial State Defaults 的层级
 Initial State Defaults 的优先级为：
 ```text
@@ -440,10 +489,12 @@ Expression = 90
 ```text
 SubVoice 1 实例开始时写入 Expression = 80
 SubVoice 2 实例开始时写入 Expression = 90
-其 Segment lane 首次激活或非重叠复用激活时，先 Reset 到 Project Reset Defaults
+其 Logical lane 首次激活或非重叠复用激活时，先 Reset 到 Project Reset Defaults
 普通实例结束后不做通用目标 Reset
 ```
+
 ---
+
 ## 8.26 Initial State Defaults 支持的事件类型
 初版 Initial State Defaults 支持以下类型：
 ```text
@@ -456,16 +507,19 @@ NRPN
 Pitch Bend Range
 ```
 具体每种类型的参数范围、编辑方式、排序和 MIDI 展开规则，由 第 9 章《曲线、Logical Parameter 与映射》 / 第 10 章《实例生命周期、Loop、Envelope 与重叠》 / 第 12 章《编译系统与 Canonical Compiled Result》 / 第 14 章《MIDI 导出》 细化。
+
 ---
+
 ## 8.27 Initial State Defaults 与“使用过的事件”
 Initial State Defaults 写入的事件类型视为该实例使用过。
 因此：
 ```text
 如果 Initial State Defaults 写入某类 Channel-Wide 状态
-则该目标进入 Segment lane 的已使用目标闭包
+则该目标进入 Logical lane 的已使用目标闭包
 该 lane 激活时先按 Project Reset Defaults 建立该目标基线
-Segment End 或消费者范围结束等硬边界再按 Project Reset Defaults 清理该目标
+到达 lane 或消费者范围的最终清理边界时再按 Project Reset Defaults 清理该目标
 ```
+这里的目标是实际状态，不是每个曾出现的 MIDI 字节。独立 CC6、38、98～101 的使用不要求逐号生成默认值；激活和清理见 §12.10.4。
 理由：
 ```text
 开始时主动写入 Channel-Wide 状态，会改变 Channel Unit 状态
@@ -473,7 +527,9 @@ Segment End 或消费者范围结束等硬边界再按 Project Reset Defaults �
 硬边界若不清理，会让状态越过正式消费范围
 普通实例结束不清理；后续非重叠复用由下一次 lane 激活建立新基线
 ```
+
 ---
+
 ## 8.28 Initial State 与用户 tick 0 手动事件冲突
 如果 Initial State Defaults 与用户在该 SubVoice 的 tick 0 手动画的同类事件冲突：
 ```text
@@ -492,20 +548,24 @@ Expression = 100
 Expression = 100
 ```
 而不是同时插入两个同 tick Expression 事件。
-具体“同类事件”的判定规则由 第 9 章《曲线、Logical Parameter 与映射》 / 第 12 章《编译系统与 Canonical Compiled Result》 细化。
+“同类”按精确目标判定（§8.59.5）。例如只指定 Bank LSB 时，不删除初值的 MSB 或 Program；若另有逻辑参数映射，再按 §11.18.4 计算最终值。
+
 ---
+
 ## 8.29 Initial State 插入位置
-Initial State Defaults 应插入在该 Segment-owned lane 首次激活或非重叠复用激活的实例开始 tick，并且位于该 SubVoice 普通事件之前。
+需要建立 Initial State 时，在 Logical lane 首次激活或非重叠复用的实例开始 Tick，以它作为模板和映射求值的基础。
 系统级语义：
 ```text
 先按目标闭包建立 Project Reset Defaults 基线
-再建立初始状态
-再播放模板事件
+按合并初值、模板事件及映射确定各个目标的有效值
+再按目标间的依赖顺序发送状态，最后触发 Note On
 ```
-如果用户在 tick 0 手动画了同类事件，则按上一节规则由用户事件优先，Initial State 同类事件不插入。
+这里的优先级是取值顺序，不要求所有初值消息都先于所有模板消息。实际激活顺序见 §12.10.1。
 
 共享 lane 内仍有生命周期重叠的后续实例不重新执行 Reset Defaults 或 Initial State；需要独立 Channel-Wide 起点状态的重叠实例必须启用 Channel Isolation。
+
 ---
+
 ## 8.30 Initial State 与 Template Length
 Initial State Defaults 不影响 Template Length。
 规则：
@@ -516,18 +576,22 @@ Initial State 不导致 Template Length 自动扩展
 Initial State 不决定 Template Length 默认值
 ```
 Template Length 仍由 Event Instrument 普通模板事件与本规格其他章节 Template Length 规则决定。
+
 ---
+
 ## 8.31 Reset 与 Initial State 归属澄清
 正式规则：
 ```text
 Event Instrument / SubVoice 不覆盖 Project 级 Reset Defaults。
 Event Instrument / SubVoice 可拥有实例开始时 Initial State Defaults 入口。
 Reset Defaults 与 Initial State Defaults 是两个不同概念：
-- Reset Defaults 用于 Segment lane 激活前建立确定基线，以及硬边界资源清理；
+- Reset Defaults 用于 Logical lane 激活前建立确定基线，以及硬边界资源清理；
 - Initial State Defaults 用于实例开始时建立该模板期望的初始 MIDI 状态。
 - 普通 Gate/Release/Tail/instance/allocation-group 结束不执行通用目标 Reset。
 ```
+
 ---
+
 ## 8.32 SubVoice 内事件归属
 SubVoice 内事件容器是 Event Instrument 事件内容的主要归属。
 初版中，以下普通 MIDI / Midora 内置高级事件均归属于具体 SubVoice：
@@ -548,7 +612,9 @@ Pitch Bend Range
 Event Instrument 级不直接容纳普通 MIDI / 高级事件
 SubVoice 内非 Note MIDI / 高级事件参数可以作为 Logical Parameter Mapping 的目标
 ```
+
 ---
+
 ### 8.32.1 与 Logical Parameter Mapping 的关系
 Logical Parameter Mapping 的目标不直接是 SubVoice 本身，而是 SubVoice 内具体非 Note MIDI / 高级事件参数。
 系统级规则：
@@ -578,7 +644,9 @@ SubVoice 与 Channel Unit 一一对应
 如果允许 Event Instrument 级普通事件，会破坏事件归属与 Channel Unit 对应关系
 ```
 Event Instrument 级可以拥有 Root Note、Template Length、生命周期策略、Overlap 策略、Mapping Function 集合、Envelope Preset 集合、Initial State Defaults 等定义级设置，但不直接容纳普通 MIDI 事件。
+
 ---
+
 ## 8.34 SubVoice 内事件作用范围
 SubVoice 内的 MIDI / 高级事件严格只作用于该 SubVoice 编译后获得的 Channel Unit。
 规则：
@@ -596,7 +664,9 @@ SubVoice 手动目标 Channel
 SubVoice 手动目标 Port
 ```
 这保持 SubVoice 与 Channel Unit 的对应关系清晰。
+
 ---
+
 ## 8.35 Mapping Function 归属
 Mapping Function 集合属于 Event Instrument 内部资源。
 SubVoice 内事件可以引用 Event Instrument 级 Mapping Function。
@@ -616,7 +686,9 @@ SubVoice 内事件可以引用同一 Event Instrument 内的 Mapping Function
 符合本规格规定 Mapping Function 名称在单个 Event Instrument 内不可重复的规则
 ```
 具体 Mapping Function 签名、Context、返回值、编译方式和错误处理由第 9 章《曲线、Logical Parameter 与映射》规定。
+
 ---
+
 ## 8.36 SubVoice 与 Port / Channel 的关系
 SubVoice 不允许用户手动指定固定 Port 或 Channel。
 规则：
@@ -627,20 +699,24 @@ SubVoice 不允许高级模式固定 Port / Channel
 SubVoice 对应的 Channel Unit 完全由编译器分配
 ```
 这承接本规格其他章节已经确认的资源系统规则。
+
 ---
+
 ## 8.37 SubVoice 与 SoundFont 的关系
-SubVoice 不允许绑定独立 SF2。
-SubVoice 不允许绑定 SF2 preset。
+SubVoice 不允许绑定独立 SoundFont。
+SubVoice 不允许绑定特定音色库的 preset。
 规则：
 ```text
 SoundFont 是程序级有序 Enabled SF2/SFZ 列表及目标映射
 所有实际使用 Unit 使用同一次任务冻结的相同列表和顺序
 SubVoice 只包含 MIDI 事件和 Midora 内置高级事件
 SubVoice 不管理声音资源
-SubVoice 不显示或选择 SF2 preset
+音色选择器使用程序级 Catalog 名称作为辅助，不把名称或 preset 绑定到 SubVoice
 ```
-如果 SubVoice 内包含 Program Change / Bank Select，它们仍是 MIDI 事件，不是 SF2 资源绑定。
+如果 SubVoice 内包含 Program Change / Bank Select，它们仍是 MIDI 事件，不是 SoundFont 资源绑定。
+
 ---
+
 ## 8.38 SubVoice 的 Program / Bank 默认值
 新建 SubVoice 不自动创建 Program / Bank 事件。
 规则：
@@ -653,7 +729,9 @@ SubVoice 不从 SoundFont 自动选择 preset
 ```
 这样可以保持“用户显式事件决定使用范围”的原则，避免自动事件扩大 Reset、Channel-Wide 冲突和诊断范围。
 如果用户希望在实例开始时自动写入 Program / Bank，应通过 Initial State Defaults 明确设置。
+
 ---
+
 ## 8.39 SubVoice 级 Mute / Solo
 初版支持 SubVoice 级 Mute / Solo，但仅限 Event Instrument 编辑器内部预览。
 规则：
@@ -671,10 +749,10 @@ Event Instrument 编辑器可以视为事件乐器内部的一层原始 MIDI 编
 在这一层中，SubVoice 接近 MIDI Channel 的概念。
 Mute / Solo 是该内部编辑器中的监听辅助状态，不是工程编译语义。
 ```
-Mute / Solo 不保存进 Project。
-Mute / Solo 是临时编辑器状态。
-初版不保存 UI 视图状态，因此 Mute / Solo 不作为项目内容保存。
+SubVoice Mute / Solo 只属于当前乐器编辑器的试听状态，不随工程保存。这与 §24.9 的 Track、Usage、Root 监听开关不同，后者可记入独立视图。
+
 ---
+
 ## 8.40 SubVoice Solo 作用范围
 当某条 SubVoice Solo 时：
 ```text
@@ -688,12 +766,16 @@ Solo 不影响：
 MIDI 导出
 音频渲染
 ```
+
 ---
+
 ## 8.41 多条 SubVoice Solo
 初版允许多条 SubVoice 同时 Solo。
 预览时播放所有 Solo 的 SubVoice。
 这更接近常见音频 / MIDI 编辑器行为。
+
 ---
+
 ## 8.42 Mute 与 Solo 的优先级
 如果某条 SubVoice 既被 Mute，又处于 Solo 集合中：
 ```text
@@ -701,7 +783,9 @@ Mute 优先。
 ```
 即该 SubVoice 在 Event Instrument 编辑器内部预览中不发声。
 Mute 被视为硬静音。
+
 ---
+
 ## 8.43 Event Instrument 预览默认触发音高
 在 Event Instrument 编辑器内部预览整个 Event Instrument 时，默认触发音高使用：
 ```text
@@ -714,7 +798,9 @@ Event Instrument Root Note
 也能让独立 Root Note 的 SubVoice 按其 Effective Root Note 语义正常计算 pitchDelta
 ```
 具体预览音高是否允许用户临时修改，由 第 13 章《播放与预览》 / 第 17～20 章的 UI 与交互规格 细化。
+
 ---
+
 ## 8.44 单独预览某条 SubVoice 的默认触发音高
 如果用户只预览某条 SubVoice，默认触发音高使用：
 ```text
@@ -724,12 +810,16 @@ Event Instrument Root Note
 ```text
 单独预览 SubVoice 时，应能直接听到该 SubVoice 在自己根音下的原始状态
 ```
+
 ---
+
 ## 8.45 SubVoice 颜色
 初版不支持 SubVoice 独立颜色。
 SubVoice 显示颜色可继承 Event Instrument 颜色，或由 UI 使用自动显示规则处理。
 SubVoice 颜色不作为初版项目内容。
+
 ---
+
 ## 8.46 空 SubVoice
 空 SubVoice 是合法状态。
 允许存在以下情况：
@@ -740,19 +830,22 @@ SubVoice 只有 Initial State Defaults 但没有普通模板事件
 SubVoice 只有后续可能的设置但没有 MIDI 输出事件
 Event Instrument 中存在一条或多条空 SubVoice
 ```
-空 SubVoice 本身不导致结构错误。
+以上情况均可存在，不因缺少 Note 判为结构错误。只有满足 §8.47 全部条件时，才报空 SubVoice 提示。
+
 ---
+
 ## 8.47 空 SubVoice 的诊断
-如果空 SubVoice 所属的 Event Instrument 被实际编译使用，空 SubVoice 应产生信息级诊断。
-理由：
-```text
-空 SubVoice 原则上仍计入 SubVoice 数量与单实例 Channel Unit 需求
-这可能造成资源浪费
-但空 SubVoice 是合法状态，不应导致警告或编译失败
-```
-诊断等级为信息，不是警告，也不是错误。
-如果整个 Event Instrument 最终不会产生任何 MIDI 输出，其整体诊断等级由第 15 章《音频文件渲染》规定。
+按 [Q-SRS05](../maintenance/srs-consistency.md#q-srs05)，同时满足以下条件时，编译器必须给出 `MIDORA1225`（Info）：
+
+1. 本次请求纳入该 Logical Track 和 SubVoice，且该轨道至少一个使用该声部的实例，其实际生命周期与请求范围有正长度交集，即 `max(instanceStart, startTick) < min(instanceEnd, endTick)`。
+2. 声部没有普通模板事件（包括音符和非音符事件），没有 Value Curve，也没有以它为目标且映射链启用的 Logical Parameter Mapping。此处检查链开关，不以链内是否有启用步骤判断。仅有 Initial State Defaults 不排除提示。
+
+按 Track / Definition / SubVoice 的稳定身份组合，每次编译汇总一条，同一组合不随 Note 或 Segment 数量重复。两个轨道共享同一定义时分别判断。只有绑定、只有范围前的状态来源、空范围或已过滤的声部均不提示。范围开始前触发但生命周期仍与范围相交的实例按第 1 条处理。
+
+空 SubVoice 合法。Info 不升级为 Warning 或 Error，不改变输出或资源分配；不能仅凭没有 Note 就断定整个实例无可能输出（§12.7.3～4）。
+
 ---
+
 ## 8.48 SubVoice 正式禁用状态
 初版没有 SubVoice 正式禁用状态。
 不允许：
@@ -764,7 +857,9 @@ Event Instrument 中存在一条或多条空 SubVoice
 ```
 初版只支持 Event Instrument 编辑器内部预览用的 Mute / Solo。
 Mute / Solo 不等同于正式 Disable。
+
 ---
+
 ## 8.49 SubVoice 诊断定位
 诊断信息应尽量定位到具体 SubVoice。
 涉及以下问题时，应尽量显示：
@@ -786,10 +881,12 @@ SubVoice 导致的 Channel Unit 占用问题
 SubVoice 内事件与 Per-Note Instance Isolation 的兼容性问题
 SubVoice 内事件导致的 Channel-Wide 状态污染风险
 SubVoice 默认 Note 平移或显式映射导致的最终 MIDI Note 越界
-空 SubVoice 被实际编译使用造成的信息级资源提示
+空 SubVoice 满足 §8.47 条件时的信息级资源提示
 ```
 只定位到 Event Instrument 不足以满足初版诊断需求。
+
 ---
+
 ## 8.50 SubVoice 内事件归属与 Lane 模型
 ### 8.50.1 事件归属
 初版中，普通 MIDI 事件和 Midora 内置高级事件均归属于具体 `SubVoice`。
@@ -824,7 +921,7 @@ Lane 是系统级组织语义和 UI 显示基础，但 Lane 本身不是独立�
 ```text
 Lane 由事件类型 / 目标参数派生
 Lane 不需要稳定 ID
-空 Lane 不保存进 Project
+空白显示行本身不生成音乐对象。按精确目标显式创建的共享 Mapping owner 即使仍为空也须独立保存（§9.1、§9.10）
 空 Lane 可由事件类型 / 目标参数动态显示
 ```
 如果 UI 提供“删除 Lane 内容”操作，其语义为：
@@ -834,7 +931,9 @@ Lane 不需要稳定 ID
 该操作进入全项目撤销 / 重做
 该操作使 Project 进入已修改状态
 ```
+
 ---
+
 ## 8.51 初版可直接编辑事件类型
 初版 SubVoice 内可直接编辑以下事件类型：
 ```text
@@ -864,7 +963,9 @@ Reset All Controllers
 其他 Channel Mode Message 作为普通 CC
 ```
 其中 All Notes Off、All Sound Off、Reset All Controllers 等属于 Reset / 系统策略管理范围，不作为普通 SubVoice 时间线事件开放编辑。
+
 ---
+
 ## 8.52 用户可编辑对象稳定 ID 规则
 ### 8.52.1 哪些对象需要稳定 ID
 以下用户可编辑对象必须拥有内部稳定 ID：
@@ -885,7 +986,6 @@ Mapping Function
 Logical Parameter Definition
 Logical Parameter Lane
 Logical Parameter Point
-Logical Parameter Curve
 Logical Parameter Mapping
 ```
 稳定 ID 用于：
@@ -964,15 +1064,14 @@ ID 不得用于推断：
 复制 / 粘贴到目标 SubVoice
 删除原对象
 ```
-跨 SubVoice 复制事件时：
-```text
-深拷贝事件及其映射链
-事件对象获得新 ID
-映射链对象获得新 ID
-Mapping Step 获得新 ID
-引用的 Mapping Function 保持引用同一个 Mapping Function ID
-```
+跨 SubVoice 粘贴时，区分三种操作：
+
+- **独立 Note 或事件点**只复制内容，在目标生成新身份；不复制、覆盖或恢复来源的映射链。目标按本身的共享链处理，缺少可选链时原值直通。数值点转换及冲突按 §20.6.8。
+- **显式复制 Mapping Chain / Step** 才执行 §9.1.5 的替换或插入，不连带复制事件。
+- **完整 SubVoice** 按 §10.14.4～5、§20.6.9～11 重建内部对象和必要引用。不因处理独立点而获得整个源乐器。
+
 ---
+
 ## 8.53 Note 对象系统
 ### 8.53.1 Note 编辑模型
 UI 中 Note 表现为一个 Note 对象，而不是要求用户直接编辑独立 Note On / Note Off 事件。
@@ -1043,12 +1142,7 @@ compiledNote = SubVoice 内模板 Note + pitchDelta
 1–127
 ```
 Note On velocity = 0 不允许作为 Note 对象 velocity，因为在 MIDI 中常被解释为 Note Off。
-初版 Note velocity 默认规则：
-```text
-默认不跟随 Logical Track 触发 Note velocity
-默认使用模板固定 velocity
-用户可手动开启跟随或配置自定义映射链
-```
+新建 Event Instrument 的初始 SubVoice 和单独新增的 SubVoice 默认开启 `Follow Instance Velocity`。它是 Note Velocity 共享链上的普通 `TriggerVelocity / Override` 步骤，不是改写模板 Note 的已存 velocity，也不是绕过映射计算的隐藏乘数。链启用且首个启用步骤为该组合时表示跟随，后续步骤仍按序执行。加载或复制保留原链，不补写默认步骤。
 不定义系统级 `velocityDelta` 或 `velocityScale`。
 理由：
 ```text
@@ -1062,7 +1156,7 @@ Logical Track 触发 Note velocity 是 MappingContext 的核心输入之一。
 ```text
 triggerVelocity
 ```
-允许以下映射：
+下列目标仍受 §9.9 的逐音符隔离与具体目标合法性约束：
 ```text
 Logical Track Note velocity -> SubVoice Note velocity
 Logical Track Note velocity -> CC Expression value
@@ -1110,7 +1204,9 @@ CC Expression
 其他 CC / RPN / NRPN
 后续专门机制
 ```
+
 ---
+
 ## 8.54 Control Change 规则
 ### 8.54.1 CC 基础值域
 Control Change 基础范围：
@@ -1159,6 +1255,8 @@ Channel Unit 释放语义
 ### 8.54.4 CC 编辑模型
 正式 CC 值仍为 raw `0..127`。CC10／71～78 的外侧显示／数值工具采用 §18.2.9 的 `−64..63` 友好域；不得据此改变 Mapping、曲线底层值或 MIDI 编码。离散点的辅助阶梯线仅为 §18.2.10 的显示层。
 
+Cutoff 指 CC74。内置缺省为 raw 64（友好显示 0）；缺少显式值时，编辑初值、便捷绑定的目标默认值、Mapping、编译初始化及 Reset 使用同一口径。显式 raw 0 仍表示 −64，不迁移、不覆盖。不得仅因缺省改变而给未使用该目标的通道额外发送事件；实际依赖旧缺省的音频缓存不得误命中。
+
 CC 事件支持：
 ```text
 离散点编辑
@@ -1180,7 +1278,10 @@ CC 事件支持：
 多个不同 CC number 允许并存
 同一 CC number 多个值最终只保留一个，后者替换前者
 ```
+普通 CC0、32 与专用 Bank 不按同一 CC 的后写替换规则互删。两种源入口与实际输出分量的关系见 §8.55.3。
+
 ---
+
 ## 8.55 Program Change 与 Bank Select
 ### 8.55.1 Program Change
 Program Change 是离散事件，不允许曲线化。
@@ -1195,7 +1296,7 @@ Program Change UI 显示 Program 0–127
 Program value 允许映射。
 映射规则：
 ```text
-映射结果必须是整数 0–127
+最终 Program 值必须是整数 0–127（逻辑参数映射的中间值见 §12.8.7）
 默认越界策略 fail
 目标参数取整策略可配置
 ```
@@ -1217,7 +1318,7 @@ LSB 为空
 MSB 和 LSB 均存在
 ```
 Bank Select 不允许曲线化，但允许在不同 tick 放置多个离散事件。
-Bank MSB / LSB 允许映射，但仅作用于已存在值。
+模板 Bank 事件的共享事件映射只能变换该事件已存在的 MSB / LSB 分量（§9.2.3）。独立逻辑参数映射生成目标输出的边界见 §11.16.2～3。
 规则：
 ```text
 映射不能生成空值
@@ -1225,7 +1326,7 @@ Bank MSB / LSB 允许映射，但仅作用于已存在值。
 结构存在性与数值变化分离
 ```
 ### 8.55.3 Bank 与 Program 的关系
-同一 SubVoice、同一 tick 同时存在 Bank Select 与 Program Change 时：
+同一 SubVoice、同一 Tick 的同一音色组内，若同时有 Bank Select 与 Program Change：
 ```text
 Bank Select 必须先于 Program Change 输出
 ```
@@ -1233,13 +1334,18 @@ Bank Select 同时包含 MSB 和 LSB 时：
 ```text
 MSB 先于 LSB
 ```
-Initial State 与 Bank / Program 的冲突判定：
-```text
-Bank Select 与 Bank Select 冲突
-Program Change 与 Program Change 冲突
-Bank Select 与 Program Change 彼此不冲突
-```
+Initial State、模板及映射之间的输出冲突分别按 MSB、LSB、Program 判定。只覆盖同一分量；先确定各分量的有效值，再按上述顺序输出（§12.10.1）。这不改变源 Bank 事件的存在性、编辑碰撞规则或 Inst. 包装。
+
+**同一 Bank 分量的两种入口。** 在 Project 的初始与重置配置、事件乐器的有效状态和输出顺序中，普通 CC0 对应 Bank MSB，普通 CC32 对应 Bank LSB。使用任一入口都读写同一分量，按 Bank 位置输出；这不合并源对象、共享链、映射顺序或编辑入口。
+
+- 先按各入口自身规则处理同类编辑和同一标量组内的累计。若同一层、同一生效时点仍有两种入口同时明确写同一分量，报告 **Error**，定位到竞争分量和两个来源。按写入目标判断，不按数值是否偶然相等、列表先后或编码次序选赢家。定义的参与范围依 §12.6.1，工程级配置不按未引用定义降级，不得延至文件编码才发现。
+- 分别检查同一级初始配置、同一 Reset 配置、同 Tick 模板写入（含适用的共享事件链处理）、同一逻辑层同时生效的映射组。软件缺省、前一 Tick 持有的值、缺失的分量和禁用映射不构成第二次写入。不同层仍按优先级合成；不同 Tick 仍可换入口修改。此规则不禁止在一个合法映射组内按显式顺序使用多条 Mapping。
+- 例如同 Tick 模板 Bank(5,7) 加 CC32=9 是 LSB 争用；模板只写 MSB=5 加 CC32=9 合法。初值 Bank(5,7) 被模板 CC32=9 覆盖也合法。后两例若同组有 PC14，均发送 `CC0=5 → CC32=9 → PC14`。第 23 章的 Pure MIDI 原始消息不套用争用检查。
+
+运行中只写 Bank 不隐含重发 Program。活动实例中，同值逻辑参数点是否产生 PC 按 §11.17.7 判定。范围恢复时，已采用音色和此后仅供下次切换的 Bank 不是同一组（§12.4.3）。
+
 ---
+
 ### 8.55.4 显式 Instrument Change 编辑关联
 
 用户可在 MIDI Segment/SubVoice 的 `Inst.` 显式创建乐器变化点。它只有一个稳定包装 ID 和同 owner 的成员 ID：Direct MIDI 为 CC0/CC32/Program 三条；SubVoice 为同时具有 MSB/LSB 的完整 Bank 与 Program 两条。Tick 和 MIDI 值仍只在 raw 成员中；包装不是新的音乐事件或 Mapping owner，Compiler 不重新解释它。
@@ -1260,27 +1366,25 @@ Pitch Bend 支持曲线编辑，并在编译 / 导出时离散化为 Pitch Bend 
 -8192 到 +8191
 中心 0
 ```
-UI 默认显示：
-```text
--100% 到 +100%
-```
-说明：
-```text
-初版 UI 默认不要求显示 raw value 或 semitone
-未来可提供高级显示模式
-```
+事件视图的 Pitch Bend 标尺与坐标按 §18.2.7 显示为 −8192～8191，中性值为 0。此处不要求折算成半音，不改变 Direct MIDI 的正式值域。
 同一 SubVoice、同一 tick 多个 Pitch Bend 值：
 ```text
 最终只保留一个，后者替换前者
 ```
 ### 8.56.2 Pitch Bend Range
 Pitch Bend Range 可作为独立高级事件，也可作为 RPN 0 的快捷入口。
-内部语义应统一。
+专用事件与通用 RPN 0 读写同一个有效状态，不是彼此独立的两个旋钮。由任一入口写入后，另一入口按下列分量关系取值。仅改变一个分量时不得把另一个分量重置为默认值。上下层依 §8.25 合成；高层只指定半音时，音分取低层有效值，反之亦然。
+
+同一级初始配置、同一 Reset 配置或同一映射层同时给出整值与单项时，**先整值，后分量**。先得到合法的完整值，再仅替换或变换明确指定的分量。不能以分量覆盖来掩盖非法整值。例：RPN 0 = 931 即 (7,35)，再指定半音 12 得 (12,35)，不先后发出两个版本。映射组起始值见 §9.8.5。没有显式值且需要内置缺省时，(2,0) 与 256 是同一个值；不因此新建事件。
+
+整值与半音、音分的关系不同于 §8.55.3 的两个同义入口。该顺序不改变同 Tick 模板完整事件的碰撞规则、已有映射身份或跨层优先级。
 合法范围：
 ```text
 semitone: 0–127
 cents: 0–99
 ```
+通用 RPN 0 继续用整数 `128 × semitone + cents`。先检查 14 位数值域，再要求低 7 位为 0～99；这是 Midora 高级目标的约束。例：1635 为 (12,99)，1636～1663 无效，1664 为 (13,0)。不得对低位 100～127 自动进位、截成 99 或改为相邻合法数。NRPN 0、其他参数和 Pure MIDI 原始 CC 不套用此条件。
+
 Pitch Bend Range 允许作为曲线目标：
 ```text
 Pitch Bend Range semitone
@@ -1296,11 +1400,13 @@ Pitch Bend Range 先于 Pitch Bend value
 ```text
 Pitch Bend Range 决定后续 Pitch Bend 的音乐解释
 ```
+
 ---
+
 ## 8.57 RPN / NRPN
 ### 8.57.1 编辑抽象
 初版 RPN / NRPN 作为高级封装事件暴露。
-用户不直接编辑底层：
+编辑高级事件时，用户不直接拆改它内部的下列消息：
 ```text
 CC 101
 CC 100
@@ -1309,16 +1415,16 @@ CC 98
 CC 6
 CC 38
 ```
-系统在编译 / 导出阶段展开。
+由编译器展开并冻结，消费者按序使用。高级事件的封装与用户单独写入的普通 CC 是不同的源对象；不能把相邻 CC 自动改成高级事件。第 23 章的 Pure MIDI 原始消息不受本节高级目标限制。独立 CC 的缺省及恢复另见 §12.10.4、§12.4.3。
 ### 8.57.2 参数号
-RPN / NRPN 参数号支持：
-```text
-MSB 0–127 + LSB 0–127
-合并 14-bit 参数号 0–16383
-```
-内部统一为 14-bit。
-UI 可拆分显示 MSB / LSB。
-参数号属于目标身份参数。
+参数号是目标身份，按 `128 × MSB + LSB` 表示；两个分量各 0～127，UI 可拆分显示。
+
+| 高级目标 | 可赋值的参数号 | 选择顺序 |
+|---|---|---|
+| RPN | 0～16382 | CC101=MSB → CC100=LSB；127/127 留给 RPN Null |
+| NRPN | 0～16383 | CC99=MSB → CC98=LSB；127/127 仍是可选编号，不是本产品的解除命令 |
+
+此限制适用于事件、曲线目标、Initial State、Reset 配置及各类 Mapping 目标。允许写 NRPN 16383 不保证接收设备实现该厂商参数。
 初版不允许通过映射改变：
 ```text
 RPN 参数号
@@ -1332,27 +1438,24 @@ MSB 0–127 + LSB 0–127
 14-bit 表示
 ```
 内部统一为 14-bit。
-Data Entry 是值类参数，允许映射。
+Data Entry 是可映射的**值**，不因 RPN 参数号上限变成 16382 而缩窄。普通参数仍支持 0～16383。通用 RPN 0 另须符合 §8.56.2 的分量约束。
 ### 8.57.4 Null Function
-RPN / NRPN 输出后默认自动发送 Null Function。
-目的：
-```text
-取消当前参数选择
-避免后续 Data Entry 意外作用到之前选择的 RPN / NRPN 参数
-```
-具体底层 CC 展开顺序由第 14 章《MIDI 导出》规定。
+每次高级 RPN、NRPN 或 Pitch Bend Range 写入均以 **RPN Null**（`CC101=127 → CC100=127`）结束，包括初始化、重置、映射和对这类高级状态的恢复。不以 `CC99=127 → CC98=127` 收尾。
+
+解除的是后续 Data Entry、增加或减少操作的写入目标，不清零、不撤销已经设置的值。例：设定弯音范围为 12 半音后解除选择，弯音范围仍是 12 半音。Pure MIDI 的范围起点可能需要保留原有选择以衔接后续操作，另见 §12.4.3。
 ### 8.57.5 同 tick 冲突
 同一 SubVoice、同一 tick、同一 RPN / NRPN 参数重复赋值：
 ```text
 最终只保留一个，后者替换前者
 ```
-RPN / NRPN 高级事件输出语义顺序：
-```text
-参数选择 MSB / LSB
-Data Entry MSB / LSB
-Null Function
-```
+一次高级写入的选择、数据、解除必须在同一 Tick 内按顺序连续输出，不得与其他写入交错、按 CC 号排序或逐字节去重：
+
+1. 按 §8.57.2 选择参数。弯音范围选择 RPN 0。
+2. 完整 14 位值为 CC6（高 7 位）→ CC38（低 7 位）。对弯音范围仅写半音或仅写音分的分量操作，只更新相应分量，保留另一有效值。整值和单项共同参与时先按 §8.56.2 合成，再展开该组应输出的最终状态。
+3. 按 §8.57.4 统一解除。例：写 NRPN 16383 的值 257 为 `CC99=127 → CC98=127 → CC6=2 → CC38=1 → CC101=127 → CC100=127`。
+
 ---
+
 ## 8.58 曲线系统
 ### 8.58.1 允许曲线的目标
 初版允许以下事件目标使用曲线：
@@ -1498,7 +1601,9 @@ MIDI Channel 状态自然保持最后值，直到后续事件或 Reset
 新事件对象获得新 ID
 目标参数按自身值域、取整和合法性校验
 ```
+
 ---
+
 ## 8.59 Initial State 与普通事件
 ### 8.59.1 Initial State 不作为普通 Lane
 Initial State Defaults 不作为普通事件 Lane 处理。
@@ -1511,7 +1616,7 @@ Initial State 不混入普通时间线事件 Lane
 ```
 第 9 章《曲线、Logical Parameter 与映射》 可说明其与普通事件的冲突规则，但不把 Initial State 作为 tick 0 普通事件保存。
 ### 8.59.2 Initial State 初版不支持映射
-初版 Initial State 值不支持映射链。
+初版不允许在 Initial State 字段本身挂载映射链。独立逻辑参数映射读取初始状态作为目标基值时，不会给初值字段附加步骤，也不改写该初值（§11.16.3、§11.18.3）。
 规则：
 ```text
 Initial State 只支持固定值
@@ -1562,29 +1667,33 @@ CC11 与 CC11 冲突
 CC11 与 CC1 不冲突
 Pitch Bend 与 Pitch Bend 冲突
 Program Change 与 Program Change 冲突
-Bank Select 与 Bank Select 冲突
+Bank 的 MSB（含 CC0）只与 MSB 冲突，LSB（含 CC32）只与 LSB 冲突；同层双入口见 §8.55.3
 Bank Select 与 Program Change 不冲突
 RPN 同一参数与同一参数冲突
 NRPN 同一参数与同一参数冲突
+弯音范围整值与 RPN 0 整值是同一状态；半音、音分各自对应这个状态的一部分
 ```
 不按事件大类粗暴判断。
+
 ---
+
 ## 8.60 同 tick 事件语义排序
 ### 8.60.1 本章排序边界
-第 9 章《曲线、Logical Parameter 与映射》 定义事件编辑层的同 tick 语义优先级。
+本节说明 SubVoice 的目标间顺序。映射求值见第 9 章。
 最终 MIDI 字节级排序由 第 12 章《编译系统与 Canonical Compiled Result》 / 第 14 章《MIDI 导出》 继续细化。
 ### 8.60.2 基本语义顺序
-同一 SubVoice、同一 tick 的基本语义顺序为：
+同一 SubVoice 在同一 Tick 的普通状态准备和触发顺序如下。没有对应动作时跳过该项：
 ```text
-Note Off
-Initial State
-Bank Select
+旧音 Note Off
+必要的边界清理与激活 Reset
+Bank Select（MSB、LSB）
 Program Change
 Pitch Bend Range / RPN / NRPN
-CC
+其他 CC（CC0、32 已归入 Bank）
 Pitch Bend
 Note On
 ```
+Initial State 不是独立于目标顺序的一排消息。先按 §8.29 选值，再把胜出的各字段放在对应目标的位置。恢复、清理与新激活的先后及不可合并的组见 §12.4.3、§12.11。
 ### 8.60.3 Note Off 与 Note On
 同 tick 出现 Note Off 和 Note On 时：
 ```text
@@ -1607,17 +1716,17 @@ Note Off 先于 Note On
 不得按 ID 排序。
 不得按 pitch 自动排序。
 ### 8.60.5 Bank / Program / CC / Pitch Bend / Note On 相对顺序
-规则：
+同一 SubVoice、同一状态准备组内适用以下规则。恢复组之间的先后见 §12.4.3；不得跨组重排。
 ```text
 Bank Select 先于 Program Change
-Program Change 先于普通 CC
+Program Change 先于 Bank 以外的普通 CC
 Program Change 先于 Note On
 CC / Pitch Bend 先于 Note On
 Pitch Bend Range 先于 Pitch Bend value
 ```
-Program Change 先于普通 CC 的理由：
+Program Change 先于其他普通 CC（不含 CC0、32）的理由：
 ```text
-切换 Program 后再写 CC 状态，更符合建立目标音色初始控制状态的语义
+先选 Bank，再切换 Program，之后才为选定的音色建立其他控制状态
 ```
 ### 8.60.6 不允许用户覆盖多类排序
 初版不允许用户手动覆盖多类事件的同 tick 固定语义顺序。
@@ -1628,14 +1737,16 @@ Program Change 先于普通 CC 的理由：
 手动让 Pitch Bend 先于 Pitch Bend Range
 ```
 这样可以保持编译、诊断和导出稳定。
+
 ---
+
 ## 8.61 基础值非法与映射后非法
 ### 8.61.1 基础事件值
 基础事件值指用户直接保存在事件对象中的原始值。
 规则：
 ```text
 基础事件值必须合法才能提交到 Project 数据
-Project 持久数据不应保存非法基础值
+不得通过普通编辑或粘贴新增非法基础值；结构可读的存量数据见下文和 §16.9.2。
 ```
 例如：
 ```text
@@ -1643,6 +1754,9 @@ CC value = 200 不应作为已提交 Project 数据保存
 Note velocity = 0 不应作为 Note 对象 velocity 保存
 Program value 超出 0–127 不应保存
 ```
+新写入 RPN 16383 目标或非法的 RPN 0 基础值时拒绝提交，不能改号、自动进位或部分提交。旧工程中这两类记录若结构可读，须保留原值、可定位、可修正或删除；打开或保存时均不静默修正。参与本次编译校验的定义须给出明确 Error；未引用或不参与的定义仍按 §12.6.1 处理。保留错误供修正不等于允许继续创建错误。
+§8.55.3 的争用是两个本来合法的写入组合后的语义错误，不是单项数值非法。旧工程应允许打开、定位及修改，不得静默丢弃任何一侧（§16.9.2）。
+
 ### 8.61.2 UI 临时非法输入
 UI 可存在临时非法输入状态。
 例如用户正在输入：
@@ -1650,7 +1764,7 @@ UI 可存在临时非法输入状态。
 CC value = 200
 ```
 但在提交到项目数据前必须校验。
-不采用：
+对新输入不采用以下做法（结构可读的旧值见 §8.61.1）：
 ```text
 项目数据允许长期保存非法基础值
 保存时自动 clamp
@@ -1658,17 +1772,19 @@ CC value = 200
 ```
 ### 8.61.3 映射后非法值
 映射配置本身可以保存。
-映射运行结果非法时，按目标参数策略处理：
+按 §9.4、§12.8.7 区分有限中间值与目标最终值。仅当最终数值越界时才应用目标越界策略：
 ```text
 如果目标允许 clamp 且配置为 clamp，则 clamp 到合法范围
 如果目标配置为 fail 或无法合法 clamp，则当前编译 / 播放 / 渲染 / 导出流程失败
 ```
-因此必须区分：
+非法目标身份、取整后仍非法的 RPN 0 分量组合、非有限值和求值错误不能用目标 Clamp 恢复（§9.4.4、§12.9.2）。因此必须区分：
 ```text
 基础事件值非法：不得提交为 Project 持久数据
 映射后值非法：配置可保存，运行时诊断 / 失败
 ```
+
 ---
+
 ## 8.62 撤销 / 重做与项目修改状态
 以下行为进入全项目统一撤销 / 重做框架，并使 Project 进入已修改状态：
 ```text
@@ -1706,37 +1822,25 @@ CC value = 200
 未提交的非法输入文本
 临时预览
 ```
+
 ---
+
 ## 8.63 诊断原则
 ### 8.63.1 允许保存但参与编译失败
-以下问题允许保存，但实际参与编译、播放、渲染或导出时失败：
-```text
-断裂 Mapping Function 引用
-被实际使用的 Mapping Function 编译错误
-Mapping Function 运行时异常
-Mapping Function 返回 NaN / Infinity
-图形映射内部产生 NaN / Infinity
-映射链最终结果非法且不能按策略处理
-Per-Note Instance Isolation 关闭时，启用映射依赖每音符上下文
-启用 Mapping Step 引用不存在的 Mapping Function
-曲线或映射配置与目标参数语义不兼容且参与编译
-```
+映射配置可保存不代表能通过编译。映射诊断按 §9.12.1；其中定义是否参与、函数是否有启用引用、步骤是否实际求值分别按 §12.6.1、§12.9.1、§12.9.2 判断。未触发音符不豁免参与定义的校验。
+
+关闭实例隔离时按 §9.9、§12.16.2 检查；不得误拒绝 §9.9.2 中直接用 TriggerVelocity 控制 Note Velocity 的特例。最终值非法且不能按策略处理时，消费者不得使用失败结果。同一目标的逻辑参数映射只对整组最终值做目标范围检查，不豁免步骤自身的错误（§12.8.7）。
 ### 8.63.2 警告
-以下情况不阻止整曲编译，但应在诊断中显示为警告：
-```text
-未被引用但无法通过 ABI v3 验证或绑定的 Mapping Function
-打开项目时发现 Mapping Function 引用断裂
-```
-具体是否在打开时弹窗、诊断面板合并显示、是否支持跳转，由 第 15 章《音频文件渲染》 / 第 17～20 章的 UI 与交互规格 细化。
+函数验证或绑定失败的诊断等级按 §12.9.1；项目打开时发现断裂函数引用的警告不替代编译校验（§9.10.3、§9.12.2）。编译 Warning 默认不阻止消费；严格策略见 §12.19.7。打开诊断、合并和导航分别见 §19.3、§17.5 和 §20.11。
 ### 8.63.3 不产生诊断
 以下情况不产生诊断：
 ```text
 未被任何映射链引用的 Mapping Function 且自身无错误
 未使用的曲线或事件配置处于合法状态
-禁用映射链中的错误配置
-禁用 Mapping Step 中的错误配置
+仅属于禁用链或禁用步骤、不参与执行的步骤配置问题（不豁免函数自身的独立校验，见 §9.12.3）
 同一 SubVoice 内同 pitch 重叠 Note
-空映射链
+映射链为空这一事实本身；空链的求值规则见 §9.1.4
 未保存的临时 UI 输入错误
 ```
+
 ---

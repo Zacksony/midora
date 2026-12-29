@@ -2,6 +2,10 @@
 
 [文档入口](README.md) · [任务页](workstreams.md) · [当前交接](STATUS.md)
 
+**当前衔接（2026-12-29）：** 批次 I～IV 已按用户批准范围并入 SRS。INV-116 现引用视图版本合同，00 日期已校正；§13.12.8 与 §13.14.5 已分清设备资源失效和同格式、无设备绑定、已完成 raw PCM 的复用资格。[首轮五题](maintenance/srs-consistency.md#首轮决策)已确认。[Q-SRS06](maintenance/srs-consistency.md#q-srs06) 按 A 写入 §11.23.5：遗留越界源点保留并阻断编译。[Q-SRS07、08](maintenance/srs-consistency.md#已确认的映射决策) 按 A 写入 §9.1.4 和 §12.8.7。[Q-SRS09～13](maintenance/srs-consistency.md#已确认的音色与映射边界) 均按 A 同步了音色取值、恢复、SMF 归属、两层映射与普通终点。§23.14～15 的编辑入口和持久化已对齐 §18.2.7、§16.7.5、§16.30～35。[Q-SRS14～21](maintenance/srs-consistency.md#已确认的参数与通道决策) 已同步同值 Program、纯 MIDI 恢复和分轨、同 Tick 风险计数、RPN Null 和弯音范围。[Q-SRS22～25](maintenance/srs-consistency.md#已确认的双入口与导出边界) 已区分先整值后分量、Bank 争用、参数字节缺省与文件初始化预检。[Q-SRS26](maintenance/srs-consistency.md#q-srs26) 已选 A，未获配的 Auto 轨只保留无通道结构。[Q-SRS27、28](maintenance/srs-consistency.md#已确认的轨尾与回读决定) 分别选 A、B，§23.5.3、§23.12.8 明确延长受影响的段并保留来源不明的消息。28 题均已确认。[实现差异](maintenance/srs-consistency.md#实现差异)单列，复现不等于修复。仍以 SRS 正文为准；旧发布清单的 3/3/3 不能用于新候选。
+
+> **以下是修订前的差异记录。** 为追溯保留原文；“待衔接”、旧版条款和“下次修订”等时态只对应当时，不是新一轮待办。
+
 **只用于定位差异，不修订 SRS 或 ADR。** 基于 `a68110a`。正式基线查 [00 文控](Midora-SRS-Initial-Release-v0.1/00-Table-of-Contents-and-Document-Control.md)、[22 不变量与章节索引](Midora-SRS-Initial-Release-v0.1/22-Requirement-Locator-and-Cross-System-Invariants.md) 和相关正文。下列仅列已核实的高影响交叉点，不是全产品一致性审计。新增或实质变化先在所属任务页记录影响、备选与原答，按 [§21.4 变更控制](Midora-SRS-Initial-Release-v0.1/21-Initial-Release-Scope-Boundaries-and-Change-Control.md#214-范围变更规则) 处理。
 
 ## 已确认，待规格衔接

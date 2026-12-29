@@ -108,8 +108,10 @@ Transient Message
 ```
 ### 17.1.4 面板尺寸与折叠
 
-Workspace 内部的显式侧栏、下部 Lane 编辑区和 Preview 区可按各自编辑器规格调整或折叠；主窗口不设置跨 Workspace 的 Bottom Panel。布局仍属于 Application Preference 或 Project Session UI State，不属于 Project Content。
+Workspace 内部的显式侧栏、下部 Lane 编辑区和 Preview 区可按各自编辑器规格调整或折叠；主窗口不设置跨 Workspace 的 Bottom Panel。布局仍属于程序偏好、独立视图或临时会话状态（§17.2），不属于 Project Content。
+
 ---
+
 ## 17.2 Project 内容与 UI 状态边界
 初版统一分为四层。
 ### 17.2.1 Project Content
@@ -125,14 +127,12 @@ Reset Defaults
 ```
 `Global Event Scope Defaults` 在初版只是持久化兼容所需的不可编辑空 marker，不属于用户可修改 Project 内容，也不提供独立设置入口。
 ### 17.2.2 Application Preferences
-同一 ProgramRoot 的实例共享 Preferences（含 SoundFonts）、Catalog、Presets 和 Recent。提交需核对版本；旧草稿冲突保留输入并明确提示，不得整份覆盖。自动写只合并所改字段，Recent 按实际激活、移除、清空意图合并。不同安装根独立。Application Preferences 保存于本副本 `Data/Preferences` ：
+同一 ProgramRoot 的实例共享 Preferences（含 SoundFonts）、Catalog、Presets 和 Recent。提交需核对版本；旧草稿冲突保留输入并明确提示，不得整份覆盖。自动写只合并所改字段，Recent 按实际激活、移除、清空意图合并。不同安装根独立。Application Preferences 保存于本副本 `Data/Preferences`：
 ```text
 Normal window bounds and maximized state
 Major splitters
 Follow Playback preference
-Default lane heights
-List or card view preferences
-File picker recent directories by purpose
+File picker recent directories by purpose (§20.14.4)
 Selected playback output device ID or System Default choice
 Playback Master Volume
 Playback Limiter
@@ -141,9 +141,10 @@ Render-Ahead Buffer
 Device Buffer Request
 Realtime Maximum Sample Voices per Unit Stream
 Maximum Reusable Audio Cache Bytes
-Ordered application SoundFont list: absolute local SF2/SFZ path + Enabled + optional target mapping
+Ordered application SoundFont list: SoundFontEntryId + absolute local SF2/SFZ path + Enabled + target mapping (required for SFZ)
 Appearance Language (initial release only offers English)
 Show event lane lines (default enabled; all lanes except Vel. and Inst.)
+Adjust note brightness by velocity (enabled, 36%–100% by default)
 ```
 Audio Cache Root 不是可编辑 Preference，固定为 `<ProgramRoot>/.tmp/AudioCache`。这些状态：
 - 不进入 Project Undo / Redo；
@@ -153,37 +154,24 @@ Audio Cache Root 不是可编辑 Preference，固定为 `<ProgramRoot>/.tmp/Audi
 
 设备实际采样率、实际 buffer、callback period、当前设备枚举结果和 IPC 运行状态属于 Derived / Runtime Data，不作为 Application Preference 保存。音频缓存的 reusable 当前占用、transient 当前/峰值、session 目录、retention 状态与 Warning 同样是运行时派生状态；只保存 reusable byte quota，root 由 ProgramRoot 确定。
 
-SoundFont 列表对所有 Project 和从 MIDI 导入的新 Project 共用，不属于 Project 创建参数。列表支持新增 SF2/SFZ、删除、启用/禁用和排序；Enabled 只显示复选框，不重复显示 `Enabled` 文字。每项还提供完整 Target Bank MSB/LSB/Program 三元组：SF2 可关闭映射，SFZ 强制启用映射。顺序是正式 BASSMIDI 优先顺序。列表工具栏位于列表顶部；列表自身单个滚轮刻度使用小幅像素滚动，不得沿用下拉框或外层页面的大步进。Apply 的 Draft/持久化部分只保存路径与映射结构，不读取、复制或完整 hash 文件，不检查 SFZ 依赖；若 SoundFont、target、实时音频或音频缓存配置变化，持久化后必须显示 `Saving Settings` 模态任务并立即重建、加载和保留 Worker。加载失败必须明确报告且不得伪装成保存失败或静默恢复旧设置。列表不得进入 `.midora`、Project Modified 或 Undo/Redo。
+SoundFont 列表对所有 Project 和从 MIDI 导入的新 Project 共用，不属于 Project 创建参数。列表支持新增 SF2/SFZ、删除、启用/禁用和排序；Enabled 只显示复选框，不重复显示 `Enabled` 文字。每项还提供完整 Target Bank MSB/LSB/Program 三元组：SF2 可关闭映射，SFZ 强制启用映射。顺序是正式 BASSMIDI 优先顺序。列表工具栏位于列表顶部；列表自身单个滚轮刻度使用小幅像素滚动，不得沿用下拉框或外层页面的大步进。Apply 的 Draft/持久化部分按 §6.2 保存完整有序条目，不读取、复制或完整 hash 文件，不检查 SFZ 依赖；若 SoundFont、target、实时音频或音频缓存配置变化，持久化后必须显示 `Saving Settings` 模态任务并立即重建、加载和保留 Worker。加载失败必须明确报告且不得伪装成保存失败或静默恢复旧设置。列表不得进入 `.midora`、Project Modified 或 Undo/Redo。
 
 Application Preferences 必须分为 `Audio | SoundFonts | Appearance` 三个 Tab。Audio 包含 Playback、Realtime Audio 与 Audio Cache；SoundFonts 包含上述有序列表；Appearance 初版显示 Language 下拉框且唯一可选项为 `English`，为未来本地化预留稳定入口，但本轮不引入语言包或热切换。
 
 Appearance 同时提供全局 `Show event lane lines`，默认启用，控制 MIDI Segment、Logical Segment 和 SubVoice 除 Vel.／Inst. 外全部 Lane 的辅助线（§18.2.10）。不再在各 Lane 工具栏提供 Lines 开关。设置成功保存后立即应用于已打开及以后打开的 Lane；取消、关闭或设置保存失败不发布 draft 值。旧程序设置没有此字段时使用启用默认值。该显示偏好不标记 Project Modified、不进入 Undo／canonical／音频配置，不因此重建 Worker。
+
+`Adjust note brightness by velocity` 是同级显示偏好，默认启用，强度下限和上限均为整数百分比，`10 ≤ min ≤ max ≤ 100`，缺省为 36、100。提交、取消、重开和作用域与辅助线设置一致。显示算法见 §18.2。
 ### 17.2.3 Project Presentation 与 Project Session UI State
 
 Format 3/4 的 Project presentation 使用独立 revision/save baseline。当前 schema 5 保存第 3.11 与第 16.7.5、16.33 节明确列出的 Onion/All-Tracks、B1 profile、Segment/SubVoice 局部视图/Lane 记忆、Track/Usage/Root Mute/Solo，轨道侧栏与段条偏好，以及 B3 workspaceNavigation 的 Tab 顺序、活动 Workspace、批准页面和 viewport 纯值；不标记音乐 Project Modified、不进入 Undo/Redo、编译或 canonical。损坏 section 只回退对应展示状态并独立警告；打开不自动修复，显式 Save 才写回。schema 1/2/3/4 继续可读。
 
-以下普通状态仍只存在于当前 Project 会话：
-```text
-Workspace Tabs and order
-Active Workspace
-Workspace selection
-Zoom and scroll
-Playback and edit cursors
-Time range selection
-Navigation history
-Search queries and filters
-Tree expansion
-Active subpage
-Workspace-local lane height and focus history
-Track-shared lower editor visibility and last nonzero height; independent per SubVoice
-Arrangement Grid / Snap session settings
-Track-shared Segment preferences; per-SubVoice independent preferences; Piano/Event Snap separate
-Default Segment creation length
-Track/SubVoice piano-roll default Note length and velocity
-```
-关闭或替换 Project 后清除，不跨应用重启恢复。
+以 §16.7.5 的字段及 owner 为准，不能因为某个控件可调就认为其值可保存：
 
-B1 的轻量会话记忆按 §20.1.4 区分共享 profile 与 Segment/SubVoice 局部描述，普通关闭 Tab 不清除描述，但必须释放 VM、页、位图及任务。schema 5 将这些已批准的纯值描述、TRACK 侧栏及段条和 B3 workspaceNavigation 写入独立 presentation；隐藏 Tab 只保留有限描述，用户激活时才物化。Selection、Time Range、手势、浮动选区工具位置、焦点历史、Undo 和草稿不进入这些描述。Mute/Solo 与导航可随 presentation 保存，但只形成 presentation dirty，不改变音乐星号、Undo 或编译。
+- `workspaceState`：§20.1.4 的共享编辑偏好、各段与 SubVoice 局部记忆、Lane 目标及监听。上方 Segments 和轨道侧栏另按各自分区保存。
+- `workspaceNavigation`：Tab 顺序和活动页、适用的页面与视口、乐器子页与 SubVoice、诊断搜索词、严重程度／状态／范围和页码等。保存的是导航值，不是搜索结果、诊断行、引用对象副本或焦点。Arrangement 固定在首位。
+- 只在会话中保留其余状态。例如选择、播放位置、Time Range、导航历史、临时展开和拖动、List 临时筛选。播放光标与 §16.7.5 明列的段条编辑线不是同一状态。
+
+普通关闭 Tab 不清除 §20.1.4 允许保留的轻量记忆，但必须释放 VM、音乐页、位图和任务。重开工程时只物化 Arrangement 和活动页，其余按需激活。切换工程不继承上一工程的会话状态。
 
 状态栏 transient message 必须提供直接“已读”操作；该操作只清除当前 transient message，不清除 Diagnostics、不修改 Project，也不创建 Undo。
 ### 17.2.4 Transient Interaction State
@@ -214,7 +202,9 @@ Undo and Redo history
 Modal Mapping Function edit buffer
 Compiled result and playback buffer
 ```
+
 ---
+
 ## 17.3 Workspace Tabs 与导航
 ### 17.3.1 Workspace 唯一性
 固定功能 Workspace 按类型唯一，例如：
@@ -264,8 +254,10 @@ Ctrl+Shift+Tab -> Previous Workspace Tab
 ### 17.3.6 导航历史
 Back / Forward 是 UI 导航历史，不是 Project Undo / Redo。初版提供可见按钮，但不注册 `Alt+Left / Alt+Right`。
 ### 17.3.7 打开 Project 后
-成功打开或创建 Project 后默认打开 Arrangement Workspace，不恢复上一应用会话的全部 Tabs。
+新建、MIDI 导入或无有效导航时默认进入 Arrangement。打开工程按 §3.11 恢复该工程已保存的 Tab 与活动页；不从上一应用会话复制 Tab。
+
 ---
+
 ## 17.4 对象所属 Properties 对话框
 ### 17.4.1 不设置 Global Inspector
 
@@ -329,22 +321,29 @@ Cancel  -> discard every Draft change, Project remains byte-for-byte unchanged
 Direct MIDI Note/Event 的 Properties 必须按音乐语义包装字段，不暴露 `Data1`、`Data2` 等 wire/storage 字段。Note 显示 start、gate、key、NoteOn velocity 与 NoteOff velocity；Event 按事件类型显示 Controller/Value、Program、Pressure、Pitch Bend 等适用字段。事件类型在既有 Event Lane 的 Properties 中只读；需要改变类型时使用创建/删除流程，避免在一个模态事务中产生含义不明确的数据迁移。
 
 ---
+
 ## 17.5 Diagnostics Workspace 与前台任务表面
 
-Diagnostics 是独立 Workspace，不在主窗口底部复制紧凑列表。它使用正式诊断数据源，保存当前会话内的筛选、排序、选中行、列宽和滚动。单击 Diagnostic 只选择该行；`Go to Source` 才导航、选择并滚动来源对象。Diagnostics 可在 Workspace 内显示完整 Message、Source Path、Code 与下一步，但不设置通用 `Show Details` 菜单或 Bottom Details 快照。
+Diagnostics 是独立 Workspace，不在主窗口底部复制紧凑列表。它使用正式诊断数据源，筛选与翻页面向当前正式诊断，行选择、行缓存与控件状态不作为结果保存。单击 Diagnostic 只选择该行；`Go to Source` 才导航、选择并滚动来源对象。Diagnostics 可在 Workspace 内显示完整 Message、Source Path、Code 与下一步，但不设置通用 `Show Details` 菜单或 Bottom Details 快照。
 
 主动切换到 Diagnostics Workspace 时，键盘焦点必须落在非编辑的 Workspace 表面，不得自动进入搜索框、筛选下拉框或其他命令控件。用户主动 Compile、Play 或 Preview 失败时可激活 Diagnostics，但不得抢键盘焦点或自动跳转来源；后台 Information、Warning 和普通非阻塞 Error 只更新状态栏计数。
 
 筛选后数量不超过 `Int32.MaxValue` 时保留连续虚拟列表；超过时每页 **4096** 行，提供 Previous、Next 和一基页码跳转，并显示当前全局行范围、筛选后总数及全源总数。搜索、严重程度、状态和来源范围筛选始终作用于完整诊断，而非当前页；状态栏保持 Whole Project 精确 Int64 统计，不随页码改变。列表与筛选只按需生成行，不得创建与逻辑诊断总数成比例的 WPF 控件。
 
-页码无效时保留当前页并显示就地错误；有效换页清除旧页行选择，恢复非编辑 Workspace 表面焦点。未改筛选或诊断修订时，普通 Tab 切换保留页码。更换诊断修订或筛选后从结果第一页开始；旧页/旧修订行不得映射为新来源。页码、筛选和行缓存只属于会话状态，不进入 Project Modified、Undo 或持久化。
+页码无效时保留当前页并显示就地错误；有效换页清除旧页行选择，恢复非编辑 Workspace 表面焦点。未改筛选或诊断修订时，普通 Tab 切换保留页码。更换诊断修订或筛选后从结果第一页开始；旧页/旧修订行不得映射为新来源。按 §17.2.3 恢复时先应用获准的查询和筛选，待有可用结果后将已存页码限制在有效页内。不得还原旧诊断、旧行选择或行缓存；翻页与筛选均不进入音乐 Modified 或 Undo。
 
 主窗口不设置 Tasks Tab 或 Task History 表。一次只存在一个前台任务；必要时由模态 Task overlay 展示当前任务。只有任务明确支持安全取消时才显示可响应的 Cancel。没有可靠总量时使用 indeterminate 动画；有可靠当前值与总量时才显示 determinate 进度。Save / Save Copy 进入不可取消事务后不得显示不可响应的 Cancel 控件。任务状态属于 Runtime Data，不保存、不进入 Undo/Redo。
+
+前台编辑命令立即执行并按原规则互斥、冻结目标和支持安全取消；**只推迟显示**。同步短操作不闪窗。一次连续命令从准备读取开始计时，至 500 ms 仍在执行才显示进度；菜单、快捷键、浮动工具、拖动、画点、Undo / Redo 等入口一致。用户确认期间不叠加进度窗；打开编辑对话框前的准备和用户确认后的提交分别计时。已有模态弹窗负责自己的进度和取消，主窗口不重复显示。命令已结束时不得迟到弹出。
+
+音乐剪贴板判空阶段只作轻提示并允许 Esc；空槽只短提示。判定非空后计入此前等待时间。失败或部分成功见 §20.11.10，不以进度窗是否出现为条件。文件、编译、播放、设置和导出仍按各自工作流显示进度。
 
 提交 Application Preferences 时，只有 SoundFont（包括 target）、实时音频或音频缓存配置实际变化才显示标题为 `Saving Settings` 的不可取消模态 Task overlay；其覆盖程序设置持久化、旧 Worker 释放、新 Worker 启动、Enabled SF2/SFZ 加载与设备探测的完整时段。纯 UI 或最近目录设置不得触发该 overlay。
 
 `New Project`、`Open Project`、命令行启动打开 Project 和 `Open MIDI as New Project` 在 Project 会话已经原子切换后，必须继续在原前台 Task overlay 内显示 `Preparing audio Worker` 并完成当前持久 Worker 的接管或预热尝试；该阶段文字只属于 overlay detail，不得复制到右下角 Status Bar 瞬时消息。存在 Enabled SoundFont 时不得等用户首次 Play/Preview 才启动 Worker。显式 `Reset Playback Engine` 使用同一预热路径。Project 会话切换成功后的 Worker 初始化失败不得回滚或误报 Project 创建/打开失败；overlay 正常结束 Project 工作流，随后以独立音频运行时错误明确报告，并允许后续音频 Preparing 重试。
+
 ---
+
 ## 17.6 外层对象导航
 
 初版删除 Project Panel。Conductor、Logical / Pure MIDI Track 的创建、全局排序、共享组操作、打开与 context menu 全部统一到常驻 Arrangement；Event Instrument Definition 由 Arrangement 内可切换的 Event Instruments 管理栏维护。Usage 与 Root 是内部共享执行身份，不占独立时间线行。完整规则见第 24 章。
@@ -352,7 +351,9 @@ Diagnostics 是独立 Workspace，不在主窗口底部复制紧凑列表。它�
 Project Settings 继续从主菜单 `Project` 打开；Diagnostics 可从主菜单和 Status Bar Issues 导航；删除 Project Panel 与 Bottom Panel 不删除任何功能 Workspace。
 
 播放期间允许在 Arrangement 浏览、切换 Event Instruments 管理栏、打开 Workspace 和查看诊断；Project 编辑锁仍禁止创建、删除、重命名、排序、复制与共享组改绑。管理栏可见性、选择和 viewport 是 session state。
+
 ---
+
 ## 17.7 Global Command Bar、Notice Bar 与 Status Bar
 ### 17.7.1 Global Command Bar
 核心命令在宽度不足时进入 Overflow，但以下命令必须保持可达：
@@ -394,7 +395,7 @@ Preference Storage Failed
 ```
 左侧状态单元固定按 `Issues → Compile State → SoundFont Resource → Project Save State → Playback State` 排列；Issues 左侧显示同一诊断状态圆点。最右侧只用于瞬时消息；非错误消息使用次要文本色，错误消息使用错误色。该区域不得显示 CPU RID 或 .NET 运行时版本。
 `Playing` 使用成功/绿色文本；`Buffering` 使用纯黄色文本并可附带有界进度百分比。颜色只表达运行状态，不改变 Transport 可用性。
-Issues 显示 Whole Project 当前诊断计数，不受 Diagnostics 当前搜索和筛选影响。计数文本是显式导航入口：鼠标悬停时提亮并显示 Hand 指针，单击后激活 Diagnostics Workspace；激活后的键盘焦点仍遵循 17.5.2 的非编辑表面规则。
+Issues 显示 Whole Project 当前诊断计数，不受 Diagnostics 当前搜索和筛选影响。计数文本是显式导航入口：鼠标悬停时提亮并显示 Hand 指针，单击后激活 Diagnostics Workspace；激活后的键盘焦点仍遵循 §17.5 的非编辑表面规则。
 SoundFont Resource 文本使用同样的提亮/Hand 导航表现，单击直接打开 Application Preferences 的 SoundFonts 页。该入口与菜单共用正式设置流程；无 Project 时也可使用。正常播放、Buffering 和不可启动另一前台任务时禁用并说明原因，不得为了打开设置停止正常播放。需要结束的事件乐器试听沿用既有预览所有权流程；Cancel 不保存配置、不重建 Worker。
 Compile State：
 ```text
@@ -421,4 +422,5 @@ Buffering 状态文本使用纯黄色。只有音频后端提供同一 recovery 
 ## 17.8 Instrument Catalogs 全局入口
 
 Application 菜单提供 `Instrument Catalogs...`，打开独立模态 Catalog Editor。该编辑器不依赖活动 Project；Catalog-only 保存不得显示 Project Modified、触发 Project Compile 或重建音频 Worker。Application Preferences 的 SoundFonts 页可提供指向同一编辑器/显式 `Scan Presets...` 流程的入口，但 Preferences Apply 本身不得隐式扫描 SF2。
+
 ---

@@ -6,7 +6,7 @@
 
 ## 版本轴不要混用
 
-旧外层 1/2/3 只读并 detached 迁移；原路径升级须确认、创建或复用逐字节一致的可见永久副本再原子替换。视图可读 1～4，坏区按规格隔离；Instrument Change 关联是必须的音乐源文件，不能套用视图降级。[旧发布清单 §2](../delivery/Midora-Release-Checklist.md) 的 3/3/3、INV-116 的 schema 3 字样不是当前写入值；后者的混合显示与来源语义仍须保留。
+旧外层 1/2/3 只读并 detached 迁移；原路径升级须确认、创建或复用逐字节一致的可见永久副本再原子替换。视图读取兼容 1～5，坏区按规格隔离；Instrument Change 关联是必须的音乐源文件，不能套用视图降级。[旧发布清单 §2](../delivery/Midora-Release-Checklist.md) 的 3/3/3 是历史快照，不是当前写入值。INV-116 只限定混合显示与来源语义，视图版本指向 INV-091。
 
 - [版本及兼容策略](Midora-Versioning-and-Compatibility-Policy.md) · [版本控制初次实施](Midora-Version-Control-Requirement-Trace.md)：软件版本、开发快照和兼容承诺，不用 SemVer 代替 Project 格式。
 - [Presentation 格式演进与 TRACK 修订](Midora-Project-Presentation-and-Format-3-Architecture-Decisions.md)：B2 分区 → B3 导航 → TRACK 侧栏与段条；同篇前半的 Format 3 是历史设计。

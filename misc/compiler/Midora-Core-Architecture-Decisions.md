@@ -41,6 +41,8 @@
 - 诊断尽量携带 Root、Track、Segment、Direct/Logical Note/Event、Event Instrument、SubVoice、Mapping、tick、source MTrk/offset 和资源上下文；初版 Project 本身没有稳定 Project ID。
 - 未绑定 Event Instrument 的非空 Logical Track 为 Info；断裂参数 Lane 为 Warning；Event Instrument 路径 CC91/CC93、非法实际输出、Root route 冲突和资源不足为 Error。合法 Pure MIDI CC91/CC93 不产生诊断。
 
+> 2026-12-29 校注：上列“非空 Logical Track 为 Info”是早期行为，已被 [ADR-CORE-046](../project/Midora-Flat-Arrangement-and-Shared-Usage-Architecture-Decisions.md) 与 [§12.6.1](../Midora-SRS-Initial-Release-v0.1/12-Compilation-and-Canonical-Compiled-Result.md#1261-logical-track-usage-验证) 取代。非空轨缺少有效 Usage / Definition 是结构错误（[实现差异](../maintenance/srs-consistency.md#实现差异)）。已有有效绑定的轨道中，参数定义无法解析才是断裂 Lane（MIDORA1314 / Warning）；定义可解析但源点数值越界是 MIDORA1315 / Error。
+
 ### 1.6 持久化归属
 
 - `.midora` v1 持久化契约不再包含 SoundFont settings 或 SF2 资源；旧 codec/schema 只属于已被 ADR-CORE-047 破坏性取代的开发历史。当前 package 只保存 Project 源数据。
@@ -193,6 +195,12 @@ Requirement trace：
 
 2026-09-10 修订：Pure MIDI 拓扑继续以 ADR-PMIDI-007 及后续 global order 决定为准；超长 delta 改由 [ADR-SMF-001～002](../midi/Midora-SMF-Export-Timing-Padding-and-Size-Limits-Architecture-Decisions.md) 规定：仅在导出时用空 Text Meta `FF 01 00` 分段，MTrk 数据区保留 `0xFFFFFFFF` 字节上限且绝不按大小拆分，超限只拒绝本次导出。Compiler 不新增间隔扫描或编码字节检查。新规则已进入 SRS/INV-118，产品代码与新测试待实施；下文历史垂直切片的完成范围不代表此项已实现。
 
+> **2026-12-29 · Q-SRS09～11 已确认。** 下文的 CC0→CC32→PC 是同一逻辑音色组内的顺序，不是对整个 Tick 的全局排序。按 [§12.4.3 非音符状态恢复](../Midora-SRS-Initial-Release-v0.1/12-Compilation-and-Canonical-Compiled-Result.md#1243-非音符状态恢复) 冻结已采用音色、待用 Bank、起点自身事件的顺序；[§14.12.3 Bank Select 与 Program Change](../Midora-SRS-Initial-Release-v0.1/14-MIDI-Export.md#14123-bank-select-与-program-change) 据组校验。不能在编码端按字段重建、全 Tick 去重或重排 Pure MIDI 原始消息。实际实现差异见[决策单](../maintenance/srs-consistency.md#实现差异)。
+>
+> **既有端点规则。** 下文“真实 NoteOff velocity 0”指 Logical 及消费范围截断时补发的安全关音。Pure MIDI 的原有关音端点按 §14.12.1、§23.6.1 和 INV-061 保留原力度；[范围修复设计](../memory/Midora-Pure-MIDI-Range-Correctness-Repair-Design.md)已区分恰在终点和提前截断。
+
+> **[Q-SRS26](../maintenance/srs-consistency.md#q-srs26) 修订。** 下文事件轨的 MIDI Port 规则仅适用于有路由者。所有入选 Pure MIDI 轨按全局 Arrangement 顺序过滤，未分配 Auto 结构轨按 ADR-PMIDI-007 保留，不发通道消息。
+
 决定：初版 `.mid` 编码固定使用 SMF Type 1 和 Project TPQ。Tempo 以十进制 `60,000,000 / BPM` 计算，并只对最终 microseconds-per-quarter-note 执行一次 `AwayFromZero`；舍入结果超出 `1..0xFFFFFF` 时整体失败。Time Signature 固定写 `cc=24`、`bb=8`。同 tick 的 Bank/Program 字节顺序固定为 CC0、CC32、Program Change。所有文本 Meta 使用严格 UTF-8；事件 Track 只写 Track Name 与 MIDI Port Meta，不写 Device Name / Program Name。每个 Channel Event 都显式写 status byte，不使用 Running Status。
 
 Requirement trace：
@@ -225,6 +233,8 @@ Requirement trace：输入是源名称、导出模式、扩展名、父目录和
 同一目录的冲突键是 NFC + `OrdinalIgnoreCase`。分配顺序由稳定源顺序和稳定源 key 固定，第一个无后缀，后续使用 ` (2)`、` (3)`……并重新预算；已有文件不参加后缀分配。公共实现 `Midora.OutputPlanning.WindowsOutputFileNamePlanner` 是纯 Preparing 组件，不读取文件系统；无合法 UTF-16、合法化后为空、扩展名契约错误、预算容不下一个完整文本元素或稳定 key 重复均原子失败。
 
 23.2A 固定模板：整曲 MIDI / 音频分别为 `<ProjectStem>.mid` 与 `<ProjectStem>.wav`，ProjectStem 依 Project 名称、当前 `.midora` stem、模式固定 fallback 选择；分 Track 为 `<NN> - <LogicalTrackDisplayName>.mid/.wav`，NN 使用整个 Project 的一基手动顺序且至少两位；逐 Port MIDI 为 `Port <PP>.mid`；Readme 为 `README.md`。MIDI Conductor Track Name 固定 `Conductor`，事件 Track Name 固定为一基 `Port <P> / Channel <C>`，描述原始 Channel Unit；不经过文件名合法化。多文件模式让用户选择完整输出目录，不自动增加嵌套目录。公共实现 `Midora.OutputPlanning.InitialReleaseOutputNaming` 只生成并合法化候选，不读取文件系统或推断覆盖权限。
+
+> **模板适用范围。** 当前以 §14.8.2、§14.17.1 和 INV-036 为准：Conductor 见 ADR-CORE-041，`Port <P> / Channel <C>` 只命名 Logical Unit，Pure MIDI 用用户轨名。按 Port 导出且只含无通道轨时使用 `Unassigned.mid`，正常经过同一命名和覆盖授权流程（Q-SRS26）。
 
 ## 14. ADR-CORE-012（已接受）：`.midora` v1 基础 Project 包垂直切片
 
@@ -289,7 +299,9 @@ Requirement trace：输入为现有目标、冻结保存快照、manifest 最小
 
 ## 18. ADR-CORE-016（已接受，Q-NUI-003 局部暂停）：MIDI Export 冻结任务与多文件事务
 
-决定：正式任务先以专用 `CompilationPurpose.MidiExport` 和显式 Track 集合生成单一 canonical 快照；Whole Project、Per Logical Track 与 Per Port 只在该 canonical 之上组织文件。对 Logical/Event Instrument 输出，每个文件内部严格按原始 Channel Unit 分组：一个实际有事件的 Unit 对应一个且仅一个 MIDI 事件 Track，每个 Track 只包含一个 Channel，按 Port→Channel 排序。Unit 被不同 Logical Track / Instance 在不重叠时段先后复用时仍合并进同一 Track。Per Logical Track 先按 Track owner 过滤再按 Unit 分组；无音乐输出的有效 Logical Track 仍生成 Conductor-only SMF。Per Port 只为有 canonical 事件的 Port 生成文件，文件内 MIDI Port Meta 固定归一化为 Port 1，Track Name/文件名/Readme 保留原始一基 Port。Pure MIDI Track 的 Whole Project 拓扑后来由 ADR-CORE-044 / ADR-PMIDI-007 扩展为一用户 Track 一 MTrk；本段的一 Unit 一 MTrk 约束不适用于该路径。
+决定：正式任务先以专用 `CompilationPurpose.MidiExport` 和显式 Track 集合生成单一 canonical 快照；Whole Project、Per Logical Track 与 Per Port 只在该 canonical 之上组织文件。对 Logical/Event Instrument 输出，每个文件内部严格按原始 Channel Unit 分组：一个实际有事件的 Unit 对应一个且仅一个 MIDI 事件 Track，每个 Track 只包含一个 Channel，按 Port→Channel 排序。Unit 被不同 Logical Track / Instance 在不重叠时段先后复用时仍合并进同一 Track。Per Logical Track 先按 Track owner 过滤再按 Unit 分组；无音乐输出的有效 Logical Track 仍生成 Conductor-only SMF。对于此 Logical 路径，Per Port 只为有 canonical 事件的 Port 生成文件，文件内 MIDI Port Meta 固定归一化为 Port 1，Track Name/文件名/Readme 保留原始一基 Port。Pure MIDI Track 的 Whole Project 和 Per Port 拓扑后来由 ADR-CORE-044 / ADR-PMIDI-007 扩展为一用户 Track 一 MTrk；该路径应计入有正式路由的所选空轨描述，不能套用 Logical 的非空和一 Unit 一 MTrk 约束（§14.3.3）。
+
+> **Q-SRS26。** 先冻结实际 Port 文件，再按 §14.3.3 放置未分配的结构轨。只归档一次，不能为其推算路由。若使用 `Unassigned.mid`，它与普通输出同样参加逐文件容量检查、Review、Readme 和发布事务。
 
 文件名经公共合法化器形成绝对路径并冻结，同时冻结目标存在状态和一次性覆盖授权。所有 `.mid` 与被请求的 `README.md` 先写入同卷 staging 并完成 SMF Type 1 自校验；缺失目标目录以目录 rename 整体发布，已有目录逐文件原子替换/移动并保留事务备份，任一中途失败按逆序恢复。Finalizing 前允许取消并清理；Finalizing 短暂不可取消。回滚失败保留 staging/backup 路径，发布成功后的清理失败只产生 Warning。
 
@@ -419,6 +431,8 @@ Requirement trace：输入为编译展开时的源对象稳定 ID、实际 Mappi
 
 空 SubVoice 的 `MIDORA1225 / Info` 在范围及显式 SubVoice 过滤之后生成：只有本次范围内确有实例且该 Voice 参与本次选择时才报告。该 Info 不进入 Segment 增量缓存，避免范围外实例或未选 Voice 的旧缓存诊断污染当前 CompileContext。是否保留此 Info 的 SRS 文字冲突另见 Q-NUI-010。
 
+**2026-12-29 释疑：** [Q-SRS05](../maintenance/srs-consistency.md#q-srs05) 已明确保留该 Info，取代 Q-NUI-010 对此项的歧义。是否报告按 [§8.47 空 SubVoice 的诊断](../Midora-SRS-Initial-Release-v0.1/08-SubVoice-and-MIDI-Event-Editing.md#847-空-subvoice-的诊断) 判断，不能仅因状态恢复需要读取某个已结束的实例就计入。该结论不是现有实现已通过全部范围测试的声明。
+
 Requirement trace：输入为已分配 canonical 事件、范围前及范围内 NoteOn/NoteOff 流、资源占用、SubVoice 选择和 `[startTick,endTick)`；正式输出为逐实例配对、来源可定位且全序确定的硬边界 NoteOff/Reset，以及只针对实际参与 Voice 的空 Voice Info。边界是同 pitch FIFO、真实 NoteOff velocity 0、endTick 特殊补充事件和低号 Port/Channel 顺序；不同 pitch 的边界释放顺序不形成用户音乐优先级。状态和诊断只属于本次编译，不持久化；明确非目标是 Voice Stealing、补发范围前 NoteOn 或改变正常用户事件的显式顺序。
 
 ## 29. ADR-CORE-027（已接受）：CompileContext Debug 诊断收集门
@@ -531,11 +545,23 @@ Requirement trace：输入为当前 Project、高水位、创建/复制/Split �
 
 Requirement trace：输入为当前 Definition、完整目标 Definition/有序 Enum 集合、显式迁移策略、Enum 确认和全 Project Lane；正式输出为稳定 ID 可追踪且 Full/Incremental 等价的新源图。边界是目标 Enum 非空、名称/值/default 合法、existing item ID 属于当前 Definition、失败前尽量零分配、编译失败完整回滚。迁移结果属于 Project 源数据；策略与确认只属于一次命令，不持久化。明确非目标是按名称重绑、静默 Clamp、生成新 Point ID、逐 Lane 留下半迁移状态或保证 Enum 音乐语义等价。
 
+[Q-SRS06](../maintenance/srs-consistency.md#q-srs06) 区分上述显式迁移与打开已有工程：若结构有效但源点越界，读写仍保留原值。编译只能报告错误，不能替用户选择迁移策略；校验与持久化分别见 §11.23.5、§16.10.2。
+
 ## 42. ADR-CORE-040（已接受）：可选 Mapping owner、状态持有 Envelope 与生命周期硬边界
 
 决定：Note Number / Velocity 的 `SubVoiceEventMapping` 继续作为强制共享目标；非 Note `SubVoiceEventMapping` 与 `LogicalParameterMapping` 是可删除的可选源对象。删除整条 Chain 时移除其 owner，非空删除仍要求一次明确确认，Undo 恢复同一 owner、Chain、Step、引用和顺序。显式新建非 Note 事件时可同时创建其初始可选 Mapping owner；后续点编辑、集合重新插入、编译和打开修复不得把用户已删除的可选 owner 静默重建。owner 不存在或 Chain 为空/禁用时均直接使用原始值。
 
+> **2026-12-29 释义与修订（[Q-SRS07](../maintenance/srs-consistency.md#q-srs07) 和 [Q-SRS08](../maintenance/srs-consistency.md#q-srs08) 均选 A）。** 上文“直接使用原始值”须按 [§9.1.4 空链与禁用](../Midora-SRS-Initial-Release-v0.1/09-Curves-Logical-Parameters-and-Mapping.md#914-空链与禁用) 区分两类 owner。共享事件链不变换时直通事件值；逻辑参数映射缺失或整链禁用时跳过，但链启用且无启用步骤时直接赋当前源值，不是跳过。启用的 Ignore 保留累计值。
+>
+> **编译边界：** 对同一实例、同一 Tick、同一 SubVoice 精确目标，按 [§12.8.7 多 Mapping 作用同一目标](../Midora-SRS-Initial-Release-v0.1/12-Compilation-and-Canonical-Compiled-Result.md#1287-多-mapping-作用同一目标) 串联逻辑参数映射。有限中间值不套用目标范围与取整策略；步骤自身错误仍须失败。最终值先按共享策略检查范围，再按目标取整，之后才决定是否输出事件。源对象、启用位、显式顺序与目标设置仍属 Project，不生成隐式 Step 或新 ID；累计值与输出为派生数据。不更改格式、ABI、共享事件链或 Pure MIDI 规则。旧工程依赖提前截断时可能变声，软件差异及待回归范围见[实现差异](../maintenance/srs-consistency.md#实现差异)。
+
 非 Note MIDI 目标是状态型数据。直接事件 Mapping Chain 含 Envelope Step 时，`originalParameterValue` 使用当前实例内最近一次原始事件值；首个原始事件之前使用合并后的 Project / Event Instrument / SubVoice Initial State，仍无覆盖时使用目标类型默认值。Envelope 在实例及 Release 的左闭右开整数 tick 范围逐 tick 求值，完整链最终整数值不变时抑制重复输出；非零 Release 的最后一个有效 tick 必须已经达到 End Value，随后才允许实际 NoteOff。该规则与 Logical Parameter Mapping 的 `c` 状态继承一致。
+
+> **2026-12-29 · Q-SRS12 已确认。** 上文的“继承一致”指在无新值时保持状态，不代表两层读同一个未加工数。共享事件链先按自己的目标策略形成合法结果，作为[§9.8.5](../Midora-SRS-Initial-Release-v0.1/09-Curves-Logical-Parameters-and-Mapping.md#985-subvoice-原始目标事件值-c-的状态继承) 的逻辑层基值。只有逻辑映射组内部免除中途目标检查；两层各自的失败不能被后续计算覆盖。
+
+> **2026-12-29 · [Q-SRS14](../maintenance/srs-consistency.md#q-srs14) 选 B，[Q-SRS20](../maintenance/srs-consistency.md#q-srs20) 按补充答复，[Q-SRS21](../maintenance/srs-consistency.md#q-srs21) 选 A。** 活动实例中，没有模板 PC 且 Program 最终编号不变时，不因逻辑参数点再发 PC；显式模板 PC 仍以最终编号执行一次（§11.17.7）。事件乐器高级参数写入按 §8.56～57 处理：保留 NRPN 16383，禁止把 RPN 16383 当作赋值目标；两类写入都以 RPN Null 结束。RPN 0 和专用弯音范围共用有效值；取整后低 7 位 100～127 不是可用 Clamp 挽救的组合。新写入拒绝，结构可读的历史数据原值保留、可定位修正，纳入编译时报告 Error。不改变源格式、原始 MIDI CC 或表达式接口。
+
+> **[Q-SRS22](../maintenance/srs-consistency.md#q-srs22) 选 A、[23](../maintenance/srs-consistency.md#q-srs23) 选 B。** 把能组合的整值与分量和两个同义入口分开。RPN 0 先在本层完成独立整值组的目标处理，合法后拆成各分量组起始值，包括各自的 `TargetOriginalValue`；只输出合成结果。同层普通 CC0/32 与专用 Bank 同时写同一分量则报告 Error，不靠顺序定夺。跨层读取同一分量，源身份、编辑入口和单组内部顺序不变。详见 §8.55.3、§8.56.2、§9.8.5、§12.8.7。
 
 Loop Start 前开始、其模板 Note 生命周期完整跨过 Loop End 的 Note 只发送一次 NoteOn，并保持到 Gate/Release/策略结束；Loop 迭代不重触发该 Note。普通 Gate End、Release End、Tail End 只执行精确 NoteOff，不发送目标 Reset 或 CC120 All Sound Off；目标 Reset 移到 lane 启用/非重叠复用起点，CC120 与最终 Reset 只允许出现在 Segment End 等明确硬裁剪边界及一次性消费者范围硬结束清理。Track 绑定及 Event Instrument 源修订必须进入 Full/Incremental 共同的依赖 fingerprint，不能依赖保存/重开使运行时缓存偶然失效。
 
@@ -563,11 +589,21 @@ Segment End、Project End Marker、显式消费者范围结束及其他正式硬
 
 Requirement trace：输入为 Reset Defaults、合并 Initial State、SubVoice 实际目标闭包、instance 生命周期/重叠、lane coloring 与硬边界；正式输出为 lane 激活 Reset、Initial/用户状态、精确 NoteOff、Segment/范围最终清理及 Full/Incremental 完全等价 canonical。边界是同 tick 顺序 `NoteOff → lane Reset → Initial/User State → NoteOn`、重叠 shared cluster 不重复初始化、显式范围起点恢复仍取 canonical 持有状态、持有型控制器没有隐式 ordinary-end Off。Project 源模型和持久化格式不新增字段；这些事件、来源、allocation 和缓存 fingerprint 都是编译派生。明确非目标是把 Reset Defaults 改成 Mapping 的原始值来源、在普通结束发送 CC120/CC121/CC123，或用 consumer/UI 状态重新解释 canonical。
 
+> **2026-12-29 · Q-SRS09、13 已确认。** 同 Tick 折叠仅在同一状态准备组内按精确目标进行。首次激活、非重叠复用按 [§12.10.1 Initial State 注入](../Midora-SRS-Initial-Release-v0.1/12-Compilation-and-Canonical-Compiled-Result.md#12101-initial-state-注入) 分别决定 MSB、LSB、PC 后再发送；不能让初值 PC 抢在同组胜出的 Bank 之前。普通 Gate End 正好是实例终点时，参数点更新段状态，不再为旧实例求值该点；重用时先关旧音，再建新状态。延长阶段按实际生命周期判定，见 [§11.18.2](../Midora-SRS-Initial-Release-v0.1/11-Logical-Tracks-Segments-and-Arrangement-Semantics.md#11182-参数映射输出与-note-off)。
+
+> **[Q-SRS24](../maintenance/srs-consistency.md#q-srs24) 选 A。** 使用过单独的 CC6、38、98～101 不足以推出该编号应重置为 0。激活及清理保留明确配置、已知目标的完整操作和必要的 RPN Null；范围恢复还要保留进入起点时仍有效的选择（§12.4.3、§12.10.4）。
+
 ## 46. ADR-CORE-044（已接受）：Pure MIDI Root、双 canonical 投影与 SMF 导入/拓扑保留
 
 决定：采用 `MIDI Channel Root → Pure MIDI Track → Midi Segment → Direct MIDI Event` 作为与 Logical/Event Instrument 并列的正式源路径。Root 是 Channel Unit/Channel-wide state/lifecycle/cache 身份，Track 是编辑与 SMF MTrk 身份。Fixed Roots、含参与 Segment 内容的 Auto Roots、Logical Usage groups 按固定阶段分配；Root 活动连通区间结束才执行 Root 级 CC120/Reset。Canonical 从同一事件集冻结 Execution Projection 与 SMF Track Projection；SMF Import/Export、Root 合成/缓存、破坏性开发格式和共享 UI adapter 的完整决定见 [`misc/Midora-Pure-MIDI-Tracks-and-SMF-Import-Architecture-Decisions.md`](../midi/Midora-Pure-MIDI-Tracks-and-SMF-Import-Architecture-Decisions.md) 的 ADR-PMIDI-001～008，global order/非空 owner 修订见 ADR-CORE-046。
 
-本 ADR 明确限缩 ADR-CORE-010：Logical/Event Instrument 继续一 Unit 一 MTrk 并使用统一 endTick；Pure MIDI 则一用户 Track 一 MTrk，同 Root 多 MTrk 可共享 Port.Channel 并保留名称、顺序和自身 EOT。合法 Pure MIDI CC91/CC93 进入 canonical 与 SMF，`BASS_MIDI_NOFX` 音频投影不解释其效果。导入读取 Running Status，导出继续显式 status。
+本 ADR 明确限缩 ADR-CORE-010：Logical/Event Instrument 继续一 Unit 一 MTrk 并使用统一 endTick；Pure MIDI 则一用户 Track 一 MTrk，同 Root 多 MTrk 可共享 Port.Channel 并保留名称、顺序和自身 EOT。合法 Pure MIDI CC91/CC93 进入 canonical 与 SMF，`BASS_MIDI_NOFX` 音频投影不解释其效果。导入读取 Running Status，导出继续显式 status。[Q-SRS26](../maintenance/srs-consistency.md#q-srs26) 补充：冻结的 Pure MIDI Track descriptor 必须区分有路由和 Auto 未分配。后者没有执行事件，但仍要保留 SMF 分组与回读能力，详见 ADR-PMIDI-004、006、007。这里的 EOT 是本次导出的冻结值；把文件打开为新工程时，按 [Q-SRS27](../maintenance/srs-consistency.md#q-srs27) 处理 EOT 同 Tick 的普通点，不给正长度 Note 的关音端点额外加 Tick。
+
+> **2026-12-29 · Q-SRS10、11 已确认。** 跨轨合成的音色恢复组只在 SMF 投影集中承载，见 [§23.7.5 SMF 生命周期事件归属](../Midora-SRS-Initial-Release-v0.1/23-Pure-MIDI-Tracks-and-SMF-Import.md#2375-smf-生命周期事件归属)。执行来源、恢复原因与输出轨是三种信息，不能互相替代。
+>
+> **Q-SRS09～13 需求追踪。** 输入为所选轨道的有序源事件、模板与参数、目标策略、实际生命周期及消费范围；正式输出是带来源的同一份 canonical 及两种冻结投影。按半开区间区分新激活、区间中途、待用 Bank 与本 Tick；全量、增量、分页、预览和缓存命中须等价。映射错误按原阶段诊断，非法组序仍拒绝编码，跨轨顺序风险按 Root 汇总。状态、顺序与承载选择都是派生数据，不写回工程；不改源事件、格式、表达式 ABI、资源分配或冷启动的 Note 限制。这里只修订规格，未宣告软件达标。
+
+> **Q-SRS15～19 需求追踪（均选 A）。** 对选轨后的 Pure MIDI Root，按活动连通区间、正式顺序和非空范围计算起点前状态。完整参数写入、有效选择上下文、重置前后依赖、持久模式及通道压力进入有界恢复；不重触旧音、不补逐键压力、不猜增减或制造命令。仍影响起点的不可确定参数状态按 Root 汇总 Info。范围导出的全部派生通道恢复消息保留实际来源，按 §23.7.5 统一承载；§23.12.7 的跨轨 Warning 按每 Root 的不同工程 Tick 计数。检查点、归属、计数均非工程源字段。详见 [ADR-PMIDI-007、011](../midi/Midora-Pure-MIDI-Tracks-and-SMF-Import-Architecture-Decisions.md) 与[差异清单](../maintenance/srs-consistency.md#实现差异)；这是需求修订，不是实现验收。
 
 Requirement trace：输入为 Root/Track/Segment/direct/opaque 源数据、Logical 源数据、CompileContext、SMF import bytes 和 export request；正式输出为确定 Unit allocation、Root lifecycle、双 canonical 投影、原子新 Project 或保持 Track 拓扑的 SMF Type 1。边界和失败条件以 SRS 第 23 章及 INV-050～INV-057 为准；源对象进入 `.midora`，allocation/projection/checkpoint/PCM/import candidate 均不持久化。明确非目标是 Import into Current Project、Format 2、SMPTE division、字节级 round-trip、per-Track synth 或把 Pure MIDI 转换为 Event Instrument。
 
@@ -619,11 +655,15 @@ Requirement trace：输入为 Application Preferences Draft、MIDI Export/Audio 
 
 ## 51. ADR-CORE-049（已接受）：MIDI 导出事件 Track 固定关闭 Reverb/Chorus Send
 
-决定：MIDI 导出器在每个实际输出的单 Channel 事件 MTrk 的相对 tick 0 固定追加 `CC91 = 0` 与 `CC93 = 0`，顺序为 CC91 后 CC93。该系统初始化只存在于 SMF 编码结果，不进入 Project、编译器或 Canonical Compiled Result。Conductor MTrk 没有 Channel，禁止写入这两条 Channel Event。
+决定：MIDI 导出器在每个实际输出的单 Channel 事件 MTrk 的相对 tick 0 固定追加 `CC91 = 0` 与 `CC93 = 0`，顺序为 CC91 后 CC93。该系统初始化只存在于 SMF 编码结果，不回写此次导出的源 Project、编译器或 Canonical Compiled Result。Conductor 与无通道结构 MTrk 没有 Channel，禁止写入这两条 Channel Event。
 
-同 tick 顺序固定为 `Track Name / MIDI Port / Midora Pure MIDI 结构 Meta → Channel 10 melodic GS/XG（如适用）→ CC91=0 → CC93=0 → canonical/opaque 事件`。因此 Pure MIDI Track 在 canonical 中显式存在的 CC91/CC93 仍原样保留，并在系统零值初始化之后按冻结 tick/order 生效；导出器不得去重、替换或删除用户事件。Logical/Event Instrument canonical 继续禁止 CC91/CC93，导出器生成的两条兼容初始化不改变该领域约束。
+同一 MTrk 内的同 tick 顺序固定为 `Track Name / MIDI Port / Midora Pure MIDI 结构 Meta → Channel 10 melodic GS/XG（如适用）→ CC91=0 → CC93=0 → canonical/opaque 事件`。因此 Pure MIDI Track 在 canonical 中显式存在的 CC91/CC93 仍原样保留，并在系统零值初始化之后按冻结 tick/order 生效；导出器不得去重、替换或删除用户事件。Logical/Event Instrument canonical 继续禁止 CC91/CC93，导出器生成的两条兼容初始化不改变该领域约束。
 
-Requirement trace：输入为冻结 MIDI Export canonical、SMF Track Projection、输出 Port 映射和每条事件 Track 的 Channel；正式输出为每条 Logical Unit/Pure MIDI MTrk 各一次确定的 tick 0 CC91/CC93 零值初始化及其后完整 canonical/opaque 数据。边界是 Conductor 不写、每个实际 MTrk 独立写、Per Track/Per Port/Whole Project 与分页/非分页路径完全一致、用户同 tick 事件后写并优先。编码失败仍原子失败且不发布部分文件。该初始化只属于导出产物，不持久化、不进入 Undo/Redo、编译统计、canonical fingerprint、播放或音频渲染；明确非目标是修改 Project 默认事件、改变 BASSMIDI `NOFX` 策略、清除其他 CC，或让 MIDI 导出器重新解释用户效果事件。
+Requirement trace：输入为冻结 MIDI Export canonical、SMF Track Projection、输出 Port 映射和每条事件 Track 的 Channel；正式输出为每条 Logical Unit 或有路由的 Pure MIDI MTrk 各一次确定的 tick 0 CC91/CC93 零值初始化及其后完整 canonical/opaque 数据。边界是 Conductor 和无通道结构轨不写、每个实际单 Channel MTrk 独立写、Per Track/Per Port/Whole Project 与分页/非分页路径完全一致、同一 MTrk 内用户同 tick 事件后写并优先。编码失败仍原子失败且不发布部分文件。该初始化只属于导出产物，不持久化、不进入 Undo/Redo、编译统计、canonical fingerprint、播放或音频渲染；明确非目标是修改 Project 默认事件、改变 BASSMIDI `NOFX` 策略、清除其他 CC，或让 MIDI 导出器重新解释用户效果事件。
+
+> **[Q-SRS28](../maintenance/srs-consistency.md#q-srs28) 选 B。** 不回写只约束这次导出。另行导入此文件时，不能从写出顺序反推零值对一定是系统消息。已有 v2 结构标记不证明该对的来源，不新增出处信息；保留的消息是新工程源数据。完整判断和代价见 ADR-PMIDI-006、§23.12.8。
+
+> **[Q-SRS25](../maintenance/srs-consistency.md#q-srs25) 选 A。** 初始化仍是文件专属消息，但跨 MTrk 顺序风险按同文件实际输出预检，含适用的模式初始化。计数与 canonical 风险按 Root 和工程 Tick 合并；不在 canonical 新增这些消息，不改变初始化字节或同轨顺序。见 §23.12.7。
 
 ## 52. ADR-CORE-050（已接受）：会话临时存储以 manifest 与活动锁自动回收
 

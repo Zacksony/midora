@@ -19,7 +19,9 @@ Event Instrument 不直接占用 Port / Channel / Channel Unit；
 ```
 
 第 7 章中任何旧式 “Library” 表述均不得解释为可见 Project Panel、Library Workspace、文件夹分组或独立排序。
+
 ---
+
 ## 7.2 Event Instrument 定义的归属与身份
 ### 7.2.1 Project 内归属
 Event Instrument 定义只属于当前 Project。
@@ -69,10 +71,14 @@ kick
 KICK
 ```
 名称显示时是否保留用户输入的大小写由 UI 和实现层细化；但用于唯一性判断时，必须采用大小写不敏感并去除首尾空白后的结果。
+
 ---
+
 ## 7.3 新项目默认状态
-新 Project 的 Arrangement Track Order、Usage/Root 集合和 Event Instrument Definition Index 均为空，不创建默认 Definition 或 Track。该状态可保存、编译和 MIDI 导出；无 SF2 时仍不能播放、预览或音频渲染。空 Index 不产生诊断。
+新 Project 的 Arrangement Track Order、Usage/Root 集合和 Event Instrument Definition Index 均为空，不创建默认 Definition 或 Track。该状态可保存、编译和 MIDI 导出；无启用的 SoundFont 时仍不能播放、预览或音频渲染。空 Index 不产生诊断。
+
 ---
+
 ## 7.4 Event Instrument 的创建
 用户应能从 Arrangement Event Instruments pane、`New Logical Track with Instrument...` 或 Project 菜单创建新的 Event Instrument Definition。
 初版不支持库层草稿 Event Instrument。
@@ -100,7 +106,9 @@ Event Instrument 3
 ```
 具体编号回收、跳号、国际化显示文本属于 UI 或实现层细节。
 系统生成名称时必须满足本规格规定的名称唯一性规则。
+
 ---
+
 ## 7.5 Event Instrument 的重命名
 用户应能重命名 Event Instrument。
 重命名 Event Instrument 应满足：
@@ -118,10 +126,12 @@ Event Instrument 3
 对于 UI 显示，系统级建议为：
 ```text
 已绑定 Logical Track 显示当前 Event Instrument 名称
-只有当 Event Instrument 被删除或引用断裂后，Logical Track 才显示最近一次绑定名称作为失效提示
+引用不可用时显示失效提示；如有最近绑定名可辅助显示。损坏占位可用 project.json 的名称快照，不得据名称重绑（§7.12、§16.19）
 ```
 初版不做历史名称、别名或重命名记录。
+
 ---
+
 ## 7.6 Event Instrument 的复制 / 创建副本
 本规格已经确认：如果用户想做 Event Instrument 变体，应使用“创建副本”，然后在副本上修改。
 初版必须支持在当前 Project 内复制 Event Instrument。
@@ -147,13 +157,17 @@ Logical Parameters 与 Logical Parameter Mapping 必须深拷贝，并生成新�
 现有 Logical Track 的绑定不因复制而改变
 现有 Event Instrument 的使用不因复制而改变
 ```
-复制应复制哪些内部内容，如 SubVoice、事件曲线、Mapping Function、Logical Parameters、Logical Parameter Mapping、Envelope Preset、Initial State Defaults、显示颜色、库层组织信息等，由相关相关专项章节或实现层细化。
+复制应复制哪些内部内容，如 SubVoice、事件曲线、Mapping Function、Logical Parameters、Logical Parameter Mapping、Envelope Preset、Initial State Defaults、显示颜色、库层组织信息等，由相关专项章节或实现层细化。
 本章只确认复制的集合语义、深拷贝要求和引用语义。
+
 ---
+
 ## 7.7 Event Instrument 的删除
 用户应能删除 Event Instrument。
 没有 Usage 的 Event Instrument Definition 可直接删除。被一个或多个 Usage 引用时，删除必须被阻止并列出引用 Usage/Track；用户须先改绑或删除相关 Track。删除 Definition 不得级联删除 Track，删除最后一条 Track 也不得自动删除 Definition。
+
 ---
+
 ## 7.8 Logical Track 对 Event Instrument 的引用
 Logical Track 通过可空 Event Instrument Usage ID 间接使用 Definition；Usage stable ID 与 Usage 的 Definition ID 共同形成正式绑定。
 引用关系应满足：
@@ -173,7 +187,9 @@ Logical Track 通过可空 Event Instrument Usage ID 间接使用 Definition；U
 运行隔离：不同 Usage 即使引用同一 Definition 也相互独立
 ```
 这避免把“同一个定义”误解为“同一个 Channel Group / 同一个实例状态”。
+
 ---
+
 ## 7.9 修改 Event Instrument 定义后的引用更新
 修改 Event Instrument 定义后，所有引用该 Event Instrument 的地方都会自动使用最新定义。
 这包括 Event Instrument 的 Logical Parameters 与 Logical Parameter Mapping。修改 Event Instrument 的 Logical Parameters 后，所有引用该 Event Instrument 的 Logical Track / Segment 自动使用最新定义。
@@ -202,7 +218,9 @@ Logical Track 通过可空 Event Instrument Usage ID 间接使用 Definition；U
 初版不要求在每次编辑或保存修改时弹窗提醒“会影响所有引用处”。
 理由：修改 Event Instrument 会影响所有引用处是 Midora 的核心语义；频繁弹窗会干扰正常编辑。
 播放、预览、渲染或导出缓存是否因修改 Event Instrument 而失效，由 第 12 章《编译系统与 Canonical Compiled Result》、第 13 章《播放与预览》 和实现设计阶段细化。本章只确认：修改定义会影响后续编译结果。
+
 ---
+
 ## 7.10 未引用 Event Instrument 的系统行为
 Event Instrument Library 可以包含未被任何 Logical Track 引用的 Event Instrument。
 未引用 Event Instrument：
@@ -222,7 +240,9 @@ Event Instrument Library 可以包含未被任何 Logical Track 引用的 Event 
 不作为信息诊断
 ```
 这避免把正常库管理行为污染为诊断噪声。
+
 ---
+
 ## 7.11 无效 Event Instrument 的系统行为
 Event Instrument 可能因为以下原因处于无效状态：
 ```text
@@ -241,26 +261,19 @@ Event Instrument Library 应能定位到无效 Event Instrument
 无效 Event Instrument 不应悄悄参与编译并产生不确定结果
 项目可保存包含无效 Event Instrument 的未完成工程
 ```
-初版采用以下编译影响规则：
-```text
-只有实际被编译使用的 Event Instrument 错误才导致编译失败
-未引用 Event Instrument 的内部错误不阻止整曲编译
-未引用但内部有错误的 Event Instrument 应在诊断中显示为警告
-```
-这里的“实际被编译使用”至少要求：
-```text
-存在 Logical Track 绑定该 Event Instrument
-该 Logical Track 未被编译规则忽略
-该 Logical Track 中存在参与当前编译范围的有效触发内容
-```
-具体“实际参与编译”的精确定义由 第 12 章《编译系统与 Canonical Compiled Result》 继续细化。
-无效 Event Instrument 的错误分类、警告等级、定位和修复入口由 第 7 章《Event Instrument Library 与 Event Instrument 定义》、第 9 章《曲线、Logical Parameter 与映射》、第 12 章《编译系统与 Canonical Compiled Result》、第 15 章《音频文件渲染》 继续细化。
+一般定义错误按本次纳入轨道的绑定关系分级（§12.6.1、[Q-SRS04](../maintenance/srs-consistency.md#q-srs04)）。即使轨道还没有 Segment、没有音符，或触发全部落在本次范围外，参与校验的定义内部错误仍为 Error。预览以选定定义参与校验。有效触发决定实例展开，不决定是否校验已绑定定义。
+
+全项目编译中未引用定义的内部错误为 Warning；显式轨道子集不检查未纳入的定义。工程级结构错误不在此列。表达式启用条件见 §12.9.1，Warning-as-error、来源与导航见 §12.19、§17.5、§20.11。
+
 ---
+
 ## 7.12 打开项目时的 Definition / Usage 损坏
 打开 Project 时，ordered Definition/Usage indexes、Usage 的 Definition ID、Logical Track 的可空 Usage ID 与 global Arrangement Track index 必须一致。单个 Definition、Usage 或 Logical Track 对象文件损坏且索引仍能可信确定稳定 ID 和引用闭包时，系统可创建对应 Damaged Placeholder，保留可定位关系并禁止普通保存。
 
 如果引用关系缺失、重复、kind 错误或互相矛盾，无法建立唯一 Project Object Graph，则 Project 打开失败。打开诊断必须列出 Definition/Usage/Track stable ID、损坏文件和受影响引用；不得按名称或显示位置自动重绑。
+
 ---
+
 ## 7.13 Event Instrument 组织与显示
 Event Instrument Definition 使用独立有序 Definition Index，并由 Arrangement 内可开关的 Event Instruments pane 浏览；它不占 Arrangement Track row，不拥有 Track child list。初版不提供旧 Project Panel、Folder/Unfiled 分组、独立 Library Workspace 或程序级全局 Library。创建、复制、剪切、粘贴、Duplicate、重命名、编辑、排序、删除及 `Add Logical Track Using This Instrument` 均从该 pane 或等价通用入口执行，详见第 24 章。
 
@@ -278,22 +291,24 @@ Event Instrument Definition 使用独立有序 Definition Index，并由 Arrange
 修改颜色应使 Project 进入已修改状态
 ```
 具体颜色值格式、默认颜色、调色板、自动配色、与 Logical Track 自定义颜色的优先级，由 第 11 章《Logical Track、Segment 与编曲语义》、第 16 章《.midora 文件格式与持久化》、第 17～20 章的 UI 与交互规格 或实现设计阶段细化。
+
 ---
+
 ## 7.14 Event Instrument Library 与 SoundFont 的关系
-Event Instrument Library 不管理 SF2。
-Event Instrument 不绑定独立 SF2。
+Event Instrument Library 不管理 SoundFont。
+Event Instrument 不绑定独立 SoundFont。
 系统级规则：
 ```text
 SoundFont 仅由第 6 章规定的程序级有序 Enabled SF2/SFZ 列表及目标映射管理，Project 不保存 SoundFont
 所有 Event Instrument 使用任务冻结的同一程序级 SoundFont 配置进行播放、预览和音频渲染
 Event Instrument 内部 Program Change / Bank Select 是 MIDI 事件语义
-替换 SF2 不自动修改 Event Instrument 内容
-不根据当前 SF2 校验 Event Instrument 中的 Bank / Program 是否存在
-无 SF2 不影响 Event Instrument Library 编辑
-无 SF2 不影响 MIDI 编译
-无 SF2 不影响 MIDI 导出
+替换 SoundFont 不自动修改 Event Instrument 内容
+不根据当前 SoundFont 校验 Event Instrument 中的 Bank / Program 是否存在
+无启用的 SoundFont 不影响 Event Instrument Library 编辑
+无启用的 SoundFont 不影响 MIDI 编译
+无启用的 SoundFont 不影响 MIDI 导出
 ```
-Event Instrument Library 不直接读取 SF2；统一音色选择器可使用程序级 Instrument Catalog 中已存在的名称，不隐式 Scan Presets。
+Event Instrument Library 不直接读取 SoundFont；统一音色选择器可使用程序级 Instrument Catalog 中已存在的名称，不隐式 Scan Presets。
 Program 显示编号规则由 第 6 章《SoundFont 与声音资源》 与后续事件编辑章节共同遵守：
 ```text
 UI 显示 Program 0–127
@@ -301,7 +316,9 @@ MIDI 内部 Program Change value 使用 0–127
 名称使用程序级 Catalog resolver；无名称时保留合法数值回退
 只有显式 Scan Presets 可以读取 SF2 preset 元数据；音色选择器本身不读取 sample 或扫描文件
 ```
+
 ---
+
 ## 7.15 Event Instrument Library 与 Port / Channel 资源系统的关系
 Event Instrument Library 本身不占用 Port / Channel / Channel Unit。
 Event Instrument 定义也不因为存在于库中而占用 Channel Unit。
@@ -320,7 +337,9 @@ SubVoice 不允许手动指定固定 Port / Channel
 资源分配由编译器自动完成
 ```
 一个 Event Instrument Definition 被多个 Track 使用不自动表示共享 Channel Group；是否共享由 Event Instrument Usage identity 决定。未启用逐音符隔离时，同 Usage 的 Track 按第 24.4 节共享 Channel Group。
+
 ---
+
 ## 7.16 Event Instrument Index 与编译系统的关系
 编译器从 global Arrangement Track Order、Usage Index 和 Event Instrument Definition Index 解析：
 ```text
@@ -330,9 +349,11 @@ Event Instrument 用户可见名称，用于诊断定位
 Event Instrument 内部定义内容，由 第 7 章《Event Instrument Library 与 Event Instrument 定义》 实现设计确定
 ```
 空且未绑定的 Logical Track 不参与编译且不产生诊断；有内容但无 Usage、Usage 缺失/为空或 Usage 引用错误 Definition 是结构 Error。
-如果被实际编译使用的 Event Instrument 无效，则编译失败。
-如果没有 Usage/Track 触发参与当前编译的 Event Instrument 存在内部错误，则不阻止整曲编译，但应在诊断中显示为警告。
+按 §12.6.1 参与校验的 Event Instrument 定义有 Error 时，编译失败。
+未参与定义的内部错误与工程级结构错误按 §7.11、§12.6.1 分开处理。
+
 ---
+
 ## 7.17 Event Instrument 与播放、预览、音频渲染的关系
 播放、预览和音频渲染依赖编译结果。
 Event Instrument 定义通过引用它的 Usage/Logical Track 编译结果间接影响播放、预览和音频渲染。
@@ -341,7 +362,7 @@ Event Instrument 定义通过引用它的 Usage/Logical Track 编译结果间接
 修改 Event Instrument 定义会影响后续播放、预览、渲染和 MIDI 导出结果
 删除 Event Instrument 在仍被 Usage 引用时被阻止
 没有 Usage 的 Event Instrument 不影响整曲播放、渲染和 MIDI 导出
-无 SF2 状态下仍可编辑 Event Instrument，但不能播放、预览或音频渲染
+无启用的 SoundFont 状态下仍可编辑 Event Instrument，但不能播放、预览或音频渲染
 ```
 Event Instrument 预览 / 试听能力属于播放系统和 UI 工作流的交叉内容。
 要求：
@@ -351,7 +372,9 @@ Event Instrument Editor / Arrangement Header 应提供 Event Instrument 预览�
 预览必须仍遵守 SoundFont 可用性、编译规则、资源分配规则和 Mapping Function Expression 错误处理规则
 ```
 具体预览触发方式、默认试听音高、试听长度、是否创建临时 Logical Track / Segment，由 第 13 章《播放与预览》 和 第 17～20 章的 UI 与交互规格 细化。
+
 ---
+
 ## 7.18 Event Instrument 与 MIDI 导出的关系
 MIDI 导出不直接导出 Event Instrument 定义本身。
 MIDI 导出导出的是：
@@ -365,7 +388,9 @@ Event Instrument 被 Logical Track 触发后编译出的标准 MIDI 事件
 MIDI 导出 Readme 可记录实际参与导出的 Event Instrument 名称列表。
 但这不是 MIDI 事件语义的一部分。
 ```
+
 ---
+
 ## 7.19 Event Instrument 与撤销 / 重做、项目修改状态
 Event Instrument Definition、Usage 绑定与定义顺序编辑属于项目可撤销编辑行为。
 以下操作应进入全项目统一撤销 / 重做框架：
@@ -395,13 +420,15 @@ Event Instrument 与 Logical Track 绑定关系发生变化
 临时打开 / 关闭 Event Instruments pane
 临时预览 / 试听
 ```
-初版不保存 UI 视图状态。
+视图不属于音乐源。仅 §3.11 的独立视图白名单可随显式保存跨会话恢复。
 因此必须区分：
 ```text
 项目内容：Definition order、Usage membership、global Track order、定义与颜色，应保存并影响修改状态
-UI 临时状态：pane 可见性、选中项和 viewport，不应保存，不影响修改状态
+UI 临时状态：选中项、悬停等不保存；批准的视口和页面描述按 §17.2.3 单独保存，不改变音乐修改状态
 ```
+
 ---
+
 ## 7.20 错误、警告与信息诊断
 ### 7.20.1 错误 / 操作失败
 以下情况应作为错误或导致操作失败：
@@ -411,18 +438,18 @@ Usage 的 Definition 引用缺失/kind 错误，或非空 Logical Track 的 Usag
 Event Instrument 名称为空
 Event Instrument 名称与当前 Project 内其他 Event Instrument 冲突
 Event Instrument 名称经过去除首尾空白后为空
-被实际编译使用的 Event Instrument 定义非法
-被实际编译使用的 Event Instrument 中 Mapping Function Expression 无法通过 ABI v3 验证或绑定
+按 §12.6.1 参与校验的 Event Instrument 定义非法
+按 §12.9.1 参与的 Mapping Function Expression 无法通过 ABI v3 验证或绑定
 用户尝试单独导入 / 导出 Event Instrument 文件，初版不支持
 用户尝试创建程序级全局 Event Instrument Library，初版不支持
 ```
 ### 7.20.2 打开项目警告
 单个 Event Instrument Definition/Usage/Logical Track 对象文件损坏、但索引与引用闭包仍可信并已创建 Damaged Placeholder 时产生打开 Warning。对象关系本身不可信时打开失败。
 ### 7.20.3 警告
-以下情况可作为警告或后续由第 15 章《音频文件渲染》规定的诊断来源：
+以下情况按 §7.11 和 §20.11 区分编译诊断与操作确认：
 ```text
 删除未引用但内部 non-empty 的 Event Instrument Definition 的确认摘要
-没有 Usage/Track 触发参与当前编译的 Event Instrument 存在内部错误
+全项目中未参与的 Event Instrument 定义存在内部错误（Warning）
 Event Instrument 内部问题可能影响后续绑定或预览
 ```
 其中：
@@ -435,12 +462,14 @@ Event Instrument 未被任何 Logical Track 使用，不应默认作为诊断
 以下情况可作为信息或 UI 状态提示：
 ```text
 Definition Index 中没有 Event Instrument
-Event Instrument 是项目级定义，不是 SF2 preset
+Event Instrument 是项目级定义，不是 SoundFont preset
 修改 Event Instrument 会影响引用它的全部 Usages/Logical Tracks
 Event Instruments pane 中的 Duplicate 只复制 Definition，不复制 Track 或 Usage
 Event Instrument 颜色只作为 UI 主色，不影响 MIDI 语义
 ```
+
 ---
+
 ## 7.21 规则、限制与失败条件
 ### 7.21.1 强制规则
 1. 每个 Event Instrument Definition 必须在 Definition Index 中恰好出现一次，并拥有唯一稳定 ID。
@@ -453,11 +482,11 @@ Event Instrument 颜色只作为 UI 主色，不影响 MIDI 语义
 8. 被 Usage 引用的 Definition 不允许删除；不得级联删除 Track。
 9. Logical Track 通过 Usage 绑定 Definition；空壳可无 Usage，有内容必须有 Usage。共享和独立规则见第 24 章。
 10. 修改 Definition 后，引用它的全部 Usages/Tracks 自动使用最新定义；初版不做 Frozen 定义。
-11. 0 Usage Definition 本身不产生诊断；其内部错误在未实际编译使用时为 Warning，实际使用时为 Error。
+11. 0 Usage Definition 本身不产生诊断；其内部错误按 §12.6.1 区分未参与和参与。
 12. 单个 Event Instrument 文件损坏时使用 Damaged Definition Placeholder；引用关系无法可信确定时打开失败，不得按名称重绑。
 13. 初版支持 Event Instrument 颜色；颜色可供引用该 Definition 的 Track/Segment UI 使用，但不影响编译、播放、预览、渲染、导出或资源分配。
 14. Event Instrument 预览入口位于其编辑器/Arrangement 导航；具体行为由第 13、18、20、24 章定义。
-15. Event Instrument 不绑定独立 SF2，不允许手动指定固定 Port/Channel，定义本身不占用 Channel Unit。
+15. Event Instrument 不绑定独立 SoundFont，不允许手动指定固定 Port/Channel，定义本身不占用 Channel Unit。
 16. Event Instrument 只有在引用它的 Usage 中有有效 Track/Segment 触发参与编译时才进入资源分配。
 ### 7.21.2 警告情况
 以下情况应产生警告或诊断入口：
@@ -470,38 +499,41 @@ Event Instrument 颜色只作为 UI 主色，不影响 MIDI 语义
 以下情况可作为信息或 UI 状态提示：
 ```text
 Definition Index 中没有 Event Instrument
-Event Instrument 是项目级定义，不是 SF2 preset
+Event Instrument 是项目级定义，不是 SoundFont preset
 修改 Event Instrument 会影响引用它的全部 Usages/Logical Tracks
 Event Instruments pane 中的 Duplicate 只复制 Definition，不复制 Track 或 Usage
 Event Instrument 颜色只作为 UI 主色，不影响 MIDI 语义
 ```
 ### 7.21.4 失败条件
 以下情况应导致相应操作失败：
+
 | 场景 | 失败结果 |
 |---|---|
 | Project 缺失或重复 Definition/Usage/global Track index | 打开失败或项目结构错误 |
 | Usage 无 Definition、Root/Usage 为空，或非空 Logical Track 无 Usage | 打开失败或结构编辑失败 |
 | 创建或重命名 Event Instrument 时名称为空 | 操作失败 |
 | 创建或重命名 Event Instrument 时名称与现有名称冲突 | 操作失败 |
-| 被实际编译使用的 Event Instrument 定义非法 | 编译失败 |
-| 被实际编译使用的 Event Instrument 中 Mapping Function Expression 无法通过 ABI v3 验证或绑定 | 编译失败 |
+| 按 §12.6.1 参与校验的 Event Instrument 定义存在 Error | 编译失败 |
+| 按 §12.9.1 参与的 Mapping Function Expression 无法通过 ABI v3 验证或绑定 | 编译失败 |
 | 用户尝试单独导入 / 导出 Event Instrument 文件 | 操作失败 |
 | 用户尝试创建程序级全局 Event Instrument Library | 操作失败 |
 | 删除仍被 Usage 引用的 Event Instrument | 操作失败，不修改 Project |
-| 无有效 SF2 时尝试 Event Instrument 预览 | 预览失败或入口禁用 |
+| 无可用 SoundFont 时尝试 Event Instrument 预览 | 预览失败或入口禁用 |
+
 ---
+
 ## 7.22 Event Instrument 定义本体
 Event Instrument 定义是 Project 内的可复用 MIDI 事件模板。
 系统级含义：
 ```text
 Event Instrument 定义属于当前 Project
 Event Instrument 定义存在于独立有序 Definition Index，并由 Arrangement 内 Event Instruments pane 查找
-Event Instrument 定义不是 SF2 preset
+Event Instrument 定义不是 SoundFont preset
 Event Instrument 定义不是 SoundFont 资源
 Event Instrument 定义不是 Logical Track
 Event Instrument 定义不是 Event Instrument Instance
 Event Instrument 定义不直接占用 Channel Unit
-Event Instrument 定义只有被 Logical Track 有效绑定并参与编译时，才会生成 Event Instrument Instance
+在 Logical Track 上，仅绑定定义不会生成 Event Instrument Instance；还须有符合触发条件的 Logical Note
 ```
 Event Instrument 定义应至少承担以下职责：
 ```text
@@ -520,9 +552,12 @@ Event Instrument 定义应至少承担以下职责：
 提供备注 / 描述字段
 提供定义级显示颜色
 ```
+
 ---
+
 ## 7.23 Event Instrument 定义的系统级组成
 从系统级看，一个 Event Instrument 定义包含以下组成部分。
+
 | 组成部分 | 是否属于 第 7 章《Event Instrument Library 与 Event Instrument 定义》 范围 | 说明 |
 |---|---:|---|
 | 稳定 ID | 否，已由 第 7 章《Event Instrument Library 与 Event Instrument 定义》 确认 | 本章只承接，不定义 ID 格式。 |
@@ -536,14 +571,16 @@ Event Instrument 定义应至少承担以下职责：
 | MIDI / 高级事件集合 | 否，入口属于本章，细节属 第 9 章《曲线、Logical Parameter 与映射》 | 本章只确认 Event Instrument 可以包含这些事件。 |
 | Mapping Function 集合 | 是，限归属与名称规则承接 | 具体签名和编辑方式由第 9 章《曲线、Logical Parameter 与映射》规定。 |
 | Logical Parameters | 是，限定义入口和基础规则 | Event Instrument 暴露给 Logical Track / Segment 的外部参数接口集合。 |
-| Logical Parameter Mapping | 是，限归属入口和基础规则 | 定义 Logical Parameter 如何映射到一个或多个 SubVoice 非 Note MIDI / 高级事件参数。 |
+| Logical Parameter Mapping | 是，限归属入口和基础规则 | 每条映射对应一个声部的一个目标；同一参数可经多条映射控制多个 SubVoice。 |
 | Envelope Preset 集合 | 是，限归属入口 | 具体参数由 第 10 章《实例生命周期、Loop、Envelope 与重叠》 或实现设计阶段细化。 |
 | Per-Note Instance Isolation | 是 | 本规格规定默认值、可编辑性和数据保留规则。 |
 | 生命周期策略 | 是，限入口和默认策略 | 具体算法由第 10 章《实例生命周期、Loop、Envelope 与重叠》规定。 |
 | Overlap 策略 | 是，限入口和默认策略 | 默认采用 `Reject`；用户可改为 `Warn` 或其他受支持策略，不使用 `Let Overlap` 作为默认值。 |
-| Reset 策略 | 是，限入口和覆盖层级 | 具体插入顺序由 第 10 章《实例生命周期、Loop、Envelope 与重叠》 / 第 12 章《编译系统与 Canonical Compiled Result》 细化。 |
+| Initial State 与 Reset | 只定义 Initial State | 不覆盖 Project Reset Defaults。激活与清理见 §7.35 和 §12.10。 |
 | 预览配置 | 否，原则入口可承接 | 具体预览音高、长度、行为由 第 13 章《播放与预览》 / 第 17～20 章的 UI 与交互规格 细化。 |
+
 ---
+
 ## 7.24 Event Instrument 定义、Index 与 Arrangement 的边界
 `Event Instrument Definition Index` 处理：
 ```text
@@ -578,7 +615,9 @@ Reset 策略
 如果用户需要变体，应复制 Event Instrument 后修改副本。
 初版不做 Frozen / 冻结实例。
 ```
+
 ---
+
 ## 7.25 最小合法 Event Instrument
 第 7 章《Event Instrument Library 与 Event Instrument 定义》 已确认：创建 Event Instrument 时不允许草稿状态，系统应自动生成一个最小合法 Event Instrument。
 要求：
@@ -613,7 +652,9 @@ Envelope Preset 集合可为空
 它不保证立即可发声。
 它不要求包含任何默认 Note、Program、Bank、CC、Pitch Bend、RPN、NRPN 或 Pitch Bend Range 事件。
 ```
+
 ---
+
 ## 7.26 Root Note
 Event Instrument 必须拥有 Root Note。
 Root Note 用于默认 Note → Event 音高映射：
@@ -634,7 +675,9 @@ Root Note 的显示音名和八度编号属于 UI 表示规则，由实现设计
 本章不固定该音在 UI 中显示为 C3、C4 还是 C5。
 八度编号显示规则由 第 17～20 章的 UI 与交互规格 或未来 UI 细化。
 ```
+
 ---
+
 ## 7.27 Template Length
 Template Length 是 Event Instrument 模板自身长度。
 要求：
@@ -642,24 +685,11 @@ Template Length 是 Event Instrument 模板自身长度。
 Template Length 是 Event Instrument 定义的必填属性。
 Template Length 使用 tick 作为内部单位。
 Template Length 必须大于 0。
-Template Length 必须大于等于最后一个事件所在 tick。
-当用户添加或移动事件导致最后事件位置超过当前 Template Length 时，系统自动扩展 Template Length 到合法范围。
+模板局部范围为 [0, Template Length)。普通事件点与 Value Curve 点必须满足 0 ≤ tick < Template Length。
+Note 的起点也在范围内，结束点允许恰等于 Template Length，不得超过。
 ```
-默认值规则：
-```text
-如果 Event Instrument 内已有默认 Note / 事件，则 Template Length 默认取最后事件所在 tick，并仍必须大于 0。
-如果没有事件，则 Template Length 默认 1 个四分音符，即当前 Project 的 TPQ ticks。
-```
-由于本规格规定新建 Event Instrument 不自带默认 Note 或其他显式事件，因此初版新建 Event Instrument 的实际默认 Template Length 为：
-```text
-当前 Project 的 TPQ ticks
-```
-说明：
-```text
-默认值不固定为 192 ticks。
-因为 第 4 章《时间、Conductor Track 与全局音乐事件》 已确认 TPQ 可在创建 Project 时设置，创建后禁止修改。
-所以默认 1 个四分音符应按当前 Project 的 TPQ 换算。
-```
+
+新建空定义默认取一个四分音符，即当前 Project 的 TPQ ticks。向右新增或移入内容，按 §18.4.4 在同一编辑中扩长至足以容纳结果：瞬时点至少到 `tick + 1`，Note 至少到 `start + Gate`。不可表示时拒绝，不能截短或回绕。此规则不要求把原本合法的 Note 结束点、Loop End 或 Pre-Roll 再加一，也不把 Initial State 当作占用时长的事件。
 
 ### 7.27.1 Pre-Roll Ticks
 
@@ -700,7 +730,9 @@ Segment Editor Pitch Ruler / pitch audition held Preview
 ```
 
 单独编辑 Template Length 时，如果新值小于保持不变的 `Pre-Roll Ticks`，编辑命令必须拒绝该修改并恢复原值；不得静默 Clamp、缩短 Pre-Roll 或改写模板事件。在 Properties Dialog 中同时编辑 Template Length、Pre-Roll Ticks、Loop 边界和 Per-Note Instance Isolation 时，必须只验证并原子提交完整的最终值组合，不得因旧字段值或固定命令顺序拒绝一个最终合法的组合。修改 Pre-Roll Ticks 必须进入 Undo / Redo、标记 Project 已修改，并影响所有引用该 Definition 的 Usage。
+
 ---
+
 ## 7.28 SubVoice 集合入口
 Event Instrument 必须包含一个或多个 SubVoice。
 要求：
@@ -721,7 +753,9 @@ SubVoice 数量上限推迟到 第 8 章《SubVoice 与 MIDI 事件编辑》 细
 SubVoice 是 Event Instrument 定义的必要组成入口。
 SubVoice 内部事件轨道、命名、覆盖规则、数量上限、默认事件内容由 第 8 章《SubVoice 与 MIDI 事件编辑》 继续细化。
 ```
+
 ---
+
 ## 7.29 Event Instrument 是否允许无发声事件
 要求：
 ```text
@@ -740,38 +774,26 @@ Event Instrument 允许没有任何 Note 或可发声事件。
 诊断原则：
 ```text
 无发声事件本身不等于结构错误。
-如果该 Event Instrument 被实际编译使用但不会产生任何 MIDI 输出，可作为信息或警告诊断来源。
-具体诊断等级由第 15 章《音频文件渲染》规定。
+参与的空 SubVoice 报 Info，详见 §8.47。没有发声 Note 不等于没有状态、控制器或其他输出。
 ```
 如果 Event Instrument 内部存在非法事件值、非法映射、非法生命周期配置等问题，则按实际错误处理，不因“允许无发声事件”而放宽其他合法性要求。
+
 ---
+
 ## 7.30 无输出事件与 Channel Unit 占用
-本章不固定无输出 Event Instrument 被实际编译使用时是否占用 Channel Unit。
-规则：
-```text
-如果 Event Instrument 无任何输出事件但被实际编译使用，是否占用 Channel Unit，由编译系统优化决定。
-该问题推迟到 第 12 章《编译系统与 Canonical Compiled Result》 编译系统细化。
-```
-本章只确认：
-```text
-无输出 Event Instrument 可以是结构合法定义。
-无输出 Event Instrument 的诊断性质与资源占用口径不得在 第 7 章《Event Instrument Library 与 Event Instrument 定义》 定死。
-```
-原因：
-```text
-这涉及实例展开、无输出事件优化、资源分配、预览行为和诊断定位。
-属于 第 12 章《编译系统与 Canonical Compiled Result》 编译系统与 第 15 章《音频文件渲染》 诊断系统的交叉问题。
-```
+按 §12.7.3～4 区分整个实例无任何可能输出与实例中的空 SubVoice。不能因为没有可听 Note 就省略整个实例、忽略空 SubVoice 的资源需求或跳过生命周期计算（§10.21）。
+
 ---
+
 ## 7.31 Program / Bank / Pitch Bend Range / CC 默认内容
 Event Instrument 可以包含 Program Change、Bank Select、Pitch Bend Range、CC、RPN、NRPN 等事件。
 边界：
 ```text
 Program Change / Bank Select 是 MIDI 事件语义，不属于程序级 SoundFont 列表配置。
-Event Instrument 不绑定独立 SF2。
-替换 SF2 不自动修改已有 Program / Bank 事件。
-初版不根据当前 SF2 校验 Bank / Program 是否存在。
-初版只显示 Program 编号。
+Event Instrument 不绑定独立 SoundFont。
+替换 SoundFont 不自动修改已有 Program / Bank 事件。
+初版不根据当前 SoundFont 校验 Bank / Program 是否存在。
+Program 编号为 0～127；统一音色选择器可附程序级 Catalog 名称，无名称时回退到数值（§6.10.2、§7.14）。
 ```
 要求：
 ```text
@@ -784,7 +806,9 @@ Event Instrument 不绑定独立 SF2。
 自动生成太多显式事件会扩大“使用过的事件”范围，从而影响 Reset、Channel-Wide 冲突、资源共享和诊断。
 保持最小模板轻量，更符合“用户显式事件决定使用范围”的 Reset 原则。
 ```
+
 ---
+
 ## 7.32 Per-Note Instance Isolation
 Event Instrument 必须拥有 `Per-Note Instance Isolation` 设置。
 系统级语义：
@@ -799,10 +823,10 @@ Per-Note Instance Isolation 是 Event Instrument 级设置。
 默认值为关闭。
 用户可以开启。
 ```
-关闭 Per-Note Instance Isolation 时，与每音符独立状态不兼容的功能不得被编辑。
+关闭 Per-Note Instance Isolation 时，不得新建或启用需要每音符独立状态的配置；既有数据和修复操作见 §7.32.1。
 不兼容功能包括但不限于：
 ```text
-Note → Event 映射
+依赖单音上下文的映射（§9.9 的直接力度映射例外除外）
 事件循环段
 每音符独立 Envelope
 每音符独立 Loop Phase
@@ -822,21 +846,13 @@ Note → Event 映射
 ```text
 关闭实例隔离是语义开关，不是数据删除命令。
 关闭实例隔离不得破坏用户已经创建的映射、Loop、Envelope 或其他依赖实例隔离的数据。
-关闭实例隔离时，不兼容数据应进入不可编辑 / 暂不生效 / 受限制状态，具体呈现由 第 9 章《曲线、Logical Parameter 与映射》、第 10 章《实例生命周期、Loop、Envelope 与重叠》、第 15 章《音频文件渲染》、第 17～20 章的 UI 与交互规格 细化。
+关闭本身不删除 Loop、不自动关闭已有链或改写 Step。
 ```
-本章不定义：
-```text
-不可编辑控件的具体 UI 样式
-不兼容数据是否在编译诊断中显示为信息、警告或错误
-关闭实例隔离时已存在不兼容数据是否允许继续编译
-不兼容数据在导出 / 预览时是否完全忽略或导致失败
-```
-这些问题由 第 9 章《曲线、Logical Parameter 与映射》、第 10 章《实例生命周期、Loop、Envelope 与重叠》、第 12 章《编译系统与 Canonical Compiled Result》、第 15 章《音频文件渲染》 和 第 17～20 章的 UI 与交互规格 共同细化。
-但底线要求：
-```text
-不得因关闭 Per-Note Instance Isolation 自动丢弃既有不兼容数据。
-```
+
+保留不等于忽略。参与校验的定义如仍含不兼容配置，按 §12.16.2 诊断；只保留未使用的 Envelope Preset 不等于启用了 Envelope。UI 应显示原值及限制，允许恢复隔离或通过合法的清除、禁用等命令修复，见 §18.6.3。
+
 ---
+
 ## 7.33 Overlap 策略入口
 Event Instrument 定义应包含同一 Event Instrument Usage 内实例重叠时的策略入口；Usage 可以拥有一个或多个 Logical Track 成员。
 本规格已保留策略：
@@ -882,7 +898,9 @@ Reject
 选择 Let Overlap 时，必须同时满足 Per-Note Instance Isolation 开启等本规格其他章节适用条件。
 `Reject` 与 `Warn` 是两个独立策略；精确诊断与成功判定见 10.17.8 和 12.19.8。
 ```
+
 ---
+
 ## 7.34 生命周期策略入口
 Event Instrument 定义应包含生命周期策略入口。
 本章只确认这些策略属于 Event Instrument 定义，不展开算法。
@@ -925,16 +943,18 @@ Loop 并非长音专属开关：除短音 One-Shot 外，到 Loop End 且 Gate �
 Cut At Note Off 更接近普通键盘 / 旋律乐器直觉。
 One-Shot / Ignore Note Off 更适合鼓和 FX，但不作为通用默认。
 ```
+
 ---
+
 ## 7.35 Initial State 与 Reset 目标闭包
 Event Instrument 定义应包含 Initial State Defaults 入口；Project Reset Defaults 不属于 Event Instrument 定义。
 适用前提：
 ```text
 编译器从 Event Instrument / SubVoice 的 Initial State、显式事件、Mapping 和生命周期输出确定实际状态目标闭包。
-Segment lane 首次激活或非重叠复用激活时，应先按 Project Reset Defaults 为该闭包建立确定基线。
-随后才应用合并 Initial State、用户起点状态和 NoteOn。
+Logical lane 首次激活或非重叠复用激活时，应先按 Project Reset Defaults 为该闭包建立确定基线。
+随后按 §12.10.1 合并 Initial State、用户起点状态及映射，按目标依赖顺序建立状态后再触发 Note On。
 普通 Gate/Release/Tail/instance/allocation-group 结束只执行必要的精确 NoteOff，不执行通用目标 Reset。
-Segment End 和消费者范围结束等硬边界按同一目标闭包执行最终 Reset；需要时还执行 CC120。
+到达该 lane 的清理边界才按目标闭包执行最终 Reset 和必要的 CC120；成员结束不提前重置共享状态（§12.10）。
 ```
 要求：
 ```text
@@ -943,6 +963,7 @@ Event Instrument 与 SubVoice 可以定义各自的 Initial State Defaults。
 Reset 值只来自 Project Reset Defaults 与软件内置默认值。
 目标闭包、lane 激活和硬边界顺序由第 8、10、12 章细化。
 ```
+各级 Initial State 和 Project Reset 分别按 §8.55.3 处理 Bank 别名、按 §8.56.2 合成弯音范围。显式配置与缺省清理不同；独立参数控制器不按编号补零（§12.10.4）。
 本章不定义：
 ```text
 Reset 插入顺序
@@ -950,7 +971,9 @@ Reset 与 Note Off 的同 tick 排序
 Reset 与 Segment 裁剪的精确关系
 Reset 与 Project End Marker 的关系
 ```
+
 ---
+
 ## 7.36 Mapping Function 集合入口
 Event Instrument 定义应包含 Mapping Function 集合入口。
 适用前提：
@@ -962,7 +985,7 @@ Mapping Function 名称在单个 Event Instrument 内不可重复。
 Context 为只读，且表达式只能访问 ABI v3 明确批准的数值/枚举字段。
 单行表达式文本、`abiVersion = 3` 和经复核的 Context 依赖保存在 `.midora` 项目文件中。
 正式路径只绑定 `System.Linq.Expressions` 委托，不 Emit 或加载 Project 源码程序集。
-被实际使用的表达式无法通过 ABI v3 验证/绑定，或求值产生 NaN / Infinity / 非法结果时，当前编译 / 播放 / 渲染 / 导出流程失败。
+表达式验证或绑定错误按 §12.6.1、§12.9.1 区分定义参与和启用引用。求值失败（含 NaN / Infinity）按 §12.9.2 阻止消费，不能改用默认值继续。
 自由 C# ABI v1/v2 只可识别并明确拒绝，绝不执行。
 ```
 本章只确认归属：
@@ -983,7 +1006,9 @@ Context 结构
 错误定位
 编辑器行为
 ```
+
 ---
+
 ## 7.37 Logical Parameters 与 Logical Parameter Mapping 集合入口
 Event Instrument 定义应包含 Logical Parameters 集合入口与 Logical Parameter Mapping 集合入口。
 Logical Parameter 是 Event Instrument 暴露给 Logical Track / Segment 的外部控制接口。
@@ -1002,13 +1027,13 @@ Logical Parameter 名称在单个 Event Instrument 内唯一。
 名称唯一性比较大小写不敏感，并去除首尾空白。
 Logical Parameter 支持 Integer、Double、Enum 输入类型。
 Logical Parameter 必须拥有 defaultValue。
-Logical Parameter 可定义 legal range 与 display range。
+Logical Parameter 必须定义合法输入范围与默认显示范围；仅前者约束源点数值（§9.8.2、§11.13）。
 Enum 类型应定义可用枚举项。
 ```
 Logical Parameter Mapping 规则：
 ```text
 Logical Parameter Mapping 属于 Event Instrument 定义内部资源。
-Logical Parameter Mapping 可以指向一个或多个 SubVoice 的非 Note MIDI / 高级事件参数。
+一条 Logical Parameter Mapping 指向一个 SubVoice 的一个非 Note MIDI / 高级事件参数。一个参数可通过多条 Mapping 控制多个目标（§9.13.1、§11.16.1）。
 Logical Parameter Mapping 不直接指向 Note number 或 Note velocity 这类 Note 对象属性，除非相关专项章节明确扩展。
 多个 Logical Parameter 可以映射到同一目标。
 多个 Mapping 作用于同一目标时，按显式 Mapping 顺序依次计算。
@@ -1016,7 +1041,7 @@ Logical Parameter Mapping 不直接指向 Note number 或 Note velocity 这类 N
 ```
 本章只确认 Logical Parameters 与 Logical Parameter Mapping 的归属、必要性和基础合法性。以下内容由第 9 章《曲线、Logical Parameter 与映射》规定：
 ```text
-Logical Parameter Lane / Point / Curve
+Logical Parameter Lane / Step Point
 Logical Parameter 稀疏状态继承
 Logical Parameter Mapping 执行语义
 Logical Parameter 与 SubVoice 原始事件值的合成方式
@@ -1048,7 +1073,9 @@ Note Off 后行为
 循环行为
 Envelope 与 Template Length / Gate Length 的关系
 ```
+
 ---
+
 ## 7.39 Event Instrument 级设置与 SubVoice 级设置边界
 本规格规定：多 SubVoice 默认同步 Event Instrument 全局设置，但允许 SubVoice 独立设置。
 本章采用以下系统级分层：
@@ -1078,7 +1105,9 @@ Root Note 或音高偏移规则
 特定初始状态或事件内容
 ```
 具体哪些可覆盖，由 第 8 章《SubVoice 与 MIDI 事件编辑》、第 9 章《曲线、Logical Parameter 与映射》、第 10 章《实例生命周期、Loop、Envelope 与重叠》 继续细化。
+
 ---
+
 ## 7.40 备注 / 描述字段
 初版支持 Event Instrument 备注 / 描述字段。
 系统级规则：
@@ -1098,7 +1127,7 @@ Program / Bank 编号含义
 映射函数说明
 Loop / Envelope 注意事项
 Reset 注意事项
-与当前 SF2 的人工约定
+与当前 SoundFont 的人工约定
 ```
 本章不定义：
 ```text
@@ -1109,7 +1138,9 @@ Reset 注意事项
 是否导出到 Readme
 ```
 这些由 第 16 章《.midora 文件格式与持久化》、第 15 章《音频文件渲染》、第 17～20 章的 UI 与交互规格 或实现设计阶段细化。
+
 ---
+
 ## 7.41 颜色字段
 初版支持为 Event Instrument 设置颜色。
 颜色语义归属：
@@ -1129,7 +1160,9 @@ Reset 注意事项
 颜色不得被编译器当作影响 MIDI 输出的输入。
 ```
 具体颜色值格式、默认颜色、调色板、自动配色、与 Logical Track 自定义颜色的优先级，由 第 11 章《Logical Track、Segment 与编曲语义》、第 16 章《.midora 文件格式与持久化》、第 17～20 章的 UI 与交互规格 或实现设计阶段细化。
+
 ---
+
 ## 7.42 Event Instrument 的有效性与无效状态
 Event Instrument 可能处于以下状态：
 ```text
@@ -1138,16 +1171,16 @@ Event Instrument 可能处于以下状态：
 结构合法但包含未使用的内部资源
 结构合法但包含内部诊断问题
 结构非法
-被实际编译使用时非法
+参与校验且内部非法
 未被引用但内部非法
 ```
 要求：
 ```text
 Project 可以保存包含无效 Event Instrument 的未完成工程。
 Event Instrument Library 应能定位无效 Event Instrument。
-未引用但内部有错误的 Event Instrument 不阻止整曲编译，但应在诊断中显示为警告。
-被实际编译使用的 Event Instrument 错误导致编译失败。
-Event Instrument 预览应按“该 Event Instrument 被实际使用”处理；如果该定义存在会阻止预览的错误，则预览失败。
+未引用定义的内部错误在全项目编译中为 Warning（消费策略见 §12.19.7）。
+参与校验的 Event Instrument 有 Error 时编译失败，不以生成实例为前提。
+Event Instrument 预览将所选定义纳入校验；如果该定义存在会阻止预览的错误，则预览失败。
 ```
 结构非法来源包括但不限于：
 ```text
@@ -1155,7 +1188,7 @@ Event Instrument 预览应按“该 Event Instrument 被实际使用”处理；
 Root Note 非法
 缺少 Template Length
 Template Length 小于等于 0
-Template Length 小于最后事件时间
+瞬时点不在 [0, Template Length) 内或 Note 结束超出 Template Length
 缺少必要 SubVoice
 Mapping Function 名称冲突
 Mapping Function Expression 无法通过 ABI v3 验证或绑定
@@ -1163,12 +1196,14 @@ Logical Parameter 名称冲突或缺失
 Logical Parameter 类型、defaultValue 或合法范围非法
 Logical Parameter Mapping 引用断裂、目标非法或顺序非法
 事件值超出 MIDI / Midora 合法范围
-Per-Note Instance Isolation 关闭却使用必须依赖实例隔离的功能，具体是否错误由诊断规则细化
+关闭实例隔离但仍有 §12.16.2 所列不兼容配置
 生命周期策略组合非法
 Reset 配置非法
 ```
-具体诊断等级、错误码和定位方式由第 15 章《音频文件渲染》规定。
+编译诊断见 §12.19，定位和呈现见 §17.5、§20.11。
+
 ---
+
 ## 7.43 保存、撤销 / 重做与项目修改状态
 Event Instrument 定义编辑属于项目可撤销编辑行为。
 以下行为应进入全项目统一撤销 / 重做框架：
@@ -1201,24 +1236,28 @@ Event Instrument 定义内容发生变化
 临时搜索或筛选
 临时展开 / 折叠编辑器面板，如初版不保存该状态
 ```
+
 ---
+
 ## 7.44 与 SoundFont 的关系
-Event Instrument 不绑定独立 SF2。
+Event Instrument 不绑定独立 SoundFont。
 系统级规则：
 ```text
 SoundFont 仅属于第 6 章规定的程序级有序 Enabled SF2/SFZ 列表及目标映射，Project 不保存 SoundFont。
 所有 Event Instrument 在播放、预览和音频渲染时使用任务冻结的同一程序级 SoundFont 配置。
 Event Instrument 内部 Program Change / Bank Select 是 MIDI 事件语义。
-替换 SF2 不自动修改 Event Instrument 定义。
-Event Instrument 定义不根据当前 SF2 校验 Program / Bank 是否存在。
-无 SF2 不影响 Event Instrument 定义编辑。
-无 SF2 不影响 MIDI 编译和 MIDI 导出。
-无 SF2 会使 Event Instrument 预览不可用。
+替换 SoundFont 不自动修改 Event Instrument 定义。
+Event Instrument 定义不根据当前 SoundFont 校验 Program / Bank 是否存在。
+无启用的 SoundFont 不影响 Event Instrument 定义编辑。
+无启用的 SoundFont 不影响 MIDI 编译和 MIDI 导出。
+无启用的 SoundFont 会使 Event Instrument 预览不可用。
 ```
+
 ---
+
 ## 7.45 与 Port / Channel 资源系统的关系
 Event Instrument 定义本身不占用 Channel Unit。
-只有当 Event Instrument 被 Logical Track 有效绑定并参与编译时，才会生成 Event Instrument Instance 并进入资源分配。
+在 Logical Track 上，绑定使定义参与校验；实例由有效触发生成，Channel Unit 需求另按 §12.7 计算。
 系统级规则：
 ```text
 Event Instrument 不允许手动指定固定 Port。
@@ -1229,7 +1268,9 @@ SubVoice 不允许手动指定固定 Port 或 Channel。
 Per-Note Instance Isolation 开启时，每个逻辑音符独占 Channel Group。
 Per-Note Instance Isolation 关闭时，共享范围限于同一 Event Instrument Usage 的活动连通区间；同一 Usage 可以跨多个 Logical Track，不同 Usage 不共享。
 ```
+
 ---
+
 ## 7.46 与编译、播放、预览、渲染、MIDI 导出的关系
 ### 7.46.1 与编译的关系
 编译系统必须读取 Event Instrument 定义。
@@ -1247,22 +1288,14 @@ Per-Note Instance Isolation
 Overlap 策略
 Reset 策略
 ```
-被实际编译使用的 Event Instrument 如果存在错误：
-```text
-编译失败
-```
-未引用 Event Instrument 的内部错误：
-```text
-不阻止整曲编译，但应在诊断中显示为警告。
-```
-无输出 Event Instrument 是否生成实例、是否占用 Channel Unit、是否被资源系统优化掉，由第 12 章《编译系统与 Canonical Compiled Result》规定。
+定义参与及错误等级依 §12.6.1，空实例、空 SubVoice 与资源需求依 §12.7.3～4。
 ### 7.46.2 与播放、预览和音频渲染的关系
 播放、预览和音频渲染依赖编译结果。
 修改 Event Instrument 定义会影响后续播放、预览和音频渲染结果。
 Event Instrument 预览入口已由 第 7 章《Event Instrument Library 与 Event Instrument 定义》 确认，本章仅补充：
 ```text
 预览应使用当前 Event Instrument 定义。
-无有效 SF2 时预览不可用。
+无可用 SoundFont 时预览不可用。
 Event Instrument 定义错误会导致预览失败或入口禁用。
 具体预览音高、预览长度、临时编译范围和 UI 行为由 第 13 章《播放与预览》 / 第 17～20 章的 UI 与交互规格 细化。
 ```
@@ -1274,51 +1307,50 @@ Event Instrument 被 Logical Track 触发后编译出的标准 MIDI 事件。
 ```
 未被使用的 Event Instrument 不出现在 MIDI 事件流中。
 是否在导出 Readme 中记录使用到的 Event Instrument 定义信息，由第 14 章《MIDI 导出》规定。
+
 ---
+
 ## 7.47 错误、警告与信息诊断
 ### 7.47.1 错误 / 操作失败
-以下情况应作为错误或导致操作失败：
+以下列出编辑或操作失败的原因。编译时定义内部错误的等级按 §12.6.1 判断，表达式另见 §12.9.1；不能把未引用定义中的一般错误一律升级为 Error。
 ```text
 Root Note 缺失或非法
 Template Length 缺失或非法
 Template Length 小于等于 0
-Template Length 小于最后事件所在 tick
+Template Length 无法容纳 §7.27 规定的点或 Note 区间
 Pre-Roll Ticks 缺失或不在 0..Template Length 范围内
 Event Instrument 缺少必要 SubVoice
 Mapping Function 名称为空
 Mapping Function 名称在单个 Event Instrument 内冲突
-被实际编译使用的 Mapping Function 编译失败
-被实际编译使用的 Event Instrument 内部事件值非法
-被实际编译使用的生命周期策略组合非法
-被实际编译使用的 Reset 配置非法
-无有效 SF2 时尝试 Event Instrument 预览
+按 §12.9.1 构成 Error 的 Mapping Function 表达式错误
+参与校验的定义内部事件值非法
+参与校验的定义生命周期策略组合非法
+参与校验的定义 Reset 配置非法
+无可用 SoundFont 时尝试 Event Instrument 预览
 ```
-以下情况的诊断等级尚未闭合，应由 第 9 章《曲线、Logical Parameter 与映射》、第 10 章《实例生命周期、Loop、Envelope 与重叠》、第 12 章《编译系统与 Canonical Compiled Result》、第 15 章《音频文件渲染》 继续细化：
-```text
-Per-Note Instance Isolation 关闭，但定义中保留了必须依赖实例隔离的不兼容数据
-```
+实例隔离关闭时，按 §12.16.2 区分实际不兼容配置与单纯保留数据；其内部错误仍受 §12.6.1 的参与范围约束。
 ### 7.47.2 警告
-以下情况可作为警告或后续由第 15 章《音频文件渲染》规定的诊断来源：
+适用 §7.11 的未引用定义内部错误为 Warning。下列其他情况本身不新增强制 Warning：
 ```text
-未引用 Event Instrument 存在内部错误
 Event Instrument 被绑定但当前编译范围内未实际产生输出
 Event Instrument 没有任何可发声事件，但被 Logical Track 触发
 Event Instrument 使用了可能显著增加 Channel Unit 占用的设置
-关闭实例隔离导致某些功能不可用、暂不生效或被禁用
+仅因关闭实例隔离而受限、没有启用的不兼容能力（可作 UI 提示）
 ```
 ### 7.47.3 信息
 以下情况可作为信息或 UI 状态提示：
 ```text
-Event Instrument 是 MIDI 事件模板，不是 SF2 preset
+Event Instrument 是 MIDI 事件模板，不是 SoundFont preset
 Root Note 只作为默认映射基准，不自动改写已有事件
 Template Length 是模板长度，不等同于 Gate Length
 Pre-Roll Ticks 只提前 Logical Segment 实例的模板原点，不改变 Logical Note 的 Gate Length
 最小合法 Event Instrument 默认不自带 Note，因此可能无声
 修改 Event Instrument 会影响所有引用处
 如需变体，应复制后修改
-Event Instrument 不绑定独立 SF2
+Event Instrument 不绑定独立 SoundFont
 Event Instrument 不允许手动指定 Port / Channel
-无 SF2 不影响编辑、编译和 MIDI 导出，但预览不可用
+无启用的 SoundFont 不影响编辑、编译和 MIDI 导出，但预览不可用
 关闭 Per-Note Instance Isolation 不会删除既有不兼容数据
 ```
+
 ---

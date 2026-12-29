@@ -14,7 +14,7 @@
 Template Length 属于 Event Instrument
 Template Length 使用 tick 作为内部单位
 Template Length 必须大于 0
-Template Length 不允许小于最后一个事件所在 tick
+Template Length 必须覆盖所有 Note 的结束点，并严格大于最后一个瞬时事件或 Value Curve 点的 tick（§7.27）
 添加 / 移动事件超过 Template Length 时，自动扩展 Template Length
 Initial State Defaults 不影响 Template Length
 Envelope Release 不限制 Template Length
@@ -100,8 +100,10 @@ Rendered Instance Length 不等于 Gate Length
 Rendered Instance Length 是 Channel Unit 资源占用判断的重要输入
 Channel Unit 必须被占用到 Rendered Instance Length 结束
 ```
-Segment/消费者硬边界的最终 Reset 属于 lane/范围清理，不属于普通 instance 的 Rendered Instance Length；Segment-owned lane 可以在该长度结束后继续保留到 Segment End。
+最终 Reset 属于 lane 或范围清理，不属于普通 instance 的 Rendered Instance Length。lane 保留边界按 §12.10 确定。
+
 ---
+
 ## 10.2 短音与长音判定
 ### 10.2.1 短音
 短音定义为：
@@ -120,7 +122,9 @@ Gate Length = Template Length
 ```
 系统按完整 Template Length 播放，实例结束于 Template Length。
 该情况不视为短音，也不视为长音。
+
 ---
+
 ## 10.3 生命周期策略归属与默认值
 短音策略与长音策略均属于 Event Instrument 级设置。
 初版不允许：
@@ -147,7 +151,9 @@ Envelope Preset 集合为空
 相关编译、播放、预览、渲染缓存应失效
 具体缓存失效范围与策略由 第 12 章《编译系统与 Canonical Compiled Result》 / 第 13 章《播放与预览》 细化
 ```
+
 ---
+
 ## 10.4 短音策略
 初版支持以下短音策略：
 ```text
@@ -223,7 +229,9 @@ Gate End 后 Tail 模板事件和 Envelope Release 映射输出可以同时存�
 已经 Note On 且尚未 Note Off 的 Note，必须在生命周期结束流程中获得必要 MIDI Note Off
 不得依赖 SoundFont、BASSMIDI 或 All Notes Off 偶然修复
 ```
+
 ---
+
 ## 10.5 长音策略
 初版支持以下长音策略：
 ```text
@@ -270,7 +278,9 @@ Gate Length 再长，实例也在 Template Length 结束。
 普通结束后 lane 状态保持；下一次非重叠复用由新一轮 lane 激活建立基线，硬边界再执行最终 Reset
 ```
 该策略适合鼓、FX、短促事件乐器等 One-Shot 类长音行为。
+
 ---
+
 ## 10.6 Midora Release 与实际 MIDI Note Off
 ### 10.6.1 Release 与 Note Off 核心规则
 关键语义：
@@ -287,7 +297,7 @@ Release 阶段中：
 Release 期间不允许产生新的 Note On
 Release 期间允许 Tail / Envelope / Logical Parameter 映射输出 / 控制参数继续作用于保持中的 Note
 Release 结束后，再输出实际 MIDI Note Off
-普通结束后不执行通用目标 Reset，也不释放 Segment-owned lane；下一次非重叠复用在起点重新建立基线，或由硬边界执行最终 Reset / Channel Unit 释放
+普通结束后不执行通用目标 Reset，也不释放保留的 lane；下一次非重叠复用在起点重新建立基线，或由硬边界执行最终 Reset / Channel Unit 释放
 ```
 该设计的原因：
 ```text
@@ -344,7 +354,9 @@ Tail 也只允许非 Note 事件
 ```text
 实际 MIDI Note Off 发生在 Gate End
 ```
+
 ---
+
 ## 10.7 Tail 区域
 Tail 区域定义为：
 ```text
@@ -352,10 +364,12 @@ Gate End 之后、Template Length 之内允许继续播放的非 Note 事件区�
 ```
 Tail 只用于 `Note Off With Tail Events` 等允许尾部的策略。
 Tail 与 Release 是两个不同机制：
+
 | 机制 | 含义 |
 |---|---|
 | Tail | 模板中 Gate End 后继续播放的非 Note 事件 |
 | Release | Envelope 在 Gate End 后生成的释放变化 |
+
 Tail 事件不允许超过 Template Length。
 如果用户添加或移动 Tail 事件超过当前 Template Length：
 ```text
@@ -366,7 +380,9 @@ Tail 与 Envelope Release 可以时间重叠。
 ```text
 Gate End 后，Tail 模板事件和 Envelope Release 映射输出可以同时存在，并由后续编译排序规则合并。
 ```
+
 ---
+
 ## 10.8 Release 期间允许与禁止的事件行为
 ### 10.8.1 Tail 非 Note 事件
 Release 期间仍保持 Note On 时，Tail 中的非 Note 事件继续作用于这些保持中的 Note。
@@ -388,7 +404,7 @@ Release 期间允许输出 Program Change / Bank Select。
 Program Change / Bank Select 对已经发声 Note 的影响依赖具体合成器或 SoundFont 播放后端。
 Midora 不在本规格强行禁止用户显式事件。
 后续诊断系统可提示此类事件的可移植性或可听效果不确定。
-具体诊断等级由 第 15 章《音频文件渲染》 决定。
+如提供此类提示，适用 §12.19、§20.11；不因输出目标而重新解释事件。
 ```
 ### 10.8.5 RPN / NRPN
 Release 期间允许输出 RPN / NRPN。
@@ -404,7 +420,9 @@ Release 期间不能改变已发 Note velocity。
 重新发送同 pitch Note On 修改 velocity
 使用 Note Off velocity 修改已发音 velocity
 ```
+
 ---
+
 ## 10.9 Loop 需求
 ### 10.9.1 Loop 归属
 Loop 区域属于 Event Instrument 级生命周期设置。
@@ -420,7 +438,7 @@ Event Instrument 有默认 Loop 且 SubVoice 覆盖
 当 Event Instrument 已有 Loop 设置，用户关闭 `Per-Note Instance Isolation` 时：
 ```text
 保留 Loop 数据
-Loop 进入不可编辑 / 暂不生效 / 受限制状态
+限制继续编辑，允许显式清除；保留任一端点都要按 §12.16.2 检查，不自动略过
 未来重新开启 Per-Note Instance Isolation 时恢复可编辑和可使用状态
 ```
 关闭实例隔离不是数据删除命令。
@@ -441,7 +459,7 @@ Loop End = Template Length
 只存在 Loop Start 或只存在 Loop End
 可以保存、打开、Undo / Redo
 没有 Loop 执行语义
-Full Compile 与 Incremental Compile 必须产生 Error MIDORA1212，结果不可消费
+参与的定义在 Full Compile 与 Incremental Compile 中均产生 MIDORA1212 Error，结果不可消费
 播放、预览、MIDI 导出和音频渲染不得接收或解释该不完整状态
 ```
 两端都不存在仍表示 Loop disabled；两端都存在时才形成完整 Loop 区间。
@@ -584,7 +602,9 @@ Gate End 或策略结束时必须正确 Note Off
 按条件停止
 ```
 Loop 持续到 Gate End 或生命周期策略结束。
+
 ---
+
 ## 10.10 Envelope Preset 需求
 ### 10.10.1 归属
 Envelope Preset 属于单个 Event Instrument 内部集合。
@@ -640,7 +660,7 @@ Envelope 不拥有固定优先级
 如果 Event Instrument 已有 Envelope 数据，用户关闭 `Per-Note Instance Isolation`：
 ```text
 保留 Envelope 数据
-Envelope 数据进入不可编辑 / 暂不生效 / 受限制状态
+限制编辑；保留 Preset 本身不报隔离错误，启用步骤使用 Envelope 时按 §12.16.2 诊断
 重新开启 Per-Note Instance Isolation 后恢复可编辑和可使用状态
 ```
 关闭实例隔离不是数据删除命令。
@@ -658,7 +678,9 @@ ADSR-like Envelope 必须能读取 Gate Length / Gate End。
 Sustain 阶段需要持续到 Gate End
 Release 阶段由 Gate End 触发
 ```
+
 ---
+
 ## 10.11 Envelope 结构
 初版 Envelope Preset 采用 ADSR-like 结构：
 ```text
@@ -743,7 +765,9 @@ Envelope 的 Attack / Decay / Release 曲线最终如何变成 MIDI 事件，服
 与逐 tick 参考结果完全等价的跳跃求值优化
 离散事件的内部缓存结构
 ```
+
 ---
+
 ## 10.12 Envelope 阶段与 Gate End
 ### 10.12.1 Gate End 早于 Sustain
 如果 Gate End 早于 Envelope 进入 Sustain 阶段：
@@ -786,7 +810,9 @@ Release Start 到 Release End
 之间输出映射结果。
 
 该范围采用 `[Release Start, Release End)`。当 `Release > 0` 时，范围内最后一个整数 tick 的 Envelope 值必须已经达到 End Value；普通实际 MIDI Note Off 发生在 Release End，不追加通用目标 Reset，不得因右开边界导致最后一次输出仍高于 End Value。`Release = 0` 时 Gate End 当刻直接到达 End Value，并进入同 tick 的结束排序。
+
 ---
+
 ## 10.13 Envelope 与生命周期策略关系
 ### 10.13.1 Release 可延长 Rendered Instance Length
 Gate End 后进入 Release 时，Release 尾部可以让 Rendered Instance Length 超过 Template Length。
@@ -833,7 +859,9 @@ Envelope 不因 Gate End 进入 Release
 不进入因 Gate End 触发的延后 Release
 不允许 Envelope Release 超过 Template Length
 ```
+
 ---
+
 ## 10.14 Envelope Preset 引用、删除与复制
 ### 10.14.1 删除被引用 Envelope Preset
 删除正在被 Mapping Chain 引用的 Envelope Preset 时：
@@ -871,7 +899,9 @@ Envelope Preset 属于 Event Instrument 级共享定义，不属于单条 SubVoi
 ```
 ### 10.14.5 跨 Event Instrument 复制 SubVoice
 允许按 §20.6.4、§20.6.9、§20.6.11 将独立 SubVoice 复制到另一 Event Instrument，保留其必要依赖与完整的显式乐器变化关联，不反向复制外部 Logical Parameter Mapping；跨项目省略、缺失的引用须按既有规则审查。跨 TPQN 时，若独立声部的实际所需长度超过宿主模板，在其它条件合法时必须列明原长度、最小新长度、对宿主已有声部与引用轨道的影响。用户明确确认后才可在同一 Paste／Undo 中扩长，保留原 Loop、Pre-Roll 和既有内容。禁止截断来适配；拒绝、失败或取消均不改宿主。不扩大裸事件或曲线粘贴的权限。
+
 ---
+
 ## 10.15 Rendered Instance Length 计算口径
 Rendered Instance Length 由生命周期规则共同决定，而不是由单一长度决定。
 可能影响因素包括：
@@ -927,10 +957,12 @@ Gate Length
 Loop End
 ```
 ### 10.15.5 Reset 与 Rendered Instance Length
-lane 激活 Reset 发生在启用或非重叠复用实例的开始 tick，不延长 Rendered Instance Length；Segment/消费者硬边界的最终 Reset 属于 lane/范围清理，也不计入普通 instance 的 Rendered Instance Length。
+lane 激活 Reset 发生在启用或非重叠复用实例的开始 tick，不延长 Rendered Instance Length；资源/范围硬边界的最终 Reset 属于 lane/范围清理，也不计入普通 instance 的 Rendered Instance Length。
 
-产生过 Note 的 Segment-owned lane 仍须在普通 instance 生命周期结束后保留到 Segment End，并在最终 Reset 完成后才可释放。该额外占用是 lane/Segment 资源语义，不得反向并入单个 instance 的 Rendered Instance Length。
+产生过 Note 的 lane 在普通实例结束后仍保留至 §12.10 的资源或消费范围边界，完成最终清理后才可释放。此额外占用不计入实例时长。
+
 ---
+
 ## 10.16 Initial State 与 Reset
 ### 10.16.1 Initial State Defaults
 `Initial State Defaults` 表示 lane 激活实例开始时希望主动写入的默认 MIDI 状态。
@@ -945,7 +977,7 @@ Initial State Defaults 与用户 tick 0 手动画的同类事件冲突时，用�
 
 存在 Pre-Roll 时，“实例开始”指提前后的 Instance Origin `A - O`，不是 Logical Gate Start `A`。Reset Defaults、Initial State 和模板 tick 0 用户状态事件都按该实际 tick 排序；不得延迟到 anchor 后再建立状态。
 ### 10.16.2 Reset Defaults
-`Reset Defaults` 表示 lane 启用/非重叠复用前建立确定性基线，以及裁剪、Segment 结束或释放 Channel Unit 前恢复安全状态的项目 / 系统级规则。
+`Reset Defaults` 是 lane 激活和最终清理的项目 / 系统级基线。
 规则：
 ```text
 lane 激活 Reset 与硬边界 Reset 都是 Project / 系统级语义
@@ -961,20 +993,20 @@ lane 激活 Reset 先于 Initial State、用户 tick 0 状态事件与 Note On
 Release / Tail 完成
 → 必要 MIDI Note Off
 → 不执行通用 CC / Pitch Bend / RPN / NRPN / Bank / Program Reset
-→ SoundFont 原生 release 继续渲染到自然静音或 Segment End
-→ 同一 Segment 内后续非重叠 instance 复用该 lane 时，先执行目标闭包 Reset Defaults
+→ SoundFont 原生 release 可继续到自然静音或实际资源 / 消费范围边界
+→ 同一 lane 非重叠复用时，先执行目标闭包 Reset Defaults
 → Initial State / 用户 tick 0 状态事件 / Note On
 ```
-Segment End 强制裁剪时例外：
+下列是该 lane 到达最终清理边界时的顺序；仅成员结束、共享生命周期仍继续时，不执行整条 lane 的硬清理：
 ```text
-Segment End
-→ 立即 MIDI Note Off
-→ CC120 All Sound Off
+资源或消费者范围结束
+→ 对仍活动的 Note 精确执行 MIDI Note Off
+→ 按 §12.10 执行必要的 CC120 All Sound Off
 → 最终目标 Reset
 → Channel Unit 可释放
 ```
 
-产生过 Note 的 lane 在普通 instance 结束时不得因音频 fragment 结束而停止解码、停止混音或执行等价于 All Sound Off 的 Stream 冷重置。该 lane 的正式释放边界是 Segment End；这不把 SoundFont 原生 release 计入 Event Instrument 的 Rendered Instance Length，也不产生新的模板事件。
+产生过 Note 的 lane 在普通 instance 结束时不得因音频 fragment 结束而停止解码、停止混音或执行等价于 All Sound Off 的 Stream 冷重置。正式释放边界见 §12.10；这不把 SoundFont 原生 release 计入 Event Instrument 的 Rendered Instance Length，也不产生新的模板事件。
 ### 10.16.4 All Notes Off
 实例结束时不允许用 All Notes Off 替代精确 Note Off。
 规则：
@@ -984,14 +1016,16 @@ All Notes Off 属于 Reset / 安全兜底
 All Notes Off 不替代实例语义 Note Off
 ```
 ### 10.16.5 Reset 优化
-如果编译器确认某个 lane 激活或硬边界没有相关 Channel-Wide 状态目标，目标 Reset 可以省略。同 tick 的 Reset Defaults、Initial State 与用户状态事件可折叠为唯一最终有效值。
+如果编译器确认某个 lane 激活或硬边界没有相关 Channel-Wide 状态目标，目标 Reset 可以省略。同 Tick 只在同一状态准备组内按精确目标折叠合法写入。不得合并不同清理、恢复与激活组，也不得掩盖同层 Bank 争用或把独立参数字节当普通旋钮逐号清零（§12.10.4、§12.11.5）。
 但语义上必须保证：
 ```text
 每次 lane 激活后的状态不依赖历史实例
 Channel Unit 释放后处于项目定义的安全状态
 ```
 具体规则由第 12 章《编译系统与 Canonical Compiled Result》规定。
+
 ---
+
 ## 10.17 生命周期与 Overlap 的接口
 ### 10.17.1 第 10 章《实例生命周期、Loop、Envelope 与重叠》 范围
 第 10 章《实例生命周期、Loop、Envelope 与重叠》 只定义生命周期与 Overlap 的接口，不完整定义 Overlap 决策算法。
@@ -1088,8 +1122,7 @@ Warn   -> 产生 Warning；若不存在其他失败条件，重叠实例保留�
 若新实例与旧实例冲突，则新实例不产生。
 ```
 该行为不能静默丢弃用户触发内容。
-应至少产生信息或警告诊断。
-具体等级由 第 15 章《音频文件渲染》 决定。
+拒绝新实例时产生 MIDORA2203 Warning；消费策略按 §12.19.7。
 ### 10.17.12 Overlap 作用范围选项
 初版支持以下作用范围选项：
 ```text
@@ -1105,39 +1138,39 @@ Same Pitch Only 的 pitch 比较使用：
 Logical Track 触发 Note pitch
 ```
 而不是编译后 SubVoice Note pitch。
+
 ---
+
 ## 10.18 生命周期与 Segment 的接口
 ### 10.18.1 第 10 章《实例生命周期、Loop、Envelope 与重叠》 范围
 第 10 章《实例生命周期、Loop、Envelope 与重叠》 只定义生命周期与 Segment 边界的接口，不完整定义 Segment 编辑 / 裁剪算法。
 Segment 编辑、裁剪细则留给 第 11 章《Logical Track、Segment 与编曲语义》 / 第 12 章《编译系统与 Canonical Compiled Result》。
 ### 10.18.2 Segment End 作为强制裁剪边界
-Segment End 可以成为 Event Instrument Instance 的强制裁剪边界。
-具体默认是否裁剪、是否可配置由 第 11 章《Logical Track、Segment 与编曲语义》 / 第 12 章《编译系统与 Canonical Compiled Result》 细化。
+Segment End 是该段内实例和派生输出的强制裁剪边界。它与整个 Channel 的清理边界不同。
 ### 10.18.3 Segment End 强制裁剪
 如果 Segment End 强制裁剪一个尚未结束的实例：
 ```text
 不允许该实例继续 Release
 必须立即输出实际 MIDI Note Off
-然后进入 Reset / Channel Unit 释放流程
+仅当所属资源生命周期或消费者范围也结束时，才按 §12.10 最终清理
 ```
 Segment End 是硬边界。
 它与普通 Gate End 不同：
+
 | 边界 | 行为 |
 |---|---|
 | Gate End | 逻辑松开，可进入 Midora Release，实际 MIDI Note Off 可延后 |
-| Segment End 强制裁剪 | 硬裁剪边界，不允许 Release 越界，立即 Note Off + Reset |
-### 10.18.4 Segment End 与 Reset
-Segment End 裁剪或结束实例后，必须进入必要 Reset / Channel Unit 释放流程。
+| Segment End 强制裁剪 | 不允许该实例的 Release 越界，精确关闭该段的活动 Note；是否清理整条 lane 见 §12.10 |
 
-CC120 All Sound Off 是硬清理，不是普通 Gate/Release/Tail 结束手段。普通生命周期结束只执行精确 NoteOff，不执行通用目标 Reset，也不发送 CC120；只有 Segment End 强制裁剪以及消费者显式范围结束等硬边界允许发送 CC120。不得因 Gate End 时“当前没有其他 Gate”而条件性插入 CC120 或目标 Reset。
-普通实例结束不释放 Segment-owned lane；只有 lane 后续非重叠复用时执行新的起点 Reset，或在资源/范围硬边界进入最终 Reset 语义。
+### 10.18.4 Segment End 与 Reset
+仅成员 Segment 结束时，不得发送误杀其他成员 Note 的 CC120，也不得提前清空共享状态。
+
+普通 Gate、Release、Tail 或实例结束只执行必要的精确 NoteOff，不因“已没有其他 Gate”发送 CC120 或通用目标 Reset。非重叠复用的激活和最终清理是不同操作。
 ### 10.18.5 Segment 末尾 Reset
-承接本规格其他章节大方向需求：
-```text
-每个 Segment 末尾都会将该 Segment 使用过的事件全部 Reset。
-```
-具体“使用过”的定义与 Reset 插入细节留给 第 11 章《Logical Track、Segment 与编曲语义》 / 第 12 章《编译系统与 Canonical Compiled Result》 / 第 15 章《音频文件渲染》。
+最终 Reset 的适用范围、目标闭包与先后次序由 §12.10 定义。未隔离的 Usage 跨成员共享到活动连通区间结束；隔离 lane 按其所属 Segment 清理。消费者更早结束时执行范围硬清理。
+
 ---
+
 ## 10.19 Logical Parameter 与生命周期接口
 ### 10.19.1 基本关系
 Logical Parameter 可影响生命周期内的非 Note MIDI / 高级事件输出。
@@ -1148,6 +1181,7 @@ Logical Parameter 不直接产生 Note On / Note Off。
 Logical Parameter 通过 Event Instrument 内的 Mapping 影响 SubVoice 非 Note MIDI / 高级事件参数。
 Logical Parameter 的有效值在实例生命周期内按状态继承解析。
 ```
+普通 Gate End 恰好是实例终点时，该 Tick 不再属于该实例。该 Tick 的参数点仍更新所在 Segment 的状态，供仍活动或新开始的实例使用（§11.18.2）。
 ### 10.19.2 没有活动实例时的参数状态
 Logical Parameter 在没有活动实例时不直接输出 MIDI 事件。
 但 Segment 内 Logical Parameter Lane 仍然需要维护参数有效状态。
@@ -1156,7 +1190,7 @@ Logical Parameter 在没有活动实例时不直接输出 MIDI 事件。
 没有活动实例时，Logical Parameter Lane 继续按状态型时间数据解析。
 没有新值时继承上一个有效值。
 没有上一个有效值时使用 Logical Parameter defaultValue。
-该状态可被后续新实例读取。
+该状态可被本 Segment 后续新实例读取；左裁窗口起点也按 §12.8.4 取值。
 ```
 ### 10.19.3 Note On 到达时的参数状态读取
 当 Logical Note 触发 Event Instrument Instance 时：
@@ -1180,13 +1214,13 @@ Logical Parameter 的有效值仍按状态继承解析。
 Logical Parameter Mapping 输出可继续作用于保持中的 Note。
 如果实例在 Gate End 后进入 Release，Release 期间的参数映射输出应发生在实际 MIDI Note Off 前。
 ```
-该规则与本章“Gate End ≠ 实际 MIDI Note Off”的核心修正一致。
+Gate End 不一定是实际终点。实例在 Gate 后仍活动时按实际有效区间处理，不能按普通结束提前截断 Release、Tail 或另有规定的 Envelope 终值。
 ### 10.19.5 Segment End 强制裁剪
 Segment End 是硬边界时：
 ```text
 Segment End 后的 Logical Parameter 输出被裁剪。
 不允许为了 Release / Tail 越界继续输出 Logical Parameter Mapping 结果。
-除非相关专项章节明确允许非硬边界模式，否则 Segment End 后必须立即进入必要 Note Off 与 Reset 流程。
+在该点精确关闭本段的活动 Note；共享通道最终清理见 §12.10。
 ```
 因此，Segment End 强制裁剪不仅裁剪模板事件，也裁剪 Logical Parameter 派生输出。
 ### 10.19.6 资源占用关系
@@ -1202,21 +1236,13 @@ Release / Tail 阶段输出内容
 ## 10.20 生命周期与 Project End Marker 的接口
 ### 10.20.1 第 10 章《实例生命周期、Loop、Envelope 与重叠》 范围
 第 10 章《实例生命周期、Loop、Envelope 与重叠》 只定义生命周期与 Project End Marker 的接口，不完整定义导出 / 渲染范围裁剪。
-Project End Marker 具体裁剪行为留给 第 12 章《编译系统与 Canonical Compiled Result》 / 第 13 章《播放与预览》 / 第 14 章《MIDI 导出》。
+Project End Marker 用作结束边界时，编译裁剪见 §12.10.3；播放、预览、导出与渲染各自的范围入口见第 13～15 章。
 ### 10.20.2 Project End Marker 是否可截断实例
-Project End Marker 作为显式项目结束位置时，可能截断尚未结束的实例。
-但以下内容由实现设计确定：
-```text
-默认是否截断
-如何截断
-是否允许用户覆盖范围
-导出 / 渲染是否一致
-Project End Marker 之后内容的诊断等级
-```
+可以。被选为范围终点的 Project End Marker 必须截断跨界实例，不删除源内容，不因正常截断或标记后仍有内容额外提示（§4.7.4）。
 ### 10.20.3 Project End Marker 截断与 Note Off / Reset
 如果 Project End Marker 导致实例结束或导出 / 渲染范围结束：
 ```text
-需要考虑必要 MIDI Note Off / Reset
+执行必要的精确 MIDI Note Off 与最终清理
 不能留下悬挂 Note
 不能留下未恢复 Channel-Wide 状态
 ```
@@ -1224,7 +1250,9 @@ Project End Marker 之后内容的诊断等级
 自然 Rendered Instance Length 先按生命周期规则计算。
 Project End Marker 是后续范围 / 裁剪规则输入。
 Project End Marker 不直接改写实例自然 Rendered Instance Length。
+
 ---
+
 ## 10.21 无输出实例生命周期
 如果 Event Instrument 被触发但最终没有任何输出事件，仍需要生命周期计算。
 规则：
@@ -1240,7 +1268,9 @@ Project End Marker 不直接改写实例自然 Rendered Instance Length。
 无输出实例编译失败
 无输出实例固定长度为 0
 ```
+
 ---
+
 ## 10.22 保存、撤销 / 重做与缓存失效
 ### 10.22.1 撤销 / 重做
 修改以下内容必须进入全项目撤销 / 重做：
@@ -1284,11 +1314,13 @@ Release
 Loop
 Reset
 ```
+
 ---
+
 ## 10.23 生命周期诊断与有效性
 ### 10.23.1 第 10 章《实例生命周期、Loop、Envelope 与重叠》 范围
 第 10 章《实例生命周期、Loop、Envelope 与重叠》 只列出生命周期相关诊断来源。
-最终错误码、严重等级和 UI 呈现由第 15 章《音频文件渲染》规定。
+编译诊断见 §12.19；显示与定位见 §17.5、§20.11。
 ### 10.23.2 非法生命周期配置
 以下情况会使 Event Instrument 无效：
 ```text
@@ -1299,7 +1331,7 @@ Envelope 阶段时长为负
 断裂 Envelope 引用
 非法生命周期策略组合
 Pre-Roll Ticks 不在 0..Template Length 范围内
-Loop / Envelope 在 Per-Note Instance Isolation 关闭时被实际启用
+关闭实例隔离仍有 §12.16.2 所列任一不兼容配置
 Loop 边界处非法 Note 跨越
 其他相关章节规定的生命周期非法状态
 ```
@@ -1308,29 +1340,25 @@ Loop 边界处非法 Note 跨越
 规则：
 ```text
 该 Event Instrument 变为无效
-被实际编译使用时导致编译失败
-未实际使用时按诊断规则处理
+本次纳入的轨道已绑定该定义时，生命周期配置错误阻止编译，不要求已有触发实例
+其他情况按 §12.6.1 处理
 ```
 ### 10.23.4 编辑阶段阻止显然非法配置
 虽然允许保存无效 Event Instrument，UI / 编辑层仍应尽量阻止显然非法配置进入数据。
 例如：
 ```text
-非法 Loop 区间
+两端均已填写但区间非法，或任一端点超出允许范围（§10.9.4 的单端草稿除外）
 负时长
 Envelope 值越界
 ```
 应即时阻止或修正。
 ### 10.23.5 未引用 Event Instrument 的生命周期错误
-未被任何 Logical Track 引用的 Event Instrument 存在生命周期配置错误时：
-```text
-不阻止整曲编译
-应在诊断中显示为警告或类似等级
-具体由 第 15 章《音频文件渲染》 决定
-```
-### 10.23.6 被实际使用 Event Instrument 的生命周期错误
-被实际编译使用的 Event Instrument 存在生命周期配置错误时：
+全项目中未参与定义的内部生命周期错误为 Warning；作用域和消费策略见 §12.6.1、§12.19.7。
+### 10.23.6 参与定义校验的生命周期错误
+按 §12.6.1 参与校验的 Event Instrument 存在生命周期配置错误时：
 ```text
 编译失败
 ```
 不自动降级为默认生命周期。
+
 ---

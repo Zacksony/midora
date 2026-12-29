@@ -64,7 +64,7 @@ Untitled Project
 ```
 该显示文本不是持久化名称。
 ### 19.1.5 SoundFont 边界
-New Project 和 Open MIDI as New Project 不接收 SoundFont 参数。SoundFont 是程序级偏好，创建、保存或打开 Project 不得读取、复制、hash、嵌入或建立 SF2 引用；当前程序级 Enabled 列表只在后续播放、预览或 Audio Render Preparing 时使用。
+New Project 和 Open MIDI as New Project 不接收音色库参数。项目包不持有音色或其引用；会话提交后、前台任务结束前按 §6.4 和 §17.5 使用程序级启用列表预热，而非等用户首次播放。
 ### 19.1.6 Create Unsaved
 创建后 Project 没有磁盘路径。即使用户未再编辑，关闭时仍需提示保存，因为该 Project 尚未持久化。
 ### 19.1.7 Create and Save
@@ -86,7 +86,9 @@ Stop
 ```
 后续被取消时不恢复播放。
 创建成功后默认打开 Arrangement Workspace。
+
 ---
+
 ## 19.2 File 菜单与 Project 生命周期命令
 ### 19.2.1 File 菜单
 ```text
@@ -147,8 +149,10 @@ Use current in-memory accumulated project time snapshot
 ### 19.2.5 Close / Exit
 无 Project 时，主窗口显示 New / Open 空状态。
 主窗口关闭按钮表示 Exit Midora，并执行相同 Stop、Draft 和 Save Guard。
-初版没有 autosave、crash recovery 或自动恢复。
+初版不做 autosave、crash recovery 或自动重开上次工程；显式打开工程时可按 §3.11 恢复其视图。
+
 ---
+
 ## 19.3 Open Project 与 Open Progress
 ### 19.3.1 文件选择
 使用 Windows 文件选择器。
@@ -177,31 +181,11 @@ Open Progress 是主窗口模态任务。
 - 不先关闭当前 Project。
 取消或失败后保留原 Project，并保持 Stopped。
 ### 19.3.3 打开阶段
-打开只负责：
-```text
-Read package
-Validate manifest and schema
-Deserialize Project source data
-Build in-memory Project
-Generate Open Diagnostics
-Perform explicit version migration when supported
-```
-打开时不：
-```text
-Compile Mapping Functions
-Compile the whole Project
-Load SF2 into BASSMIDI
-Create playback streams
-Restore playback
-Restore Mute or Solo
-Restore previous application Workspace Tabs
-```
-成功后初始状态可以是：
-```text
-Compile State: Not Compiled
-SoundFont State: Configured
-Playback State: Stopped
-```
+打开分清候选构建与会话交接两个阶段：
+
+1. **提交前**按 §16.17 校验包、索引、schema 和 hash，读取音乐源，执行适用的内存迁移并生成打开诊断。独立视图按 §16.7.5 验证与隔离。包读取器不编译 Mapping Function 或整曲，不加载音色，不创建播放流。
+2. **原子交接后**按 §17.2.3 恢复本工程获准的视图及监听开关，不沿用原工程的 Tab、选区、播放状态或循环来源。无有效导航时进入 Arrangement；延迟页不为恢复而扫描音乐数据。
+3. **前台任务结束前**按 §17.5 处理持久 Worker 与启用的 SoundFont。该步骤不等于编译或起播，结束时保持 Stopped。音频初始化失败适用 §19.3.10，不得按候选打开失败处理。
 ### 19.3.4 整体结构损坏
 以下情况拒绝打开：
 ```text
@@ -224,10 +208,12 @@ metadata.json present but corrupted or hash-invalid
 - Project 标记 Modified。
 Metadata 存在但损坏时打开失败。
 ### 19.3.6 Settings 缺失或损坏
-当前正式 Settings 缺失或损坏时：
+§16.18.4 所列可恢复的音乐设置缺失或损坏时：
 - 使用当前默认值；
 - 生成 Error Diagnostic；
 - Project 标记 Modified。
+
+独立视图的警告、分区恢复和独立待保存状态见 §16.7.5。Format 4 必需的包装关联属于源数据，不能因同在 `settings/` 下而套用默认值（§16.35）。
 ### 19.3.7 Conductor Track 缺失或损坏
 回退为：
 ```text
@@ -265,16 +251,12 @@ Save Copy    -> Disabled
 - 不阻止保存；
 - 下次保存时不保留。
 ### 19.3.10 SoundFont 问题
-外部 SF2 缺失、hash 改变、不可读或加载失败不阻止 Project 源数据打开，但状态和诊断必须明确。
-无可用 SF2 时仍允许编辑、编译和 MIDI Export；禁止播放、预览和 Audio Render。
+没有启用的 SF2/SFZ 时，仍可编辑、编译和导出 MIDI，不能播放、预览或渲染音频。已启用但预热失败时，保留已打开的 Project，明确报告可查看详情的音频错误；后续音频准备可重试，不能静默忽略失败项或回退到旧配置。
 ### 19.3.11 迁移
-支持的旧版本在打开时进行内存迁移：
-- Project 标记 Modified；
-- Global Notice 持续显示；
-- 第一次普通 Save 进入 `Upgrade Project Format` 专用确认，显示来源绝对路径、来源 Format、目标 Format 3 与将创建/复用的永久原字节副本完整路径；
-- 不支持保存回旧格式。
-迁移后的 Save Copy 使用 Format 3，不改变 CurrentProjectPath、不清除当前迁移未保存状态，也不能以受保护旧来源路径作为目标。打开和用户取消升级时不得创建副本或改写来源。
+当前 Format 1/2/3 在内存中迁移，显式标记已迁移未保存并保留提示。打开或取消时不写来源、不生成升级副本。普通 Save 与 Save Copy 均写当前 Format 4，不降级。普通 Save 的确认必须展示来源绝对路径、来源与目标格式及冻结的永久原字节副本完整路径；副本验证、来源复核及原子升级按 §16.24.2。Save Copy 不取代永久副本、不覆盖受保护来源，也不改变工作路径或清除迁移状态（§16.23.5）。
+
 ---
+
 ## 19.4 Save 与 Save Copy Progress
 ### 19.4.1 布局
 ```text
@@ -334,7 +316,9 @@ Safe next actions
 - Project 不再显示 Modified；
 - 产生 Warning；
 - 不错误显示为 Save Failed。
+
 ---
+
 ## 19.5 MIDI Export Configuration Dialog
 ### 19.5.1 布局
 ```text
@@ -384,7 +368,7 @@ MIDI Export 允许零长度范围。
 - 恢复必要非 Note 状态；
 - 不补发范围前已经发生的 Note On。
 ### 19.5.4 Tracks
-Whole Project 与 Per Port 默认选择所有有效 Logical Tracks 与 Pure MIDI Tracks；Per Logical Track 默认且只能选择 Logical Tracks。Pure MIDI Track 不得被复制进每个 Logical Track 输出文件；单独导出 Pure MIDI Track 使用 Whole Project + 显式选择。
+Whole Project 与 Per Port 默认选择所有有效 Logical Tracks 与 Pure MIDI Tracks；Per Logical Track 默认且只能选择 Logical Tracks。Pure MIDI Track 不得被复制进每个 Logical Track 输出文件；单独导出 Pure MIDI Track 使用 Whole Project + 显式选择。空的 Pure MIDI 成员仍可入选；选轨与导出范围共同决定是否有通道，见 §23.8.1。
 Mute / Solo 被忽略。成品由显式 Track Selection 决定。
 Damaged Definition/Usage/Track/Root Placeholder 不产生正式输出并阻止任务。无内容且无 Usage 的 Logical Track 是合法空壳但不属于有效输出目标；有内容却无有效 Usage/Definition 是结构 Error。
 ### 19.5.5 Routing
@@ -400,14 +384,17 @@ Compact 无法保证等价时导出失败，不自动切换 Preserve。
 覆盖授权在任务开始前一次性完成，不逐文件循环询问。
 MIDI 导出与音频渲染共用同一确定性安全文件名合法化服务。Review 必须显示合法化后的全部最终路径、内部重复目标、现有文件冲突和所需覆盖授权；源名称不得被回写。
 Review 使用第 14.8.2、14.15.3、14.17.1 节的固定 MIDI 文件、Track Name 和 `README.md` 模板，不允许编码器或写入器另行命名。
+按 Port 时，Review 按 §14.3.3 列出实际路径，包括适用的 `Unassigned.mid`，并标明哪些无通道结构轨随哪个文件保存；不能显示为分配了该 Port。启用 Readme 时同步说明。变更选轨、范围或路由须重新核对目标与覆盖授权，不在编码时临时增删文件。
 ### 19.5.7 Warning 策略
-用户可以配置 Warning 阻止导出，但诊断严重级别仍是 Warning。
+用户可以配置 Warning 阻止导出，但诊断严重级别仍是 Warning。跨 MTrk 风险需在写入前按 §23.12.7 包含本次各文件实际添加的初始化；合并去重后再决定是否阻止，不能只看编译阶段已有的 Warning。
 ### 19.5.8 Task Defaults
 Dialog 每次使用第 14.16.2 节固定初始值。修改只影响本次任务 Draft，不提供 `Save as Project Defaults`。
 ### 19.5.9 Start
 Start Export 前执行预检查和 Review。存在阻止条件时 Start Disabled，并提供定位入口。
 正常 Start 不额外弹“确定开始”。
+
 ---
+
 ## 19.6 MIDI Export Progress 与 Result
 ### 19.6.1 布局
 ```text
@@ -475,7 +462,9 @@ Return to Export Configuration
 Close
 ```
 `Return to Export Configuration` 返回冻结配置的可编辑副本，不自动重试，也不自动重新授权覆盖。
+
 ---
+
 ## 19.7 Audio Render Configuration Dialog
 ### 19.7.1 布局
 ```text
@@ -585,7 +574,9 @@ Per Logical Track 模式可以在开始前显示哪些 Track 当前可准备、�
 - 冻结全部输入；
 - 进入 Audio Render Progress；
 - 从 Preparing 开始完全锁定 Midora。
+
 ---
+
 ## 19.8 Audio Render Progress 与 Result
 ### 19.8.1 布局
 ```text
@@ -673,7 +664,9 @@ View Diagnostics
 Return to Configuration
 Close
 ```
+
 ---
+
 ## 19.9 Dialog and Confirmation Hierarchy
 ### 19.9.1 层级
 ```text
@@ -727,7 +720,9 @@ Reset all UI preferences
 ### 19.9.6 任务错误
 长任务错误集中显示于 Progress / Result，不连续弹多个错误框。
 普通成功操作不弹 Success Dialog；只有需要查看产物或部分结果时显示 Result。
+
 ---
+
 ## 19.10 Modal Locking Matrix
 ### 19.10.1 锁定级别
 ```text
@@ -815,6 +810,7 @@ Finalizing
 ```
 运行中唯一允许改变状态的操作是 Cancel Rendering，且服从确认和最终化不可取消规则。
 ### 19.10.7 总体矩阵
+
 | 状态 | 查看导航 | Project 编辑 | Undo / Redo | Play / Preview | Save | Compile | MIDI Export | Audio Render | Close / Exit |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | Stopped / Idle | 是 | 是 | 是 | 是 | 是 | 是 | 是 | 是 | 是 |
@@ -830,6 +826,7 @@ Finalizing
 | MIDI Export Progress | Task only | 否 | 否 | 否 | 否 | 否 | Task cancel | 否 | Task cancel |
 | Audio Render Progress | Task only | 否 | 否 | 否 | 否 | 否 | 否 | Task cancel | Task cancel |
 | Result Dialog | Dialog only | 否 | 否 | 否 | 否 | 否 | 否 | 否 | 先关闭 Result |
+
 ### 19.10.8 单一活动任务
 每个实例同一时刻只允许一个；不得借此抢停其他实例：
 ```text
@@ -906,6 +903,7 @@ Playback > Reset Playback Engine
 - MIDI Export 或 Audio Render 模态期间不可用。
 ### 19.10.17 不排队
 除“先 Stop 后继续”这一明确流程外，初版不排队命令。
+
 ---
 
 ## 19.11 Open MIDI as New Project
@@ -920,20 +918,21 @@ File 菜单的 `Open MIDI as New Project` 使用独立的 `.mid`／`.midi` 文�
 
 ```text
 Common Project Switch Guard
-→ parse all chunks/events into a detached bounded candidate
-→ validate SMF structure and Running Status
-→ demultiplex source MTrks by effective Port.Channel
-→ build Conductor / Roots / Pure MIDI Tracks / Midi Segments
+→ pass 1: validate SMF structure and Running Status, collect bounded summaries
+→ check Midora structure and fixed prefix, plan grouping / fallback and effective Port.Channel split
 → show Port Mapping / conflict review only when required
+→ pass 2: use the confirmed plan to build the detached paged candidate
+  (Conductor / Roots / Pure MIDI Tracks / Midi Segments)
+→ finish Note pairing and determine each imported Segment end (§23.5.3)
 → validate the complete candidate
 → atomically replace the active Project
 ```
 
-在最后提交前，当前 Project 保持在内存中且不可操作；失败、取消、映射冲突未解决或用户关闭 Review 时保留原 Project 并保持 Stopped，不暴露 partial candidate，不产生 Undo entry。
+导入的两遍读取、源文件一致性检查和失败处理按 §23.11.6 执行。在最后提交前，当前 Project 保持在内存中且不可操作；失败、取消、映射冲突未解决或用户关闭 Review 时保留原 Project 并保持 Stopped，不暴露 partial candidate，不产生 Undo entry。
 
 ### 19.11.3 Port Mapping Review
 
-仅当源 Port 无法直接一一映射到 Midora 的 `0..15`、存在冲突或将超过 256 Roots 时显示 Review。Review 必须列出源 MTrk、源 Port、Channel、目标 Root/Port.Channel、Track 数和冲突原因；用户只能建立合法一对一映射或取消。不得 modulo、clamp、静默合并源 Port，也不得部分导入。
+仅当所需的 Port 无法直接一一映射到 Midora 的 `0..15`、存在映射冲突或需要超过 256 个不同的 Port.Channel 时显示 Review。按 §23.11.3～4 区分无通道结构轨和普通空轨：有效标记可采纳时才恢复未分配的 Auto 组，不要求用户给它映射地址；不能仅按工程 Root 总数触发 Review。Review 必须列出源 MTrk、源 Port、Channel、目标 Root/Port.Channel、Track 数和冲突原因；用户只能建立合法一对一映射或取消。不得 modulo、clamp、静默合并源 Port，也不得部分导入。
 
 ### 19.11.4 成功结果
 
@@ -955,5 +954,8 @@ all imported source data is one initial state, not Undo history
 
 解析、候选构建、Review 和提交使用 Level 3 Main Window Modal Lock，并计入单一活动任务集合。第一遍流式扫描按已解析源字节/源文件总字节显示确定进度并同时显示已发现事件数；第一遍得到正式总事件数后，第二遍必须显示 `processed events / total events`。验证与原子采用占据同一确定进度的收尾区间，不得退回 indeterminate。结构 Error 必须包含源 MTrk index 和 byte offset。Running Status、Track 拆分、opaque event、Note 配对和 Warning 聚合细则见第 23.11、23.16 节。
 
+有应保留的普通事件恰在源轨结束处时，报告按 §23.11.5 汇总实际延长的**派生轨**数及首处源位置。未配对的 Note 仍按**源 MTrk** 汇总 Warning，不与该 Info 互相替代。不能表示必要段长时在提交前失败。
+
 导入兼容报告首次弹窗关闭后，其完整 Info/Warning 项、code、message 与 source location 必须继续由当前状态消息持有；状态栏只显示摘要，后续 `View` 必须重新显示与首次弹窗相同的全文，直到用户 Dismiss 或另一条状态消息明确取代它。
+
 ---

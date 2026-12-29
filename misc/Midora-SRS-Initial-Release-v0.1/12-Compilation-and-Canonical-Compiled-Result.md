@@ -63,7 +63,7 @@ IncrementalCompile(Project, CompileContext, Cache)
 FullCompile(Project, CompileContext)
 ```
 增量编译不得为了保留旧缓存而保留旧 Port / Channel 分配。
-### 12.1.4 无 SF2 不影响编译
+### 12.1.4 音色可用性不影响编译
 SoundFont 不影响：
 ```text
 MIDI 编译
@@ -73,15 +73,17 @@ Channel Unit 资源分配
 canonical compiled result
 MIDI 导出语义
 ```
-无 SF2 只影响：
+未启用 SoundFont 或加载失败影响的是：
 ```text
 播放
 预览
 音频渲染
 实际发声结果
 ```
-因此无 SF2 状态下仍允许生成 canonical compiled result。
+因此仍允许生成 canonical compiled result。
+
 ---
+
 ## 12.2 编译上下文
 ### 12.2.1 CompileContext 定义
 `CompileContext` 表示一次编译请求的上下文。
@@ -164,7 +166,9 @@ Gate End：冻结该交互入口定义的实际 Gate Length
 ```
 
 因果 Gate 的前缀结果不要求与 Gate End 后使用最终 Gate Length 重新执行一次固定长度编译字节等价；相同 Gate Start 输入、Gate End 输入、Tempo / sample 映射、Render-Ahead 和有效资源状态仍必须产生确定一致的因果结果。
+
 ---
+
 ## 12.3 编译 tick 范围
 ### 12.3.1 左闭右开区间
 所有编译 tick 范围统一采用左闭右开区间：
@@ -190,7 +194,7 @@ startTick < 0 非法，编译失败。
 endTick < startTick 非法，编译失败。
 endTick == startTick 允许作为零长度范围编译。
 ```
-零长度范围不产生音乐输出，但可以用于诊断或状态查询。
+零长度范围不产生音乐输出，但可以用于诊断或状态查询。仍执行 §12.6.1 的定义校验。没有实例与空范围相交，因此逻辑实例占用峰值为零，不产生 §8.47 的空声部提示。零长度 MIDI 导出的结构信息见 §14.4.4；正 Tick 但不足一帧的情形不是空 Tick 区间。
 ### 12.3.3 全项目默认 startTick
 全项目编译默认从：
 ```text
@@ -209,13 +213,14 @@ tick 0
 自然结束位置应考虑：
 ```text
 参与编译的 Event Instrument Instance
+入选 Pure MIDI Track 的有效 Midi Segment 结束位置，含段内尾部空白及其 Root 终点
 实例实际输出
 必要 Note Off
 Release / Tail 被允许范围内的结果
 Reset 完成后的最大 tick
 ```
-Conductor Track 中超过音乐内容的普通 Marker / Meta Event 不强制延长默认结束位置。
-如果没有 Project End Marker、没有 Logical Track 输出，但存在 Conductor tick 0 默认 Tempo / Time Signature：
+Conductor Track 中超过音乐内容的普通 Marker / Meta Event 不强制延长默认结束位置。纯 MIDI 段以当前源段边界为准，不以最后一个音符、原文件 EOT 或缓存长度代替。按 §23.5.3 导入时若已延长段，按实际新长度计算，不再加 1。
+如果没有 Project End Marker、没有 Logical Track 输出且没有纳入本次编译的有效 Pure MIDI 段，但存在 Conductor tick 0 默认 Tempo / Time Signature：
 ```text
 允许生成零长度或无音乐内容的结构有效编译结果。
 Conductor tick 0 状态仍作为全局上下文存在。
@@ -224,10 +229,12 @@ Conductor tick 0 状态仍作为全局上下文存在。
 隐藏在 Segment 裁剪窗口外的内容：
 ```text
 保留在 Project 中
-不参与当前编译
+不作为有效窗口内的源事件输出（Logical Parameter 起点状态另见 §12.8.4）
 不决定默认结束位置
 ```
+
 ---
+
 ## 12.4 范围起点上下文恢复
 ### 12.4.1 必须解析范围前上下文
 当编译范围从项目中途开始时，编译系统必须解析范围起点之前的必要上下文状态。
@@ -272,6 +279,7 @@ Pitch Bend Range
 CC
 RPN
 NRPN
+Channel Pressure（Pure MIDI；不含历史 Polyphonic Key Pressure）
 Logical Parameter Mapping 后影响到的非 Note 状态
 Conductor Track 当前状态
 ```
@@ -287,8 +295,26 @@ startTick 用户原始事件优先。
 ```
 普通 Marker 不是状态型事件，不在范围起点恢复；范围编译只包含范围内 Marker。
 Key Signature 是全局状态型 Meta Event，范围编译应在起点恢复当前有效 Key Signature。
+
+**音色恢复。** 对非空范围，设起点为 `T`。编译器按本次纳入的来源、正式事件顺序和有效生命周期，求进入 `T` **之前**的状态。共享 Usage 或 Root 必须合并参与轨道；同一物理 Unit 的上一任、已结束的活动连通区间、被裁掉或未纳入的源事件不能提供状态。不能仅因写入消息的子段已结束就丢失仍由共享通道持有的值。
+
+- **已采用音色**：最近一次有效 Program Change 执行时采用的 Bank MSB、LSB 和 Program。再次执行同编号的 PC 也按该次的 Bank 计算。没有先前用户 PC 时按该生命周期实际建立的初始状态处理，不从未来补值。
+- **待用 Bank**：之后只改了 Bank 而尚未执行下一次 PC 的分量。它们会影响之后的切换，不追溯改变已经采用的音色。不能把各字段末值拼成一次 PC。
+- 从已有活动区间中途截入时，先恢复所需的已采用音色组，再写回与采用值不同的待用分量（MSB 在 LSB 前，不补 PC），然后按原有规则处理 `T` 自身的事件一次。用户事件优先指后续覆盖，不是提前删除恢复上下文。新激活仍按 §12.10；不要把区间开始当成中途截入。
+
+例：Tick 0 是 `CC0=5 → CC32=7 → PC12`，Tick 12 只有 `CC32=9`，Tick 36 才有 PC14。截在 13，起点次序是 `5 → 7 → PC12`、`LSB=9`。22 的音符用 (5,7) 的 12，36 才采用 (5,9) 的 14。截在 12 时，9 来自本 Tick 原始写入，不属于恢复组。截在 36 时，先放回待用的 9，再执行原来的 PC14。即使 36 写的仍是 PC12，这次 PC 也会采用 (5,9)。
+
+以上是 canonical 状态，不是 SMF 独有的编码技巧。SMF 的组内校验与承载轨分别见 §14.12.3、§23.7.5。
+
+**Pure MIDI 的通道恢复。** 仍以非空范围起点 `T` 为界；只看本次参与轨道在同一 Root 当前活动连通区间中、严格早于 `T` 的有效消息，按 §23.4.2 的正式顺序合并。先恢复进入该 Tick 的上下文，再处理原始消息。下列规则不把用户 CC 转成高级源对象，不改变起点或其后的原始顺序、重复与来源。
+
+1. **按参数恢复。** 选择、赋值与解除是相关操作。即使分散在不同轨或页，也须把可确定的值恢复到各自的 RPN / NRPN，不能分别取 CC6、38、98～101 的末值。先选对应目标再写确定的数据；最后还原进入 `T` 时仍有效的选择上下文，使范围内的后续写入作用到原目标。若此前已明确解除，恢复赋值后也要回到未选择状态。RPN Null 解除后保留已设的值，不把 NRPN 127/127 一概解释为解除。不能给每条原始写入自动追加 §8.57 的高级事件结束序列。
+2. **不确定的参数操作。** 不猜测未给出的目标、初值、增减步幅或厂商语义，不把多条相对命令压成一次，也不通过补造 CC96/97 凑值。保留能确定的状态和选择上下文。仅在仍有影响 `T` 且无法恢复的部分时，每个受影响的 Root 汇总一条 Info，给出首个相关源位置及涉及范围；已由后续确定写入消除的影响不报。该 Info 不阻止播放、渲染、导出，也不被 Warning-as-error 提升。不能用 Info 代替完整可确定的恢复。
+3. **命令与持有值。** 历史 CC120、123 不作为持续值重播。CC121 是重置分界，保留必要的重置前上下文、重置作用和其后仍有效的写入，不假设它清空所有 Bank、Program 或厂商状态。例：先踩踏板、再 CC121、后写 CC11=58，从此后截入时 58 必须在该重置之后。具有持续意义的模式取实际有效写入，不把全部命令都当作旋钮或全部丢弃。初始化、恢复不得仅因某处用过 CC6、38、96～101、120～127 就按编号补零（§12.10.4）。必要的起始 Reset、终点清理及 §23.13.2 所定模式处理不受此限。
+4. **压力。** 恢复仍有效的 Channel Pressure；不补历史 Polyphonic Key Pressure，即使 `T` 有同 Key 新音。两类压力在 `T` 及范围内的原始事件照常保留。不补发旧 Note On。
+5. **顺序和成本。** 必须同时维持重置、参数、音色和起点事件的依赖次序；不得按控制器号全局排序。使用 §12.25.3 的有界查询，不能为求值或诊断重放整段历史。需要写入 SMF 的派生通道恢复统一按 §23.7.5 归属；实际来源、监听及执行顺序不由承载轨决定。
 ### 12.4.4 范围前活动实例
-如果某个 Event Instrument Instance 在范围开始前触发，但生命周期与范围相交：
+范围开始前已触发的 Event Instrument Instance，若实际生命周期与范围有正长度交集：
 ```text
 该实例应参与范围内状态解析、非 Note 输出、必要 Note Off、Reset 与资源占用判断。
 ```
@@ -300,15 +326,17 @@ Key Signature 是全局状态型 Meta Event，范围编译应在起点恢复当�
 ```text
 范围结束作为硬裁剪边界，需要补充 Note Off。
 ```
-如果范围起点正好等于某个 Note On 的 tick：
+非空范围的起点正好等于某个 Note On 的 tick 时：
 ```text
 输出该 Note On。
 ```
-如果范围终点正好等于某个 Note Off 的 tick：
-```text
-不输出该 Note Off，因为 endTick 不包含在 [startTick, endTick) 内。
-```
-除非该 Note Off 是由范围硬裁剪边界生成的补充事件。
+若 Event Instrument 的 Note Off 恰在 `endTick`，它不作为普通范围内事件发出；边界仍须精确关闭尚未结束的音符，由编译器提供必要的关音清理，不得重复发送。
+
+上述处理针对 Event Instrument 实例。**Pure MIDI 的原有关音端点**另按 §23.6.1、§23.7 和 §14.12.1 处理：非空范围结束时，若应关闭的 Direct Note 已有恰在终点的关音端点，保留该端点及其力度一次，不再重复补发。不能据此把同 Tick 的普通 Note On、控制器写入等纳入范围。
+
+区分源段裁剪和消费者终点。已在源段有效窗口内的原始 Pure MIDI Note Off（含未配对 raw 关音）恰在非空消费范围的最终 `endTick` 时，也按原力度和顺序保留一次，在计算还需补发多少关音时，按同 Root 的 FIFO 计入该端点。它不要求在本轨找到配对的 Note On。不能借此让源段裁剪窗口之外的 raw 点生效，也不能把普通分页或查询窗口的右端当作最终清理边界。
+
+仅为解析共享状态而回查的已结束实例，不等于与范围相交的实例。该回查不引入范围外的空声部提示或重叠诊断（§8.47、§12.19.8）。共享 Channel 在范围内是否仍占用，另按 §12.10.8、§12.13 判定。
 ### 12.4.5 范围恢复事件身份
 范围恢复事件应进入 canonical compiled result。
 它们应标记为：
@@ -316,8 +344,10 @@ Key Signature 是全局状态型 Meta Event，范围编译应在起点恢复当�
 编译器生成事件
 来源：范围起点状态恢复
 ```
-全项目从 tick 0 开始编译时，不需要额外生成范围恢复事件。
+全项目从 tick 0 开始编译时，不需要额外生成范围恢复事件。恢复原因、原始来源、组内和组间顺序必须可追溯。SMF 承载轨可以与来源轨不同；不能以输出轨改写执行身份或过滤依据。
+
 ---
+
 ## 12.5 Conductor Track 编译
 ### 12.5.1 永远进入编译结果
 只要生成 compiled result，Conductor Track 编译数据就应进入结果。
@@ -341,10 +371,18 @@ Project End Marker：
 作为范围结束边界时，跨界实例按硬边界裁剪。
 ```
 Project End Marker 不删除 Project 内容。
+
 ---
+
 ## 12.6 Track 与 Segment 过滤
 ### 12.6.1 Logical Track Usage 验证
-空且未绑定的 Logical Track 不参与编译且不产生诊断。有 Segment/Note/Parameter 内容的 Logical Track 必须且只能引用一个有效、非空 Event Instrument Usage；Usage 必须引用一个有效 Definition。缺少/重复 owner、Usage 为空、kind 错误或索引不一致是结构 Error，不能生成 Canonical Compiled Result。
+空且未绑定的 Logical Track 不参与编译且不产生诊断。有 Segment/Note/Parameter 内容的 Logical Track 必须且只能引用一个有效、非空 Event Instrument Usage；Usage 必须引用一个有效 Definition。缺少/重复 owner、Usage 为空、kind 错误或索引不一致是结构 Error，不得产生可供消费的 Canonical Compiled Result。
+
+**定义校验不以实例展开为前提。** 本次纳入的 Logical Track 通过 Usage 绑定的 Definition 必须接受定义校验，即使尚无 Segment、没有触发音符或触发全部在本次范围外。Event Instrument 预览把所选定义视为参与者。一般定义错误（如非法模板长度 MIDORA1210、非法生命周期枚举 MIDORA1216）仍为 Error，§12.16.2 的兼容性要求也不受是否发声影响（[Q-SRS04](../maintenance/srs-consistency.md#q-srs04)）。
+
+全工程编译中，未引用定义的内部 Error 降为 Warning；显式 Track 子集不引入未参与定义的内部诊断。不对工程级身份、索引或成员损坏套用这项降级。表达式验证另看启用引用（§12.9.1），Warning 是否阻止消费依 §12.19.7。
+
+参与定义校验本身不生成实例，也不自动计入 Channel Unit；实际触发、裁剪和资源分配另按 §12.6.5、§12.7 等规则执行。空 SubVoice 的 Info 取决于范围内参与情况（§8.47），不以绑定代替。
 ### 12.6.2 Mute / Solo
 canonical compiled result 默认忽略 Mute / Solo 状态。
 规则：
@@ -362,7 +400,9 @@ MIDI 导出和音频文件渲染必须使用显式 Track 选择，而不是隐�
 全项目诊断仍应检查全部 Track。
 Conductor Track 仍进入结果。
 ```
-选择同一 Root 的部分 Pure MIDI Track 时，本次执行投影只合并被选择 Track 的事件，并根据这些 Track 的 Segment 重新建立本次上下文的 Root 活动连通区间；不得从未选择 Track 偷取状态事件。全项目正式编译仍包含全部有效 Track。
+先按请求选轨，再按入选轨道的有效段求活动连通区间。选择同一 Root 的部分 Pure MIDI Track 时，只合并被选轨道的事件（§12.10.7）。选择同一未隔离 Usage 的部分 Logical Track 时，也不得让未选成员的 Segment 连接两个区间或推迟最终清理（§12.10.8）。这与播放时独立的 Mute / Solo 过滤不同。
+
+§23.8.1 的正长度交集用于判断 Auto Root 本次是否需要 Unit，不用于提前剔除共享状态的历史来源。非空范围从活动连通区间中途开始时，按 §12.4.3 恢复仍然有效的状态；不能据此把已结束的段计为起点活动段，或把历史原始事件直接纳入输出。
 ### 12.6.4 Segment 重叠
 同一 Logical Track 内 Logical Segment、同一 Pure MIDI Track 内 Midi Segment 均不允许重叠。
 如果打开 Project 或编译时发现同一 Track 内 Segment 重叠：
@@ -370,12 +410,12 @@ Conductor Track 仍进入结果。
 编译失败，并定位到冲突 Segment。
 ```
 不同 Track 的 Segment 可以重叠并正常编译，包括同一 MIDI Channel Root 的不同 Pure MIDI Track。
-同一 Event Instrument Usage 的不同 Logical Track Segment 也可以重叠；它们的并集决定 Usage 活动连通区间，Overlap Policy 在整个 Usage 内验证。
+同一 Event Instrument Usage 的不同 Logical Track Segment 也可以重叠；本次参与段的并集决定 Usage 活动连通区间，同一 Usage 的参与实例统一判断重叠，不按轨道拆开判断。作用范围见 §12.19.8。
 ### 12.6.5 Segment 裁剪窗口
 Logical Note start 在 Segment 有效裁剪窗口外：
 ```text
 不生成实例。
-隐藏内容保留，但不参与当前 Segment 编译。
+隐藏的 Logical Note 保留，不生成该 Note 的输出。逻辑参数起点取值另见 §12.8.4。
 ```
 Logical Note start 在 Segment 内，但 length 超过 Segment End：
 ```text
@@ -398,11 +438,13 @@ Logical Note length <= 0：
 ```
 
 Pure MIDI Track 的 Midi Segment 使用相同 Content Window 与裁剪规则，但内部对象是 Direct MIDI Note / Direct MIDI Event；其直接编译、未配对 raw Note 和 opaque event 规则以第 23.5～23.9 节为准。
+
 ---
+
 ## 12.7 Event Instrument Instance 生成
 ### 12.7.1 触发源
 初版中，Segment 内 `Logical Note` 是生成 Event Instrument Instance 的唯一触发源。
-Logical Parameter Point / Curve 不单独触发实例。
+Logical Parameter Point 不单独触发实例。
 
 设 Logical Note absolute anchor 为 `A`、Definition `Pre-Roll Ticks` 为 `O`、有效 Logical Gate Length 为 `L`，则编译器必须冻结：
 
@@ -461,11 +503,13 @@ Logical Parameter Mapping 输出
 ### 12.7.4 空 SubVoice
 初版中，只要 Event Instrument Instance 需要分配 Channel Group：
 ```text
-Event Instrument 内所有 SubVoice 都计入 Channel Unit 需求。
+本次纳入的 SubVoice 均计入 Channel Unit 需求，不能以空声部为由省略。
 ```
 空 SubVoice 不被编译器自动忽略。
-空 SubVoice 是合法状态，不产生诊断。
+是否报告空 SubVoice 按 §8.47 判断。报出的是按组合汇总的 Info，不因空而产生 Warning 或 Error。为恢复共享状态而回查的已结束实例不能单独触发该提示。
+
 ---
+
 ## 12.8 Logical Parameter 编译
 ### 12.8.1 由编译器统一解析
 Logical Parameter Lane 的状态解析由编译器统一负责。
@@ -476,18 +520,22 @@ defaultValue
 Segment 裁剪窗口
 断裂 Lane
 Mapping 合成
-曲线离散化
+离散 Step 取值与连续映射源的区分
 与 SubVoice 原始事件状态的合成
 ```
-编辑器不应在保存 Project 时预先展开成完整参数曲线。
+保存 Project 时保留稀疏点，不逐 Tick 展开参数状态。
 播放系统也不应绕过编译系统直接解释 Lane 数据。
+
+先校验源点，再展开实例和求值。工程编译按本次纳入的逻辑轨道检查其各段的 Lane，包括裁剪隐藏的点；缩小输出 Tick 范围、没有触发音符、禁用映射或临时 Mute / Solo 都不缩小此校验范围。显式排除的轨道不因此阻断本次编译。单段预览检查其临时编译上下文中的该段（§12.2.4、§13.24.1），不引入同轨其他段的点。
+
+参数定义可解析时，§11.23.5 的源点越界是语义校验错误，不能当作“没有写点”继续继承状态。
 ### 12.8.2 状态继承
 Logical Parameter 有效值按状态继承：
 ```text
 没有新值时继承上一个有效值。
 没有上一个有效值时使用 Logical Parameter defaultValue。
 ```
-没有 Lane 或没有有效点时：
+没有 Lane，或本段该 Lane 在求值点及其之前没有有效点时：
 ```text
 使用 defaultValue。
 ```
@@ -495,8 +543,8 @@ Logical Parameter 有效值按状态继承：
 Logical Parameter 状态不跨 Segment 继承。
 规则：
 ```text
-Segment 是 Reset 边界。
-Logical Parameter Lane 的状态继承只在当前 Segment 有效裁剪窗口内解析。
+Segment 边界终止本段 Logical Parameter 继承，不等价于在共享 Channel 发送 Reset。
+只解析本段有效窗口内的状态；窗口起点的前驱查询见 §12.8.4。
 ```
 Segment 连接后：
 ```text
@@ -506,36 +554,38 @@ Segment 连接后：
 Segment 分割后：
 ```text
 Split 命令需要计算分割 tick 的 Logical Parameter 有效状态。
-为了保持参数状态及相关曲线在分割前后的听感一致，右侧 Segment 应把必要的起点状态保留或生成为显式源数据。
+右段按 §11.10.6 显式保留或生成必要的起点 Step 状态，不跨段隐式继承。
 ```
-具体 UI 与数据写入方式由 第 17～20 章的 UI 与交互规格 / 第 16 章《.midora 文件格式与持久化》 或实现设计阶段细化。
+分割时的编辑与持久化分别见 §11.10.6 和第 16 章。
 ### 12.8.4 裁剪窗口外参数点
 Segment 裁剪窗口外的 Logical Parameter 点：
 ```text
-不参与当前 Segment 编译。
+不作为有效区内的用户点直接输出。
 隐藏数据保留。
 ```
-Segment 裁剪窗口开始处：
-```text
-需要解析裁剪窗口前的最近有效点，用于确定裁剪窗口开始处的参数有效状态。
-该点本身不作为范围内用户点输出。
-```
+左裁只改变有效内容窗口，不重置同一 Segment 的参数（§11.8.7、[Q-SRS03](../maintenance/srs-consistency.md#q-srs03)）。以内容坐标的窗口起点 `ContentOffsetTick` 为准，依次取：
+
+1. 同一 Segment、同一 Lane 恰在该 Tick 的显式值；
+2. 否则取该 Lane 在此之前最近的有效点值；
+3. 两者都没有才使用参数的 `defaultValue`。
+
+起点状态保持到下一有效点。左侧前驱不作为窗口内用户点重发，编译不补写源点，不跨 Segment 查找；右侧未来点不反向影响当前状态。该规则不改变 §11.23.3 对隐藏数据的校验，也不是从中途播放时补发 Note On。
 ### 12.8.5 断裂 Lane
 如果 Logical Parameter Definition 被删除或重绑后无法解析，Segment 中旧 Lane 数据保留。
 编译时：
 ```text
 断裂 Lane 不参与输出。
 断裂 Lane 不参与状态继承。
-有效 Track 中的断裂 Lane 产生 Warning。
+有效 Track 中的断裂 Lane 产生 MIDORA1314 / Warning。
 ```
 如果用户启用 Warning 导致编译失败，则本次编译失败。
 ### 12.8.6 曲线离散化
-SubVoice Value Curve、Logical Parameter Lane 与 Mapping、Envelope Mapping 等连续值源的离散化属于编译系统职责。
+SubVoice Value Curve、Envelope 及 Mapping 中实际连续变化的源由编译系统离散化。Logical Parameter Lane 本身按 §9.8.3 保持 Step 值；映射每 Tick 求值不意味着在两个输入点之间插值。
 
 正式参考语义为：
 ```text
 在该连续值源的有效左闭右开 tick 范围内，对每个整数 tick 求值。
-在完整映射链结束后，按照目标参数配置执行唯一一次最终取整与越界处理。
+按本层目标配置处理越界与取整，声部层与逻辑层的衔接见 §9.8.5，逻辑层以 §12.8.7 的整组结果为准。
 输出该连续值源在范围内的第一个有效最终整数值。
 此后仅当最终整数值相对该连续值源上一次输出发生变化时才输出新事件。
 ```
@@ -543,30 +593,27 @@ SubVoice Value Curve、Logical Parameter Lane 与 Mapping、Envelope Mapping 等
 
 实现允许使用分段分析、跳跃求值、缓存或其他优化，前提是其 canonical 事件、tick、最终整数值、来源追踪和诊断与上述逐整数 tick 参考算法完全一致；误差阈值、自适应采样或其他近似算法不得改变正式结果。
 
-直接 Event Mapping 的 Envelope/连续值求值必须以目标原始 MIDI 状态为持有基值：最近一个原始事件值持续有效，首个原始事件之前从合并 Initial State/default 取得。连续派生输出不能反向覆盖这份原始状态。Release 的最后一个有效整数 tick 必须达到 End Value，之后才进入普通 NoteOff 排序；普通 instance 结束不追加通用目标 Reset。
+直接 Event Mapping 的 Envelope/连续值求值必须以目标原始 MIDI 状态为持有基值：最近一个原始事件值持续有效，首个原始事件之前从合并 Initial State/default 取得。连续派生输出不能反向覆盖这份原始状态。Release 的最后一个有效整数 tick 必须达到 End Value，之后才进入普通 NoteOff 排序；普通 instance 结束不追加通用目标 Reset。声部层提供给逻辑层的有效状态与最终是否发送 MIDI 消息分开判定。普通终点不延长求值区间（§11.18.2）。
 ### 12.8.7 多 Mapping 作用同一目标
-多个 Logical Parameter Mapping 作用同一 SubVoice 目标参数时：
-```text
-按 Event Instrument 内显式 Mapping 顺序依次计算。
-同 tick / 同目标最终只输出最终值。
-```
-Logical Parameter Mapping 输出非法值：
-```text
-默认编译失败，并定位到 Logical Parameter、Mapping、目标 SubVoice、目标参数和触发上下文。
-```
-除非 Mapping Step 显式配置 Clamp 等合法策略。
+本节规定 Logical Parameter Mapping 的组内求值及弯音范围的组间衔接，不跨越共享事件链与逻辑层的边界。对 §11.17 所述活动实例，在同一整数 Tick 内，以同一 SubVoice 的精确标量目标（§9.1.1）为单位，按以下顺序求值。不同标量组之间不直接传递未处理的累计值；弯音范围组间只传递已完成目标处理的分量。不同实例或 Tick 不串接累计值。无活动实例时仍维护参数状态，但不因此生成 MIDI 事件（§10.19.2）。
+
+1. 以 §9.8.5 的本 Tick 本组起始值初始化累计值 `c`，整组的 `context.TargetOriginalValue` 固定为该值。适用的共享事件链已按自己的策略完成目标处理。按 Event Instrument 中的显式顺序处理启用的 Logical Parameter Mapping。没有启用映射时不产生逻辑参数映射输出。
+2. 每条映射从自己的参数取得有效值 `x`。无启用步骤时直接赋值 `y = x`；否则从 `c` 执行启用步骤（§9.1.4）。将有限结果 `y` 原样传给下一条作为 `c`，不在步骤或映射之间应用目标的 Fail、Clamp 或整数取整。
+3. 全部启用映射完成后，**先检查未取整的最终值**。越界时默认 Fail，错误须定位到逻辑参数、映射、目标声部、目标参数和触发上下文；明确配置 Clamp 时将该值限制到目标范围。通过后再对整数目标按 §12.9.6 取整一次。
+4. 仅用合成后的合法最终值判断状态变化与去重（§12.8.6、§12.11.5）。不单独输出任何中间值；最终值不变也不能使被覆盖的底层事件漏出。活动实例的同值 Program 逻辑参数点与显式模板 PC 须按 §11.17.7 区分。
+
+推迟的只有目标值域检查。源点合法性（§11.23.5）、显式 Clamp Step、Remap 输入和除零策略各按原阶段执行；非有限结果及步骤求值错误不能由后续覆盖或目标 Clamp 挽救。
+
+同一层同时有整值和分量时，RPN 0 整值组完成第 3 步和 §8.56.2 的低位检查后，才允许按 §9.8.5 启动半音、音分组；第 4 步按合成状态执行，不输出中间整值。组内延后校验不跨组。普通 CC0/32 与专用 Bank 目标分别检查 §8.55.3 的同层争用，不允许用最终值相同或有更高层覆盖消除错误。
+
+例如合法源值 200 经 Override 写向 CC11，再乘 0.5，无论放在一条还是两条映射中，Clamp 和 Fail 均应得到 100。若用户在乘法前显式加入范围 0～127 的 Clamp Step，则得到 63.5，默认 Round 后为 64。若最终值本身为 127.01，不能先取整为 127 来绕过 Fail。
+
 ---
+
 ## 12.9 Mapping Function 与数值处理
 ### 12.9.1 Mapping Function 编译错误
-如果 Mapping Function 编译错误，且该函数被实际编译路径使用：
-```text
-Error
-```
-如果未被实际编译使用，但属于无效或未引用 Event Instrument：
-```text
-可按既有规则诊断为 Warning。
-```
-未知 `abiVersion`、旧自由 C# ABI v1/v2、ABI v3 表达式超出语法/API/资源白名单、或持久化 Context 依赖与正式推导不一致，均按 Mapping Function 编译错误处理。
+在 §12.6.1 的检查范围内，表达式验证失败且定义参与、函数被启用的映射步骤引用时，报 Error（MIDORA2103）。无启用引用或定义未参与时，验证失败报 Warning（MIDORA2104）；显式轨道子集不检查未纳入的定义。未引用本身不是错误。定义内部身份、引用损坏和表达式求值失败不是这种未引用警告。
+未知 `abiVersion`、旧自由 C# ABI v1/v2、ABI v3 表达式超出语法/API/资源白名单、或持久化 Context 依赖与正式推导不一致，均为表达式验证失败，按上述参与条件确定诊断等级，不执行旧代码。
 ### 12.9.2 运行时异常
 Mapping Function Expression 求值失败：
 ```text
@@ -595,55 +642,60 @@ Infinity
 ```text
 必须有明确取整策略。
 ```
-系统默认取整策略固定为 `Round`，midpoint 使用 Away From Zero；用户可在整数目标参数上显式选择 `Round`、`Floor` 或 `Ceil`。取整只在完整映射链得到最终输出后执行一次，不得挂在 Mapping Step 上或在每一步后重复量化。
+系统默认取整策略固定为 `Round`，midpoint 使用 Away From Zero；用户可在整数目标参数上显式选择 `Round`、`Floor` 或 `Ceil`。每一层只在得到该层最终输出后取整一次。共享事件链和逻辑参数映射组分属两层（§9.8.5），同一目标的所有启用逻辑参数映射只算一层（§12.8.7）；不得挂在 Mapping Step 上或在每一步后重复量化。
 如果 Multiply / Divide 等映射结果产生小数，但目标为整数：
 ```text
 使用该目标参数配置的取整策略。
 若未显式配置，则使用系统默认 `Round / Away From Zero`。
 ```
 ### 12.9.7 越界与 Clamp
-映射输出越界时：
+各层目标最终值越界时（共享事件链按自己的设置，逻辑参数映射以 §12.8.7 的整组结果为准）：
 ```text
 默认 Error。
 ```
 除非目标参数的最终越界策略显式配置为 Clamp。
 Mapping Step 中的 Clamp 操作只限制映射链中间值，不代替目标参数的最终越界策略；Remap Range 的输入越界策略仍属于该 Mapping Step。
-目标参数 Clamp 是用户显式选择的合法最终处理，不产生诊断。
-Remap Range 输入范围为 0：
-```text
-编译失败，除非该 Mapping Step 明确配置了除零 fallback。
-```
+目标参数 Clamp 只处理允许夹限的数值越界，该夹限本身不产生诊断。不得借此改写保留的 RPN 编号或修补非法分量。通用 RPN 0 在每层最终数值处理并取整后按 §8.56.2 检查低 7 位；100～127 报 Error。同一逻辑映射组的有限中间值不提前做此检查。
+Remap Range 的输入上下限相等时，使用该步骤的除零策略（§11.16.6）；选择 Fail 时编译失败。该策略不适用于表达式返回的非有限数。
+
 ---
+
 ## 12.10 Initial State、Reset 与裁剪
+
+**区分三种结束。** Segment End 裁掉本段越界内容，精确关闭仍活动的本段 Note；普通实例结束不清空通道。只有资源生命周期结束或更早的消费范围硬边界才做最终通道清理：
+
+| 路径 | 资源生命周期的终点 | 同 Tick 衔接 |
+|---|---|---|
+| 逐音符隔离的 Logical lane | 所属 Segment End | 同段非重叠复用见 §12.10.5；不同生命周期先清理再复用 |
+| 不隔离的 Logical lane | 同一 Usage 的参与 Segment 活动连通区间终点 | 首尾相接仍属同一区间，不因换段重置共享通道；另按实例是否重叠判定激活 |
+| Pure MIDI | 同一 Root 的参与 Segment 活动连通区间终点 | 首尾相接仍活动，不因换段重发初始化。区间清理不解除本次编译的 Root 路由预留 |
+
+对 Logical lane，最终清理按必要的精确 NoteOff、曾有发声 Note 时的 CC120、目标闭包的最终 Reset、释放的顺序执行。Pure MIDI 依 §23.7。不得在消费端按子 Segment 自行补清理。
 ### 12.10.1 Initial State 注入
 Initial State Defaults 由编译器注入。
 它不作为普通时间线事件保存。
 Initial State 注入在：
 ```text
-实例开始 tick
+激活 Logical lane 的实例开始 tick（重叠跟随实例见 §12.10.5）
 ```
 
-对 Pre-Roll 实例，该 tick 是提前后的 Instance Origin `A - O`，不是 Logical Gate Start `A`。Reset Defaults、Initial State、模板 tick 0 用户状态与参数映射必须在这个实际时间点按正式优先级建立；不得读取并倒灌 anchor 时刻才生效的未来 Logical Parameter 状态。
-并在语义排序上早于该 tick 的模板用户事件。
-如果 Initial State 与同 tick 用户事件冲突：
-```text
-用户事件优先。
-```
-如果范围起点恢复状态与实例 Initial State 冲突：
-```text
-Initial State 优先。
-```
+对 Pre-Roll 实例，Instance Origin 是提前后的 `A - O`，不是 Logical Gate Start `A`。仅在本次激活 lane 时注入 Reset Defaults 和 Initial State；模板 tick 0 用户状态与参数映射按实际起点和正式优先级处理。不得读取并倒灌 anchor 时刻才生效的未来 Logical Parameter 状态。
+激活时，先确定需要建立的各个精确目标的值，再按目标依赖顺序输出，不能把来源优先级当作消息顺序。
+
+1. 按目标闭包执行必要的激活 Reset。合并 Initial State 提供基值；同一目标上的模板用户值优先，再应用适用的映射（§9.8.5、§11.18.4）。若同 Tick 有范围上下文，激活为该次实例建立新的起始状态。
+2. Bank MSB、Bank LSB、Program 分别取胜出值（普通 CC0/32 也按 Bank 分量处理，先排除 §8.55.3 的争用），作为**同一激活音色组**按 CC0→CC32→PC 发送，再触发依赖它的 Note On。不得先单发初值 PC，再发本组修改的 Bank。未被覆盖的分量仍保留。
+3. 例如合并初值是 Bank(5,7) 和 PC12，模板 Tick 0 或逻辑映射只改 LSB 为 9，激活组是 `5 → 9 → PC12`，第一声用 (5,9) 的 12。这里不改写模板，不给运行中的单独 Bank 事件自动补 PC，也不对重叠跟随实例重复初始化。Pure MIDI 原始事件不套用此规则。
 ### 12.10.2 Segment End 硬边界
 Segment End 是硬裁剪边界。
 规则：
 ```text
 实例不得越过 Segment End。
 Release / Tail 不允许越过 Segment End。
-越界时应在 Segment End 处插入必要实际 MIDI Note Off，然后 Reset。
+越界时在 Segment End 精确关闭本段的活动 Note；仅在 §12.10 所列清理边界做最终 Reset。
 ```
 Segment End 裁剪是正常语义，不产生 Warning。
 
-发声 Segment 的 canonical allocation/audio Unit fragment 必须覆盖到 Segment End，使普通 instance NoteOff 之后的 SoundFont 原生 release 仍能进入实时、离线与缓存 PCM。不得把 instance lifecycle end 误作 PCM 硬结束。自然编译范围使用实际生成 instance 所属 Segment 的 Segment End；完全位于 Content Window 外而未生成 instance 的 Segment 不延长范围。
+发声 lane 的 canonical allocation 和 audio Unit fragment 须覆盖其实际生命周期，使普通 NoteOff 后的 SoundFont 原生 release 进入实时、离线与缓存 PCM。自然范围考虑实际生成实例的 Segment End；完全位于 Content Window 外而未生成实例的内容本身不延长范围。
 ### 12.10.3 Project End Marker 与范围结束硬边界
 当 Project End Marker 作为编译范围结束时：
 ```text
@@ -651,8 +703,7 @@ Project End Marker 不删除 Project 内容。
 范围外输出不进入本次 compiled result。
 跨界实例按硬边界裁剪。
 ```
-Project End Marker 裁剪是正常语义，不产生 Warning。
-用户显式选择范围编译时，范围结束裁剪跨界实例也是预期行为，不产生 Warning。
+合法 Project End Marker 或显式范围正常截断输出时，不因截断或边界外还有内容新增 Info、Warning 或弹窗（§4.7.4）。独立的标记合法性、定义或数据错误仍按各自规则诊断。
 ### 12.10.4 Reset 插入
 Reset 由编译器统一插入。
 Reset 基于：
@@ -660,29 +711,33 @@ Reset 基于：
 Project / Global Reset Defaults
 实例实际使用过的状态
 可能污染的状态集合
-Segment 边界
+实际资源生命周期的终点
 lane 首次启用或非重叠复用
 范围硬边界
 ```
 用户不需要手动画 Reset。
-Reset 只作用于该 Segment / 实例实际使用或污染过的状态集合，不应无脑重置所有 CC / RPN / NRPN。
-Segment End Reset 只作用于该 Segment 使用过 / 污染过的 Channel Unit 状态，不重置整个 Project。
+每条 lane 只清理其使用或可能污染的状态目标闭包。共享 lane 须覆盖参与成员的相关目标，不重置整个 Project，也不无差别重发全部控制器。
 
-Project / Global Reset Defaults 定义 lane 激活和硬边界的目标基线。lane 激活时，编译器对该 SubVoice 实际可能使用的状态目标闭包先应用 Reset Defaults，再应用合并 Initial State、用户 tick 0 状态事件和 NoteOn；同目标同 tick 可折叠为唯一最终值。普通 Gate/Release/Tail 结束只依赖精确 NoteOff，不追加通用目标 Reset 或 CC120。CC120 只允许用于 Segment End、Project End Marker/显式范围结束等硬裁剪边界。
+Project / Global Reset Defaults 定义 lane 激活和硬边界的目标基线。lane 激活时，编译器对该 SubVoice 实际可能使用的状态目标闭包先应用 Reset Defaults，再按 §12.10.1 建立激活状态，最后触发 Note On。精确目标的折叠不得跨越生命周期或相互依赖的状态组。普通 Gate/Release/Tail 结束只依赖精确 NoteOff，不追加通用目标 Reset 或 CC120。
+
+**参数选择与数据的缺省边界。** 对 SubVoice 和 Pure MIDI，不能仅因用过独立的 CC6、38、98、99、100、101，就在初始化、lane 或区间激活、范围恢复、重置或最终清理时逐号补 0。控制器号出现在目标闭包不代表要选择参数 0 或把数据清零。例：Tick 10 写 CC6=9，Tick 80 才写 CC101、100，后者不能让 Tick 0 新增 CC101=0、CC100=0。
+
+- 用户明确写入的独立 CC（包括明确的 0）不删、不擅自配对；按已知目标显式配置的参数默认值和必要的高级写入仍按 §8.57 执行。Project Reset 中的 Bank 和弯音范围分别按 §8.55.3、§8.56.2 取值，适用于使用该基线的两条路径，不改变 Pure MIDI 原始顺序。CC96/97、120～127 的命令处理见 §12.4.3。
+- 需要建立无选择状态时使用 RPN Null（CC101=127 → CC100=127）。截入点前仍有效的选择必须按 §12.4.3 还原并留给后续数据，不能在续写前再次解除；也不因此给每条手写 CC 追加解除。
 ### 12.10.5 Reset 与 Channel Unit 释放
 Reset 计入 Channel Unit 占用时间。
 规则：
 ```text
 Reset 完成前 Channel Unit 不可释放。
-产生过 Note 的 Segment-owned lane 在普通 instance 结束后保持当前状态并保留到 Segment End，以承载原生 release、保证 Segment PCM/Track 运行时归属，并在硬边界安全执行 CC120。
+发声 lane 留至 §12.10 的实际终点，不能在普通 instance 结束时切断原生 release。
 ```
-同一 Segment 的 lane 在没有仍重叠 instance 后被另一个 instance 非重叠复用：
+同一 Logical lane 已没有重叠实例，随后被另一个实例非重叠复用时：
 ```text
 允许复用同一 Channel Unit。
-新实例起点必须按 Reset Defaults → Initial State → 用户事件 → Note On 建立状态。
+新实例按 Reset Defaults → 合并后的激活状态（§12.10.1）→ Note On 建立状态。
 ```
 共享 lane 内仍有重叠 instance 时，后续 Gate Start 不重复执行 lane 激活 Reset/Initial State；它只能输出自身正式模板、Mapping 与 Note 事件。需要独立 Channel-Wide 起点状态的重叠实例必须使用 Channel Isolation。
-上述同 tick 普通复用只适用于同一 Segment 的保留 lane；跨 Segment 的物理 Unit 复用必须等待前一 Segment End 硬清理完成。
+在同一未隔离 Usage 连通区间内，成员换段与实例非重叠复用可能恰好同 Tick。此时的新起点基线来自激活规则，并非成员结束触发的最终清理。另一生命周期取得物理 Unit 前必须等旧生命周期最终清理完成。
 ### 12.10.6 编译器生成事件标记
 以下事件应标记为编译器生成事件：
 ```text
@@ -707,26 +762,24 @@ Project End Marker 裁剪
 
 第 12.10.1～12.10.5 节描述 Logical/Event Instrument lane 的 Initial State、Reset 与释放。Pure MIDI 路径不得在每个子 Midi Segment End 独立执行 Channel-wide Reset。
 
-Pure MIDI 编译必须先对同一 Root 的全部已选择 Segment 求活动连通区间：子 Segment End 只精确关闭该 Segment 拥有的活动 Note，不重置共享 CC/Bank/Program/Pitch/RPN/NRPN，也不杀死 sibling Track 的 Note；只有 Root 活动连通区间结束、Project End Marker 或消费者范围结束才执行 Root 级精确 NoteOff、CC120、最终 Reset 和 Unit 释放。完整规则见第 23.7 节。
+Pure MIDI 编译必须先对同一 Root 的全部已选择 Segment 求活动连通区间：子 Segment End 只精确关闭该 Segment 拥有的活动 Note，不重置共享 CC/Bank/Program/Pitch/RPN/NRPN，也不杀死 sibling Track 的 Note；只有 Root 活动连通区间结束、Project End Marker 或消费者范围结束才执行 Root 级精确 NoteOff、CC120、最终 Reset 和区间清理；区间结束不解除该 Root 在本次编译中的路由预留（§23.8）。完整规则见第 23.7 节。
+起始状态与从中途恢复不能混同。Root 初始化只为必要目标建立基线，命令型 CC 不得按普通持有值补零，详见 §12.4.3、§23.7.2。
 
 ### 12.10.8 Event Instrument Usage 生命周期
 
-未启用逐音符隔离时，编译器必须对同一 Usage 的全部已选择 Logical Segment 求活动连通区间，并按 SubVoice 共享 Channel Unit。子 Segment End 只精确关闭该 Segment 的 Instance/Note；Usage 连通区间结束才做 Usage 级 CC120、最终 Reset 和释放。启用逐音符隔离时 Unit 仍按实例分配，但 Overlap、来源与 dirty owner 继续属于 Usage。
+未启用逐音符隔离时，编译器必须对同一 Usage 的全部已选择 Logical Segment 求活动连通区间，并按 SubVoice 共享 Channel Unit。子 Segment End 只精确关闭该 Segment 的 Instance/Note；Usage 连通区间结束才做必要的 Usage 级 CC120、最终 Reset 和释放。启用逐音符隔离时 Unit 仍按实例分配，但 Overlap、来源与 dirty owner 继续属于 Usage。
 
 Usage 活动连通区间、Overlap 扫描和 lane 激活起点必须包含 Pre-Roll 提前后的 Instance Origin；不得以 Logical Note anchor 代替起点。Pre-Roll 可以把原本分离的实例区间连接起来并提高同一编译上下文中的资源峰值。
+
 ---
+
 ## 12.11 同 tick 语义排序
 ### 12.11.1 系统级排序原则
 第 12 章《编译系统与 Canonical Compiled Result》 定义系统级同 tick 语义排序原则，不进入 MIDI 字节级排序表。
 完整 MIDI 字节级排序由 第 14 章《MIDI 导出》 或实现设计阶段细化。
-总体分层：
-```text
-状态准备
-音符事件
-释放 / Reset
-```
+同 Tick 先分清范围上下文、旧生命周期的结束和新生命周期的激活，再对同一组内的目标排序。具体适用条件见 §12.4 和 §12.10。不得把“先准备依赖状态再触发新音”解释成新音的状态可以抢在旧音关闭之前。Pure MIDI 原始事件另按 §12.11.7。
 ### 12.11.2 状态先于 Note On
-同 tick 上，以下状态事件应早于依赖它们的 Note On：
+同 Tick 的 Logical 状态或编译器生成的初始化、恢复状态应早于依赖它们的 Note On。不得为此改变 Pure MIDI 原始消息的相对顺序（§12.11.7）。相关状态包括：
 ```text
 Bank Select
 Program Change
@@ -740,17 +793,18 @@ Initial State
 范围恢复状态
 ```
 ### 12.11.3 特定状态顺序
-Bank Select 与 Program Change 同 tick：
+同一 Logical 或编译器生成的音色组内：
 ```text
-Bank Select 先于 Program Change。
+Bank MSB（含 CC0）→ Bank LSB（含 CC32）→ Program Change，只输出本组应有的部分。
 ```
-Pitch Bend Range 与 Pitch Bend 同 tick：
+范围恢复可以在已采用音色的 PC 之后放回待用 Bank（§12.4.3）。不能把该分量移到前一组 PC 之前。
+Pitch Bend Range 与 Pitch Bend 同组时：
 ```text
 Pitch Bend Range 先于 Pitch Bend。
 ```
-RPN / NRPN 高级事件封装由编译器展开为正确语义顺序。
+RPN / NRPN 与弯音范围高级写入按 §8.56～57 展开。将选择、数据、RPN Null 作为连续的一组排序；不能将不同参数共用的控制器折叠，也不能把一组的解除排到下一组的选择之后。
 ### 12.11.4 Note Off、Note On 与 Reset
-同 tick 上 Note Off 与同 pitch / 同 Channel Unit 的 Note On 同时存在：
+以下是 Logical 和编译器生成的生命周期动作的先后，不重排 Pure MIDI 原始消息。同 Tick 上 Note Off 与同 pitch / 同 Channel Unit 的 Note On 同时存在：
 ```text
 Note Off 先，Note On 后。
 ```
@@ -760,29 +814,30 @@ Note Off 先，Reset 后。
 ```
 同 tick 上旧实例 Note Off、lane 激活 Reset 与新实例 Initial State 同时存在：
 ```text
-旧实例 Note Off 先，lane 激活 Reset 次之，新实例 Initial State 后。
+旧音 Note Off → 必要清理 → lane 激活 Reset → 新实例激活状态 → 新音 Note On。
 ```
+若普通 Gate End 即实例终点，不为该实例求值终点参数点。仍有延长阶段时，以实际活动区间为准（§11.18.2）。
 ### 12.11.5 同目标参数冲突优先级
-同 tick 上同一 Channel Unit、同一目标参数出现多个最终值时：
+同一 Tick、同一 Channel Unit、同一状态准备组内，排除 §8.55.3 的同层 Bank 争用后，若同一精确目标有多个合法竞争值（不含 §12.11.7 的 Pure MIDI 原始事件）：
 ```text
 编译器折叠为最终有效值，只输出一个。
 ```
-优先级规则：
+组内取值优先级（从低到高，不表示发送顺序）：
 ```text
-范围起点恢复状态 < Initial State < 用户模板事件 < Logical Parameter Mapping 输出
+Initial State < 用户模板事件 < Logical Parameter Mapping 输出
 ```
 说明：
 ```text
-范围恢复状态只提供进入 startTick 前的上下文。
+范围恢复提供进入 startTick 前的上下文，先恢复再处理本 Tick，不参与跨组折叠。
 Initial State 是实例默认起始状态。
 用户模板事件是模板内显式事件。
 Logical Parameter Mapping 表示编曲层对模板原始值的外部控制结果。
 ```
-多个 Logical Parameter Mapping 作用同一目标时：
-```text
-按 Event Instrument 内显式 Mapping 顺序依次计算。
-最后一个结果成为该 tick 最终输出。
-```
+按精确目标选值后再按 §12.11.3 排序。不可把已采用音色、待用 Bank、本 Tick 自身写入、安全清理和后续激活合并成一次“同 Tick 末值”；RPN / NRPN 的不同参数不能仅因底层共用 CC 就视为同一目标。弯音范围按 §8.56.2 合成，独立 CC 的缺省边界见 §12.10.4。
+
+同一实例内，先确定目标在该 Tick 的最终有效值，再判断是否可以省略重复事件（§11.18.4）。若模板 CC11 从 80 改到 20，而显式 Override 一直使结果为 60，不能因 60 未变就让 20 进入最终输出或范围恢复状态。此规则不省略必要的初始化与边界清理。
+
+多条 Logical Parameter Mapping 的内部顺序与最终值按 §12.8.7 确定。此处的优先级处理不同来源的最终事件，不把不同实例或不同 SubVoice 的映射串成一组。
 ### 12.11.6 Note 事件不按状态事件折叠
 Note On / Note Off 不允许像 CC 一样按同目标最终值折叠。
 原因：
@@ -795,14 +850,17 @@ Note 事件具有配对和生命周期语义。
 
 第 12.11.1～12.11.5 节的状态优先级和同目标折叠适用于 Logical/Event Instrument 展开结果与编译器生成事件，不得用于重排或折叠 Pure MIDI 原始事件。
 
-同一 Root 的 Pure MIDI 原始事件总顺序固定为 `absolute tick → global Arrangement Track order → event explicit order`。同 tick、同类型、同控制器或互相冲突的重复事件均须保留；编译器生成的 Root 初始化/硬边界事件按明确 canonical role 插入。见第 23.4.2、23.6.3 和 23.9.3 节。
+同一 Root 的 Pure MIDI 原始事件总顺序固定为 `absolute tick → global Arrangement Track order → event explicit order`。同 tick、同类型、同控制器或互相冲突的重复事件均须保留；编译器生成的范围恢复、Root 初始化和硬边界事件按明确 canonical role 插入。见第 23.4.2、23.6.3 和 23.9.3 节。
 
 同一 Event Instrument Usage 的 Logical 事件在 canonical role/sequence 规则内，以 global Arrangement Track order 作为跨 Track 稳定次序；不得依赖集合遍历或后台完成顺序。
+
 ---
+
 ## 12.12 跨 tick 事件折叠优化边界
 第 12.8.6 节规定的连续值源重复值抑制属于离散化定义的一部分：未变化的逐 tick 候选值不会生成 canonical 事件，不属于本节所称的跨 tick 事件折叠。
+§11.17.7 中无模板 PC 且 Program 最终编号不变的参数点也不生成 PC。这是生成条件，不是事后删除同编号的 PC。
 
-除该离散化规则外，初版不对已经生成的跨 tick 连续相同状态事件做全局折叠。
+初版不对已经生成的跨 tick 连续相同状态事件做全局折叠。
 即：
 ```text
 来自显式源事件或不同来源的连续相同 CC / Pitch Bend / Program / Bank / RPN / NRPN 输出，即使理论上可压缩，初版也应保留编译生成结果。
@@ -822,11 +880,13 @@ Note 事件具有配对和生命周期语义。
 ```
 注意：
 ```text
-同 tick 同目标多值冲突仍必须折叠。
+§12.11.5 适用的同组、同 tick、同目标合法多值竞争仍须折叠；Pure MIDI 原始事件按 §12.11.7 保留顺序及重复。
 连续值源内部按第 12.8.6 节抑制未变化的最终整数值。
 已经生成的跨 tick 连续相同值初版不做全局折叠。
 ```
+
 ---
+
 ## 12.13 Channel Unit 占用
 ### 12.13.1 占用区间
 Channel Unit 占用区间采用左闭右开：
@@ -846,7 +906,9 @@ Logical/Event Instrument 实例的 `occupyStartTick` 使用 Pre-Roll 后的 Inst
 ```text
 仍需参与资源占用判断。
 ```
+
 ---
+
 ## 12.14 Port / Channel / Channel Unit 分配策略
 ### 12.14.1 本章固定核心思路，不锁死实现细节
 本章确定初版 Port / Channel 分配的核心思路。
@@ -877,14 +939,14 @@ Channel 10 参与同一 Unit 编号顺序。Logical/Event Instrument 使用它�
 ### 12.14.3 分配基本规则
 编译器必须先按第 23.8 节完成 Pure MIDI Root 分配，再分配 Logical/Event Instrument Channel Group：
 ```text
-验证全部非空 Fixed Root 的精确 Unit；结构上不允许空 Root。
+验证本次纳入的全部非空 Fixed Root 的精确 Unit；结构上不允许空 Root。
 按最早成员 global Arrangement Track order 把每个含参与 Segment 内容的 Auto Root 分配到最低未保留 Unit。
-一个 Root 在本次 CompileContext 内固定占用同一 Unit，不与 Logical instance 做时间复用。
+已预留或获配的 Root 固定占用同一 Unit，不与 Logical instance 做时间复用。没有参与段的 Auto Root 不占 Unit。
 然后按编译时间推进 Logical Event Instrument Usage 分配。
-释放所有已到达 Segment/消费者硬边界并完成最终 Reset 的 Channel Unit。
+释放已到达资源或消费者范围终点并完成最终清理的 Logical Unit。
 从当前可用 Channel Unit 中选择编号最低的一组。
 按 Event Instrument 内显式 SubVoice 顺序映射到这些 Channel Unit。
-根据 Rendered Instance Length 做共享/隔离 lane coloring；产生过 Note 的实际 lane 从首次启用占用到 Segment End 最终 Reset 完成。
+按 §12.10 对共享或隔离 lane 分配，不能把 Rendered Instance Length 终点用作发声 lane 释放终点。
 ```
 ### 12.14.4 对外 Port 编号与固定路由
 没有 Fixed Root 时，对外可见的自动分配结果不应保留无意义 Port 空洞。
@@ -962,7 +1024,9 @@ Track 越靠前越优先抢资源。
 后面 Track 因资源不足被牺牲。
 ```
 Midora 不支持 Voice Steal，因此不存在“抢占后面 Track”的语义。
+
 ---
+
 ## 12.15 资源不足与资源诊断
 ### 12.15.1 不允许降级语义
 资源不足时，不允许编译器自动降级语义以继续编译。
@@ -1021,7 +1085,9 @@ Port 使用数量
 ```
 具体字段结构由实现设计确定。
 资源不足 Error 应尽量定位到导致峰值或失败的实例集合，而不是只提示“资源不足”。
+
 ---
+
 ## 12.16 Per-Note Instance Isolation 关闭时的编译语义
 ### 12.16.1 重叠 Note 仍各自触发
 Per-Note Instance Isolation 关闭时，同一 Event Instrument Usage 内、可跨多个成员 Logical Track 的重叠 Logical Note：
@@ -1031,20 +1097,16 @@ Per-Note Instance Isolation 关闭时，同一 Event Instrument Usage 内、可�
 ```
 不自动合并为一个触发。
 ### 12.16.2 不兼容功能检查
-编译器仍需检查不兼容功能。
-如果某功能依赖每音符独立 Channel-Wide 状态，例如 Loop / Envelope 等要求实例隔离的功能，并且在实际编译路径使用：
-```text
-编译失败。
-```
-应定位到：
-```text
-Event Instrument
-相关功能
-Logical Track
-Segment
-Logical Note
-触发上下文
-```
+关闭隔离会保留原数据，但不会把不兼容的启用配置自动改为无效操作。以下按 §12.6.1 对定义校验；参与定义命中任一项即为 Error，不能产生可消费结果：
+
+| 条件 | 诊断 |
+|---|---|
+| 只填了 Loop 的一端，或区间不合法（开关隔离均适用） | MIDORA1212 |
+| 关闭隔离且仍有任一 Loop 端点，或有启用步骤直接使用 Envelope | MIDORA1213 |
+| 关闭隔离且有 §9.9 所列的每音符依赖，或 Note Number 有启用步骤 | MIDORA1214 |
+| 关闭隔离且配置 Let Overlap | MIDORA1215 |
+
+检查 Event Mapping 与 Logical Parameter Mapping。启用步骤要求链和步骤均启用。单独保留 Envelope Preset、未引用的表达式或已禁用的依赖不触发上述使用检查；其他合法性及引用检查不因此豁免。诊断定位定义及有关配置；仅在确有触发上下文时附 Track、Segment、Note 等来源。
 ### 12.16.3 Channel-Wide 状态冲突
 Per-Note Instance Isolation 关闭时，多个重叠 Note 共享 Channel Group 后：
 ```text
@@ -1060,10 +1122,12 @@ Per-Note Instance Isolation 关闭时，不兼容数据仍保留在 Project 中�
 规则：
 ```text
 不自动删除。
-当前关闭状态下不可编辑或不参与编译。
+关闭状态不删除数据；编辑限制见 §18.6.3，编译必须执行 §12.16.2。
 未来重新开启 Per-Note Instance Isolation 后应恢复可用。
 ```
+
 ---
+
 ## 12.17 Canonical compiled result 结构要求
 canonical compiled result 至少应能表达：
 ```text
@@ -1148,8 +1212,10 @@ Warning 失败策略
 
 ### 12.17.6 执行投影与 SMF Track 投影
 
-同一 canonical 事件集必须冻结两个一致投影：按 Channel Unit/Root 合并并形成总序的 Execution Projection，供播放和音频渲染消费；按 `ExportTrackId` 保留 Pure MIDI Track 拓扑的 SMF Track Projection，供 MIDI 导出消费。SMF Track descriptor 至少冻结 Track Name、顺序、Port/Channel、Root mode、EOT 与事件归属；导出器不得回读 Project 重新推断。详见第 23.9.2 节。
+同一 canonical 事件集必须冻结两个一致投影：按 Channel Unit/Root 合并并形成总序的 Execution Projection，供播放和音频渲染消费；按 `ExportTrackId` 保留 Pure MIDI Track 拓扑的 SMF Track Projection，供 MIDI 导出消费。SMF Track descriptor 至少冻结 Track Name、顺序、Root 身份和名称、路由方式、Channel Mode、分配状态、有分配时的 Port/Channel、EOT 与事件归属；导出器不得回读 Project 重新推断。无分配的入选 Auto 成员仍保留 SMF 结构，不引入执行事件或虚拟 Unit，见 §23.9.2。
+
 ---
+
 ## 12.18 语义验证阶段
 ### 12.18.1 先验证再展开
 编译前应先执行语义验证阶段。
@@ -1172,11 +1238,14 @@ Logical Note length <= 0
 Event Instrument Pre-Roll Ticks 不在 0..Template Length 范围内
 Logical Note 的 Pre-Roll Instance Origin 早于所属 Segment 有效起点或产生 tick 算术溢出
 同一 Track 内 Segment 重叠
+定义可解析的 Logical Parameter 源点超出合法范围（MIDORA1315，§11.23.5）
 实际输出 MIDI Note number 越界
 基础 MIDI 参数非法
+参与定义的高级赋值目标为 RPN 16383，或 RPN 0 基础值低 7 位超过 99（§8.56～57、§12.6.1）
+参与校验的同层普通 CC0/32 与专用 Bank 同时写同一分量（§8.55.3），不依赖是否另有 PC 或是否发起导出
 Event Instrument/SubVoice 数据或 Mapping 目标中出现该路径明确不支持的 CC91 / CC93
-映射后值非法且未配置合法处理策略
-Mapping Function 编译错误并被实际使用
+映射的最终目标值非法且未配置合法处理策略（§12.8.7、§12.9.7）
+参与定义中有启用引用的 Mapping Function 验证或绑定错误（§12.9.1）
 Mapping Function 运行时异常
 NaN / Infinity 映射结果
 类型不匹配目标参数
@@ -1184,7 +1253,9 @@ NaN / Infinity 映射结果
 Per-Note Instance Isolation 关闭时使用不兼容功能
 Time Signature Denominator 与 Project TPQ 不满足 `4 × TPQ % Denominator == 0`
 ```
+
 ---
+
 ## 12.19 诊断系统
 ### 12.19.1 诊断级别
 初版诊断级别为：
@@ -1208,7 +1279,7 @@ Warning 的系统级含义：
 ```text
 编译可成功，但结果存在用户应注意的风险或非理想状态。
 ```
-Warning 默认不导致编译失败。
+Warning 默认不导致编译失败。例如，SMF 同 Root 跨轨次序风险按 §23.12.7 对每个有风险的 Root 汇总一条 Warning；实际文件中由编码器额外引入的风险由导出预检合并判断，不反写 canonical，严格模式另见 §12.19.7。
 ### 12.19.4 Info
 Info 的系统级含义：
 ```text
@@ -1216,7 +1287,8 @@ Info 的系统级含义：
 ```
 例如：
 ```text
-Damaged Parent Placeholder 下的内容未进入正式编译。
+本次实际参与的空 SubVoice 按 §8.47 汇总 MIDORA1225。
+Pure MIDI 中途恢复仍受不可确定的参数操作影响时，按 §12.4.3 对每个受影响的 Root 汇总一条 Info。
 Channel Unit 峰值达到 248。
 ```
 ### 12.19.5 Debug
@@ -1265,7 +1337,7 @@ Project 数据不改变。
 Info / Debug 永远不导致失败。
 ```
 ### 12.19.8 Overlap Reject 与 Warn
-同一 Event Instrument Usage 内发生第 10.17 节定义的策略范围内重叠时：
+在本次纳入的同一 Event Instrument Usage 内，按 §10.17 判断重叠。只有实际生命周期与本次范围有正长度交集的实例才参与本次重叠诊断；不因恢复状态需要历史输入而重报范围外的重叠。
 ```text
 Overlap Strategy = Reject -> Error
 Overlap Strategy = Warn   -> Warning
@@ -1274,7 +1346,9 @@ Overlap Strategy = Warn   -> Warning
 
 ### 12.19.9 Time Signature 截断 Warning
 Time Signature 变化 tick 立即开启新小节。如果该 tick 不是前一个拍号段起点之后的自然完整小节边界，编译器必须产生一条 Warning，定位到该 Time Signature 稳定 ID 和 tick。Warning 默认不阻止消费；启用 Warning-as-error 时按第 12.19.7 节使结果不可消费，但诊断级别仍为 Warning。
+
 ---
+
 ### 12.19.10 完整诊断容量与有界展示
 
 正式诊断的逻辑总数、ordinal 和各严重程度计数使用非负 Int64，最多 `9,223,372,036,854,775,807` 条。同一输入的顺序、重复次数、SourceReference 和失败策略保持不变；不得在 Int32 边界截断、聚合、降级或丢弃诊断。ordinal 只属于本次冻结结果，不是业务 stable ID，不跨修订复用。
@@ -1286,6 +1360,7 @@ Time Signature 变化 tick 立即开启新小节。如果该 tick 不是前一�
 Diagnostics 条件分页见 §17.5；MIDI README 的前 1000 条文本上限见 §14.15.4。两种展示边界都不得改变完整诊断及 §12.19.7 的 Warning-as-error 判定。
 
 ---
+
 ## 12.20 编译成功判定与失败结果
 ### 12.20.1 成功判定
 当没有 Error，且 Warning 未被用户策略强制失败时：
@@ -1311,7 +1386,9 @@ partial compiled result 必须明确标记为：
 仅用于诊断和调试
 ```
 消费者不得消费失败结果。
+
 ---
+
 ## 12.21 缓存与增量编译
 ### 12.21.1 缓存是必要能力
 初版必须把编译缓存与增量编译作为必要的性能能力。
@@ -1319,7 +1396,7 @@ partial compiled result 必须明确标记为：
 ```text
 播放随机定位需要快速获得上下文。
 局部编辑后不应每次全项目完整重算。
-Logical Parameter 曲线、生命周期、资源分配、Reset 展开都可能较重。
+Logical Parameter 状态求值、生命周期、资源分配、Reset 展开都可能较重。
 音频渲染和播放主路径需要稳定性能。
 ```
 ### 12.21.2 增量编译语义等价
@@ -1366,6 +1443,7 @@ Checkpoint 至少应能判断：
 当前 CompileContext
 相关 Source 依赖 fingerprint
 ```
+同一末值组合不足以证明状态收敛。对后续结果有影响的已采用音色、待用 Bank、各层持有值、来源与顺序也必须等价。Pure MIDI 还包括可确定的参数值、选择上下文、未消除的不确定性及其诊断位置、重置依赖、有效模式和通道压力。比较 Bank 分量和弯音范围时须覆盖各入口对同一有效状态的影响、组间依赖及争用诊断。
 具体字段结构、hash、fingerprint、cache key 由实现设计阶段细化。
 ### 12.21.5 状态收敛
 低号优先分配意味着：
@@ -1400,12 +1478,14 @@ Reset
 Channel Unit 占用
 后续资源分配
 ```
-#### 12.21.6.2 修改 Logical Parameter Lane / Point / Curve
+#### 12.21.6.2 修改 Logical Parameter Lane / Point
 由于 Logical Parameter 是状态继承，Dirty 起点至少应回退到：
 ```text
 该 Segment 有效裁剪窗口起点
 ```
-或回退到能证明参数有效状态一致的最近 Checkpoint。
+或回退到能证明参数有效状态一致的最近 Checkpoint。左侧隐藏点的增删、移动或改值若可能改变窗口起点的有效值，也必须重算或验证起点状态；不可只按编辑点是否在窗口内决定复用。
+
+输出状态复用不等于诊断复用。即使改动只涉及右裁隐藏点或已被后续点覆盖的前驱，也须验证受影响的源数据；越界错误的出现、修复后的消除及本次结果是否可消费必须与独立全量编译一致。
 #### 12.21.6.3 修改 Event Instrument 定义
 Dirty 起点应是：
 ```text
@@ -1414,6 +1494,7 @@ Dirty 起点应是：
 
 这里的实例起点必须使用 `Logical Note anchor - Pre-Roll Ticks`。修改 Pre-Roll Ticks 时，dirty 起点至少取旧值与新值各自能够产生的最早 origin；不得只从可见 Logical Note anchor 向后重编。
 如果修改影响生命周期、Mapping、Reset、SubVoice 数量、资源需求，则需要从该起点向后重编直到状态收敛或编译上下文结束。
+定义及绑定的诊断还须按 §12.6.1 独立更新。即使没有任何实例可以作为 Dirty 起点，也必须反映校验结果及未引用、已绑定、子集排除之间的变化。
 #### 12.21.6.4 修改 Conductor Track
 Conductor Track 修改需要分情况处理：
 ```text
@@ -1470,7 +1551,9 @@ Debug 模式可以提供：
 ```
 用于开发和排错。
 该校验不是用户正常编译路径的必要步骤。
+
 ---
+
 ## 12.22 缓存失效边界
 ### 12.22.1 Logical Note 修改
 修改 Logical Note 的：
@@ -1494,13 +1577,13 @@ MappingContext
 原因：
 ```text
 Segment 裁剪窗口变化
-Segment 边界 Reset 变化
+实际资源生命周期或消费者范围的硬边界及 Reset 变化
 Logical Parameter 状态继承变化
 实例范围变化
 资源占用变化
 ```
 ### 12.22.3 Logical Parameter 修改
-修改 Logical Parameter Lane / Point / Curve 应失效相关编译缓存。
+修改 Logical Parameter Lane / Point 应失效相关编译缓存。
 原因：
 ```text
 影响 Mapping 输出
@@ -1539,16 +1622,7 @@ Global Reset Defaults
 修改 Conductor Track 应失效相关全局状态、范围上下文、时间换算、播放和渲染缓存。
 Project End Marker 修改可能改变默认编译范围和硬裁剪边界。
 ### 12.22.7 SoundFont 修改
-选择、替换、取消 SF2：
-```text
-不影响 canonical compiled result。
-```
-但应使以下缓存失效：
-```text
-播放缓存
-预览缓存
-音频渲染缓存
-```
+程序级 SoundFont 配置不改变 canonical compiled result。对音频相关设置的提交、Worker 重建和缓存身份按 §§6.2～6、13.11、15.18 处理；仅修改 Catalog 名称或关联身份不使声音缓存失效。
 ### 12.22.8 Project Metadata 修改
 Project Metadata 不影响音乐编译语义。
 修改 Project Metadata 不应失效 canonical compiled result。
@@ -1559,7 +1633,7 @@ Project Metadata 不影响音乐编译语义。
 用户显示信息
 ```
 ### 12.22.9 Track 名称、颜色、排序
-Track 名称 / 颜色不影响音乐语义，但 Pure MIDI Track 名称影响冻结 SMF Track descriptor 与导出结果。
+Track 名称 / 颜色不影响音乐语义，但 Pure MIDI Track 名称影响冻结 SMF Track descriptor 与导出结果。即便无事件，也要按本次选轨、范围与分配更新结构描述；全量和增量编译不能复用已失效的名称、分组或路由。
 Logical Track 排序通常不改变音乐语义，但可能影响：
 ```text
 确定性输出辅助顺序
@@ -1569,7 +1643,9 @@ Logical Track 排序通常不改变音乐语义，但可能影响：
 因此是否失效 canonical compiled result 由实现设计细化。
 
 Pure MIDI Track 排序是 Root 内同 tick 合并顺序的正式语义，必须使该 Root 的 canonical、SMF 投影和相关音频缓存失效。Direct MIDI Note/Event、Midi Segment 和 Root mode/routing 的缓存失效、checkpoint 收敛与 Root PCM key 以第 23.10 节为准。
+
 ---
+
 ## 12.23 输出消费者边界
 
 Pre-Roll 已在 canonical 编译阶段表现为提前后的正式事件 tick、实例生命周期与 Unit 占用。播放、MIDI 导出和音频渲染不得回读 Event Instrument Definition 再次应用偏移，也不得只在某个消费者中忽略、Clamp 或补偿它。
@@ -1608,7 +1684,9 @@ Track 选择
 性能策略
 ```
 不得体现在 Project 语义解释差异。
+
 ---
+
 ## 12.24 初版性能优化重点
 初版性能优化重点应放在：
 ```text
@@ -1667,7 +1745,7 @@ Pure MIDI source pages提供按Segment/kind/tick bounds查询的value cursor；s
 
 用于播放的 `.mpk` 派生索引必须分别保存按正式端点顺序局部有序的 NoteOn、NoteOff 与 Channel Event pages；每个 endpoint page 最多 16,384 records。Track 内查询通过页目录裁剪并对相交的局部有序 page runs 做有界 k-way merge，跨 Track/Root 再按 canonical key 做有界 merge；不得为每个 250 ms 播放窗口重新扫描全部“可能与窗口相交”的原始 Note pages。该索引只改变物理查询路径，不改变 source record、same-tick order、FIFO NoteOff 或 canonical fingerprint。
 
-中途起播的状态恢复必须使用有界 Channel-state checkpoint suffix 与按端点索引查询的 active-note集合。NoteOn endpoint目录必须携带页内最大Note end tick；active-note查询只解码满足`minimumStart < cursor < maximumEnd`的候选endpoint页，并在局部有序页内二分start边界，不得读取普通Note页。Checkpoint 间隔不得超过 16,384 个 Channel Event；恢复成本可与候选endpoint页、实际仍活动 Note 数及最后一个 checkpoint 后的事件数相关，但不得与 Segment 起点到光标之间的全部历史 Note/Event 数线性相关。
+中途起播的状态恢复必须使用有界 Channel-state checkpoint suffix 与按端点索引查询的 active-note集合。NoteOn endpoint目录必须携带页内最大Note end tick；active-note查询只解码满足`minimumStart < cursor < maximumEnd`的候选endpoint页，并在局部有序页内二分start边界，不得读取普通Note页。Checkpoint 间隔不得超过 16,384 个 Channel Event；恢复成本可与候选endpoint页、实际仍活动 Note 数及最后一个 checkpoint 后的事件数相关，但不得与 Segment 起点到光标之间的全部历史 Note/Event 数线性相关。有界查询必须与 §12.4.3 的合并历史等价。分轨 checkpoint 不得只用各自最后的 Bank 与 PC 值合成恢复组；也不得为此放弃有界后缀查询。同理，跨轨参数事务、重置、压力及未定影响的摘要也须与合并顺序等价；仅保留每个 CC 末值的旧索引不足以证明可复用。
 
 Canonical/source-aware fingerprint必须增量写入hash state，禁止先把完整事件流写入`MemoryStream`或byte array。它必须包含编译范围、Tempo map、Root/Track/Segment身份与顺序、source pack content fingerprint、content window、overlay generation/tombstone及正式reset defaults。Source page checksum只能用于已经通过pack验证的immutable source；排序run/page边界不得进入音乐语义或使相同内容产生不同结果。
 
@@ -1689,4 +1767,5 @@ source Track filter used by runtime Mute/Solo
 ```
 
 范围 cursor 在起点前读取由 checkpoint 指明的最小状态上下文，并在 endTick 停止。播放、MIDI 导出和音频渲染不得以调用全结果 `ToArray()` 作为准备步骤；需要整曲顺序输出的消费者应逐页顺序枚举。
+
 ---

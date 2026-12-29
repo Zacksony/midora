@@ -62,7 +62,9 @@ Reset 语义
 Port / Channel 分配语义
 同 tick 语义排序
 ```
+
 ---
+
 ## 13.2 初版播放任务类型
 初版只允许一个活动播放任务。
 播放任务包括：
@@ -84,7 +86,9 @@ Event Instrument 虚拟键盘预览
 提示需要先 Stop。
 ```
 保存 / 打开 / 关闭 / 导出属于项目级操作，可以自动 Stop 当前任务后继续。新的播放或预览任务不自动抢占旧播放任务。
+
 ---
+
 ## 13.3 播放状态机
 ### 13.3.1 顶层状态
 初版播放系统只定义以下顶层状态：
@@ -110,7 +114,7 @@ Recording
 正在检查 SoundFont 和播放设备
 正在创建或复用 BASSMIDI Stream
 正在加载当前 SoundFont 配置
-正在执行 Channel 10 melodic 初始化
+正在按 Unit 描述初始化 Channel Mode（§13.12.2）
 正在恢复播放起点状态
 正在准备初始预渲染 buffer
 ```
@@ -156,7 +160,9 @@ Playing.Buffering
 不修改 Project 内容
 ```
 用户修复问题后，可以从 Error 状态重新点击 Play，系统重新进入 Preparing。
+
 ---
+
 ## 13.4 播放期间操作锁定
 ### 13.4.1 禁止编辑 Project
 Playing / Preparing / Buffering 期间禁止所有会改变 Project 内容或播放语义的操作，包括：
@@ -193,7 +199,9 @@ Mute / Solo 不进入 Undo / Redo。
 Mute / Solo 不标记 Project 已修改。
 Mute / Solo 切换不属于编辑 Project。
 ```
+
 ---
+
 ## 13.5 保存、打开、关闭与导出期间的自动 Stop
 ### 13.5.1 保存 Project
 播放期间用户可以触发保存：
@@ -255,7 +263,9 @@ Playing.Buffering
 保存允许继续。
 打开 / 关闭 / 导出需提示风险并由用户确认后继续。
 ```
+
 ---
+
 ## 13.6 播放范围与播放光标
 ### 13.6.1 默认播放起点
 Stopped 状态点击主播放 Play 时：
@@ -273,7 +283,7 @@ startTick >= 0
 用户从主时间线点击播放时，默认播放范围为：
 ```text
 startTick = 当前播放光标 tick
-endTick = Project End Marker tick；若无 End Marker，则由有效内容自然结束
+endTick = Project End Marker tick；若无 End Marker，则由有效内容自然结束（§12.3.4）
 ```
 如果 Project End Marker 早于后续内容：
 ```text
@@ -345,7 +355,11 @@ Stop Cursor Behavior:
 ```
 播放中跳转不会改变 Stop Cursor Behavior 中的“本次播放开始 tick”。
 ### 13.7.2 循环播放
-初版支持时间范围循环播放。
+循环开关只在本项目会话有合法的 Time Range 来源时生效。标尺拖选和从对象设置范围遵循同一规则。
+
+- 显式设置另一个有效范围可接管来源；只切换 Tab 或清除非来源范围不改变当前循环。保留来源身份和原始范围，Segment 局部范围先与当前内容窗口求交，再换算为 Project Tick。移动、裁剪、撤销或重做时从原范围重算，不能反复裁剪已缩短的结果。
+- 清除、关闭或删除来源、有效交集变空、关闭或成功替换项目时，解除来源并关闭循环；撤销导致范围重新可见也不自动重启。取消或失败且未切换项目时保留原状态。重建播放引擎只重投仍有效的本会话状态。
+- 播放中改范围不连续 Seek；到达或越过新的有效终点才按循环规则回到起点。时间范围手柄见 §20.1.3。此处没有无缝衔接承诺。
 循环范围必须满足：
 ```text
 loopStart >= 0
@@ -362,7 +376,9 @@ loopEnd > loopStart
 循环播放时，播放光标到达 loopEnd 后跳回 loopStart，并继续显示循环内当前位置。
 
 先以 loopStart 为原点检查整圈，再以本次起点为原点检查首段。整圈正 Tick 却零帧时依 §13.6.3 处理，同时关闭本次 Loop、解除其来源，即使此前有可播放的前导也不先播放。整圈有效而首段正 Tick 零帧时直接从 loopStart 启动完整圈，不改变原 Stop 锚点。显式跳转到达或越过终点不因此自动回绕。普通 Buffering 恢复不另判新任务。
+
 ---
+
 ## 13.8 从中途播放的状态恢复
 ### 13.8.1 不补发范围前 Note On
 如果某个 Note On 在播放起点之前发生，播放起点之后仍在持续：
@@ -371,7 +387,7 @@ loopEnd > loopStart
 ```
 这是中途冷启动的明确限制。
 
-对于 Pre-Roll 实例，如果播放/跳转/循环起点位于 Instance Origin 之后，系统同样不补发 origin 之前的模板 Note On，也不在输出起点前隐藏渲染并丢弃 PCM 来恢复 sample 相位。即使 Logical Gate anchor 尚未到达，该实例的范围前 Note On 仍属于已经错过的历史。非 Note 状态继续按 13.8.2 恢复。
+对于 Pre-Roll 实例，如果播放/跳转/循环起点位于 Instance Origin 之后，系统同样不补发播放范围起点之前的模板 Note On，也不在输出起点前隐藏渲染并丢弃 PCM 来恢复 sample 相位。即使 Logical Gate anchor 尚未到达，该实例的范围前 Note On 仍属于已经错过的历史。非 Note 状态继续按 13.8.2 恢复。
 ### 13.8.2 必须恢复非 Note 状态
 从中途播放时，必须在播放起点恢复当前有效的非 Note 状态，包括：
 ```text
@@ -382,17 +398,19 @@ Pitch Bend Range
 CC
 RPN
 NRPN
+Channel Pressure（仅 Pure MIDI）
 Logical Parameter Mapping 后影响到的非 Note 状态
 Tempo / Time Signature / Key Signature 的播放上下文状态
 ```
-恢复状态不得依赖复用 Stream 的当前状态。
+恢复状态不得依赖复用 Stream 的当前状态。音色取 §12.4.3 冻结的已采用音色与待用 Bank，不在后端从三个字段的末值重新推断。
+Pure MIDI 同样消费 §12.4.3 冻结的参数、选择上下文、重置次序、模式及通道压力，不按历史 CC 末值拼装，不补历史逐键压力。无法确定的残余参数影响由编译器按 Root 汇总 Info，不由播放端猜值。
 每次进入 Playing 前，本次使用的 Stream 必须处于清洁状态，然后基于 compiled result 发送范围起点状态恢复事件。
 ### 13.8.3 恢复事件排序
 如果播放起点 tick 上既有恢复事件，又有用户原始事件：
 ```text
 恢复事件先发送。
 同 tick 用户原始事件随后发送。
-用户事件优先覆盖恢复状态。
+用户事件按正式顺序改变已恢复的状态，不得提前折叠必要的恢复消息。
 ```
 范围起点状态恢复事件应作为播放调度队列中的事件处理，并标记来源：
 ```text
@@ -403,10 +421,12 @@ Tempo / Time Signature / Key Signature 的播放上下文状态
 从 tick 0 播放时，仍需要发送必要系统初始化与 tick 0 用户事件，包括：
 ```text
 Tempo / Time Signature 默认状态
-Channel 10 melodic 初始化
-tick 0 Program / Bank / CC / Pitch Bend / RPN / NRPN / Note 等事件
+按 Unit 描述初始化 Channel Mode；Logical 的 Channel 10 为 melodic，Pure MIDI 按 Root 初始模式（§13.12.2）
+tick 0 的音色、其他状态和音符（Logical 激活见 §12.10.1，Pure MIDI 原始顺序见 §23.6.3）
 ```
+
 ---
+
 ## 13.9 Conductor Track 播放语义
 Conductor Track 永远参与播放上下文。
 Mute / Solo 永远不影响 Conductor Track。
@@ -435,7 +455,9 @@ Marker 只影响：
 显示
 UI 辅助
 ```
+
 ---
+
 ## 13.10 Track Mute / Solo 临时监听状态
 ### 13.10.1 归属
 初版支持 Track Mute / Solo，但二者均为临时播放监听状态。
@@ -518,7 +540,7 @@ All Notes Off
 All Sound Off
 Reset All Controllers
 ```
-但必须限制在该 Track 当前关联的 Channel Unit / Stream 范围内。
+仅当该清理不会影响仍应可听的其他来源时才可使用，并须限制在该 Track 关联的 Channel Unit / Stream 内。共享执行组按 §13.10.10 处理，不能只凭“关联该 Track”清空整个 Unit。
 ### 13.10.9 来源追踪要求
 为了支持 Mute / Solo，播放事件至少需要能追踪到：
 ```text
@@ -540,7 +562,11 @@ Port / Channel Unit
 过滤变化必须在稳定 producer frontier 原子替换未来 suffix，并基于 canonical 来源追踪：精确释放刚被过滤 Track 拥有的活动 Note；保留仍可听 Track 的活动 Note；随后从当前 tick 重建该 Root 由仍可听 Track 决定的必要 Channel 状态。若当前 canonical/source tracing 不能证明该恢复安全，必须进入受控 Buffering 并从当前 tick 冷启动该 Root，不能继续输出旧 suffix、卡在 Playing 或静默清空整个 Root。
 
 多个 Logical Track 共享同一 Event Instrument Usage 时适用同一原则：不得为静音单个成员而清空整个 Usage Unit；必须以 Track 来源追踪精确释放 Note，并从当前 tick 重建该 Usage 的必要映射后 Channel 状态。
+
+包括音色、参数、模式与通道压力在内的非 Note 状态恢复以仍可听来源的有序状态为准（§12.4.3）；§23.7.5 的 SMF 承载轨不是监听归属。既不能因承载轨被过滤就丢弃其他来源，也不能因其可听就保留已过滤来源的写入。
+
 ---
+
 ## 13.11 SoundFont 与播放
 ### 13.11.1 播放需要有效 SoundFont 配置
 点击播放时，如果 Application Preferences 的有序 SoundFont 列表：
@@ -565,12 +591,14 @@ Playing、Buffering、实时 Preview 或文件 Rendering 期间禁止提交程�
 启用或禁用条目
 调整顺序
 ```
-列表只在 Stopped / Idle 提交；提交后销毁持久音频 Worker，使相关 sample-domain 缓存 generation 失效，并在 `Saving Settings` 模态任务中立即创建新 Worker、加载冻结的 Enabled SF2/SFZ 列表及目标映射并探测输出设备。该预热不编译 Project、不创建播放计划、不进入 Playing；成功后的 Worker 必须保留并供下一次播放或预览复用。实时音频参数或音频缓存配置变化采用同一重建规则；纯 UI/最近目录等非音频设置变化不得重建 Worker。Project、canonical compiled result 和 Modified 状态不得因此变化。
+列表只在 Stopped / Idle 提交；提交后销毁持久音频 Worker，使相关 sample-domain 缓存 generation 失效，并在 `Saving Settings` 模态任务中立即创建新 Worker、在有 Enabled SoundFont 时加载冻结的列表与目标映射并探测输出设备。该预热不编译 Project、不创建播放计划、不进入 Playing；成功后的 Worker 必须保留并供下一次播放或预览复用。实时音频参数或音频缓存配置变化采用同一重建规则；纯 UI/最近目录等非音频设置变化不得重建 Worker。Project、canonical compiled result 和 Modified 状态不得因此变化。
 
 若 Application Preferences 已成功持久化、但 Worker 创建、SoundFont/SFZ 依赖加载或映射应用失败，则设置保持为已保存的新值，Worker 进入不可用状态并报告具体失败；后续重新 Apply 或音频任务 Preparing 可以重试。不得静默恢复旧设置、假报已加载或保留指向旧列表的 Worker。
 
-新建、打开或从 MIDI 导入形成的新 Project 会话，以及显式 `Reset Playback Engine`，都必须在其前台操作完成前调用同一 Worker 预热路径。该路径只建立/探测持久实时 Worker与冻结 Font handles，不执行 canonical 编译或播放计划生成。Project 会话切换已经成功后发生的预热失败只属于音频运行时失败：Project 保持打开，操作结果不得误报为 Project 打开/创建失败，后续 Play/Preview Preparing 仍可重试。
+新建、打开或从 MIDI 导入形成的新 Project 会话，以及显式 `Reset Playback Engine`，在有 Enabled SoundFont 时都必须在其前台操作完成前调用同一 Worker 预热路径。该路径只建立/探测持久实时 Worker 与冻结 Font handles，不执行 canonical 编译或播放计划生成。Project 会话切换已经成功后发生的预热失败只属于音频运行时失败：Project 保持打开，操作结果不得误报为 Project 打开/创建失败，后续 Play/Preview Preparing 仍可重试。
+
 ---
+
 ## 13.12 BASSMIDI Stream 生命周期
 ### 13.12.1 Canonical Unit 音频投影
 正式 Canonical Compiled Result 仍必须完成全局 Port / Channel 分配，并保留其资源上限、诊断与 MIDI 导出语义。只有 canonical 成功后，音频消费者才可以确定性派生不依赖物理 Port / Channel 编号的抽象 Channel Unit 音频投影。
@@ -641,7 +669,7 @@ Canonical Compiled Result 仍必须为每个 Logical Note 和成功配对的 Dir
 ```text
 所有实际 Unit 使用同一实时采样率
 不先固定生成 48 kHz 再做最终重采样
-设备或其实际采样率变化时，旧 Stream 和所有 sample-domain 缓存失效
+实际端点或格式变化时旧 Stream、设备绑定状态和采样域计划失效；已完成的非设备绑定 PCM 见 §13.14.5。
 ```
 
 SoundFont 内部样本插值或合成器内部采样处理不属于这里禁止的“固定输出采样率后再重采样”。
@@ -658,7 +686,7 @@ BASS_ATTRIB_MIDI_CPU = 0      // automatic
 
 初版只支持 `win-x64`，x64 的 SSE2 基线满足 8-point sinc 的处理器前提。若未来增加其他 CPU 架构，必须重新验证 BASSMIDI 对应架构的 sinc 支持和逐采样回归，不得静默降低为 linear interpolation。
 
-Preparing 必须从冻结的 sample-domain 计划收集实际会被 Note On 使用的 Bank MSB / Program 组合，并在进入 Playing / Preview Playing 前通过 `BASS_MIDI_FontLoad` 预加载对应 SoundFont source。未映射 SF2 按引用组合预载；映射 SF2 按映射 source 预载；SFZ 按名义 source `0/0` 预载。实时事件 Stream 不得调用只适用于 MIDI 文件/序列 Stream 的 `BASS_MIDI_StreamLoadSamples`。若引用的 SF2 精确组合不存在，不得把它提升为 Project 或编译错误；后端必须保持第 6.4 节允许的 BASSMIDI fallback 语义，并确保 fallback 所需样本也在 Preparing 完成加载。SFZ sample/include 加载错误属于音频任务错误。
+Preparing 必须从冻结的 sample-domain 计划收集实际会被 Note On 使用的 Bank MSB / Program 组合，并在进入 Playing / Preview Playing 前通过 `BASS_MIDI_FontLoad` 预加载对应 SoundFont source。采集时以 Note On 生效时已采用的音色为准，不能因为随后待用的 Bank 已写入就漏载仍会用到的音色；预载不改变事件本身。未映射 SF2 按引用组合预载；映射 SF2 按映射 source 预载；SFZ 按名义 source `0/0` 预载。实时事件 Stream 不得调用只适用于 MIDI 文件/序列 Stream 的 `BASS_MIDI_StreamLoadSamples`。若引用的 SF2 精确组合不存在，不得把它提升为 Project 或编译错误；后端必须保持第 6.4 节允许的 BASSMIDI fallback 语义，并确保 fallback 所需样本也在 Preparing 完成加载。SFZ sample/include 加载错误属于音频任务错误。
 
 Application Preferences 提供用户可编辑的 `Realtime Maximum Sample Voices per Unit Stream`：
 ```text
@@ -670,7 +698,9 @@ Application Preferences 提供用户可编辑的 `Realtime Maximum Sample Voices
 同一次播放或预览任务的所有 Unit Stream 必须使用同一个冻结值。该值是单个 Unit Stream 内 BASSMIDI 同时活动 sample voice 数上限，不是 MIDI Note 数；一个 Note 可以因 SF2 分层占用多个 sample voices。只允许在 Stopped 修改，修改后使实时 native Stream 与全部实时音频 PCM/cache generations 失效，但不使 tick-domain canonical compiled result 失效。
 
 达到上限时允许 BASSMIDI 按其固定 voice-limit 行为终止 voice。这是用户配置的后端资源上限，不是 Compiler、Overlap 或 Channel Group 的语义级 Voice Stealing，不能修改 Canonical Compiled Result。需要音频逐采样或不同 block 完美一致的测试，前提必须包含实际活动 sample voices 未达到配置上限。
+
 ---
+
 ## 13.13 Reset Playback Engine
 初版需要提供 `Reset Playback Engine` 命令。
 用途：
@@ -704,7 +734,9 @@ Error
 进入 Stopped。
 ```
 Reset Playback Engine 应强制清空后端播放缓存，而不是仅发送 All Notes Off。
+
 ---
+
 ## 13.14 播放输出设备
 ### 13.14.1 设置归属
 播放输出设备选择属于软件全局 / 用户环境设置，不保存进 Project。
@@ -770,19 +802,16 @@ System Default 标记（如适用）
 ```
 
 ### 13.14.5 修改设备或设备采样率
-Stopped 状态下修改播放设备时：
-```text
-所有播放后端缓存失效。
-所有按旧设备采样率建立的调度、PCM 和 Stream 缓存失效。若新旧设备的实际 sample format（含采样率、声道数、样本格式）完全相同，已完成且不绑定设备连接的 Unit raw PCM 可以保留；device-bound generation 与连接仍必须重建。
-下一次播放重新创建后端连接。
-```
-播放期间禁止修改播放设备。
+只允许在 Stopped 时显式更换输出设备。实际端点变化（包括跟随系统默认时换到同采样率的新端点）与实际采样率变化都必须重新协商，不得凭采样率相同沿用旧设备。
+
+- **失效**：旧连接、Stream、回调、ring、设备绑定的输出代，以及旧采样域调度和实时计划。废弃在途旧准备，禁止过期结果发布。停流短留不能跨端点复用（§13.14.9）。
+- **可重新命中**：同实际格式时，保留与设备无关且已完整发布的 Unit raw PCM 的复用资格。仍须在新计划下通过 §13.19.10～11 的完整缓存键、格式及内容校验；实际采样率或格式不同不得沿用不匹配的 PCM。保留资格不保证缓存常驻或必然命中，不得重放旧设备输出缓冲。
 
 如果操作系统或驱动在运行期改变当前设备的实际采样率，或当前选择映射到另一个物理端点：
 ```text
 停止当前播放或预览。
 完成后端清理。
-丢弃所有 sample-domain 缓存和 BASSMIDI Stream。
+按上述边界丢弃旧代和不兼容内容，设备丢失仍受 §13.14.4 的人工重选约束。
 显示非 Project 的设备变化提示。
 下一次播放按新实际采样率重新 Preparing。
 ```
@@ -888,7 +917,9 @@ float64
 其他内部浮点格式
 ```
 无论内部精度如何，WASAPI callback 边界按 BASSWASAPI 要求使用 interleaved float32 frame。
+
 ---
+
 ## 13.16 Playback Master Volume
 初版需要定义项目播放总音量 / 监听音量。
 规则：
@@ -905,7 +936,9 @@ Playback Master Volume 影响实时播放、预览和音频文件渲染的最终
 Playback Master Volume = -0.1 dB
 ```
 播放总音量位于 Limiter 之前。
+
 ---
+
 ## 13.17 Limiter
 ### 13.17.1 存在原因
 Midora 允许最多 256 个 Channel Unit 同时输出。
@@ -983,7 +1016,9 @@ Held Preview / monitoring 的未来计划替换只能发生在已经预取的 Li
 ```
 
 这是确定性输出保护而非响度母带器，不承诺专业母带质量；不得静默替换成另一套未版本化算法。
+
 ---
+
 ## 13.18 clipping 与 limiter activity
 如果 Limiter 关闭且实时输出可能或已经发生削波：
 ```text
@@ -1001,7 +1036,9 @@ Held Preview / monitoring 的未来计划替换只能发生在已经预取的 Li
 不保存进 Project 文件。
 ```
 初版音频文件渲染不检测或报告 clipping / limiter activity；其强制启用的版本 2 Limiter 必须按第 15 章《音频文件渲染》输出范围规则处理最终样本。
+
 ---
+
 ## 13.19 预渲染 buffer 与 Buffering
 ### 13.19.1 基本策略
 初版播放采用前方预渲染 / 预调度 buffer。
@@ -1169,7 +1206,7 @@ Tempo：失效局部 Tempo 投影改变的 sample-domain entry 与时间放置�
 SoundFont 列表缓存身份、采样率/格式、native baseline、voice policy：失效全部相关 Unit PCM。
 Mute/Solo：保留 Unit PCM，建立新 playback span generation。
 Master/Limiter：保留 Unit PCM，失效相关 playback span。
-设备变化且实际格式相同：保留 device-independent Unit raw PCM；重建设备连接和 device-bound generation。
+实际设备或格式变化：按 §13.14.5 分开判定采样域计划、设备绑定状态与已完成的独立 Unit raw PCM。
 ```
 
 ### 13.19.11 Session cache 存储与配额
@@ -1280,7 +1317,9 @@ Data file只属于session临时存储，允许随实际访问/播放过的事件
 当事件生产暂时落后时，producer必须在尚未消费的安全frontier等待并按既有Buffering规则处理。离线音频渲染和MIDI导出可以顺序跑完整范围，但同样必须通过range cursor与有界外部merge消费，不得回退到整项目数组。
 
 rolling producer 必须记录 queried window、emitted record、完全被 exact PCM 抑制的 window/source 数、produced/requested through frame 与 producer lag。指标只用于运行期诊断，不进入 Project、canonical fingerprint 或缓存 key。
+
 ---
+
 ## 13.20 播放运行期提示与资源概要
 以下内容属于播放运行期状态 / 性能提示，不进入 Project 编译诊断：
 ```text
@@ -1303,7 +1342,9 @@ Track 选择
 ```
 资源概要只是播放信息，不作为 Project 诊断。
 播放前不强制弹出资源概要窗口，可在面板 / 状态栏显示。
+
 ---
+
 ## 13.21 Event Instrument 预览
 ### 13.21.1 复用编译与播放管线
 
@@ -1371,7 +1412,9 @@ Event Instrument 预览不参与项目时间线编译；
 ```
 
 Event Instrument standalone Preview 不应用 Definition 的 `Pre-Roll Ticks`；预览任务把模板 tick 0 直接放在自身 preview origin，等效使用 `Pre-Roll Ticks = 0`。该规则避免一个不绑定 Logical Segment/Logical Note anchor 的试听入口虚构负时间或额外等待。SubVoice standalone Preview 同理。
+
 ---
+
 ## 13.22 Event Instrument 虚拟键盘预览
 ### 13.22.1 键盘显示
 Event Instrument 预览面板需要提供一排虚拟钢琴键盘。
@@ -1468,7 +1511,9 @@ MappingContext.gateLength = Int64.MaxValue
 从 Gate End 输入到对应 Release 生效的延迟必须计入并报告预览交互延迟；最坏情况允许包含当前 Render-Ahead。该因果结果不承诺与事后使用最终 Gate Length 执行一次固定长度预览完全等价。
 
 Pointer capture 丢失、窗口失焦、手势取消、预览错误、Stop 或预览对象失效时，必须进入确定的 Gate End / Reset 清理，不能遗留活动 Note、Channel 状态或预览任务。
+
 ---
+
 ## 13.23 SubVoice 预览
 单独预览某条 SubVoice 时：
 ```text
@@ -1483,13 +1528,16 @@ SubVoice 预览仍以所属 Event Instrument 为上下文。
 仍走 Event Instrument 生命周期、Mapping、Preview CompileContext 和临时 Channel Unit 分配。
 只是预览输出过滤到该 SubVoice。
 ```
+
 ---
+
 ## 13.24 Segment 预览
 ### 13.24.1 范围
 Segment 预览默认范围为该 Segment 当前有效裁剪窗口。
-不预览裁剪窗口外隐藏内容。
+不在隐藏区间播放事件。逻辑 Segment 仍按 §12.8.4 解析窗口起点的参数状态；读取同段前驱不等于补播隐藏内容。
 Segment 预览只播放被预览 Segment 所在 Track / Segment。
 不播放同时间范围内其他 Track。
+单段预览只纳入所选段的内容，但仍校验该段隐藏的源点（§12.8.1）。例如，另一段有 §11.23.5 的越界点时，不阻止单独预览本段；若越界点就在本段，不能仅靠调整裁剪窗口绕过错误。
 ### 13.24.2 与 Mute / Solo 的关系
 当用户明确预览某个 Segment 时：
 ```text
@@ -1524,7 +1572,9 @@ Segment 预览播放时，UI 可以显示独立的 Segment 预览光标，但不
 逻辑 Segment、MIDI Segment 和 SubVoice 的 Pitch Ruler、Draw 创建与已有的移调拖动使用独立的纯音高提示。按下或实际换音时停止旧音、启动当前音；抬起、交互取消、失效或让位时关音并清理。该提示不使用轨道 Program、Event Instrument、Mapping、监听、Pre-Roll 或正式编译结果；不创建 Project Note，不改变手势的编辑提交，不使用预览 Gate Length 或音乐缓存。不可用只报告试听失败。
 
 音高提示也须使用已配置的音色库、实时 voices、实际输出格式、Playback Master Volume → Limiter 和设备安全约束。设备回调只消费准备好的 float32 帧；不得在回调内调用 BASS 解码。正式任务必须能让该提示让位。以上例外不适用于正式 Segment、Event Instrument、SubVoice 预览和音色选择器。
+
 ---
+
 ## 13.25 空项目播放
 空项目在有有效 SoundFont 的情况下允许点击播放。
 行为：
@@ -1535,7 +1585,9 @@ Segment 预览播放时，UI 可以显示独立的 Segment 预览光标，但不
 如果默认范围为零长度，则立即进入 Stop 清理流程。
 ```
 无 Enabled SoundFont 时仍不能播放。
+
 ---
+
 ## 13.26 初版明确不支持的功能
 初版播放系统不支持：
 ```text
@@ -1556,14 +1608,16 @@ Count-in 指正式播放开始前的预备拍。
 Scrubbing 指拖动播放头时实时搓音 / 试听。
 ```
 这些功能若未来加入，必须单独定义与 compiled result、状态恢复、输出链、Mute / Solo、预渲染 buffer 和播放任务互斥的关系。
+
 ---
+
 ## 13.27 与音频文件渲染的边界
 完整音频文件渲染规则由 第 15 章《音频文件渲染》 定义。
 第 13 章《播放与预览》 只确认与播放输出链共享的系统语义：
 ```text
 音频文件渲染不得复用运行中播放 buffer、活动 BASSMIDI 状态或播放设备状态作为结果。
 音频文件渲染使用 Audio Render CompileContext。
-音频文件渲染使用 Project 当前正式生效的 Playback Master Volume。
+音频文件渲染使用任务开始时冻结的 Application Playback Preferences 中已生效的 Playback Master Volume。
 音频文件渲染不拥有独立输出增益，也不提供 Master Volume bypass。
 音频文件渲染使用与播放一致语义的最终 Limiter。
 初版音频文件渲染不提供独立 Limiter 开关或 bypass。
@@ -1572,7 +1626,9 @@ Track Mute / Solo 不影响音频文件渲染成品。
 离线渲染不依赖实时播放设备、Windows 音量或设备 DSP。
 ```
 整曲、按 Logical Track 分轨、普通 RIFF/WAVE、自定义文件采样率、范围、文件事务、取消和诊断均由 第 15 章《音频文件渲染》 定义，不在本章复制。
+
 ---
+
 ## 13.28 与 MIDI 导出的边界
 播放系统不定义 MIDI 文件结构。
 本章只确认：
@@ -1581,7 +1637,9 @@ Track Mute / Solo 不影响音频文件渲染成品。
 MIDI 导出必须使用导出专用 CompileContext。
 MIDI 导出不得复用运行中播放 buffer。
 ```
+
 ---
+
 ## 13.29 与 UI 章节的边界
 第 13 章《播放与预览》 只定义播放系统级交互语义。
 不定义：
@@ -1597,6 +1655,7 @@ buffer 设置和实际值面板布局
 预览面板完整 UI
 ```
 这些内容由 第 17～20 章的 UI 与交互规格 或实现设计阶段细化。
+
 ---
 
 ## 13.30 音频后端进程拓扑
@@ -1618,7 +1677,7 @@ IPC 延迟和吞吐量计入 §13.19.12 的约 200 ms 性能基准。
 
 “接收冻结的 canonical compiled result”允许通过 §13.19.13 的 committed append-only event stream按窗口传输。MDAP整计划文件只允许用于有界预览、测试或兼容的小计划；实时整项目播放不得把一个固定整文件byte/event limit当作Project容量上限，也不得在每次播放前重复序列化并读取全部远处事件。持久Worker只消费当前session已提交prefix；主进程从当前光标窗口按需继续查询canonical range source。
 
-共享控制 ABI 当前为 v9，主进程与 Worker 只接受相同版本。沿用 v8 的单写者、固定槽原子发布：写者只使用已退出且所有读者已释放的槽，完成写入后一次切换已发布槽；读者在同一次原子操作中选取并登记已发布槽，读完释放该槽。发布中被抢占不使既有完整快照失效。并发写者、非法值、槽耗尽、已退出的写者留下未完成发布均为显式故障；不得回退到旧版状态快照的固定次数重试。§13.19.13 的 MIDI 事件文件协议独立。
+共享控制 ABI 当前为 v10（含 `PersistentReleaseOutput` 命令），主进程与 Worker 只接受相同版本。沿用 v8 的单写者、固定槽原子发布：写者只使用已退出且所有读者已释放的槽，完成写入后一次切换已发布槽；读者在同一次原子操作中选取并登记已发布槽，读完释放该槽。发布中被抢占不使既有完整快照失效。并发写者、非法值、槽耗尽、已退出的写者留下未完成发布均为显式故障；不得回退到旧版状态快照的固定次数重试。§13.19.13 的 MIDI 事件文件协议独立。
 
 控制区保留 1,024 条命令、每条 24 字节。BufferingRecoveryPrepare 携带正 sample-domain 排他终点和正缺帧序号，Worker 不从 Tick 或拍号推导终点，只处理匹配的锁存。Held Preview 可在 producer 暂停处替换尚未渲染的未来，暂停期间允许继续消费已准备的内容。完整快照区分接纳的播放代次与已回执代次，Completed 不代替同代清理回执。见 ADR-AUDIO-021、022、024、025。
 
@@ -1647,4 +1706,5 @@ IPC 延迟和吞吐量计入 §13.19.12 的约 200 ms 性能基准。
 每个弹窗具有显式试听 owner；最新选择取代旧请求，至多一个执行请求和一个可替换待处理请求。编辑提交、确认、取消和关闭先等待停止自有试听，禁止迟到结果重启。不能为了试听抢停普通 Project 播放。无 Enabled SoundFont、设备/加载错误只报告试听不可用，合法 draft 仍可提交；清理失败必须明确报告，不把未完成的 Stop 当作成功。
 
 手按沿用 §13.22.7 的受理、松开配对及取消规则。手按与自动选择互相替换的待处理项仍只有一个；正常松键不能挤掉其按下。独立试听不采用当前工程 Tempo 或事件乐器映射；自动定长不受手势时长影响。
+
 ---

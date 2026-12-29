@@ -54,6 +54,7 @@ MIDI Export CompileContext
 ```text
 导出准备编译中的 Warning 也会导致导出失败。
 ```
+同一策略适用于 §23.12.7 的最终导出预检 Warning；不因文件初始化不属于 canonical 消息而跳过。
 ### 14.1.4 多文件导出原子性
 多文件导出中，如果任意一个文件导出失败：
 ```text
@@ -68,7 +69,9 @@ MIDI Export CompileContext
 编码和自校验完成后再原子替换或移动到目标目录
 ```
 具体实现策略实现设计阶段定义。
+
 ---
+
 ## 14.2 Standard MIDI File 类型
 ### 14.2.1 初版统一使用 SMF Type 1
 Midora 初版所有 `.mid` 导出统一使用：
@@ -94,7 +97,9 @@ Project TPQ
 导出时升采样 / 降采样
 只修改 MIDI 文件头但不重算事件
 ```
+
 ---
+
 ## 14.3 导出模式
 初版至少支持以下 MIDI 导出模式：
 ```text
@@ -107,20 +112,22 @@ Project TPQ
 Track 组织规则：
 ```text
 Track 0 = Conductor / Meta Track
-随后 = 每个被选择 Pure MIDI Track 的独立单 Channel MTrk
+随后 = 每个被选择 Pure MIDI Track 的独立 MTrk（单 Channel 事件轨或无通道结构轨）
 最后 = Logical/Event Instrument 实际有 Channel Event 的 Channel Unit MTrk
 ```
 整曲事件 Track 排序固定为：
 ```text
 Conductor
-→ Pure MIDI Root explicit order
-→ Root 内 Pure MIDI Track explicit order
+→ 按全局 Arrangement Track Order 筛出的本次 Pure MIDI Tracks（§23.12.2）
 → Logical Unit 原始 Port
 → Logical Unit Channel
 ```
-同一 Pure MIDI Root 的多个 Track 可以共享一个 Port.Channel，但必须保持为多个 MTrk；每个 Pure MIDI MTrk 只包含其 canonical `ExportTrackId` 的事件。Logical/Event Instrument 路径继续保持同一文件内每个实际 Unit 一个 MTrk；一个 Logical Unit 被不同 Logical Track / Instance 先后复用时不得按来源拆分。
+不按 Root 对 MTrk 二次分组；同一 Pure MIDI Root 的多个 Track 可以共享一个 Port.Channel，但必须保持为多个 MTrk；每个 Pure MIDI MTrk 的 canonical 事件只来自对应的 `ExportTrackId`，另按本章写入结构和适用的文件初始化。Logical/Event Instrument 路径继续保持同一文件内每个实际 Unit 一个 MTrk；一个 Logical Unit 被不同 Logical Track / Instance 先后复用时不得按来源拆分。
 
-被选择且结构有效的空 Pure MIDI Track 可以生成只含结构 Meta 与 EOT 的 MTrk，以保留用户 Track 结构；Logical Unit 不生成完全无 Channel Event 的 MTrk。
+若本次 Root 已获配或预留 Unit，被选中的有效空 Pure MIDI Track 仍保留独立的 MTrk，即使自身无源事件，也按 §14.11、§14.12.7 写适用的文件初始化。EOT 见 §14.14。Logical Unit 不生成完全无 Channel Event 的 MTrk。
+
+若本次 Auto Root 的所有入选成员都没有参与段，每个入选成员仍有一条**无通道结构轨**，只写轨名、明确标记“未分配”的 Midora 结构信息和本轨 EOT（§23.12.3～4）。不发任何通道或模式初始化，不因没有地址而拒绝或丢轨。分配看选轨与范围内的段，不看事件数（§23.8.1）。
+
 Conductor Track 必须存在。
 ### 14.3.2 按 Logical Track 导出
 按 Logical Track 导出时：
@@ -144,43 +151,44 @@ Readme / 诊断中说明该 Track 无音乐输出。
 
 `Per Logical Track` 是既有 Logical/Event Instrument 专用模式：Pure MIDI Track 不在该模式中生成文件，也不得被复制进每个 Logical Track 文件。需要单独导出某条 Pure MIDI Track 时，使用 `Whole Project` 并显式只选择所需 Pure MIDI Track；该单文件仍保持标准的 Conductor + 独立 Pure MIDI MTrk 结构。
 ### 14.3.3 按 Port 导出
-按 Port 导出时：
-```text
-每个本次导出上下文实际包含 Channel Event 或被选择 Pure MIDI Track descriptor 的 Port 生成一个 .mid 文件。
-不固定生成 16 个文件。
-不为未使用 Port 生成空文件。
-```
-每个 Port 文件内部：
+先按本次选轨、范围及 Routing 结果，列出文件内归一化**之前**的实际输出 Port。每个含实际 Logical Unit 事件或有路由的入选 Pure MIDI Track 的 Port 生成一个 `Port <PP>.mid`。已预留或已获配 Unit 的空成员也计入。无通道结构轨不能产生 Port，不能读取 Auto 的停用 Fixed 字段，也不按固定 16 个 Port 补文件。
+
+按下表把所有无通道结构轨归档一次：
+
+| 本次实际 Port 文件 | 无通道结构轨的去向 |
+|---|---|
+| 至少一个 | 全部随原始编号最小的实际 Port 文件，即使该文件原本只有 Logical Unit。不额外生成 `Unassigned.mid`。 |
+| 没有，但有入选的无通道结构轨 | 仅生成 `Unassigned.mid`，包含标准 Conductor 和这些结构轨。该文件不代表任何 Port。 |
+| 没有，也没有这类轨 | 不因本规则新增文件。 |
+
+每个文件内部依次为：
 ```text
 Track 0 = Conductor / Meta Track
-随后 = 该原始 Port 内的 Pure MIDI Track，按 global Arrangement Track Order 过滤顺序
-最后 = 该原始 Port 内 Logical/Event Instrument 实际有事件的 Unit，按原始 Channel 编号
+随后 = 按全局 Arrangement 顺序筛出归入此文件的全部 Pure MIDI Track（含无通道结构轨）
+最后 = 该原始 Port 内实际有事件的 Logical/Event Instrument Unit，按原始 Channel 编号
 ```
-按 Port 导出时不在事件 Track 层保留 Logical Track 拆分；同一 Logical Unit 即使被多个 Logical Track 先后复用，也只生成一个事件 Track。Pure MIDI Track 拆分、名称和相对顺序必须保留。
-不生成完全无 Channel Event 的 Unit Track。
-每个单 Port 文件内部按独立 MIDI 文件处理：
-```text
-事件写入 Port 1 语义。
-原始 Midora Port 编号体现在文件名、MIDI Track Name、Readme 中。
-```
-这是一种文件级归一化，不等同于改变原 compiled result 的项目语义。
+不得将结构轨统一追加到末尾或复制进多个文件。例：全局顺序为 `甲（无通道）、乙（Port 6）、丙（Port 3）、丁（无通道）`，则 `Port 03.mid` 的 Pure MIDI 顺序为甲、丙、丁，`Port 06.mid` 只有乙。选择改变时重新计算，不能借用未选轨的 Port。
+
+一个 Logical Unit 无论被几个 Logical Track 使用，仍只生成一个事件 Track；无事件的 Logical Unit 不建轨。真实 Port 文件内，仅有路由的轨按 §14.10.2 归一化到 Port 1。结构轨的归档不改变路由、通道分配或编译结果。按最终文件检查 §14.12.8～9 的限制、§14.17 的命名及 §19.5.6 的 Review。
 ### 14.3.4 多文件导出输出组织
 按 Logical Track / 按 Port 导出时：
 ```text
 用户选择完整输出目录；该选择不是“父目录 + 系统自动生成的嵌套文件夹名”。
 所选目录不存在时，由任务按该精确路径创建；不得再自动增加一层目录。
-文件夹中包含多个 .mid 文件。
+目录中按计划写入 .mid 文件；即使只输出一个文件，仍沿用多文件目录流程。
 默认生成一个 Readme。
 ```
 Readme 允许用户关闭；若用户关闭 Readme，则不存在 Readme 写入失败问题。
+
 ---
+
 ## 14.4 导出范围
 ### 14.4.1 默认导出范围
 MIDI 导出默认范围：
 ```text
 startTick = 0
 endTick = Project End Marker tick，若存在 Project End Marker
-endTick = 有效内容自然结束，若不存在 Project End Marker
+endTick = 有效内容自然结束，若不存在 Project End Marker（§12.3.4）
 ```
 如果 Project End Marker 早于后续内容：
 ```text
@@ -232,6 +240,7 @@ End Of Track 写在：
 ```text
 startTick / endTick
 ```
+零长度请求没有参与段。Fixed 仍按本次选轨预留，入选 Auto 轨按 §14.3.1 保留为无通道结构轨；重基后各轨 EOT 均在文件 tick 0。
 ### 14.4.5 导出范围不受当前播放光标和选中对象影响
 默认 MIDI 导出范围不受以下内容影响：
 ```text
@@ -242,7 +251,9 @@ startTick / endTick
 当前 Mute / Solo 状态
 ```
 除非用户明确选择相应导出范围，例如“从播放光标开始导出”。
+
 ---
+
 ## 14.5 范围导出状态恢复
 ### 14.5.1 范围起点必须写入必要非 Note 状态
 当导出范围从项目中途开始时，导出结果应包含范围起点必要非 Note 状态恢复事件。
@@ -258,6 +269,7 @@ Pitch Bend Range
 CC
 RPN
 NRPN
+Channel Pressure（仅 Pure MIDI）
 Logical Parameter Mapping 后影响到的非 Note 状态
 ```
 恢复事件放在：
@@ -270,6 +282,8 @@ startTick
 startTick 用户原始事件优先。
 恢复事件只提供进入该 tick 前的上下文。
 ```
+用户事件优先不表示它能删掉执行旧 PC 所需的 Bank。已采用音色、待用 Bank 与本 Tick 的分组按 §12.4.3 冻结，导出器不回读 Project 重建。
+Pure MIDI 的参数恢复、CC121 前后关系和压力按同一条款处理。恢复消息按 §23.7.5 指定 SMF 轨。仍有无法确定的参数影响时保留编译 Info；这不是 §23.12.7 的跨轨 Warning。
 ### 14.5.2 不补发范围前 Note On
 如果某个 Note On 已经在范围开始前发生：
 ```text
@@ -293,7 +307,9 @@ startTick 用户原始事件优先。
 ```
 普通 Marker 不是状态型事件。
 Key Signature 是全局状态型 Meta Event，因此范围起点应恢复当前有效 Key Signature。
+
 ---
+
 ## 14.6 Track 选择
 ### 14.6.1 默认 Track 选择
 `Whole Project` 与 `Per Port` 默认选择：
@@ -315,13 +331,15 @@ Readme 记录即可。
 ```
 Track 选择集合会影响本次导出 CompileContext 的资源需求和 Port / Channel Unit 分配。
 
-选择同一 Root 的部分 Pure MIDI Track 不得自动带入未选择 sibling Track；Root 生命周期与状态按本次被选择集合重新建立。Fixed Root 的路由仍必须保留。
+选择同一 Root 的部分 Pure MIDI Track 不得自动带入未选择 sibling Track；Root 生命周期与状态按本次被选择集合重新建立。Fixed Root 的路由仍必须保留。例如 A、B 共享 Auto，只有 A 有参与段：都选时 B 有路由，只选 B 时 B 无通道。若 B 自身有与范围相交的正长度空白段，则单选 B 也要分配。
 ### 14.6.3 Logical Track Usage / Definition 错误
 有内容 Logical Track 无唯一有效 Usage/Definition 是结构 Error，导出准备失败。Damaged Placeholder 不得生成空 Track 或把 Logical Note 直接当作普通 MIDI Note 导出。
 ### 14.6.4 Mute / Solo 不影响导出
 MIDI 导出不受当前临时 Mute / Solo 状态影响。
 Mute / Solo 是实时监听状态，不是成品输出选择。
+
 ---
+
 ## 14.7 Routing 策略
 初版导出支持两种 Routing 策略：
 ```text
@@ -333,7 +351,7 @@ Preserve Routing
 按 Logical Track 导出默认使用 Compact Routing。
 用户可切换 Preserve Routing。
 ```
-按 Port 导出也需要支持 Routing 选项，但其语义主要影响本次导出上下文如何决定实际使用 Port；单 Port 文件内部仍归一化为独立 Port 1。
+按 Port 导出也支持两种 Routing 选项。先确定本次实际使用的 Port，再按 §14.3.3 归档和归一化。两种选项均不得给未分配 Auto 轨补地址。
 ### 14.7.1 Compact Routing
 Compact Routing 的系统级语义：
 ```text
@@ -387,16 +405,17 @@ Preserve Routing 的系统级语义：
 Preserve Routing 保持该导出上下文编译得到的 Port / Channel 分配。
 不保证与全项目完整导出完全相同。
 ```
-Preserve Routing 允许为了文件可读性重命名 Track。
-Track Name 可读性不属于 Port / Channel 分配语义，但不得隐瞒原始 Port 信息。
+Preserve Routing 不改变 §14.8.2 的固定命名规则。原始 Port 信息按 §14.10 保留，不能因此改写 Pure MIDI 用户轨名或给无通道结构轨补路由。
 Preserve Routing 不要求：
 ```text
 输出未使用 Port 的空文件
-输出未使用 Channel Unit 的空 Track
+未使用的 Logical Unit 的空 Track（不影响 §14.3 要求保留的 Pure MIDI 轨）
 输出全部 16 Ports
 输出全部 256 Channel Units
 ```
+
 ---
+
 ## 14.8 MIDI Track 与 Meta Track 组织
 ### 14.8.1 Conductor / Meta Track
 每个导出的 MIDI 文件都必须包含：
@@ -434,7 +453,7 @@ Channel Event 必须写入对应事件 Track。
 ```text
 Conductor Track 使用 MIDI 导出任务准备时冻结的 Project Name；Project Name 为空或纯空白时防御性回退为 `Conductor`。
 每个 Logical/Event Instrument Unit Track 固定为 `Port <P> / Channel <C>`。
-每个 Pure MIDI 事件 Track 使用 canonical descriptor 中冻结的用户 Track Name；为空或纯空白时回退为 `MIDI Track <N>`。
+每个 Pure MIDI MTrk（含无通道结构轨）使用 canonical descriptor 中冻结的用户 Track Name；为空或纯空白时回退为 `MIDI Track <N>`。
 上述 Unit Track 名称中的 P 是原始 Midora 一基 Port 编号 1–16，C 是一基 Channel 编号 1–16，均不补零；按 Port 导出内部 Port Meta 归一化为 Port 1 时仍写原始 P/C。
 ```
 
@@ -448,14 +467,16 @@ Midora 软件标识：非语义 Text Meta Event
 ```
 这些信息不作为播放语义。
 Readme 也应记录 Project Metadata 中可用的版权信息和软件版本信息。
-### 14.8.4 不写 Lyric / Cue Point
-初版不写：
+### 14.8.4 不主动生成 Lyric / Cue Point
+初版不从 Project Metadata 或 Conductor 标记生成下列事件：
 ```text
 Lyric Meta Event
 Cue Point Meta Event
 ```
 不将普通 Marker 写为 Cue Point。
 不将 Project End Marker 写为 Cue Point。
+
+上述限制不丢弃从 SMF 导入的合法 opaque Lyric / Cue Point。参与输出的原事件按 §14.12.6 和 §23.6.5 保留 payload。
 ### 14.8.5 Text Meta Event
 初版允许写入简短非语义 Text Meta Event，例如：
 ```text
@@ -468,10 +489,12 @@ Readme 可能较长，MIDI Text 只写必要简短非语义信息。
 
 ### 14.8.6 Midora Pure MIDI 结构 Meta
 
-Pure MIDI MTrk 可在 tick 0 写版本化 Sequencer-Specific Meta，以保存 Root/Track Stable ID、global Arrangement Track position、Root membership、Routing Mode 和 Channel Mode。它必须有固定 magic/version、有界长度和严格校验，不得影响播放，也不得替代标准 Track Name、MIDI Port 与 Channel status。标准 Track Name 只写 Pure MIDI Track 名称，不写内部 Root 名称。
+Pure MIDI MTrk 在相对 tick 0 使用版本化的 Midora Sequencer-Specific Meta 保存结构。有路由时可写；无通道结构轨必须写，且须显式标明 Auto 未分配。标记必须有固定 magic/version、有界长度和严格校验，不得影响播放，不代替标准 Track Name 或有路由轨的 MIDI Port 与 Channel status。标准 Track Name 只写 Pure MIDI Track 名称，不写内部 Root 名称。
 
-其他软件可以安全忽略或删除该 Meta。重新导入时仅在 payload 合法且与标准事件结构一致时采用；否则按 Port.Channel 与 MTrk 顺序退化重建，不得因此拒绝原本合法的 SMF。SMF 没有标准 Root/folder 层级，Midora 只保证平级 Pure MIDI MTrk 的名称、顺序与独立性。
+字段、成员范围与旧标记兼容见 §23.12.3。其他软件可以忽略或删除标记；不能保证第三方保留分组。缺失或不可信时按 §23.11.3～4 处理标准事件和普通空轨，不把其他软件的私有 Meta 当作分配结果。结构标记不是消息来源清单。不为初始化或清理新增来源标记，回读时能否消费固定开头另按 §23.12.8 判断。
+
 ---
+
 ## 14.9 Conductor 事件导出
 ### 14.9.1 Tempo
 Tempo 事件导出为 MIDI Set Tempo。
@@ -519,32 +542,28 @@ Project End Marker：
 它影响默认导出范围。
 它不等同于普通 Marker。
 ```
+
 ---
+
 ## 14.10 Port / Device 信息
 ### 14.10.1 整曲导出与按 Track 导出
-整曲导出和按 Track 导出中，导出器应写入必要 Port 信息，例如：
+必要的 Port 信息只针对有路由的 Track；初版兼容档固定为：
 ```text
-Port Number
-Device Name
-Port Name
-Track Name 中的 Port 信息
-```
-初版兼容档固定为：
-```text
-每个事件 Track 写 Track Name Meta Event
-每个事件 Track 写 MIDI Port Meta Event
-每个事件 Track 只写一个原始 Channel Unit 的 canonical Channel Event；同一 Root 的多个 Pure MIDI Track 可共享该 Unit
-不写 Device Name Meta Event
-不写 Program Name Meta Event
-文本类 Meta Event 使用严格 UTF-8
+每个 Track 写 Track Name Meta Event
+只有路由已确定的事件 Track 写 MIDI Port Meta Event
+每个事件 Track 只写属于同一 Channel Unit 的通道事件；同一 Root 的多个 Pure MIDI Track 可共享该 Unit
+无通道结构轨不写 MIDI Port 或任何通道消息，见 §23.12.3
+不额外生成 Device Name、Program Name Meta Event
+Midora 新生成的正式文本 Meta 使用严格 UTF-8；合法导入的 opaque Meta 按 §23.12.6 原样保留
 ```
 Track Name 最终可见字符串和输出文件命名模板仍由导出工作流提供，不得由编码器隐藏生成。
 ### 14.10.2 按 Port 导出
 按 Port 导出时，每个单 Port 文件内部按独立 MIDI 文件处理：
 ```text
-内部 Port 语义归一化为 Port 1。
-原始 Midora Port 编号记录在文件名、Track Name 和 Readme 中。
+仅有路由的事件轨在文件内归一化为 Port 1。无通道结构轨不随归档获得 Port。
+原始 Port 编号记录在文件名、Logical Unit Track Name 和启用的 Readme 中；不改 Pure MIDI Track 名称。
 ```
+`Unassigned.mid` 没有原始 Port，不适用 Port 归一化。
 ### 14.10.3 兼容边界
 Port / Device 信息属于提高第三方环境可读性和兼容性的辅助信息。
 Midora 不承诺所有第三方播放器完全理解：
@@ -555,7 +574,9 @@ Device / Port Name
 Channel 10 melodic 初始化
 SoundFont 相关说明
 ```
+
 ---
+
 ## 14.11 Channel 10 模式初始化
 ### 14.11.1 必须写入必要初始化
 MIDI 导出应在需要 melodic Channel 10 的事件 Track 中写入必要的 Midora 内置 Channel 10 melodic 初始化事件。
@@ -586,10 +607,11 @@ Channel 10 melodic 初始化事件应写在：
 相对导出 tick 0
 Track Name Meta 之后
 MIDI Port Meta 之后
+Midora 结构 Meta 之后（如有，§14.8.6）
 全部 canonical Channel Event 之前
 ```
-不得写入 Conductor Track。
-目标是保证该 Port 的 Channel 10 在普通事件前已完成 melodic 初始化。
+不得写入 Conductor Track 或无通道结构轨。
+目标是保证需要初始化为 melodic 的 Channel 10 在普通事件前已完成该初始化。不替换导入的模式切换事件（§14.12.6）。文件内不同 MTrk 之间的次序风险另按 §23.12.7 预检。一次写出固定 GS → XG 不等于回读时删除所有同值 SysEx；只允许按 §23.12.8 处理可核实的一组。
 ### 14.11.3 Readme 说明
 Readme 应说明：
 ```text
@@ -598,15 +620,17 @@ Midora 会写入必要初始化以提高 Channel 10 melodic 行为一致性。
 初始化使用固定默认 Device ID / Device Number；接收方配置不同设备编号时可能忽略。
 该初始化不承诺被所有播放器完全支持。
 ```
+
 ---
+
 ## 14.12 MIDI Channel Event 与高级事件导出
 ### 14.12.1 Note Off 编码形式
-Note Off 统一使用真正的 MIDI Note Off status：
-```text
-Note Off velocity = 0
-```
-不使用 Note On velocity = 0 作为普通 Note Off 表达。
-Note On velocity = 0 不作为普通 Note On 输出。
+Note Off 统一使用真正的 MIDI Note Off status，力度由 canonical 消息决定，不由导出器统一清零：
+
+- Logical / Event Instrument 的 Note Off 及消费者提前截断时为剩余活动音符补发的安全 Note Off 使用力度 0。
+- Pure MIDI 原有关音端点（包括源段有效窗口内的 raw Note Off，见 §12.4.4）保留 `0..127` 原力度，包括该端点恰在消费终点的情况。Direct Note 按所属 Segment 右界裁短时也保留该音符的关音力度（§23.6.1）。
+
+不使用 Note On velocity = 0 作为普通 Note Off 表达，也不将其作为普通 Note On 输出。
 ### 14.12.2 Absolute tick 到 delta time
 `canonical compiled result` 内部事件以绝对 tick 表示。
 导出阶段先按导出范围起点重基，再按每条 MIDI Track 内的最终编码顺序转换为：
@@ -626,19 +650,17 @@ delta time
 
 成功填充产生导出级汇总 Info，按 §14.15.7 展示。第三方编辑器可能显示这些空文本；重新导入时仍按合法 opaque Meta 的既有保留规则处理，不能把所有空 Text Meta 当作 Midora 占位而删除，也不新增隐藏私有识别协议。
 ### 14.12.3 Bank Select 与 Program Change
-同 tick 下：
+Logical 展开或编译器生成的**同一音色组内**，按以下顺序编码，只省略该组没有的部分：
+
 ```text
-Bank Select 应早于 Program Change。
+CC0 Bank Select MSB → CC32 Bank Select LSB → Program Change
 ```
-固定顺序为：
-```text
-CC0 Bank Select MSB
-→ CC32 Bank Select LSB
-→ Program Change
-```
-缺少 MSB 或 LSB 时只省略不存在的部分，不改变其余相对顺序。
+
+- 激活组按 §12.10.1 确定各字段，不按来源先后拆发。普通 CC0/32 同样位于 Bank 位置。§8.55.3 的双入口争用须在上游报错，不由编码器择一；Pure MIDI 原始消息仍保序。
+- 范围中途截入时，允许在相对 Tick 0 依次写出已采用音色、待用 Bank 和范围内原有事件。例如 `CC0=5 → CC32=7 → PC12` 后可接 `CC32=9` 等待下一次 PC。这不是组内倒序。不得移动 Tick、补 PC 或把 7 改成 9；若 9 恰为原始起点事件，只执行原事件一次（§12.4.3）。
+- 以 canonical 的分组、来源与顺序逐组校验。组内真正逆序仍拒绝编码，不得以关闭检查或导出端重排代替正确的编译结果。Pure MIDI 原始消息按 §23.6.3 保留顺序、重复和归属，不套用生成组的排序规则。
 ### 14.12.4 RPN / NRPN / Pitch Bend Range
-RPN / NRPN / Pitch Bend Range 等 Midora 高级事件必须展开为标准 MIDI 1.0 CC 序列。
+RPN / NRPN / Pitch Bend Range 等 Midora 高级事件由编译器按 §8.56～57 展开。导出器原序写出冻结的标准 MIDI 1.0 CC 消息。
 规则：
 ```text
 展开顺序必须稳定。
@@ -646,7 +668,7 @@ RPN / NRPN / Pitch Bend Range 等 Midora 高级事件必须展开为标准 MIDI 
 不得写为 Text Meta Event 让播放器解释。
 不得在初版跳过导出。
 ```
-具体 CC 展开字节序列由实现设计阶段定义。
+两类高级写入的结尾都是 RPN Null（CC101=127 → CC100=127），不是重复各自的选择器写 127。不能对 Pure MIDI 的原始或起点恢复消息套用高级展开规则，不能在编码时补解除、替换编号或改写数据。§8.56.2 的整值与分量已经合成；文件端不重新计算，也不按已用编号补写独立参数字节。
 ### 14.12.5 CC91 / CC93
 
 Event Instrument/SubVoice 路径不得产生 CC91 或 CC93。Pure MIDI Track 的 canonical 事件允许包含 CC91 / CC93，MIDI 导出必须按冻结 Track/tick/order 原样写出，不得因为正式 BASSMIDI 音频路径启用 `BASS_MIDI_NOFX` 而删除或报错。
@@ -667,10 +689,10 @@ CC93 Chorus Send = 0
 
 ```text
 顺序固定为 CC91 后 CC93
-Logical Unit Track 与 Pure MIDI Track 都写入
+Logical Unit Track 与有路由的 Pure MIDI Track 都写入，包括已分配组中的空成员
 Whole Project、Per Logical Track、Per Port 以及分页/非分页编码路径完全一致
-Conductor Track 没有 Channel，永远不写入
-该初始化只属于 MIDI 导出编码结果，不进入 Project 或 Canonical Compiled Result
+Conductor Track 和无通道结构轨都没有 Channel，永远不写入
+该初始化只属于本次 MIDI 导出编码结果，不回写源 Project 或 Canonical Compiled Result
 ```
 
 同 tick 顺序固定为：
@@ -683,7 +705,9 @@ Track Name / MIDI Port / Midora Pure MIDI 结构 Meta
 → canonical / opaque 事件
 ```
 
-Pure MIDI canonical 中显式存在的 CC91/CC93 必须继续按冻结 tick/order 原样写出；若也位于相对 tick 0，则它们在系统零值初始化后生效。导出器不得借此删除、覆盖或折叠用户事件。Event Instrument/SubVoice canonical 仍服从第 14.12.5 节的禁止规则。
+Pure MIDI canonical 中显式存在的 CC91/CC93 必须继续按冻结 tick/order 原样写出；若也位于相对 tick 0，则在各自 MTrk 内位于系统零值初始化之后；不能据此推定不同 MTrk 之间的读取次序。导出器不得借此删除、覆盖或折叠用户事件。Event Instrument/SubVoice canonical 仍服从第 14.12.5 节的禁止规则。
+
+这两条初始化按实际单 Channel MTrk 写，不是 Root 激活时仅写一次的 Reset。即使该轨在范围起点没有活动段，只要该 MTrk 实际写入初始化，预检都按 §23.12.7 考虑它与同文件其他同 Root 轨道的相互影响。当文件随后作为新工程导入时，来源不明的零值对按原消息保留，不能拿本节的写入顺序反推旧文件也有相同保证。
 
 ### 14.12.8 SMF 硬限制与检查归属
 
@@ -695,7 +719,7 @@ Pure MIDI canonical 中显式存在的 CC91/CC93 必须继续按冻结 tick/orde
 | Tempo | 按 §14.9.1 十进制计算并仅一次 AwayFromZero 后，microseconds-per-quarter-note 必须为 `1..0xFFFFFF` | 保持语义验证，导出再次防御检查；不能夹到端点 |
 | Channel Event 与已解释 Meta | 保持各正式类型的值域、固定 payload 长度、拍号/调号及 TPQ 组合约束 | 保持既有语义/结构验证；编码阶段发现仍为 Error，不改变 opaque 未知事件的保留边界 |
 | 单个 Meta/SysEx 记录的 payload | 长度 VLQ 为 `0..0x0FFFFFFF` 字节，且仍需满足该类型的结构约束；SysEx 按线格式 length 字段实际覆盖的字节计数 | 导出编码硬检查；不拆记录，不把长度超限误报为 delta 超限 |
-| 单个 SMF 的 MTrk 数量 | `1..65535`，包含 Conductor 和全部实际输出的 Track | 只属于导出；写入文件前检查，不合并或删除 Track |
+| 单个 SMF 的 MTrk 数量 | `1..65535`，包含 Conductor、归入该文件的全部 Pure MIDI MTrk（含无通道结构轨）和实际 Logical Unit MTrk | 只属于导出；按最终归档结果在创建 staging 文件前检查，不得为避限合并、删轨或改放其他文件 |
 | 单个 MTrk 数据区 | 最多 `0xFFFFFFFF = 4,294,967,295` 字节，即 **4 GiB − 1 byte** | **只属于 MIDI 导出，不作为编译错误或编译预检条件**；按 §14.12.9 检查 |
 
 MTrk 数据区包括全部 delta、状态/事件字节、结构与初始化 Meta/SysEx、占位事件和最终 EOT；不包括该 chunk 自身的 4 字节 `MTrk` 标识和 4 字节 length 字段。这不是整个 `.mid` 文件的 4 GiB 上限：由多个合法 MTrk 组成的文件可以更大，但仍受文件系统、空间和实现中明确检查的安全计数边界约束。
@@ -712,18 +736,18 @@ MTrk 数据区包括全部 delta、状态/事件字节、结构与初始化 Meta
 - 正常与超长间隔路径共用有界流式写入、进度和取消；不把整条 Track 或全部占位物化到内存，也不让巨大占位循环长时间不检查取消。具体表示允许优化，但输出字节、原事件顺序和失败边界必须等价。
 - 分页、非分页、延迟枚举写入路径均须把编码硬限制失败归为可读的导出编码 Error，指出目标文件、Track 和超限项；有来源时附带来源。不得只显示笼统的 staging 文件写入失败或使异常越过 UI 边界。
 - 任意编码、校验、写入失败或取消均不发布本任务的 partial 文件，保留原有目标和 Project/canonical；临时输出清理及多文件发布遵循 §14.1.4、§14.18。
+
 ---
+
 ## 14.13 同 tick 排序与编码优化边界
 ### 14.13.1 状态恢复事件与用户事件
-范围起点恢复事件应早于该 tick 用户事件。
+范围起点恢复事件在 canonical 执行序列和同一 MTrk 内早于该 Tick 用户事件。不同 MTrk 的可移植性边界见 §14.13.3。
 如果同类状态冲突：
 ```text
-用户事件优先。
+用户事件随后生效，不跨 §14.12.3 的恢复组和原始事件做末值去重。
 ```
 ### 14.13.2 Reset / 安全清理与普通事件
-Reset / 安全清理事件必须排在对应生命周期结束或范围结束的清理阶段。
-不得抢在仍应输出的普通事件之前。
-具体同 tick 细表由实现设计阶段定义。
+终止清理必须在对应生命周期结束或范围结束时执行，不得提前截断仍应输出的普通事件。激活 Reset 不是终止清理；同 Tick 复用时先关闭旧音并完成必要清理，再按 §12.11.4 建立新状态。
 ### 14.13.3 跨 MIDI Track 顺序
 SMF 不提供可移植的跨 MIDI Track 严格音乐总顺序。Midora canonical 对同一 Root 的 Pure MIDI 原始事件仍具有确定执行顺序，但第三方播放器未必按同一跨 MTrk tie 顺序消费。
 需要严格先后关系的事件应：
@@ -732,7 +756,9 @@ SMF 不提供可移植的跨 MIDI Track 严格音乐总顺序。Midora canonical
 或由编译排序保证在同一资源语义内成立
 ```
 导出器不负责把所有同 tick 跨 Track 事件全局线性化为单一顺序。
-Logical/Event Instrument 同一 Unit 的事件不会被拆到不同 MIDI Track。Pure MIDI Root 可以有多个共享 Unit 的 MTrk；导出预检查必须按第 23.12.7 节检测跨 MTrk 同 tick 的顺序敏感组合，并按 Root 产生汇总 Warning，不得移动 tick、合并 Track 或静默改序。
+Logical/Event Instrument 同一 Unit 的事件不会被拆到不同 MIDI Track。Pure MIDI Root 可以有多个共享 Unit 的 MTrk；导出预检查必须按第 23.12.7 节检测跨 MTrk 同 tick 的顺序敏感组合，并按 Root 汇总有风险的不同工程 Tick 数、首个位置并产生 Warning，不得移动 tick、合并 Track 或静默改序。同一 Root 新生成的全部通道恢复消息按 §23.7.5 集中到一条参与轨道；这只保证组内顺序，不保证它与其他 MTrk 上同 Tick 原始事件的相对顺序。
+
+预检使用与编码相同的选轨、路由、分文件和初始化条件。把 §14.11、§14.12.7 产生的可识别次序风险与已有风险合并后再计数、报告和执行严格门；不能仅依赖导出编译阶段的诊断，也不能另报一遍。不同文件互不比较；按 Logical Track 导出不带入 Pure MIDI。仅为这项预检不得更改输出字节或 canonical。
 ### 14.13.4 Running status
 初版兼容档不使用 running status。每个 Channel Event 都必须显式写入 status byte。
 该规则不得改变：
@@ -756,12 +782,14 @@ Port / Channel 分配
 因此不讨论跨 Note On / Note Off 的折叠安全条件。
 ### 14.13.6 不允许为了文件大小改变语义排序
 导出器不得为了压缩或优化文件大小改变 `canonical compiled result` 的语义排序。
+
 ---
+
 ## 14.14 End Of Track 与导出末尾清理
 ### 14.14.1 End Of Track 位置
 Conductor Track 与 Logical Unit Track 的 End Of Track 写到统一导出 `endTick`。Pure MIDI Track 使用其冻结 Track descriptor 的自身结束位置，以保留 Midi Segment 尾部空白；非零范围导出时先相对 `startTick` 重基并 clamp 到请求范围。
 
-文件总长度由全部 MTrk 的最大 EOT 决定。结构有效的空 Pure MIDI Track 可以在 tick 0 写 EOT；不要求所有 Track 的 EOT tick 一致。
+文件总长度由全部 MTrk 的最大 EOT 决定。结构有效的空 Pure MIDI Track 可以在相对 tick 0 写 EOT；未分配 Auto 的无通道结构轨固定按 §23.12.4 写在相对 tick 0。不要求所有 Track 的 EOT tick 一致。§23.5.3 的轨尾延长只发生在新工程导入；本次编码不预先延长 EOT。
 如果：
 ```text
 endTick == startTick
@@ -772,7 +800,7 @@ End Of Track 写到同一个 tick。
 ```text
 [startTick, endTick)
 ```
-普通原始事件在 `endTick` 不导出。
+普通原始事件在 `endTick` 不导出。原有 Direct 关音端点恰在终点时按 §12.4.4、§14.12.1 保留一次；不得因半开区间把它换成零力度的补发事件。
 ### 14.14.3 范围硬裁剪补充事件
 虽然 endTick 不包含普通原始事件，但范围硬裁剪需要的补充清理事件可以写在：
 ```text
@@ -787,17 +815,19 @@ All Notes Off
 All Sound Off
 Reset All Controllers
 ```
-这些属于编译器 / 导出器生成清理事件，不是范围内普通用户事件。
+这些清理事件由编译器生成并纳入 canonical compiled result，不是范围内普通用户事件，导出器也不得自行补写（§14.14.4）。若以后重新导入该文件，不能由此推断末尾同值消息必为清理。回读规则见 §23.12.8。
 ### 14.14.4 文件末尾不追加安全 Reset
 初版导出器不得在 canonical compiled result 之外追加 Channel 清理事件。
 规则：
 ```text
 范围硬裁剪所需 Note Off / Reset 必须已经存在于 canonical compiled result
-导出器只编码 canonical Channel Event
-导出器额外生成的文件结构事件仅限本章规定的 Meta / 初始化内容与 End Of Track
+Channel 清理仅编码 canonical 已有事件
+导出专属的文件结构 Meta、起始初始化与 EOT 仍按本章处理；§14.11 的适用模式初始化及 §14.12.7 的 CC91/93 置零不是终止清理
 ```
 如果 canonical 结果缺少所需清理，这是 compiled result 一致性错误，不得由导出器静默补救。
+
 ---
+
 ## 14.15 Readme
 ### 14.15.1 默认生成，但允许关闭
 MIDI 导出默认生成 sidecar Readme。
@@ -834,7 +864,7 @@ Project Metadata：项目名称、项目版本、作者、Remix 信息、版权�
 导出范围：startTick、endTick、范围来源、是否 Project End Marker / 自然结束 / 手动范围
 Track 选择集合：实际导出的 Track、被排除的 Track
 Routing 信息：Compact / Preserve Routing、Port 映射、原始 Midora Port 对应关系
-按 Port 导出时的原始 Port 与文件映射
+按 Port 导出时的原始 Port 与文件映射；若含无通道结构轨，说明其所在文件只代表归档位置，不表示路由
 TPQ
 Tempo / Time Signature / Key Signature 事件摘要或数量
 Channel 10 melodic 初始化说明
@@ -851,6 +881,8 @@ Error 导致导出失败时：
 不生成成功 Readme。
 ```
 Readme 的 Diagnostics 区按本次冻结编译结果的既有确定顺序，合计最多列出前 **1000 条 Warning / Info**。不按严重程度重排，也不聚合重复诊断。超过时在正文前明确显示准确总数、已展示数和省略数，并提示到 Midora 查看完整诊断；上述计数使用 Int64。无诊断、恰好 1000 条及更少时不得误报省略。
+
+§23.12.7 的计数在形成每个 Root 的一条兼容诊断时完成，先合并风险再执行上述展示上限。不能先截取前 1000 条再检查文件初始化，也不能将同一 Root 的编译和预检结果作为两条重复输出。其他诊断的顺序、重复次数和既有上限不变。
 
 这个上限仅限制 README 文本；正式编译诊断仍完整保留，Error / Warning-as-error 判定使用全部诊断。准备、冻结和写入不得先展开整份超大报告再截断；允许保留有界文本前缀及精确总数。取消、编码或文件写入失败仍服从原有原子输出事务。
 
@@ -871,7 +903,9 @@ Readme 不用于还原路由语义。
 若本次成功导出插入了 §14.12.2 的占位 Text Meta，README 必须在独立的兼容性摘要中记录：新增占位事件总数、涉及的 MTrk 数和输出文件数，并说明它们只用于编码超长 delta、原事件 Tick 与音乐数据未改变。只写汇总，不列出每个占位或间隔，不生成与占位数等长的诊断集合。
 
 该摘要属于导出级 Info，不受 Warning-as-error 阻止，也不挤占 §14.15.4 的前 1000 条编译诊断展示名额；它不得改写 canonical 的诊断总数或 `Notes` 数。未插入时不显示多余提示。README 关闭时，导出结果摘要仍须提供这项汇总；导出失败不生成成功 README。
+
 ---
+
 ## 14.16 MIDI 导出任务参数
 ### 14.16.1 归属
 MIDI 导出模式、范围、Track 选择、Routing、Readme 与 Warning-as-error 开关只属于当前导出任务 Draft。它们不是 Project Source Data，不进入 `.midora`、Project Undo / Redo、编译 fingerprint 或 Application Preferences。
@@ -886,22 +920,22 @@ Routing = Compact
 Include Readme = true
 Treat Warnings as Errors = false
 ```
-用户在对话框内的修改只在按 Start 后冻结给本次任务；Cancel 不产生任何持久状态。初版不提供 `Save as Project Defaults`。
+用户在对话框内的修改只在按 Start 后冻结给本次任务；Cancel 不保存任务参数；选择器目录见 §14.16.3。初版不提供 `Save as Project Defaults`。
 
 ### 14.16.3 本机路径
-最近导出目录可以按用途保存为 Application Preference；它不是导出语义，不进入 Project，也不得改变最终 MIDI 字节。
+单文件和多文件选择共用 §20.14.4 的 MIDI 导出目录记忆；它不是导出语义，不进入 Project，也不得改变最终 MIDI 字节。
 ## 14.17 文件命名与文件系统行为
 ### 14.17.1 文件名来源
 初版固定命名模板：
 ```text
 整曲导出：<ProjectStem>.mid
 按 Logical Track 导出：<NN> - <LogicalTrackDisplayName>.mid
-按 Port 导出：Port <PP>.mid
+按 Port 导出：Port <PP>.mid；仅当没有实际 Port 文件且选中了无通道结构轨时，用 Unassigned.mid
 ```
 
 `ProjectStem` 按 Project 名称、当前 `.midora` 文件名 stem、固定 `Midora MIDI Export` 的顺序选择第一个非空、非仅空白且按第 14.17.4 节合法化后非空的候选。Windows 保留字符等可合法化内容不是跳过候选的理由；非法 UTF-16 仍使规划失败，不静默改用后续候选。
 
-`NN` 使用该 Track 在整个 Project 当前手动排序中的一基显示序号；不按本次选择重编号，未选 Track 仍占序号，允许跳号。宽度至少两位，并按整个 Project Logical Track 总数的十进制位数增长。`LogicalTrackDisplayName` 优先使用原始 Logical Track 名称；名称为空、仅空白或按第 14.17.4 节合法化后为空时，固定使用 `Logical Track <Project 当前一基显示序号>`。`PP` 是原始一基 Port 编号，固定两位 `01`–`16`。
+`NN` 使用该 Track 在整个 Project 当前手动排序中的一基显示序号；不按本次选择重编号，未选 Track 仍占序号，允许跳号。宽度至少两位，并按整个 Project Logical Track 总数的十进制位数增长。`LogicalTrackDisplayName` 优先使用原始 Logical Track 名称；名称为空、仅空白或按第 14.17.4 节合法化后为空时，固定使用 `Logical Track <Project 当前一基显示序号>`。`PP` 是原始一基 Port 编号，固定两位 `01`–`16`。`Unassigned.mid` 是 §14.3.3 的独立文件名，不给 `PP` 增加特殊编号，不绕过路径预算、冲突和覆盖检查。
 
 以上是进入第 14.17.4 节公共合法化器之前的候选 stem 模板；扩展名为固定系统输入。模板不修改 Project 源名称。
 ### 14.17.2 名称重复
@@ -973,7 +1007,9 @@ LPT1–LPT9、LPT¹、LPT²、LPT³
 ```
 ### 14.17.6 Readme 文件名
 Readme 候选文件名固定为 `README.md`，属于同一冻结输出目标列表并服从第 14.17.4 节；不得由写入器在规划后另行改名。
+
 ---
+
 ## 14.18 导出流程
 ### 14.18.1 播放期间触发导出
 如果播放期间触发 MIDI 导出：
@@ -1000,6 +1036,7 @@ Preparing / Buffering 期间触发导出：
 ```text
 导出专用编译
 编码可行性
+实际文件的跨轨次序风险（含编码专属初始化，§14.13.3、§23.12.7）
 文件名 / 路径风险
 覆盖风险
 Readme 写入风险
@@ -1050,6 +1087,7 @@ Conductor/Logical Unit EOT 与统一 endTick 一致，Pure MIDI EOT 与冻结 de
 每个事件 Track 的全部 Channel Event 使用同一个 Channel
 Logical/Event Instrument 同一实际 Unit 只对应一个事件 Track
 每个 Pure MIDI ExportTrackId 恰对应一个 MTrk；共享 Root Unit 的多个 MTrk 保持独立
+无通道结构轨只出现于规定文件，含标准轨名、明确的未分配标记和自身 EOT，无 Port、通道及初始化消息
 每个 Track 数据区不超过 0xFFFFFFFF 字节，声明的 chunk 长度与实际字节一致，且未按大小拆分 Track
 文件末尾不存在未声明字节
 ```
@@ -1071,7 +1109,9 @@ Logical/Event Instrument 同一实际 Unit 只对应一个事件 Track
 导出成功后不自动打开输出文件夹。
 可提供按钮让用户打开。
 导出成功后不自动播放 MIDI，不自动打开 Readme，不自动保存 Project。
+
 ---
+
 ## 14.19 导出诊断
 ### 14.19.1 进入统一诊断系统
 MIDI 导出诊断进入统一诊断系统。
@@ -1149,7 +1189,9 @@ MIDI 导出失败属于导出流程诊断。
 满足 §14.12.2 填充规则且字节预算可容纳的超长 delta 不产生 Error/Warning，只产生汇总 Info。MTrk 大小、MTrk 数量、单条 payload 编码超限等必须是明确的导出编码 Error，不是“编译失败”或普通文件 I/O 错误。信息至少说明限制名称、上限、实际值或已经足以证明超限的字节下界，以及可用的文件/Track/事件位置；不能为了报告完整预计大小而继续扫描已确定失败的整条 Track。
 
 错误归属必须贯穿立即编码与分页延迟写入两条路径。语义验证已拒绝的非法 TPQ、Tempo、事件值等仍为原编译/语义诊断，不因这次文件编码兼容而放宽。具体诊断代码由实施时统一定义，不得把异常类名或堆栈作为用户唯一说明。
+
 ---
+
 ## 14.20 缓存、确定性与进度
 ### 14.20.1 编码缓存
 导出后可以缓存编码结果。
@@ -1186,7 +1228,9 @@ Readme 不要求字节级完全一致。
 不进入 Undo / Redo。
 不写入 Readme。
 ```
+
 ---
+
 ## 14.21 Project 内容、副作用与 Undo / Redo
 ### 14.21.1 导出动作本身不修改 Project
 MIDI 导出动作本身：
@@ -1214,7 +1258,9 @@ MIDI 导出可以更新软件级最近导出记录。
 不进入 Undo / Redo。
 不影响 Project 修改状态。
 ```
+
 ---
+
 ## 14.22 第三方播放器兼容性边界
 Midora 导出标准 MIDI 1.0 数据。
 但 Midora 不承诺所有第三方播放器完全一致复现，尤其涉及：
@@ -1237,4 +1283,5 @@ MIDI 导出不依赖：
 当前 BASSMIDI Stream 状态
 当前播放 buffer
 ```
+
 ---

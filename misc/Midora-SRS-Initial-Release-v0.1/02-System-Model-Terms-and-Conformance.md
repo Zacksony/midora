@@ -98,12 +98,14 @@ MIDI 数据内部按 MIDI 1.0 标准使用 0-based 编码。UI 不得暴露 0-ba
 ## 2.7 Project 内容、应用偏好与运行状态
 系统必须区分：
 1. **Project Content**：进入 `.midora`，影响作品、编译或默认输出语义；
-2. **Application Preferences**：当前 Windows 用户本机偏好，不进入 Project，例如 Playback Master Volume、Limiter、Stop Cursor Behavior、播放输出设备、可调音频 buffer、程序级 SoundFont 列表和 UI 偏好；
-3. **Project Session UI State**：当前打开会话的导航、选择、缩放和滚动状态；
+2. **Application Preferences**：同一 ProgramRoot 的程序级偏好（跨实例协调见 §3.3、§17.2.2），不进入 Project，例如 Playback Master Volume、Limiter、Stop Cursor Behavior、播放输出设备、可调音频 buffer、程序级 SoundFont 列表和 UI 偏好；
+3. **Project Session UI State**：只在会话内有效的选择、焦点、导航历史等；不包括下述获准保存的视图描述；
 4. **Transient Interaction State**：拖动预览、未提交文本和临时草稿等瞬时状态；
-5. **Derived / Runtime Data**：编译结果、播放 buffer、设备实际采样率、设备实际 buffer / callback period、诊断结果、任务历史、IPC 状态和后端状态。
-只有第一类属于正式 Project 源数据。
+5. **Derived / Runtime Data**：编译结果、播放 buffer、设备实际采样率、设备实际 buffer / callback period、诊断结果、任务历史、IPC 状态和后端状态；
+6. **Project Presentation**：仅随显式 Save / Save Copy 写入工程包的版本化视图白名单（§3.11、§16.7.5），与音乐源、会话临时状态和本机偏好隔离。
+只有第一类属于正式 Project 源数据。第六类可以恢复视图与监听开关，但不改变音乐 Modified、Undo / Redo、编译或成品。
 ## 2.8 正式术语
+
 | 中文名 | 英文名 | 含义 |
 |---|---|---|
 | 项目 | Project | Midora 的完整创作、编译、播放、输出和持久化上下文 |
@@ -119,13 +121,14 @@ MIDI 数据内部按 MIDI 1.0 标准使用 0-based 编码。UI 不得暴露 0-ba
 | 逻辑片段 | Logical Segment | Logical Track 时间线上的有效范围容器 |
 | MIDI 片段 | Midi Segment | Pure MIDI Track 时间线上的直接 MIDI 内容有效范围容器 |
 | 直接 MIDI 音符 | Direct MIDI Note | 一对可编辑 NoteOn/NoteOff 及其 start、gate、key、on/off velocity |
-| Opaque 导入事件 | Opaque Imported Event | 从 SMF 保留、初版不解释 payload、可随 Track/Segment 重新导出的 SysEx 或 Meta 事件 |
+| Opaque 导入事件 | Opaque Imported Event | 从 SMF 保留、可随 Track/Segment 重新导出的 SysEx 或 Meta 事件；原 payload 不可编辑，Part Mode 的限定解释见 §23.13.2 |
 | 逻辑音符 | Logical Note | 触发 Event Instrument Instance 的高层 Note |
 | 逻辑参数 | Logical Parameter | Event Instrument 暴露给 Segment 的外部控制接口 |
 | 逻辑参数映射 | Logical Parameter Mapping | Logical Parameter 到 SubVoice 非 Note 事件参数的映射线路 |
 | 通道单元 | Channel Unit | 唯一的 Port + Channel 组合 |
-| 通道组 | Channel Group | 一个实例占用的一组 Channel Unit |
+| 通道组 | Channel Group | 按 SubVoice 组织的一组 Channel Unit；隔离时按实例分配，非隔离时由同一 Usage 活动区间中的实例共享 |
 | 规范编译结果 | Canonical Compiled Result | 所有正式输出消费者共享的唯一编译语义结果 |
+
 旧称“事件音色”一律视为“事件乐器”，正式文档和 UI 应使用 Event Instrument。
 ## 2.9 章节优先级与冲突处理
 本 SRS 各章共同构成同一规格。若出现表述冲突，应按以下原则解释：
@@ -138,3 +141,5 @@ MIDI 数据内部按 MIDI 1.0 标准使用 0-based 编码。UI 不得暴露 0-ba
 UI 章节只能呈现和操作既有语义，不得创造第二套语义
 ```
 发现真实冲突时必须修订 SRS，不得由实现静默选择其中一条。
+
+同一规则只在其主管章节定义完整条件与例外，其他章节列本地影响并引用该条。第 22 章的不变量须与主管条文同步；带日期的变更摘要、历史格式示例或验收记录不覆盖现行条文。
