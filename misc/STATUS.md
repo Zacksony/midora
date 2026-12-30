@@ -2,7 +2,15 @@
 
 [文档入口](README.md) · [按需求查证](workstreams.md) · [规格衔接](alignment.md)
 
-核对至 **2026-12-29，产品基线 `a68110a`**。这里只写影响接续的变化。实际开工范围、实窗、实时音频、外部样本及发布仍需当次明确授权。
+核对至 **2026-12-30，产品基线 `a68110a`**。这里只写影响接续的变化。实际开工范围、实窗、实时音频、外部样本及发布仍需当次明确授权。
+
+## GP 正确性修复 · 已拆分，未实施
+
+[8 阶段计划](Midora-Correctness-2026-12-30/README.md#order)合并下列 SRS 差异与 PM 调查。建议先做 [GP1：解除 Mute / Solo 时报错](Midora-Correctness-2026-12-30/01-Monitoring-Commands.md)，再做范围与通道恢复。[5 批人工验收](Midora-Correctness-2026-12-30/10-Acceptance.md)均未交付。每批按[根 §5](../AGENTS.md#srs-sync)记录 SRS 同步结论。[GP6a](Midora-Correctness-2026-12-30/06-Live-Monitoring.md#gp6a) 实施时先同步已确认的监听规则，无需重复申请修订许可，不阻塞 GP1～5 和文件链。
+
+## PM 播放正确性 · 已调查，未实施
+
+[PM-01～04](audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md)：两份实曲都复现弯音范围恢复错误；解除过滤时报错定位到合法 Pure MIDI CC91/93 绕过音频投影；另发现监听切换可重置未操作轨的长音。用户已要求静音轨继续提供非音符消息，旧 §13.10 仍待衔接。[Q-PM01](audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#q-pm01) 不适用，不改音符事件；[Q-PM02](audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#q-pm02) 已选 A，显式 CC120/123 按原 Tick 执行，不补发历史清音命令。[实施建议](audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#plan) 不改变 VI 延期安排。
 
 ## SRS 一致性修订 · 28 题已确认，暂无待答项
 
@@ -18,7 +26,7 @@
 
 [Q-SRS27](maintenance/srs-consistency.md#q-srs27) 选 A、[28](maintenance/srs-consistency.md#q-srs28) 选 B：仅为在源轨尾仍有普通点的派生轨延长 1 Tick。只认能核验的固定开头，不为首尾消息新增来源标记。无法区分的初始化和清理保留，反复导入导出可能累积消息或延长段。见[拆轨实测](maintenance/srs-consistency.md#拆轨与尾点对照)及[版本差异](maintenance/srs-consistency.md#固定开头与版本对照)。
 
-[25 组实现差异](maintenance/srs-consistency.md#实现差异)尚未改软件。01～05 涉及 Usage 引用、选轨范围、历史诊断、空范围与映射保持值；06～09 涉及目标过早截断、同 Tick 发送顺序、弯音范围原值、[中途起播及导出的 Bank 状态](maintenance/srs-consistency.md#音色状态与范围输出)；[10～13](maintenance/srs-consistency.md#音色与通道状态补充复核) 涉及音色恢复分轨、RPN / NRPN 恢复、预载缺项及 MIDORA2251 漏报和误报。14～17 涉及参数增减及重置、通道压力、参数号与解除、通用 RPN 0 值域。18～20 涉及 Bank 两入口争用及跨层值、独立参数字节补零、无分配 Auto 轨误用停用地址及范围外段延长结束位置。空请求误占 Auto Unit 并入第 04 组。21～23 涉及第三方打散 Auto 成员、末尾事件消失、拆轨后未配对提示重复、Tick 0 模式消息误删及两条导入路径判断不一致。新增 [24：文本与模式消息的拆轨归属](maintenance/srs-consistency.md#gap-srs24文本先于模式消息时两种导入的归属不同) 和 [25：Root 终点的 CC120 数量](maintenance/srs-consistency.md#gap-srs25同一-root-结束时的-cc120-随请求终点变化)，均有现行条款可依。未改变项目格式，不重开已验收批次。
+[25 组实现差异](maintenance/srs-consistency.md#实现差异)的原始反例、负责步骤与验收条件见 [GP 逐项对照](Midora-Correctness-2026-12-30/README.md#coverage)。不改变项目格式，不重开已验收批次。
 
 ## 当前：EP 播放收尾
 

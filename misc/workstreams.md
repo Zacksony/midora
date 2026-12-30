@@ -4,6 +4,14 @@
 
 同一字母或数字在不同计划中会重复。先认编号前缀，再读最后一次明确修订；**计划表、工程实测、用户签收、正式发布是四件事**。查正式要求仍回到 [SRS](Midora-SRS-Initial-Release-v0.1/00-Table-of-Contents-and-Document-Control.md)。规格差异见[衔接说明](alignment.md)和[本轮决策单](maintenance/srs-consistency.md)（[已定 Q-SRS01～28 总览](maintenance/srs-consistency.md#决策进度) · [22～25 数值与输出](maintenance/srs-consistency.md#已确认的双入口与导出边界) · [26 无通道空轨](maintenance/srs-consistency.md#q-srs26) · [27～28 轨尾与消息回读](maintenance/srs-consistency.md#已确认的轨尾与回读决定) · [实现差异](maintenance/srs-consistency.md#实现差异)）。
 
+## GP：编译、播放与 MIDI 文件正确性
+
+[阶段与依赖](Midora-Correctness-2026-12-30/README.md#order) · [GAP-SRS01～25、PM-01～04 逐项去向](Midora-Correctness-2026-12-30/README.md#coverage) · [工程验证和证据](Midora-Correctness-2026-12-30/09-Verification.md) · [UAT-GP-01～05](Midora-Correctness-2026-12-30/10-Acceptance.md)。GP 是实施计划；原始差异、复现和用户回答仍分别保存在 SRS 决策单和 PM 调查页。
+
+## PM：播放范围与轨道监听
+
+[PM-01 中途与跳转](audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#pm-01) · [PM-02 解除过滤报错](audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#pm-02) · [PM-03 静音轨的控制](audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#pm-03) · [PM-04 切换误停](audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#pm-04) · [Q-PM01～02](audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#questions)。关联 GAP-SRS11、14、15、19 和延期的 VI-f，非批次验收记录。
+
 ## EP：编辑体验、批量操作与播放
 
 [EP 工作台](Midora-Editing-and-Playback-2026-12-21/README.md)按 EP 号分配任务。需求原页：[命令与反馈](Midora-Editing-and-Playback-2026-12-21/01-Commands-and-Feedback.md) · [渲染与导航](Midora-Editing-and-Playback-2026-12-21/02-Rendering-and-Navigation.md) · [粘贴、列表与轨道](Midora-Editing-and-Playback-2026-12-21/03-Paste-List-and-Tracks.md) · [播放与默认值](Midora-Editing-and-Playback-2026-12-21/04-Playback-and-Defaults.md)。早期 W 编号不要当作批次编号。

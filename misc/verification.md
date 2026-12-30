@@ -26,4 +26,4 @@
 
 按[工作页](workstreams.md)的 UAT 编号交给用户本人。历史批次 III [包说明](../eng/Testing/BatchIII/README.md)、[附带文本](../eng/Testing/BatchIII/使用说明.txt)和 [HTML 原件](../eng/Testing/BatchIII/Start.html)只作登记，不自动生成、更新或运行。
 
-文档改动见[维护与只读检查](maintenance/README.md)，不因修改链接运行完整发布或设备回归。
+每批交付和提交前另做 [SRS 同步检查](maintenance/README.md#srs-sync)，即使本批没有改规格文件也应给出结论。文档改动见[维护与只读检查](maintenance/README.md)，不因修改链接运行完整发布或设备回归。

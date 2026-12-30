@@ -6,9 +6,29 @@
 
 1. 在[专题索引](../workstreams.md)、代码和测试中用编号、术语或旧文件名查重。先看 Git 状态和使用它的读取方，再改同一份原件。历史报告、旧提示词、草稿和局部实测不能替代规定。
 2. 先按根 §1 读 [00 文控](../Midora-SRS-Initial-Release-v0.1/00-Table-of-Contents-and-Document-Control.md)、[22 索引](../Midora-SRS-Initial-Release-v0.1/22-Requirement-Locator-and-Cross-System-Invariants.md) 和相关正文。按 [§22.3 推荐引用方式](../Midora-SRS-Initial-Release-v0.1/22-Requirement-Locator-and-Cross-System-Invariants.md#223-推荐引用方式) 写章节号加标题或 INV 编号，附相对链接；代码位置优先用稳定符号，行号注明基线。
-3. 变更正式范围按 [§21.4 范围变更规则](../Midora-SRS-Initial-Release-v0.1/21-Initial-Release-Scope-Boundaries-and-Change-Control.md#214-范围变更规则)：记录事实、失败条件、受影响条文、方案和用户可见代价。需要决定时在原任务页提问；未经授权不改 SRS。已确认未衔接的差异标在[衔接说明](../alignment.md)，修订后注明替代范围和去处，保留原文。
+3. 变更正式范围按 [§21.4 范围变更规则](../Midora-SRS-Initial-Release-v0.1/21-Initial-Release-Scope-Boundaries-and-Change-Control.md#214-范围变更规则)：记录事实、失败条件、受影响条文、方案和用户可见代价。实施已明确确认的需求变更时，按[根 §1 长期授权](../../AGENTS.md#1-事实来源与语言)直接同步对应规格；仅对新增或不明确的语义在原任务页提问。
 
-本轮跨章核对、已确认决策与实现差异见 [SRS 一致性修订](srs-consistency.md)。同一条规则只指定一处正文为权威定义，其他章节写适用范围、必要例外和交叉引用。更新时一并检查 00、INV、主题索引、关联决定和读取方；修订摘要、旧检查单和实现记录不得反向充当现行条款。
+跨章核对、已确认决策与实现差异见 [SRS 一致性修订](srs-consistency.md)。修订摘要、旧检查单和实现记录不得反向充当现行条款。
+
+<a id="srs-sync"></a>
+
+## 每批 SRS 同步清单
+
+按[根 §5 强制检查](../../AGENTS.md#srs-sync)执行。规则适用于新功能，也适用于小修、验收追加要求和回退。无需另外维护一套审批表。
+
+1. **开工时对照。** 由需求编号追到最后一次明确的用户指令、原答及适用版本，核对[现存差异](../alignment.md#srs-pending)、主管条款和例外。区分“规格正确、实现有误”和“用户明确改变原规则”。实现现状、测试通过、建议或笼统验收都不能替用户批准新语义。授权随对应实施范围生效，不提前写入未启动或延期的计划。
+2. **有变更先修订。** 按 [§2.9 冲突处理](../Midora-SRS-Initial-Release-v0.1/02-System-Model-Terms-and-Conformance.md#29-章节优先级与冲突处理) 只在主管条文定义完整规则，其他章节同步例外及引用。更新 [00 文控](../Midora-SRS-Initial-Release-v0.1/00-Table-of-Contents-and-Document-Control.md#文档版本规则)的最近修订日期、摘要、受影响章节和来源；逐项核对 [22.1 不变量、22.2 主题索引](../Midora-SRS-Initial-Release-v0.1/22-Requirement-Locator-and-Cross-System-Invariants.md)、相关 ADR、任务页、测试和读取方，只改受影响处。标明替代范围，保留原答、历史证据和编号。改了摘要但遗漏正文或受影响的 INV，不算同步。
+3. **收尾时反查。** 从实际改动、测试期望和验收反馈反查条文，再从每项决定查回实现及验证证据。尤其检查中途追加、取消、部分回退的要求。补测前不得把规格结论写成测试结论。提交前复核拟提交的差异，确保没有漏掉本次应提交的规格文件或记录；只复用仍与本次范围一致的结论。
+4. **未闭环的继续跟踪。** 待确认的问题留在原任务页；已确认但因范围限制或阻塞未同步的事项登记到[当前衔接](../alignment.md#srs-pending)，补齐后注明去处和日期。遇到当次只读或禁止改文档的要求，只在答复中列出缺口和补记位置，不越权写入，也不宣称已登记。若影响接续，同步[当前交接](../STATUS.md)。
+
+在既有交付记录内按事项写一行，以下为**格式示例，不是实施结论**：
+
+| SRS 同步 | 最少记录 |
+|---|---|
+| 无需更新 | 事项 → 保持的条款或不涉及产品行为的原因 |
+| 已同步 | 事项 → 原答或指令 → 主管章节、00 记录、受影响的 INV / 索引与关联决定；核对后无变化的可合并注明 |
+| 待确认 | 事项 → 冲突条款、影响 → 待答问题编号或链接、暂停范围 |
+| 已确认但未同步 | 事项 → 确认依据、受影响条款 → 未同步原因、衔接记录、下一次处理条件 |
 
 ## 只同步变动处
 
@@ -32,4 +52,4 @@ git diff --check
 git status --short --untracked-files=all
 ```
 
-[检查脚本](../../eng/Testing/Test-Documentation.ps1)只解析仓库内文本；直接运行严格报告所有问题，包括[旧材料缺口](migration.md#old-links)。按影响补[静默验证](../verification.md)；不以通过文档检查代替工程验证。
+[检查脚本](../../eng/Testing/Test-Documentation.ps1)只检查文档导航，不判断需求、实现与测试是否一致，不能代替上述同步检查。直接运行严格报告所有问题，包括[旧材料缺口](migration.md#old-links)。按影响补[静默验证](../verification.md)；不以通过文档检查代替工程验证。

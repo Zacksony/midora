@@ -1,0 +1,73 @@
+# GP｜编译、播放与 MIDI 文件正确性
+
+[当前交接](../STATUS.md) · [25 组差异原件](../maintenance/srs-consistency.md#实现差异) · [播放调查原件](../audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md) · [逐项去向](#coverage) · [工程验证](09-Verification.md) · [人工验收](10-Acceptance.md)
+
+2026-12-30 · 计划第 1 版 · 文档基线 `435fbfe`，产品最近变更 `a68110a`。**仅完成任务拆分。软件、SRS、ADR 未改，8 个阶段、33 个小步均未实施；5 批共 15 项人工验收均未交付。**
+
+**建议先做 [GP1](01-Monitoring-Commands.md)**：解除静音报错已有能独立复现的最小输入，不必等范围编译、文件格式或 Worker 重构。随后用 GP2 限定参与和生命周期，再用 GP3 解决两份实曲中途变调。不要等到最后才验证这条路径。
+
+<a id="order"></a>
+
+## 怎么做、什么时候交给用户
+
+| 顺序 | 实施范围与交付结果 | 直接依赖和风险 | 人工验收 |
+|---|---|---|---|
+| [GP1](01-Monitoring-Commands.md) | 解除 Mute/Solo 不再误拒绝合法 MIDI，真正无效的批次仍原子拒绝 | 独立，改动小，失败影响大 | [01](10-Acceptance.md#uat-gp-01) |
+| [GP2](02-Scope-and-Boundaries.md) | 工程引用、显式选轨、空范围、诊断、Root 终点 | 独立；GP3 的参与范围基线 | 与 GP3 合验 |
+| [GP3](03-Channel-State.md) | 普通控制、参数、重置、压力的恢复；从头 / 起播 / 跳转对照 | GP2；跨页和高密度风险高 | [02](10-Acceptance.md#uat-gp-02) |
+| [GP4](04-Mapping-and-Parameters.md) | 逻辑映射、弯音范围、高级参数合法性及存量数据修正 | GP2；用 GP3 复核手写控制 | 与 GP5 合验 |
+| [GP5](05-Program-and-Projection.md) | 音色组、采用与待用状态、恢复承载轨和预载 | GP3、GP4；同步收尾 PM-01 | [03](10-Acceptance.md#uat-gp-03) |
+| [GP6](06-Live-Monitoring.md) | 静音轨仍传控制；切换不误停其他来源 | GP1～5；先过规格、方案两道检查，风险最高 | [04](10-Acceptance.md#uat-gp-04) |
+| [GP7](07-Routing-and-Import.md) | 两个导入入口的目标、分组、固定开头、尾点及报告一致 | 可独立开始；往返复核用 GP2 的终点 | 与 GP8 合验 |
+| [GP8](08-File-Fidelity-and-Review.md) | 无通道 Auto 归档和回读、分文件、风险预检与最终联测 | GP2、GP5、GP7；不依赖 GP6 的实时切换 | [05](10-Acceptance.md#uat-gp-05) |
+
+可按整阶段或小步（如 `GP3b`）下达。小步有回归结果才并入阶段，阶段结束先交证据，表中指定的最后一步再请用户验收。先处理阻塞本批的错误；独立分支可继续，不能由此把前一批记为通过。若 GP6 卡在评审，**可先完成 GP7、GP8 和 05**，后补 04 与交叉回归。GP8 是文件链收尾，不代表未完成的播放问题已解决。
+
+**交付节奏。** GP1 单独交付，让用户先确认阻塞错误消失。GP2/3 共用范围样本，GP4/5 共用事件乐器与音色样本，GP7/8 共用一次导入→导出→回读。GP6 与前面两批的听测隔开：先保证所有轨打开时的控制状态正确，再单独判断静音是否改变它。这样不必让用户对同一组文件反复做底层验证。
+
+<a id="coverage"></a>
+
+## 问题到任务的一对一主责表
+
+左列回到原复现；中列进入实施和自动断言。每个来源编号只在这里指定一个主责，有关联不重复报修。**25 组差异 + 4 条播放记录，不是 29 个独立根因。** Q-SRS 是决定，GAP-SRS 是软件差异，PM 是调查，GP 是实施编号。没有单独的“第 26 组”。
+
+| 证据 | 主责 | 何时算解决 |
+|---|---|---|
+| [GAP-SRS01](../maintenance/srs-consistency.md#gap-srs01usage-引用与工程包读写不一致) | [GP2a](02-Scope-and-Boundaries.md#gp2a) | 错误 Usage 引用不能以“成功但无声”打开或编译 |
+| [GAP-SRS02](../maintenance/srs-consistency.md#gap-srs02显式选轨后仍受未选段影响) | [GP2b](02-Scope-and-Boundaries.md#gp2b) | 只选 A，不让未选 B 延长共享生命周期 |
+| [GAP-SRS03](../maintenance/srs-consistency.md#gap-srs03恢复历史状态时带入范围外诊断) | [GP2c](02-Scope-and-Boundaries.md#gp2c) | 历史状态可回查，过期实例不参与当前诊断 |
+| [GAP-SRS04](../maintenance/srs-consistency.md#gap-srs04非零起点的空范围被当作相交) | [GP2d](02-Scope-and-Boundaries.md#gp2d) | 非零位置的空请求不产音乐、不占 Auto 或逻辑峰值 |
+| [GAP-SRS05](../maintenance/srs-consistency.md#gap-srs05映射值保持不变时模板事件仍可改写目标) | [GP4b](04-Mapping-and-Parameters.md#gp4b) | 映射未变时也不能漏出模板值或错误的 PC |
+| [GAP-SRS06](../maintenance/srs-consistency.md#gap-srs06同一目标的逻辑参数映射提前检查越界) | [GP4a](04-Mapping-and-Parameters.md#gp4a) | 同目标逻辑映射组只在最后做目标越界与取整 |
+| [GAP-SRS07](../maintenance/srs-consistency.md#gap-srs07同一-tick-的状态优先级被当成发送顺序) | [GP5b](05-Program-and-Projection.md#gp5b) | 分字段取胜，再按组内依赖发送；保留真正倒序检查 |
+| [GAP-SRS08](../maintenance/srs-consistency.md#gap-srs08弯音范围的分量映射未取到完整事件中的原值) | [GP4d](04-Mapping-and-Parameters.md#gp4d) | 弯音范围整值与分量共享有效状态 |
+| [GAP-SRS09](../maintenance/srs-consistency.md#gap-srs09中途恢复把待用-bank-错当成当前-pc-采用的-bank) | [GP5c](05-Program-and-Projection.md#gp5c) | 恢复已采用音色，再放回待用 Bank |
+| [GAP-SRS10](../maintenance/srs-consistency.md#gap-srs10共享-root-的通道恢复消息被拆到不同-mtrk) | [GP5d](05-Program-and-Projection.md#gp5d) | 派生通道恢复集中承载，执行来源不变 |
+| [GAP-SRS11](../maintenance/srs-consistency.md#gap-srs11纯-midi-的完整-rpn--nrpn-写入被当作独立-cc-恢复) | [GP3b](03-Channel-State.md#gp3b) | 跨页跨轨恢复各参数及续写目标 |
+| [GAP-SRS12](../maintenance/srs-consistency.md#gap-srs12预载清单可能漏掉当前真正采用的音色) | [GP5e](05-Program-and-Projection.md#gp5e) | 合成计划按实际生效音色预载 |
+| [GAP-SRS13](../maintenance/srs-consistency.md#gap-srs13跨轨兼容检查漏报误报且汇总缺少计数) | [GP8c](08-File-Fidelity-and-Review.md#gp8c) | 按最终文件逐 Root 汇总真实跨轨风险 |
+| [GAP-SRS14](../maintenance/srs-consistency.md#gap-srs14参数增减命令与重置分界恢复有误) | [GP3c](03-Channel-State.md#gp3c) | 增减、命令、重置与持有值分开 |
+| [GAP-SRS15](../maintenance/srs-consistency.md#gap-srs15纯-midi-中途恢复遗漏通道压力) | [GP3d](03-Channel-State.md#gp3d) | 恢复通道压力，不补历史逐键压力 |
+| [GAP-SRS16](../maintenance/srs-consistency.md#gap-srs16高级-rpn-仍允许编号-16383nrpn-仍用自身选择器收尾) | [GP4c](04-Mapping-and-Parameters.md#gp4c) | 高级参数号、数据域与 RPN Null 分离 |
+| [GAP-SRS17](../maintenance/srs-consistency.md#gap-srs17通用-rpn-0-绕过弯音范围的合法性检查) | [GP4c](04-Mapping-and-Parameters.md#gp4c) | 通用 RPN 0 低位也只允许 0～99 |
+| [GAP-SRS18](../maintenance/srs-consistency.md#gap-srs18bank-两个入口未统一取值同层竞争也未报错) | [GP5a](05-Program-and-Projection.md#gp5a) | Bank 同层双入口争用报错，跨层按分量覆盖 |
+| [GAP-SRS19](../maintenance/srs-consistency.md#gap-srs19独立的参数选择与数据字节被逐号补零) | [GP3a](03-Channel-State.md#gp3a) | 独立选择和数据字节不能按用过的编号补零 |
+| [GAP-SRS20](../maintenance/srs-consistency.md#gap-srs20没有分配-unit-的-auto-root-误用停用的-fixed-地址) | [GP8a](08-File-Fidelity-and-Review.md#gp8a) | 未分配 Auto 不借地址，归档、轨尾和回读一致 |
+| [GAP-SRS21](../maintenance/srs-consistency.md#gap-srs21文件打散-auto-成员后导入失败) | [GP7b](07-Routing-and-Import.md#gp7b) | 打散的 Auto 组保原序并按规则回退 |
+| [GAP-SRS22](../maintenance/srs-consistency.md#gap-srs22轨尾真实事件被丢弃或藏在段外) | [GP7d](07-Routing-and-Import.md#gp7d) | 按派生轨容纳 EOT 点，报告按正确对象汇总 |
+| [GAP-SRS23](../maintenance/srs-consistency.md#gap-srs23自动初始化与用户同值消息混淆) | [GP7c](07-Routing-and-Import.md#gp7c) | 只消费一次可核实固定开头，保留用户同值消息 |
+| [GAP-SRS24](../maintenance/srs-consistency.md#gap-srs24文本先于模式消息时两种导入的归属不同) | [GP7a](07-Routing-and-Import.md#gp7a) | 先查全实际地址，再归属无定向文本 |
+| [GAP-SRS25](../maintenance/srs-consistency.md#gap-srs25同一-root-结束时的-cc120-随请求终点变化) | [GP2e](02-Scope-and-Boundaries.md#gp2e) | 真实 Root 硬终点只做一次规定清理 |
+| [PM-01](../audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#pm-01) | [GP3e](03-Channel-State.md#gp3e) | 全开播放控制状态的等价性；GP4、GP5 合回归后才完整签收 |
+| [PM-02](../audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#pm-02) | [GP1a](01-Monitoring-Commands.md#gp1a) | 常规与监听恢复共用 NOFX 音频准入，GP1b 验提交 |
+| [PM-03](../audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#pm-03) | [GP6b](06-Live-Monitoring.md#gp6b) | 所有参与来源的可播放非音符照传；动态切换也成立 |
+| [PM-04](../audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#pm-04) | [GP6c](06-Live-Monitoring.md#gp6c) | 切换按真实边界交接，未操作来源不因全局重置断音或丢状态 |
+
+[PM 报告的 P1～P4](../audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#plan) 分别落在 GP1、GP2～5、GP6a/b、GP6c/d。PM-T01/02 在 GP3、GP5，T03 在 GP1，T04/05 在 GP6。保留原失败和反例；过一个最小例不能关闭整组。每次实施在对应阶段页追加修前、修后和未跑项，见[证据格式](09-Verification.md#record)。
+
+## 决定和范围
+
+- [Q-SRS01～28 原答](../maintenance/srs-consistency.md#决策进度)及 [SRS 正文和 INV](../Midora-SRS-Initial-Release-v0.1/22-Requirement-Locator-and-Cross-System-Invariants.md) 已确定。按各题**确认状态**执行，尤其 14 B、20 补充答复、23 B、26 A、27 A、28 B。旧对照中已正常的行为是保护项，不把 28 题全部重做。
+- [Q-PM01 不适用，Q-PM02 A](../audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#questions)。监听不改音符事件过滤、配对与关音规则。GP2 的既有硬边界和 GP7 的文件保真仍要验，但不借此重设 Note 语义。**PM-03 是唯一明确要变更旧监听要求的项目**；[已确认但未同步](../alignment.md#srs-pending)。实施 [GP6a](06-Live-Monitoring.md#gp6a) 时按[长期授权](../../AGENTS.md#1-事实来源与语言)与 [§21.4 范围变更规则](../Midora-SRS-Initial-Release-v0.1/21-Initial-Release-Scope-Boundaries-and-Change-Control.md#214-范围变更规则)先同步已确认部分，无需重复询问。计划本身不是现行规格。其余按既定要求纠错。
+- 不改 `.midora` 格式，不恢复 [VI-f～i](../Midora-Editing-and-Playback-2026-12-21/17-Batch-VI-Implementation-Plan.md#deferred) 的加速、无缝循环或交接计划，不重开既有 UAT、逻辑参数点模型、阶段 D 等。音频正确性仍须保护已交付的冷/热播放、停止、缓存和资源上限。
+- **当前没有需重答的产品题。** 新证据若迫使改变听感、兼容或工作流，在对应任务页新增稳定编号、实例、选项、建议和代价、用户原答及状态，未确认前停止该分支。技术细节（如无通道标记二进制布局）由实施前的设计记录和测试约束，不在此预批协议。

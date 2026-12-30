@@ -4,6 +4,10 @@
 
 先查 [任务约束](../rules/audio.md) 与 [§13 播放和预览](../Midora-SRS-Initial-Release-v0.1/13-Playback-and-Preview.md)，再按编号找决定。若只问现在还需做什么，读[当前交接](../STATUS.md)和 [人工合并批](../Midora-Editing-and-Playback-2026-12-21/19-Batch-VI-Verification.md#uat)。本页链接不授权接触设备、实窗、外部音色库或样本。
 
+## PM：中途起播与共享监听
+
+[调查与复现](Midora-Playback-Range-and-Monitoring-2026-12-30.md)：从中途播和 Seek 的真实控制器状态、解除 Mute/Solo 的入队错误、静音轨非音符新要求及其他轨持续音被切断。[修复与复验建议](Midora-Playback-Range-and-Monitoring-2026-12-30.md#plan) · [Q-PM01～02](Midora-Playback-Range-and-Monitoring-2026-12-30.md#questions)。仅调查，未实施。
+
 ## DX2：停止后很快重播
 
 [Q-AUD32 原答与实验边界](../Midora-Editing-and-Playback-2026-12-21/28-Batch-VI-d0.md#follow-up) → [§13.14.9 已停流设备的短时复用](../Midora-SRS-Initial-Release-v0.1/13-Playback-and-Preview.md#13149-已停流设备的短时复用)、[INV-137](../Midora-SRS-Initial-Release-v0.1/22-Requirement-Locator-and-Cross-System-Invariants.md#221-跨系统不变量) → [ADR-AUDIO-028](Midora-Audio-Backend-Architecture-Decisions.md#1019-adr-audio-028dx2同一工程会话内短留已停流的-wasapi-连接2026-12-29) → [DX2 最终对照与实机边界](../Midora-Editing-and-Playback-2026-12-21/31-DX2-Stopped-Output.md) §3～5 → [UAT-EP-09.f、h](../Midora-Editing-and-Playback-2026-12-21/19-Batch-VI-Verification.md#uat)。正式播放及正式试听可在同会话重验连接；不是静置预渲染。纯音高反馈、首次或超时不套用收益；主窗排队另看 §3.4。
