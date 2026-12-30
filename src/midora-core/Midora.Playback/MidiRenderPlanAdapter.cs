@@ -151,7 +151,7 @@ public static class MidiRenderPlanAdapter
             {
                 if ((eventIndex & 1023) == 0) cancellationToken.ThrowIfCancellationRequested();
                 CanonicalAudioUnitEvent value = fragmentEvents[eventIndex];
-                if (!IsSupportedByInitialReleaseAudioProjection(value.Message))
+                if (IsIgnoredByNoFx(value.Message))
                 {
                     continue;
                 }
@@ -265,7 +265,7 @@ public static class MidiRenderPlanAdapter
         foreach (CanonicalMidiRenderEvent value in orderedRenderEvents)
         {
             if (value.ChannelModeSystemExclusive is null
-                && !IsSupportedByInitialReleaseAudioProjection(value.Message))
+                && IsIgnoredByNoFx(value.Message))
             {
                 continue;
             }
@@ -514,9 +514,10 @@ public static class MidiRenderPlanAdapter
             fingerprint);
     }
 
-    internal static bool IsSupportedByInitialReleaseAudioProjection(MidiMessage message)
-        => message.MessageType != MidiMessageType.ControlChange
-            || message.Byte1 is not (91 or 93);
+    // Valid Pure MIDI data, including a zero send level. This is an audio-only
+    // omission, not a general filter for unsupported or malformed messages.
+    internal static bool IsIgnoredByNoFx(MidiMessage message) =>
+        message.MessageType == MidiMessageType.ControlChange && message.Byte1 is 91 or 93;
 
     internal static int ResolveMonitoringSourceIndex(
         SourceReference source,

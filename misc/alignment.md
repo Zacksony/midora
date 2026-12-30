@@ -10,9 +10,11 @@
 
 **2026-12-30 · PM-03｜已确认但未同步。** [用户要求](audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#pm-03)：Mute 和因 Solo 被过滤的轨继续提供可播放非音符。它与 §13.10.4、13.10.10、23.4.3、23.13.3 的旧过滤规则冲突，不回写成原 Q-SRS 答案。按[第一轮决策](audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#questions)，音符事件不改；静音来源显式写入的 CC120/123 在原 Tick 执行，历史清音不重播。
 
-**原因与补齐时点：** 当前仅调查和排期，尚未启动 [GP6a](Midora-Correctness-2026-12-30/06-Live-Monitoring.md#gp6a)。实施该步时依据[长期授权](../AGENTS.md#1-事实来源与语言)先同步已确认部分，不再另请修订许可。PM-01、02、04 属现有规则下的正确性调查，非 ADR 替代或 VI-f 复工。
+**原因与补齐时点：** 静音轨继续发送非音符尚未启动，实施 [GP6a](Midora-Correctness-2026-12-30/06-Live-Monitoring.md#gp6a) 时依据[长期授权](../AGENTS.md#1-事实来源与语言)先同步已确认部分，不再另请修订许可。PM-01、02、04 属现有规则下的正确性问题，不代表 VI-f 复工。
 
 ## 已衔接
+
+**2026-12-30 · PM-02 / GP1｜无需更新。** [修复和复验](Midora-Correctness-2026-12-30/01-Monitoring-Commands.md#gp1-evidence)落实 §13.10、§13.12.6、§23.13.2 已有音频边界，§14.12 的 SMF 规则不变。[ADR-AUDIO-029](audio/Midora-Audio-Backend-Architecture-Decisions.md#gp1-handoff) 仅约束运行时交接；无需改 00、22 或项目格式。PM-03 仍见上项。
 
 **2026-12-30 · SRS 同步检查与长期授权｜已同步。** 用户确认的[根 §1](../AGENTS.md#1-事实来源与语言)和[§5](../AGENTS.md#srs-sync)已接入[第 00 章文控](Midora-SRS-Initial-Release-v0.1/00-Table-of-Contents-and-Document-Control.md#2026-12-30-修订摘要)及实施、验证和交接记录。仅调整仓库流程；§2.9、§21.4、§22 的 INV 和主题索引、产品 ADR 均无需改动。
 

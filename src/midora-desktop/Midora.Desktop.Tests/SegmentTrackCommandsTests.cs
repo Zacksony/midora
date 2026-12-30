@@ -368,7 +368,9 @@ public sealed class SegmentTrackCommandsTests(ITestOutputHelper output)
     [InlineData(false, true)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public async Task RejectedMonitoringRevertsTrackAndSharedSwitchesInBothViews(bool group, bool solo)
+    [InlineData(false, false, true)]
+    [InlineData(false, true, true)]
+    public async Task RejectedMonitoringRevertsTrackAndSharedSwitchesInBothViews(bool group, bool solo, bool batch = false)
     {
         string font = Path.Combine(Path.GetTempPath(), $"midora-monitor-{Guid.NewGuid():N}.sf2");
         using (File.Create(font)) { }
@@ -398,7 +400,9 @@ public sealed class SegmentTrackCommandsTests(ITestOutputHelper output)
             playback.SetValue(context, controller);
             void Switch(bool enabled)
             {
-                if (group && solo) session.SetSharedGroupSolo(root, enabled);
+                if (batch && !enabled) session.ResetAllTrackMonitoringStates();
+                else if (batch) session.SetTracksMonitoringState([first.Id, p.PureMidiTracks[1].Id], true, solo);
+                else if (group && solo) session.SetSharedGroupSolo(root, enabled);
                 else if (group) session.SetSharedGroupMuted(root, enabled);
                 else if (solo) session.SetTrackSolo(first.Id, enabled);
                 else session.SetTrackMuted(first.Id, enabled);
@@ -424,7 +428,9 @@ public sealed class SegmentTrackCommandsTests(ITestOutputHelper output)
                     var flags = arrangement.TrackHeaders.Monitoring ?? rows.LaneStates;
                     Assert.Equal(!group && enabled ? solo ? TimelineLaneState.Solo : TimelineLaneState.Muted
                         : TimelineLaneState.None, flags[2]);
-                    Assert.Equal(TimelineLaneState.None, flags[3]);
+                    Assert.Equal(batch && enabled ? flags[2] : TimelineLaneState.None, flags[3]);
+                    Assert.Equal(batch && enabled && solo, session.IsTrackSolo(p.PureMidiTracks[1].Id));
+                    Assert.Equal(batch && enabled && !solo, session.IsTrackMuted(p.PureMidiTracks[1].Id));
                 }
                 var shown = arrangement.TrackHeaders.Monitoring;
                 fake.Reject = true;

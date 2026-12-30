@@ -194,6 +194,69 @@ public sealed class SharedAudioWorkerControlTests
     }
 
     [Fact]
+    public void MonitoringCoalescingNeverSplitsTheNextPublishedSnapshot()
+    {
+        using var sender = SharedAudioWorkerControl.Create($"Midora.Audio.Control.Test.{Guid.NewGuid():N}");
+        using var worker = SharedAudioWorkerControl.Open(sender.Name);
+        var pending = new MidiMonitoringCommand[SharedAudioWorkerControl.CommandCapacity];
+        Array.Fill(pending, MidiMonitoringCommand.DisableSource(0));
+        Assert.True(sender.TryEnqueueMonitoringCommands(pending.AsSpan(0, pending.Length - 1)));
+        Assert.True(worker.TryDequeuePlaybackCommand(pending, out var first, out int count));
+        Assert.Equal(AudioWorkerControlCommandKind.Monitoring, first.Kind);
+        Assert.Equal(pending.Length - 1, count);
+
+        MidiMonitoringCommand[] replacement = [
+            MidiMonitoringCommand.EnableSource(0),
+            MidiMonitoringCommand.Send(3, MidiMessage.ControlChange(5, 11, 43))
+        ];
+        Assert.True(sender.TryEnqueueMonitoringCommands(replacement));
+        Assert.False(worker.TryDequeueMonitoringCommands(pending.AsSpan(count), out int added));
+        Assert.Equal(0, added);
+        Assert.Equal(MidiMonitoringCommand.DisableSource(0), pending[^1]);
+        Assert.False(WorkerMonitoringBatch.TryCollect(worker, pending, ref count, 0, false, out bool deferred));
+        Assert.True(deferred);
+        Assert.Equal(pending.Length - 1, count);
+        Assert.True(WorkerMonitoringBatch.TryCollect(worker, pending, ref count, 0, true, out deferred));
+        Assert.False(deferred);
+        Assert.Equal(replacement, pending[..count]);
+        Assert.False(worker.TryDequeue(out _));
+    }
+
+    [Fact]
+    public void FullMonitoringSnapshotsCanHandOffAtTheSameFrontierOrYieldToStop()
+    {
+        using var sender = SharedAudioWorkerControl.Create($"Midora.Audio.Control.Test.{Guid.NewGuid():N}");
+        using var worker = SharedAudioWorkerControl.Open(sender.Name);
+        var pending = new MidiMonitoringCommand[SharedAudioWorkerControl.CommandCapacity];
+        var source = new MidiMonitoringCommand[pending.Length];
+        for (int i = 0; i < source.Length; i++) source[i] = MidiMonitoringCommand.DisableSource(i);
+        Assert.True(sender.TryEnqueueBufferingRecovery(100, 1));
+        Assert.True(worker.TryDequeuePlaybackCommand(pending, out var recovery, out int count));
+        Assert.Equal(AudioWorkerControlCommandKind.BufferingRecoveryPrepare, recovery.Kind);
+        Assert.Equal(0, count);
+        Assert.True(sender.TryEnqueueMonitoringCommands(source));
+        Assert.True(worker.TryDequeuePlaybackCommand(pending, out var first, out count));
+        Assert.Equal(source[0], first.MonitoringCommand);
+        Assert.Equal(source.Length, count);
+        Assert.Equal(source, pending);
+        Array.Reverse(source);
+        Assert.True(sender.TryEnqueueMonitoringCommands(source));
+        Assert.True(WorkerMonitoringBatch.TryCollect(worker, pending, ref count, 1, true, out _));
+        Assert.Equal(source.Length, count);
+        Assert.Equal(source, pending);
+
+        Assert.True(sender.TryEnqueueBufferingRecovery(120, 2));
+        Assert.True(sender.TryEnqueueMonitoringCommands([MidiMonitoringCommand.EnableSource(0)]));
+        Assert.True(sender.TryEnqueueStop(flush: false));
+        Assert.False(WorkerMonitoringBatch.TryCollect(worker, pending, ref count, 2, false, out bool deferred));
+        Assert.True(deferred);
+        Assert.True(worker.TryDequeuePendingStop(out bool flush));
+        Assert.False(flush);
+        Assert.False(worker.TryDequeuePlaybackCommand(pending, out _, out count));
+        Assert.Equal(0, count);
+    }
+
+    [Fact]
     public void MonitoringColdStartRetiresOnlyObsoleteRecoveryRepliesWithoutReorderingCommands()
     {
         using SharedAudioWorkerControl producer = SharedAudioWorkerControl.Create($"Midora.Audio.Control.Test.{Guid.NewGuid():N}");
@@ -394,6 +457,92 @@ public sealed class SharedAudioWorkerControlTests
         Assert.False(consumer.TryDequeue(out _));
     }
 
+    [Theory]
+    [InlineData(91)]
+    [InlineData(93)]
+    public void InvalidLastEffectCommandNeverCommitsItsValidPrefix(byte cc)
+    {
+        using var sender = SharedAudioWorkerControl.Create($"Midora.Audio.Control.Test.{Guid.NewGuid():N}");
+        using var worker = SharedAudioWorkerControl.Open(sender.Name);
+        using var mapping = MemoryMappedFile.OpenExisting(sender.Name);
+        using var view = mapping.CreateViewAccessor();
+        var enable = MidiMonitoringCommand.EnableSource(7);
+        var forbidden = MidiMessage.ControlChange(5, cc, 0);
+        Assert.Equal("command", Assert.Throws<ArgumentException>(() => sender.TryEnqueueMonitoringCommands(
+            [enable, MidiMonitoringCommand.Send(3, forbidden)])).ParamName);
+        Assert.Equal(0, view.ReadInt64(72));
+        Assert.Equal(0, view.ReadInt64(80));
+
+        var valid = MidiMessage.ControlChange(5, 11, cc);
+        var restore = MidiMonitoringCommand.Send(3, valid);
+        Assert.True(sender.TryEnqueueMonitoringCommands([enable, restore]));
+        // Corrupt just the second wire record after publication (control v10).
+        const long secondMessage = 128 + 24 + 8;
+        view.Write(secondMessage, forbidden.PackedValue);
+        var batch = new MidiMonitoringCommand[SharedAudioWorkerControl.CommandCapacity];
+        Assert.Throws<InvalidDataException>(() => worker.TryDequeuePlaybackCommand(batch, out _, out _));
+        Assert.Equal(0, view.ReadInt64(72));
+        Assert.Equal(2, view.ReadInt64(80));
+        view.Write(secondMessage, valid.PackedValue);
+        Assert.True(worker.TryDequeuePlaybackCommand(batch, out _, out int count));
+        Assert.Equal([enable, restore], batch[..count]);
+        Assert.False(worker.HasQueuedCommands());
+    }
+
+    [Fact]
+    public async Task ConcurrentMonitoringPublicationsAreNeverTornOrReorderedAcrossWrap()
+    {
+        using var sender = SharedAudioWorkerControl.Create($"Midora.Audio.Control.Test.{Guid.NewGuid():N}");
+        using var worker = SharedAudioWorkerControl.Open(sender.Name);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var batch = new MidiMonitoringCommand[SharedAudioWorkerControl.CommandCapacity];
+        const int changes = 12_000;
+        Task producer = Task.Factory.StartNew(() =>
+        {
+            var pair = new MidiMonitoringCommand[2];
+            for (int i = 0; i < changes; i++)
+            {
+                pair[0] = MidiMonitoringCommand.EnableSource(i);
+                pair[1] = MidiMonitoringCommand.Send(3, MidiMessage.ControlChange(5, 11, (byte)(i % 128)));
+                while (!sender.TryEnqueueMonitoringCommands(pair))
+                {
+                    stop.Token.ThrowIfCancellationRequested();
+                    Thread.Yield();
+                }
+            }
+        }, stop.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        try
+        {
+            for (int received = 0; received < changes;)
+            {
+                if (!worker.TryDequeuePlaybackCommand(batch, out var first, out int count))
+                {
+                    if (producer.IsFaulted) await producer;
+                    stop.Token.ThrowIfCancellationRequested();
+                    Thread.Yield();
+                    continue;
+                }
+                Assert.Equal(AudioWorkerControlCommandKind.Monitoring, first.Kind);
+                Assert.Equal(0, count % 2);
+                Assert.InRange(count, 2, batch.Length);
+                for (int i = 0; i < count; i += 2, received++)
+                {
+                    Assert.Equal(MidiMonitoringCommand.EnableSource(received), batch[i]);
+                    Assert.Equal(MidiMonitoringCommand.Send(3, MidiMessage.ControlChange(5, 11, (byte)(received % 128))),
+                        batch[i + 1]);
+                }
+            }
+            await producer;
+            Assert.False(worker.HasQueuedCommands());
+        }
+        finally
+        {
+            stop.Cancel();
+            try { await producer; }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        }
+    }
+
     [Fact]
     public void RuntimeCommandTransferAllocatesNoManagedMemoryAfterWarmup()
     {
@@ -406,8 +555,12 @@ public sealed class SharedAudioWorkerControlTests
         ReadOnlySpan<MidiMonitoringCommand> commands =
             System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref command, 1);
 
+        var pending = new MidiMonitoringCommand[SharedAudioWorkerControl.CommandCapacity];
         Assert.True(producer.TryEnqueueMonitoringCommands(commands));
         Assert.True(consumer.TryDequeue(out _));
+        Assert.True(producer.TryEnqueueMonitoringCommands(commands));
+        Assert.True(consumer.TryDequeuePlaybackCommand(pending, out _, out int warmupCount));
+        Assert.False(WorkerMonitoringBatch.TryCollect(consumer, pending, ref warmupCount, 0, false, out _));
         long before = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < 10_000; i++)
         {
@@ -420,6 +573,10 @@ public sealed class SharedAudioWorkerControlTests
                 || actual.MonitoringCommand.ZeroBasedPortNumber != command.ZeroBasedPortNumber
                 || actual.MonitoringCommand.SourceEnabled != command.SourceEnabled
                 || actual.MonitoringCommand.Message.PackedValue != command.Message.PackedValue
+                || !producer.TryEnqueueMonitoringCommands(commands)
+                || !consumer.TryDequeuePlaybackCommand(pending, out var head, out int count)
+                || head.Kind != actual.Kind || count != 1 || pending[0].Message.PackedValue != command.Message.PackedValue
+                || WorkerMonitoringBatch.TryCollect(consumer, pending, ref count, 0, false, out _)
                 || !producer.TryEnqueueBufferingRecovery(i + 2L, i + 1L)
                 || !consumer.TryDequeue(out var recovery)
                 || recovery.Kind != AudioWorkerControlCommandKind.BufferingRecoveryPrepare

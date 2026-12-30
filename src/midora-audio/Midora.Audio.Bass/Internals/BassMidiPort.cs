@@ -353,6 +353,11 @@ public sealed unsafe class BassMidiRenderer
 
     internal int UnitStreamCountForDiagnostics => _units.Length;
 
+    // Only polled by the control thread after publishing a monitoring
+    // replacement. The render thread releases each slot after applying it.
+    internal bool HasPendingMonitoringCommands =>
+        Volatile.Read(ref _monitoringCommandReadPosition) != Volatile.Read(ref _monitoringCommandWritePosition);
+
     internal void FinalizeCacheCapture()
     {
         _cacheIo?.CompleteWritesAndWait(discardJournal: _cacheCaptureInvalidated);
@@ -416,11 +421,15 @@ public sealed unsafe class BassMidiRenderer
         return value;
     }
 
-    public void EnqueueMonitoringCommands(ReadOnlySpan<MidiMonitoringCommand> commands)
+    public void EnqueueMonitoringCommands(ReadOnlySpan<MidiMonitoringCommand> commands) =>
+        QueueMonitoringCommands(commands, resetFrame: null);
+
+    private void QueueMonitoringCommands(ReadOnlySpan<MidiMonitoringCommand> commands, long? resetFrame)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (commands.IsEmpty)
         {
+            if (resetFrame.HasValue) SeekForMonitoringColdStart(resetFrame.Value);
             return;
         }
 
@@ -434,11 +443,16 @@ public sealed unsafe class BassMidiRenderer
                 throw new InvalidOperationException("The bounded MIDI monitoring command queue is full.");
             }
 
+            if (resetFrame.HasValue) SeekForMonitoringColdStart(resetFrame.Value);
             for (int i = 0; i < commands.Length; i++)
             {
                 _monitoringCommands[(int)((write + i) % MonitoringCommandQueueCapacity)] = commands[i];
             }
             Volatile.Write(ref _monitoringCommandWritePosition, write + commands.Length);
+            // A cold start owns the paused renderer. At the exclusive end
+            // there will be no next raw block to consume this publication.
+            if (resetFrame == _plan.TotalFrameCount && !ApplyPendingMonitoringCommands())
+                throw new MidoraAudioException($"Terminal monitoring handoff failed ({_fault.Code}).");
         }
     }
 
@@ -607,7 +621,7 @@ public sealed unsafe class BassMidiRenderer
         }
     }
 
-    internal void SeekForMonitoringColdStart(long producerFrontierFrame)
+    private void SeekForMonitoringColdStart(long producerFrontierFrame)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (Volatile.Read(ref _pullActive) != 0
@@ -656,19 +670,13 @@ public sealed unsafe class BassMidiRenderer
 
     void IPlaybackSpanFallbackSource.ResetForMonitoringColdStart(
         long producerFrontierFrame,
-        ReadOnlySpan<MidiMonitoringCommand> commands)
-    {
-        SeekForMonitoringColdStart(producerFrontierFrame);
-        EnqueueMonitoringCommands(commands);
-    }
+        ReadOnlySpan<MidiMonitoringCommand> commands) =>
+        QueueMonitoringCommands(commands, producerFrontierFrame);
 
     void IMonitoringResettableRenderSource.ResetForMonitoringColdStart(
         long producerFrontierFrame,
-        ReadOnlySpan<MidiMonitoringCommand> commands)
-    {
-        SeekForMonitoringColdStart(producerFrontierFrame);
-        EnqueueMonitoringCommands(commands);
-    }
+        ReadOnlySpan<MidiMonitoringCommand> commands) =>
+        QueueMonitoringCommands(commands, producerFrontierFrame);
 
     private FillOutputResult FillOutputStagingBuffer()
     {

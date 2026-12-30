@@ -2,13 +2,13 @@
 
 [文档入口](README.md) · [按需求查证](workstreams.md) · [规格衔接](alignment.md)
 
-核对至 **2026-12-30，产品基线 `a68110a`**。这里只写影响接续的变化。实际开工范围、实窗、实时音频、外部样本及发布仍需当次明确授权。
+核对至 **2026-12-30，`338086e` 基线上的 GP1 验收**。这里只写影响接续的变化。实际开工范围、实窗、实时音频、外部样本及发布仍需当次明确授权。
 
-## GP 正确性修复 · 已拆分，未实施
+## GP 正确性修复 · GP1 已验收，下一步 GP2
 
-[8 阶段计划](Midora-Correctness-2026-12-30/README.md#order)合并下列 SRS 差异与 PM 调查。建议先做 [GP1：解除 Mute / Solo 时报错](Midora-Correctness-2026-12-30/01-Monitoring-Commands.md)，再做范围与通道恢复。[5 批人工验收](Midora-Correctness-2026-12-30/10-Acceptance.md)均未交付。每批按[根 §5](../AGENTS.md#srs-sync)记录 SRS 同步结论。[GP6a](Midora-Correctness-2026-12-30/06-Live-Monitoring.md#gp6a) 实施时先同步已确认的监听规则，无需重复申请修订许可，不阻塞 GP1～5 和文件链。
+[GP1 工程复验](Midora-Correctness-2026-12-30/01-Monitoring-Commands.md#gp1-evidence)：统一合法 CC91/93 的音频投影，补强批次及代次交接。Cyber Night 解除 Mute、Solo 失败分别从 49/235、4/5 降至 0；此数据取自离线命令复测。[UAT-GP-01.a～b](Midora-Correctness-2026-12-30/10-Acceptance.md#uat-gp-01-result) 已由用户确认全部通过。按[根 §5](../AGENTS.md#srs-sync)核对，SRS 无需更新。[后续计划](Midora-Correctness-2026-12-30/README.md#order)从 GP2 开始，GP2、3 合验；[GP6a](Midora-Correctness-2026-12-30/06-Live-Monitoring.md#gp6a) 实施时先同步已确认的监听规则，无需重复申请修订许可。
 
-## PM 播放正确性 · 已调查，未实施
+## PM 播放正确性 · PM-02 已关闭，01、03、04 未实施
 
 [PM-01～04](audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md)：两份实曲都复现弯音范围恢复错误；解除过滤时报错定位到合法 Pure MIDI CC91/93 绕过音频投影；另发现监听切换可重置未操作轨的长音。用户已要求静音轨继续提供非音符消息，旧 §13.10 仍待衔接。[Q-PM01](audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#q-pm01) 不适用，不改音符事件；[Q-PM02](audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#q-pm02) 已选 A，显式 CC120/123 按原 Tick 执行，不补发历史清音命令。[实施建议](audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#plan) 不改变 VI 延期安排。
 

@@ -548,9 +548,28 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
         return true;
     }
 
-    public bool TryDequeue(out AudioWorkerControlCommand command)
+    public bool TryDequeue(out AudioWorkerControlCommand command) =>
+        TryDequeueCore(default, out command, out _);
+
+    // A playback reader must never release just the head of a monitoring
+    // batch. A writer could immediately reuse that slot for another batch.
+    internal bool TryDequeuePlaybackCommand(
+        Span<MidiMonitoringCommand> monitoring,
+        out AudioWorkerControlCommand command,
+        out int monitoringCount)
+    {
+        if (monitoring.Length < CommandCapacity)
+            throw new ArgumentException("Playback requires space for a full command ring.", nameof(monitoring));
+        return TryDequeueCore(monitoring, out command, out monitoringCount);
+    }
+
+    private bool TryDequeueCore(
+        Span<MidiMonitoringCommand> monitoring,
+        out AudioWorkerControlCommand command,
+        out int monitoringCount)
     {
         using ViewLease lease = new(this);
+        monitoringCount = 0;
         long read = Int64At(CommandReadPositionOffset);
         long write = Volatile.Read(ref Int64At(CommandWritePositionOffset));
         ValidateCommandRingPositions(read, write);
@@ -561,6 +580,8 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
         }
 
         command = ReadCommand(read);
+        if (!monitoring.IsEmpty && command.Kind == AudioWorkerControlCommandKind.Monitoring)
+            return ReadMonitoringPrefix(read, write, monitoring, out monitoringCount, out _, 0);
         Volatile.Write(ref Int64At(CommandReadPositionOffset), read + 1);
         return true;
     }
@@ -626,27 +647,60 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
     /// published monitoring changes; their original order is preserved so they
     /// can share one renderer cold start. Only after the callback is stopped
     /// and its ring reset may a cold start retire replies to obsolete latches.
+    /// If the entire observed prefix does not fit, nothing is dequeued.
     /// </summary>
     public bool TryDequeueMonitoringCommands(
         Span<MidiMonitoringCommand> destination,
         out int commandCount,
         long discardRecoveriesThrough = 0)
     {
+        if (destination.IsEmpty)
+            throw new ArgumentException("A monitoring dequeue destination must not be empty.", nameof(destination));
+        return TryDequeueMonitoringCommands(destination, out commandCount, out _, discardRecoveriesThrough);
+    }
+
+    internal bool TryDequeueMonitoringCommands(
+        Span<MidiMonitoringCommand> destination,
+        out int commandCount,
+        out bool deferred,
+        long discardRecoveriesThrough = 0)
+    {
         using ViewLease lease = new(this);
         ArgumentOutOfRangeException.ThrowIfNegative(discardRecoveriesThrough);
-        if (destination.IsEmpty)
-        {
-            throw new ArgumentException(
-                "A monitoring dequeue destination must not be empty.",
-                nameof(destination));
-        }
 
         long read = Int64At(CommandReadPositionOffset);
         long write = Volatile.Read(ref Int64At(CommandWritePositionOffset));
         ValidateCommandRingPositions(read, write);
+        return ReadMonitoringPrefix(read, write, destination, out commandCount, out deferred, discardRecoveriesThrough);
+    }
+
+    private bool ReadMonitoringPrefix(
+        long read, long write, Span<MidiMonitoringCommand> destination,
+        out int commandCount, out bool deferred, long discardRecoveriesThrough)
+    {
         commandCount = 0;
+        deferred = false;
+        // There are no individual batch lengths in v10. Only a published
+        // write position or a non-monitoring boundary can end a batch.
+        if (write - read > destination.Length)
+        {
+            int required = 0;
+            for (long i = read; i < write; i++)
+            {
+                AudioWorkerControlCommand next = ReadCommand(i);
+                if (next.Kind == AudioWorkerControlCommandKind.BufferingRecoveryPrepare
+                    && next.RecoveryUnderrunCount <= discardRecoveriesThrough)
+                    continue;
+                if (next.Kind != AudioWorkerControlCommandKind.Monitoring) break;
+                if (++required > destination.Length)
+                {
+                    deferred = true;
+                    return false;
+                }
+            }
+        }
         long cursor = read;
-        while (cursor < write && commandCount < destination.Length)
+        while (cursor < write)
         {
             AudioWorkerControlCommand command = ReadCommand(cursor);
             if (command.Kind == AudioWorkerControlCommandKind.BufferingRecoveryPrepare

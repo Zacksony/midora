@@ -115,7 +115,7 @@ internal sealed partial class CanonicalMidiRenderEventPageProvider :
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (value.ChannelModeSystemExclusive is null
-                && !MidiRenderPlanAdapter.IsSupportedByInitialReleaseAudioProjection(value.Message))
+                && MidiRenderPlanAdapter.IsIgnoredByNoFx(value.Message))
                 continue;
             if (_audibleTrackIds is not null
                 && value.TrackId != default

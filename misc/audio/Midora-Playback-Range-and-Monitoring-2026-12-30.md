@@ -4,6 +4,8 @@
 
 2026-12-30（本机日期）｜仓库 `435fbfe`，软件最近变更 `a68110a`。**本轮只调查和记档。以下是现版的失败证据和修复建议，不是已交付修复。** 未改 SRS、ADR，也未启动已延期的 VI-f～i。PM 编号关联原有 GAP，不重复计入该轮 25 组。
 
+**后续记录（非下文调查基线）：** PM-02 已通过 [GP1 工程复验](../Midora-Correctness-2026-12-30/01-Monitoring-Commands.md#gp1-evidence)和[人工验收](../Midora-Correctness-2026-12-30/10-Acceptance.md#uat-gp-01-result)，[ADR-AUDIO-029](Midora-Audio-Backend-Architecture-Decisions.md#gp1-handoff) 记录正式修法。下文保留修前异常、原符号与对照数据；PM-01、03、04 未因此关闭。
+
 ## 先看结论
 
 | 用户看到的现象 | 结论 | 处理性质 |

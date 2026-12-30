@@ -251,6 +251,43 @@ internal sealed class PersistentBassMidiAudioWorkerHost : IDisposable
         }
     }
 
+    // The ring has a single writer and playback-only commands do not carry
+    // their own generation. Serialize the final admission and publication
+    // with Stop/Complete and the host's next Start, not just a session flag.
+    private void RequirePlaybackWriter(long generation)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (generation <= 0 || _activePlaybackGeneration != generation || _drainingPlayback)
+            throw new InvalidOperationException("The playback session is no longer active.");
+    }
+
+    internal void EnqueueMonitoringCommands(
+        long generation, ReadOnlySpan<MidiMonitoringCommand> commands,
+        MidiRenderEventStreamProducer? producer, long totalFrameCount)
+    {
+        lock (_sync)
+        {
+            RequirePlaybackWriter(generation);
+            // PositionFrame is callback-consumed, not necessarily audible.
+            // Publish a conservative prefix. The Worker seeks forward to the
+            // exact audible frontier after stopping the device.
+            AudioWorkerStatus status = Status;
+            long rewind = Math.Clamp(status.PositionFrame - status.ActualDeviceBufferFrameCount, 0, totalFrameCount);
+            if (!_control.TryEnqueueMonitoringCommands(commands, producer, rewind))
+                throw new InvalidOperationException("The bounded audio worker command ring is full.");
+        }
+    }
+
+    internal void BeginBufferingRecovery(long generation, long recoveryEndFrame, long underrunCount)
+    {
+        lock (_sync)
+        {
+            RequirePlaybackWriter(generation);
+            if (!_control.TryEnqueueBufferingRecovery(recoveryEndFrame, underrunCount))
+                throw new InvalidOperationException("The bounded audio worker command ring is full.");
+        }
+    }
+
     public PersistentAudioWorkerResponse StopPlayback(long generation, bool flush, TimeSpan timeout)
     {
         lock (_sync)

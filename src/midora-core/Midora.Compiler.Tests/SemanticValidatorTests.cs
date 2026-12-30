@@ -409,11 +409,13 @@ public sealed class SemanticValidatorTests
             && value.Severity == DiagnosticSeverity.Error);
     }
 
-    [Fact]
-    public void ForbiddenReverbControllerIsAnError()
+    [Theory]
+    [InlineData(91)]
+    [InlineData(93)]
+    public void ForbiddenReverbControllerIsAnError(int controller)
     {
         var fixture = CompilerTestProject.Create();
-        fixture.Voice.Events.Add(TemplateEvent.ControlChange(fixture.Project, 0, 91, 64));
+        fixture.Voice.Events.Add(TemplateEvent.ControlChange(fixture.Project, 0, controller, 64));
         CompilerTestProject.AddNote(fixture.Segment, fixture.Instrument, 0, 480);
 
         CanonicalCompiledResult result = new MidoraCompiler().CompileFull(fixture.Project);

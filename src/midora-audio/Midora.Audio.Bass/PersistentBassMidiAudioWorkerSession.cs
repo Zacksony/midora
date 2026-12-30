@@ -199,21 +199,7 @@ internal sealed class PersistentBassMidiAudioWorkerSession : IBassMidiAudioWorke
     public void EnqueueMonitoringCommands(ReadOnlySpan<MidiMonitoringCommand> commands)
     {
         RequireActiveSession();
-        AudioWorkerStatus status = Status;
-        // Status.PositionFrame is callback-consumed rather than guaranteed audible.
-        // Rewind by the complete device buffer so the newly published event
-        // generation always begins at or before the Worker's exact audible
-        // frontier. The Worker then seeks forward to that exact frontier.
-        long conservativeRewindFrame = Math.Max(
-            0,
-            status.PositionFrame - status.ActualDeviceBufferFrameCount);
-        if (!_host.Control.TryEnqueueMonitoringCommands(
-                commands,
-                _eventStreamProducer,
-                Math.Clamp(conservativeRewindFrame, 0, _totalFrameCount)))
-        {
-            throw new InvalidOperationException("The bounded audio worker command ring is full.");
-        }
+        _host.EnqueueMonitoringCommands(_generation, commands, _eventStreamProducer, _totalFrameCount);
     }
 
     public long PauseHeldPreviewAtProducerFrontier(TimeSpan timeout)
@@ -281,10 +267,7 @@ internal sealed class PersistentBassMidiAudioWorkerSession : IBassMidiAudioWorke
     public void BeginBufferingRecovery(long recoveryEndFrame, long underrunCount)
     {
         RequireActiveSession();
-        if (!_host.Control.TryEnqueueBufferingRecovery(recoveryEndFrame, underrunCount))
-        {
-            throw new InvalidOperationException("The bounded audio worker command ring is full.");
-        }
+        _host.BeginBufferingRecovery(_generation, recoveryEndFrame, underrunCount);
     }
 
     public void Stop(bool flush, TimeSpan timeout)

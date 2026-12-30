@@ -6,7 +6,7 @@
 
 ## PM：中途起播与共享监听
 
-[调查与复现](Midora-Playback-Range-and-Monitoring-2026-12-30.md)：从中途播和 Seek 的真实控制器状态、解除 Mute/Solo 的入队错误、静音轨非音符新要求及其他轨持续音被切断。[修复与复验建议](Midora-Playback-Range-and-Monitoring-2026-12-30.md#plan) · [Q-PM01～02](Midora-Playback-Range-and-Monitoring-2026-12-30.md#questions)。仅调查，未实施。
+[调查与复现](Midora-Playback-Range-and-Monitoring-2026-12-30.md) · [修复与复验建议](Midora-Playback-Range-and-Monitoring-2026-12-30.md#plan) · [Q-PM01～02](Midora-Playback-Range-and-Monitoring-2026-12-30.md#questions)。PM-02 解除 Mute/Solo 的入队错误已修复并通过[人工验收](../Midora-Correctness-2026-12-30/10-Acceptance.md#uat-gp-01-result)：[ADR-AUDIO-029](Midora-Audio-Backend-Architecture-Decisions.md#gp1-handoff) · [GP1 离线复验](../Midora-Correctness-2026-12-30/01-Monitoring-Commands.md#gp1-evidence)。PM-01 中途起播与 Seek、PM-03 静音轨非音符、PM-04 其他轨持续音被切断仍待处理。
 
 ## DX2：停止后很快重播
 

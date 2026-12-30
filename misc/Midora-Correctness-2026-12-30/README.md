@@ -2,9 +2,9 @@
 
 [当前交接](../STATUS.md) · [25 组差异原件](../maintenance/srs-consistency.md#实现差异) · [播放调查原件](../audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md) · [逐项去向](#coverage) · [工程验证](09-Verification.md) · [人工验收](10-Acceptance.md)
 
-2026-12-30 · 计划第 1 版 · 文档基线 `435fbfe`，产品最近变更 `a68110a`。**仅完成任务拆分。软件、SRS、ADR 未改，8 个阶段、33 个小步均未实施；5 批共 15 项人工验收均未交付。**
+2026-12-30 · 初始调查基线 `435fbfe`，当时的产品变更 `a68110a`。**GP1a/b 已完成（2/33 步），静默工程复验和[人工 01.a～b](10-Acceptance.md#uat-gp-01-result) 均通过。** GP2～8 未启动，02～05 尚未交付。
 
-**建议先做 [GP1](01-Monitoring-Commands.md)**：解除静音报错已有能独立复现的最小输入，不必等范围编译、文件格式或 Worker 重构。随后用 GP2 限定参与和生命周期，再用 GP3 解决两份实曲中途变调。不要等到最后才验证这条路径。
+**最近交付：[GP1 修前 / 修后证据](01-Monitoring-Commands.md#gp1-evidence)**。解除静音报错与中途变调分开处理。下一步 [GP2](02-Scope-and-Boundaries.md) 限定参与和生命周期，再用 GP3 修复通道状态；静音时仍传控制和误停其他轨的声音由 GP6 处理。
 
 <a id="order"></a>
 
@@ -12,7 +12,7 @@
 
 | 顺序 | 实施范围与交付结果 | 直接依赖和风险 | 人工验收 |
 |---|---|---|---|
-| [GP1](01-Monitoring-Commands.md) | 解除 Mute/Solo 不再误拒绝合法 MIDI，真正无效的批次仍原子拒绝 | 独立，改动小，失败影响大 | [01](10-Acceptance.md#uat-gp-01) |
+| [GP1](01-Monitoring-Commands.md) | 解除 Mute/Solo 不再误拒绝合法 MIDI，真正无效的批次仍原子拒绝 | 独立；另验队列边界和代次隔离 | [01 已通过](10-Acceptance.md#uat-gp-01-result) |
 | [GP2](02-Scope-and-Boundaries.md) | 工程引用、显式选轨、空范围、诊断、Root 终点 | 独立；GP3 的参与范围基线 | 与 GP3 合验 |
 | [GP3](03-Channel-State.md) | 普通控制、参数、重置、压力的恢复；从头 / 起播 / 跳转对照 | GP2；跨页和高密度风险高 | [02](10-Acceptance.md#uat-gp-02) |
 | [GP4](04-Mapping-and-Parameters.md) | 逻辑映射、弯音范围、高级参数合法性及存量数据修正 | GP2；用 GP3 复核手写控制 | 与 GP5 合验 |

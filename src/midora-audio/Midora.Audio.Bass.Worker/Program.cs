@@ -808,7 +808,8 @@ public static class Program
                 flushOnStop = prioritizedStopFlush;
                 break;
             }
-            while (control.TryDequeue(out AudioWorkerControlCommand command))
+            while (control.TryDequeuePlaybackCommand(
+                monitoringCommandBatch, out AudioWorkerControlCommand command, out int pendingMonitoringCommandCount))
             {
                 if (command.IsRetiredExchange(exchange)) continue;
                 if (command.Kind == AudioWorkerControlCommandKind.Stop)
@@ -892,17 +893,13 @@ public static class Program
                     throw new InvalidDataException("The shared audio command kind is invalid.");
                 }
 
-                monitoringCommandBatch[0] = command.MonitoringCommand;
-                _ = control.TryDequeueMonitoringCommands(
-                    monitoringCommandBatch.AsSpan(1),
-                    out int additionalMonitoringCommandCount);
-                int pendingMonitoringCommandCount = additionalMonitoringCommandCount + 1;
                 if (!TryCollectMonitoringCommandsUntilQuiescent(
                         control,
                         monitoringCommandBatch,
                         ref pendingMonitoringCommandCount,
                         ref stopRequested,
-                        ref flushOnStop))
+                        ref flushOnStop,
+                        out _))
                 {
                     break;
                 }
@@ -1008,14 +1005,11 @@ public static class Program
                                     flushOnStop = resetStopFlush;
                                     break;
                                 }
-                                if (pendingMonitoringCommandCount < monitoringCommandBatch.Length
-                                    && control.TryDequeueMonitoringCommands(
-                                        monitoringCommandBatch.AsSpan(
-                                            pendingMonitoringCommandCount),
-                                        out int supersedingCommandCount,
-                                        discardRecoveriesThrough: ring.UnderrunCount))
+                                if (!renderer.HasPendingMonitoringCommands
+                                    && WorkerMonitoringBatch.TryCollect(
+                                        control, monitoringCommandBatch, ref pendingMonitoringCommandCount,
+                                        ring.UnderrunCount, applied: true, out _))
                                 {
-                                    pendingMonitoringCommandCount += supersedingCommandCount;
                                     if (!renderWorker.TryPauseAtProducerFrontier(
                                             TimeSpan.FromSeconds(5),
                                             stopCommandPending))
@@ -1055,18 +1049,19 @@ public static class Program
                             // Require a short quiet interval before restarting the
                             // endpoint. Human rapid-toggle bursts then replace one
                             // audible future instead of repeatedly cycling WASAPI.
-                            int finalPreparedCommandCount = pendingMonitoringCommandCount;
                             if (!TryCollectMonitoringCommandsUntilQuiescent(
                                     control,
                                     monitoringCommandBatch,
                                     ref pendingMonitoringCommandCount,
                                     ref stopRequested,
                                     ref flushOnStop,
+                                    out bool changed,
+                                    applied: !renderer.HasPendingMonitoringCommands,
                                     discardRecoveriesThrough: ring.UnderrunCount))
                             {
                                 break;
                             }
-                            if (pendingMonitoringCommandCount > finalPreparedCommandCount)
+                            if (changed)
                             {
                                 if (!renderWorker.TryPauseAtProducerFrontier(
                                         TimeSpan.FromSeconds(5),
@@ -1313,13 +1308,16 @@ public static class Program
         ref int commandCount,
         ref bool stopRequested,
         ref bool flushOnStop,
+        out bool changed,
+        bool applied = false,
         long discardRecoveriesThrough = 0)
     {
+        changed = false;
         long maximumDeadline = Environment.TickCount64
             + MonitoringMaximumCoalescingMilliseconds;
         long quietDeadline = Environment.TickCount64
             + MonitoringQuiescenceMilliseconds;
-        while (commandCount < destination.Length
+        while ((applied || commandCount < destination.Length)
             && Environment.TickCount64 < maximumDeadline
             && Environment.TickCount64 < quietDeadline)
         {
@@ -1329,17 +1327,17 @@ public static class Program
                 flushOnStop = stopFlush;
                 return false;
             }
-            if (control.TryDequeueMonitoringCommands(
-                    destination.AsSpan(commandCount),
-                    out int addedCommandCount,
-                    discardRecoveriesThrough))
+            if (WorkerMonitoringBatch.TryCollect(
+                    control, destination, ref commandCount, discardRecoveriesThrough, applied, out bool deferred))
             {
-                commandCount += addedCommandCount;
+                applied = false;
+                changed = true;
                 quietDeadline = Math.Min(
                     maximumDeadline,
                     Environment.TickCount64 + MonitoringQuiescenceMilliseconds);
                 continue;
             }
+            if (deferred || commandCount == destination.Length) break;
             Thread.Sleep(1);
         }
         return true;

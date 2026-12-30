@@ -1505,6 +1505,12 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
                         throw new InvalidOperationException(
                             "A monitoring restore event could not be routed to its active canonical Channel Unit.");
                     }
+                    // Range restores bypass the render plan. Apply the same NOFX
+                    // projection to Pure MIDI (including generated defaults), but
+                    // keep the source enable even if no messages remain.
+                    if (value.Source.MidiChannelRootId != default
+                        && MidiRenderPlanAdapter.IsIgnoredByNoFx(value.Message))
+                        continue;
                     target.Add(MidiMonitoringCommand.Send(
                         activeAllocation.ZeroBasedPort,
                         WithChannel(value.Message, activeAllocation.ZeroBasedChannel)));

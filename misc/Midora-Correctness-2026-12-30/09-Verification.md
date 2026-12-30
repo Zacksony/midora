@@ -2,7 +2,7 @@
 
 [阶段和问题总表](README.md) · [人工清单](10-Acceptance.md) · [仓库验证门](../rules/verification.md) · [验证包索引](../verification.md) · [静默分组](../../eng/Testing/README.md)
 
-**这是未来实施的验法，不是通过记录。** [GAP 实测](../maintenance/srs-consistency.md#实现差异)和 [PM 探针](../audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#method) 是旧版本的观察；有些仅到计划、首遍或离线合成。下面的小样本、断言与交付材料随负责阶段补进仓库既有测试项目，不假定已经有一键执行的 GP 包。
+**本页规定验法，实际结果分阶段记载。** [GP1 工程复验](01-Monitoring-Commands.md#gp1-evidence)已有记录，人工结论另列。[GAP 实测](../maintenance/srs-consistency.md#实现差异)和 [PM 探针](../audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#method) 是旧版本的观察；有些仅到计划、首遍或离线合成。小样本、断言与交付材料随负责阶段补进仓库既有测试项目，不假定已经有一键执行的 GP 包。
 
 ## 各步共用的最小流程
 

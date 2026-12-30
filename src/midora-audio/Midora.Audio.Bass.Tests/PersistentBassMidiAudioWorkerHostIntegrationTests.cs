@@ -49,6 +49,15 @@ public sealed class PersistentBassMidiAudioWorkerHostIntegrationTests
                 Assert.Equal(i, generation);
                 AudioWorkerStatus accepted = observer.ReadStatus();
                 Assert.Equal(generation, accepted.PersistentPlaybackAcceptedGeneration);
+                if (i > 1)
+                {
+                    // A session may already have checked its local flags when
+                    // Stop wins the race and the host accepts a new exchange.
+                    Assert.Throws<InvalidOperationException>(() => host.EnqueueMonitoringCommands(
+                        generation - 1, [MidiMonitoringCommand.DisableSource(0)], null, 48_000));
+                    Assert.Throws<InvalidOperationException>(() =>
+                        host.BeginBufferingRecovery(generation - 1, 48_000, 1));
+                }
                 Assert.InRange(accepted.PersistentResponseGeneration, generation - 1, generation);
                 Assert.True(accepted.State is AudioWorkerState.Preparing or AudioWorkerState.Faulted);
                 PersistentAudioWorkerResponse response = host.CompletePlayback(generation, timeout);
@@ -59,6 +68,9 @@ public sealed class PersistentBassMidiAudioWorkerHostIntegrationTests
                 Assert.Equal(1, terminal.FaultCode);
                 Assert.Equal(generation, terminal.PersistentPlaybackAcceptedGeneration);
                 Assert.Equal(generation, terminal.PersistentResponseGeneration);
+                Assert.Throws<InvalidOperationException>(() => host.EnqueueMonitoringCommands(
+                    generation, [MidiMonitoringCommand.EnableSource(0)], null, 48_000));
+                Assert.False(observer.HasQueuedCommands());
             }
         }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 

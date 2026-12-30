@@ -862,6 +862,121 @@ public sealed partial class BassMidiRendererIntegrationTests
         Assert.Equal(AudioRenderFaultCode.None, renderer.Fault.Code);
     }
 
+    [SupportedOSPlatform("windows")]
+    [Fact]
+    public unsafe void MonitoringHandoffDoesNotNeedTheRetiredEventGenerationToFinishPrefilling()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        EnsureEnvironment();
+        const int frames = 4096;
+        ScheduledMidiMessage[] notes = [
+            new(512, MidiMessage.NoteOn(0, 60, 100), 0),
+            new(2048, MidiMessage.NoteOff(0, 60, 0), 0)
+        ];
+        var expression = MidiMessage.ControlChange(0, 11, 43);
+        MidiRenderPlan reference = new(SampleRate, frames,
+            [new MidiPortRenderPlan(0, [new(0, expression, 0), .. notes])], [7005]);
+        var expected = Render(reference, 256, 257, out _);
+        Assert.Contains(expected, value => value != 0f);
+
+        string name = $"Midora.Audio.Handoff.{Guid.NewGuid():N}";
+        string file = Path.GetTempFileName();
+        try
+        {
+            using var events = MidiRenderEventStreamControl.Create(name);
+            using var sender = SharedAudioWorkerControl.Create(name + ".Commands");
+            using var worker = SharedAudioWorkerControl.Open(sender.Name);
+            var batch = new MidiMonitoringCommand[SharedAudioWorkerControl.CommandCapacity];
+            Array.Fill(batch, MidiMonitoringCommand.DisableSource(0));
+            Assert.True(sender.TryEnqueueMonitoringCommands(batch.AsSpan(1)));
+            Assert.True(worker.TryDequeuePlaybackCommand(batch, out _, out int count));
+            Assert.Equal(batch.Length - 1, count);
+            MidiRenderPlan plan = new(SampleRate, frames, [new MidiPortRenderPlan(0, notes)], [7005],
+                eventStreamDescriptor: new(name, file));
+            using var renderer = CreateRenderer(plan, 256);
+            var reset = (IMonitoringResettableRenderSource)renderer;
+            reset.ResetForMonitoringColdStart(0, batch.AsSpan(0, count));
+            Assert.True(renderer.HasPendingMonitoringCommands);
+            // Nothing will ever be appended to generation 0. Its PCM
+            // watermark cannot be the condition for reading generation 1.
+            events.Publish(0, frames, true, 1, 0);
+            Assert.True(sender.TryEnqueueMonitoringCommands([
+                MidiMonitoringCommand.EnableSource(0), MidiMonitoringCommand.Send(0, expression)]));
+            Assert.False(WorkerMonitoringBatch.TryCollect(worker, batch, ref count,
+                0, !renderer.HasPendingMonitoringCommands, out bool deferred));
+            Assert.True(deferred);
+
+            var actual = new float[frames * 2];
+            fixed (float* destination = actual)
+            {
+                Assert.Equal(AudioPullStatus.Buffering, renderer.PullFrames(destination, 256).Status);
+                Assert.Equal(0, renderer.PositionFrames);
+                Assert.False(renderer.HasPendingMonitoringCommands);
+                Assert.True(WorkerMonitoringBatch.TryCollect(worker, batch, ref count, 0, true, out _));
+                Assert.Equal(2, count);
+                reset.ResetForMonitoringColdStart(0, batch.AsSpan(0, count));
+                long deadline = Environment.TickCount64 + 5000;
+                for (int at = 0; at < frames;)
+                {
+                    int wanted = Math.Min(257, frames - at);
+                    var result = renderer.PullFrames(destination + at * 2, wanted);
+                    Assert.True(result.Status != AudioPullStatus.Fault && result.IsValidForRequest(wanted),
+                        renderer.Fault.ToString());
+                    Assert.True(Environment.TickCount64 < deadline);
+                    at += result.FrameCount;
+                    if (result.Status == AudioPullStatus.Buffering) Thread.Yield();
+                }
+            }
+            Assert.False(renderer.HasPendingMonitoringCommands);
+            Assert.False(worker.HasQueuedCommands());
+            SamePcm(expected, actual);
+        }
+        finally { File.Delete(file); }
+    }
+
+    [SupportedOSPlatform("windows")]
+    [Fact]
+    public unsafe void MonitoringAtTheLastFrameAndExclusiveEndCannotLeavePendingBatches()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        EnsureEnvironment();
+        const int frames = 1024;
+        MidiRenderPlan plan = new(SampleRate, frames,
+            [new MidiPortRenderPlan(0, [
+                new(0, MidiMessage.NoteOn(0, 60, 80), 0), new(frames, MidiMessage.NoteOff(0, 60), 0)])],
+            [7006]);
+        using var renderer = CreateRenderer(plan, 256);
+        var reset = (IMonitoringResettableRenderSource)renderer;
+        float* output = stackalloc float[frames * 2];
+        Assert.Equal(1, renderer.PullFrames(output, 1).FrameCount);
+        Assert.Throws<ArgumentException>(() => reset.ResetForMonitoringColdStart(frames, [
+            MidiMonitoringCommand.DisableSource(0),
+            MidiMonitoringCommand.Send(0, MidiMessage.ControlChange(0, 93, 0))]));
+        Assert.Throws<InvalidOperationException>(() => reset.ResetForMonitoringColdStart(frames,
+            Enumerable.Repeat(MidiMonitoringCommand.DisableSource(0), 4097).ToArray()));
+        Assert.False(renderer.HasPendingMonitoringCommands);
+        Assert.Equal(1, renderer.PositionFrames);
+        Assert.Equal(frames - 1, renderer.PullFrames(output, frames).FrameCount);
+        reset.ResetForMonitoringColdStart(frames - 1, [MidiMonitoringCommand.DisableSource(0)]);
+        Assert.True(renderer.HasPendingMonitoringCommands);
+        Assert.Equal(1, renderer.PullFrames(output, frames).FrameCount);
+        Assert.False(renderer.HasPendingMonitoringCommands);
+
+        var batch = new MidiMonitoringCommand[SharedAudioWorkerControl.CommandCapacity];
+        for (int i = 0; i < 6; ++i)
+        {
+            Array.Fill(batch, i % 2 == 0 ? MidiMonitoringCommand.EnableSource(0) : MidiMonitoringCommand.DisableSource(0));
+            if (i % 2 == 0) reset.ResetForMonitoringColdStart(frames, batch);
+            else ((IPlaybackSpanFallbackSource)renderer).ResetForMonitoringColdStart(frames, batch);
+            Assert.False(renderer.HasPendingMonitoringCommands);
+            var end = renderer.PullFrames(output, frames);
+            Assert.Equal(AudioPullStatus.EndOfStream, end.Status);
+            Assert.Equal(0, end.FrameCount);
+            Assert.False(renderer.HasPendingMonitoringCommands);
+            Assert.Equal(0u, renderer.GetPressedKeyCountForDiagnostics(0, 0));
+        }
+    }
+
     [Fact]
     public unsafe void MonitoringColdStartKillsPreRenderedFutureKeysBeforeRewindingTheEventCursor()
     {

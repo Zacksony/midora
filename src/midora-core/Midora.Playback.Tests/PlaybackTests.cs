@@ -2490,6 +2490,8 @@ public sealed partial class PlaybackTests
         public int StopCount { get; private set; }
         public bool AcceptMemoryFallback { get; init; } = true;
         public long ActiveMemoryFrameCapacity => _activeMemoryFrameCapacity;
+        public Action<ReadOnlySpan<MidiMonitoringCommand>>? OnMonitoring { get; init; }
+        public MidiRenderPlan? LastStartedPlan { get; private set; }
 
         public int Prepare() => ActualSampleRate;
 
@@ -2498,6 +2500,7 @@ public sealed partial class PlaybackTests
             string soundFontPath,
             PlaybackMasterConfiguration master)
         {
+            LastStartedPlan = plan;
             _activeSpool = _nextSpool;
             _nextSpool = null;
             _activeMemoryFrameCapacity = _nextMemoryFrameCapacity;
@@ -2530,6 +2533,7 @@ public sealed partial class PlaybackTests
 
         public void ApplyMonitoringCommands(ReadOnlySpan<MidiMonitoringCommand> commands)
         {
+            OnMonitoring?.Invoke(commands);
         }
 
         public void Stop(bool flush)

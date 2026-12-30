@@ -82,6 +82,7 @@ public sealed class MidiRenderEventStreamProtocolTests
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     [Theory]
     [InlineData(0, SharedAudioWorkerControl.CommandCapacity + 1)]
+    [InlineData(0, 1_053)]
     [InlineData(SharedAudioWorkerControl.CommandCapacity - 1, 2)]
     [InlineData(SharedAudioWorkerControl.CommandCapacity, 1)]
     public void FullControlRingRejectsWholeBatchBeforeChangingTheRollingEventGeneration(
@@ -116,6 +117,13 @@ public sealed class MidiRenderEventStreamProtocolTests
             Assert.Throws<ArgumentException>(() => control.TryEnqueueMonitoringCommands(
                 [disable, MidiMonitoringCommand.EnableSource(1)], producer, rewindFrame: 2_000));
             Assert.False(worker.TryDequeue(out _));
+            foreach (byte controller in new byte[] { 91, 93 })
+            {
+                var forbidden = MidiMonitoringCommand.Send(0, MidiMessage.ControlChange(0, controller, 0));
+                Assert.Equal("command", Assert.Throws<ArgumentException>(() =>
+                    control.TryEnqueueMonitoringCommands([disable, forbidden], producer, rewindFrame: 2_000)).ParamName);
+                Assert.False(worker.TryDequeue(out _));
+            }
 
             // Reaffirming the original state must still be a no-op. A leaked
             // disable would force permanent synthesis on the following enable.
