@@ -36,6 +36,25 @@ public sealed class PreviewCompilerTests
     }
 
     [Fact]
+    public void SubVoicePreviewDoesNotTurnFutureSelectorsIntoAnInitialOrTerminalDataWrite()
+    {
+        var f = CompilerTestProject.Create();
+        using var p = f.Project;
+        f.Voice.Events.Add(TemplateEvent.ControlChange(p, 10, 6, 9));
+        f.Voice.Events.Add(TemplateEvent.ControlChange(p, 80, 101, 0));
+        f.Voice.Events.Add(TemplateEvent.ControlChange(p, 81, 100, 0));
+        f.Voice.Events.Add(TemplateEvent.ControlChange(p, 82, 6, 12));
+        f.Voice.Events.Add(TemplateEvent.Note(p, 100, 40, 64, 70));
+        var preview = new PreviewCompiler().CompileEventInstrument(p,
+            new EventInstrumentPreviewRequest(f.Instrument.Id, f.Voice.Id, GateLengthTicks: 200));
+        Assert.True(preview.IsConsumable, string.Join("\n", preview.Diagnostics));
+        var controls = preview.Events.ToArray().Where(e => e.Message.MessageType == MidiMessageType.ControlChange
+            && e.SemanticTargetKey == 0x1_0000 + e.Message.Byte1 && e.Message.Byte1 is 6 or 101 or 100);
+        Assert.Equal(new[] { "10:6=9", "80:101=0", "81:100=0", "82:6=12" },
+            controls.Select(e => $"{e.Tick}:{e.Message.Byte1}={e.Message.Byte2}"));
+    }
+
+    [Fact]
     public void SubVoicePreviewKeepsInstrumentContextButFiltersOutput()
     {
         var fixture = CompilerTestProject.Create(subVoiceCount: 2);
@@ -238,6 +257,44 @@ public sealed class PreviewCompilerTests
     }
 
     [Fact]
+    public void SegmentPreviewCannotRepairADuplicateDefinitionByPickingTheFirst()
+    {
+        var f = CompilerTestProject.Create();
+        using var project = f.Project;
+        project.EventInstruments.Add(f.Instrument);
+        var compiler = new PreviewCompiler();
+        var request = new SegmentNotePreviewRequest(f.Track.Id, f.Segment.Id, f.Segment.ContentOffsetTick, 60);
+        foreach (var result in new[]
+        {
+            compiler.CompileSegment(project, f.Track.Id, f.Segment.Id),
+            compiler.CompileHeldSegmentNoteGateOpen(project, request, 32)
+        })
+        {
+            Assert.False(result.IsConsumable);
+            Assert.Contains(result.Diagnostics, d => d.Code == "MIDORA1201"
+                && d.Source.EventInstrumentId == f.Instrument.Id);
+        }
+    }
+
+    [Fact]
+    public void SegmentPreviewKeepsTheIndexedUsageIdentityWhenItsBodyIsDamaged()
+    {
+        var f = CompilerTestProject.Create();
+        using var project = f.Project;
+        EventInstrumentUsage usage = Assert.Single(project.EventInstrumentUsages);
+        project.EventInstrumentUsages.Clear();
+        project.DamagedEventInstrumentUsages.Add(new(
+            usage.Id, "Damaged", "usage.pb", "Invalid protobuf", 0, usage.EventInstrumentId));
+        var result = new PreviewCompiler().CompileSegment(project, f.Track.Id, f.Segment.Id);
+        Assert.False(result.IsConsumable);
+        var error = Assert.Single(result.Diagnostics, d => d.Code == "MIDORA1305");
+        Assert.Equal(usage.Id, error.Source.EventInstrumentUsageId);
+        Assert.Equal(usage.EventInstrumentId, error.Source.EventInstrumentId);
+        Assert.Equal(f.Track.Id, error.Source.TrackId);
+        Assert.DoesNotContain(result.Diagnostics, d => d.Code is "MIDORA1412" or "MIDORA1306");
+    }
+
+    [Fact]
     public void SegmentPreviewPreservesDamagedInstrumentBindingError()
     {
         var fixture = CompilerTestProject.Create(segmentLength: 480);
@@ -262,6 +319,7 @@ public sealed class PreviewCompilerTests
         Assert.Equal(DiagnosticSeverity.Error, diagnostic.Severity);
         Assert.Equal(fixture.Track.Id, diagnostic.Source.TrackId);
         Assert.Equal(fixture.Instrument.Id, diagnostic.Source.EventInstrumentId);
+        Assert.Equal(fixture.Track.EventInstrumentUsageId, diagnostic.Source.EventInstrumentUsageId);
         Assert.DoesNotContain(result.Diagnostics, value => value.Code == "MIDORA1303");
     }
 

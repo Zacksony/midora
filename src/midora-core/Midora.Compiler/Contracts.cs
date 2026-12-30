@@ -8,6 +8,18 @@ internal static class CanonicalMidiOrdering
 {
     public const long FirstCleanupOrder = long.MaxValue / 2;
 
+    // The numeric role is part of the event identity, not a wire priority.
+    // RangeRestore is the context BEFORE the cut (SRS 12.11.5), even if a
+    // shared lane starts a fresh activation at that very Tick. Compare it
+    // consistently in the initial sort, page merges and consumer projections.
+    public static int CompareRoles(CanonicalEventRole left, CanonicalEventRole right)
+    {
+        if (left == right) return 0;
+        if (left == CanonicalEventRole.RangeRestore) return -1;
+        if (right == CanonicalEventRole.RangeRestore) return 1;
+        return (int)left - (int)right;
+    }
+
     public static int DirectEndpointOrder(MidiMessage message) =>
         message.MessageType == MidiMessageType.NoteOff
             || message.MessageType == MidiMessageType.NoteOn && message.Byte2 == 0
@@ -774,7 +786,7 @@ public sealed partial class CanonicalCompiledResult
     {
         int value = x.Tick.CompareTo(y.Tick);
         if (value != 0) return value;
-        value = x.Role.CompareTo(y.Role);
+        value = CanonicalMidiOrdering.CompareRoles(x.Role, y.Role);
         if (value != 0) return value;
         value = x.ZeroBasedPort.CompareTo(y.ZeroBasedPort);
         if (value != 0) return value;
@@ -865,7 +877,7 @@ public sealed partial class CanonicalCompiledResult
     {
         int value = x.Tick.CompareTo(y.Tick);
         if (value != 0) return value;
-        value = x.Role.CompareTo(y.Role);
+        value = CanonicalMidiOrdering.CompareRoles(x.Role, y.Role);
         if (value != 0) return value;
         value = x.EventOrder.CompareTo(y.EventOrder);
         if (value != 0) return value;

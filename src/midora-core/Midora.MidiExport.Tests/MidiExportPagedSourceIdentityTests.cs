@@ -12,6 +12,103 @@ public sealed class MidiExportPagedSourceIdentityTests
     private const int NoteCount = 70_000;
     private const long EndTick = NoteCount * 4L + 11;
 
+    [Fact]
+    public void EmptySharedAutoWindowsEncodeBothTracksWithoutPhantomCleanup()
+    {
+        using MidoraProject project = new(480);
+        MidiChannelRoot root = new(project) { Name = "Auto", RoutingMode = MidiChannelRootRoutingMode.Auto };
+        project.MidiChannelRoots.Add(root);
+        MidiSegment a = AddTrack(project, root, "Notes");
+        MidiSegment b = AddTrack(project, root, "Events");
+        a.LengthTicks = b.LengthTicks = 100;
+        a.Notes.Add(new(project) { StartTick = 1, LengthTicks = 98, Key = 60, NoteOnVelocity = 90 });
+        b.ChannelEvents.Add(new(project)
+            { Tick = 10, Kind = DirectMidiChannelEventKind.ControlChange, Data1 = 11, Data2 = 45 });
+        using MidoraCompiler compiler = new();
+        foreach (long tick in new long[] { 0, 22, 99, 100, 101 })
+        {
+            CanonicalCompiledResult compiled = compiler.CompileIncremental(project, new(),
+                new() { Purpose = CompilationPurpose.MidiExport, StartTick = tick, EndTick = tick });
+            Assert.True(compiled.IsConsumable, string.Join("\n", compiled.Diagnostics));
+            Assert.Equal(0, compiled.Statistics.AllocatedMidiRootUnitCount);
+            Assert.Empty(compiled.Events.ToArray());
+            Assert.Empty(compiled.ChannelModeSystemExclusiveEvents.ToArray());
+            Assert.Empty(compiled.Allocations.ToArray());
+            Assert.All(compiled.SmfTracks.ToArray(), descriptor => Assert.Equal(0, descriptor.EndTick));
+            var encoded = CanonicalMidiFileExporter.EncodeWholeProject(new()
+                { CompiledResult = compiled, ConductorTrackName = "Song", LogicalTracks = [] });
+            Assert.True(encoded.Succeeded, string.Join("\n", encoded.Diagnostics));
+            using MemoryStream bytes = new();
+            encoded.WriteTo(bytes);
+            bytes.Position = 0;
+            StandardMidiFile.ValidateType1(bytes);
+            var parsed = StandardMidiFile.ParseType0Or1(bytes.ToArray());
+            Assert.Equal(3, parsed.Tracks.Count);
+            Assert.All(parsed.Tracks, track =>
+            {
+                Assert.Equal(0, track.EndTick);
+                // GP2: no rendered music, restoration or cleanup on an empty range.
+                // GP8a / GAP-SRS20 separately removes exporter-only send initialization
+                // for unallocated Auto tracks. It is not part of the canonical stream.
+                Assert.DoesNotContain(track.Events, e => e.Kind == StandardMidiFileEventKind.ChannelVoice
+                    && !IsControl(e, 91, 0) && !IsControl(e, 93, 0));
+            });
+        }
+    }
+
+    [Theory]
+    [InlineData("blank")]
+    [InlineData("text")]
+    [InlineData("control")]
+    [InlineData("notes")]
+    [InlineData("explicit")]
+    public void EncodedRootCleanupAndTrackEndDoNotDependOnExtraConsumerTick(string content)
+    {
+        using MidoraProject p = new(480);
+        MidiChannelRoot root = new(p) { Name = "Fixed", RoutingMode = MidiChannelRootRoutingMode.Fixed };
+        p.MidiChannelRoots.Add(root);
+        MidiSegment s = AddTrack(p, root, "A");
+        s.LengthTicks = 10;
+        if (content is "explicit" or "notes")
+            s.Notes.Add(new(p) { StartTick = 1, LengthTicks = 4, Key = 60, NoteOnVelocity = 90, NoteOffVelocity = 26 });
+        if (content == "text")
+            s.OpaqueEvents.Add(new(p) { Tick = 6, Kind = OpaqueMidiEventKind.Meta, MetaType = 1, Payload = "Test"u8.ToArray() });
+        if (content == "control")
+            s.ChannelEvents.Add(new(p) { Tick = 2, Kind = DirectMidiChannelEventKind.ControlChange, Data1 = 11, Data2 = 45 });
+        if (content == "explicit")
+            for (int i = 0; i < 2; i++)
+                s.ChannelEvents.Add(new(p)
+                    { Tick = 6, Kind = DirectMidiChannelEventKind.ControlChange, Data1 = 120, Data2 = 0, Order = i });
+
+        using MidoraCompiler compiler = new();
+        foreach (long? end in new long?[] { null, 10, 11, 4, 0 })
+        {
+            CanonicalCompiledResult compiled = compiler.CompileIncremental(p, new(),
+                new() { Purpose = CompilationPurpose.MidiExport, EndTick = end });
+            Assert.True(compiled.IsConsumable, string.Join("\n", compiled.Diagnostics));
+            var encoded = CanonicalMidiFileExporter.EncodeWholeProject(new()
+                { CompiledResult = compiled, ConductorTrackName = "Song", LogicalTracks = [] });
+            Assert.True(encoded.Succeeded, string.Join("\n", encoded.Diagnostics));
+            using MemoryStream bytes = new();
+            encoded.WriteTo(bytes);
+            bytes.Position = 0;
+            StandardMidiFile.ValidateType1(bytes);
+            var parsed = StandardMidiFile.ParseType0Or1(bytes.ToArray());
+            var track = parsed.Tracks[1];
+            long expectedEnd = Math.Min(end ?? 10, 10);
+            // The reader consumes FF 2F 00 into EndTick, not Events.
+            Assert.Equal(expectedEnd, track.EndTick);
+            Assert.True(bytes.ToArray().AsSpan().EndsWith(new byte[] { 0xff, StandardMidiFile.EndOfTrackMetaType, 0 }));
+            long[] expected = expectedEnd == 0 ? []
+                : content == "explicit" && expectedEnd > 6 ? [6, 6, expectedEnd] : [expectedEnd];
+            Assert.Equal(expected, track.Events.Where(e => IsControl(e, 120, 0)).Select(e => e.Tick));
+            if (content is "notes" or "explicit" && expectedEnd == 4)
+                Assert.Equal(new[] { MidiMessage.NoteOff(0, 60, 0), MidiMessage.ControlChange(0, 120, 0) },
+                    track.Events.Where(e => e.Tick == 4 && e.Kind == StandardMidiFileEventKind.ChannelVoice)
+                        .Select(e => e.Message));
+        }
+    }
+
     [Theory]
     [InlineData(false, 0L)]
     [InlineData(true, 0L)]

@@ -821,7 +821,10 @@ public sealed class MidoraProjectPackageV1
         }
         catch (Exception exception) when (exception is InvalidDataException or System.Text.Json.JsonException)
         {
-            throw StructureFailure(path, MidoraPackagePathsV1.Project, "project.json is invalid.", exception);
+            string message = ProjectCodecV1.IsUsageReferenceError(exception)
+                ? exception.Message
+                : "project.json is invalid.";
+            throw StructureFailure(path, MidoraPackagePathsV1.Project, message, exception);
         }
         diagnostics.AddRange(CollectOrphanObjectDiagnostics(index, projectIndex));
         bool isModified = requiresFormatUpgrade;
@@ -1260,6 +1263,9 @@ public sealed class MidoraProjectPackageV1
                 "Every Logical and Pure MIDI Track must appear exactly once in the global Arrangement Track order.");
         }
 
+        HashSet<MidoraId> referencedUsages = project.Tracks
+            .Where(track => track.EventInstrumentUsageId.HasValue)
+            .Select(track => track.EventInstrumentUsageId!.Value).ToHashSet();
         foreach (EventInstrumentUsage usage in project.EventInstrumentUsages)
         {
             if (!definitionIds.Contains(usage.EventInstrumentId))
@@ -1267,7 +1273,7 @@ public sealed class MidoraProjectPackageV1
                 throw new InvalidDataException(
                     "An Event Instrument Usage references a missing Definition.");
             }
-            if (!project.Tracks.Any(value => value.EventInstrumentUsageId == usage.Id))
+            if (!referencedUsages.Contains(usage.Id))
             {
                 throw new InvalidDataException(
                     "An Event Instrument Usage cannot be persisted without a Logical Track member.");
@@ -1736,10 +1742,17 @@ public sealed class MidoraProjectPackageV1
                 EventInstrumentUsage usage = EventInstrumentUsageProtobufCodecV1.Restore(
                     project,
                     payload.Bytes);
-                if (usage.Id != expectedId || usage.EventInstrumentId != expectedInstrumentId)
+                if (usage.Id != expectedId)
                 {
                     throw new InvalidDataException(
-                        "The Event Instrument Usage identity or Definition does not match project.json.");
+                        "The Event Instrument Usage identity does not match project.json.");
+                }
+                if (usage.EventInstrumentId != expectedInstrumentId)
+                {
+                    InvalidDataException conflict = ProjectCodecV1.InvalidUsageReference(projectIndex, item,
+                        "The Event Instrument Usage and project.json disagree on the bound Definition.");
+                    conflict.Data["ObjectDefinitionId"] = usage.EventInstrumentId.Value;
+                    throw StructureFailure(targetPath, item.Path, conflict.Message, conflict);
                 }
                 project.EventInstrumentUsages.Add(usage);
             }
@@ -1858,10 +1871,17 @@ public sealed class MidoraProjectPackageV1
                         throw new InvalidDataException(
                             "The Logical Track identity does not match project.json.");
                     }
-                    if (track.EventInstrumentUsageId != expectedGroupId)
+                    if (track.EventInstrumentUsageId != expectedGroupId ||
+                        expectedGroupId is null && track.Segments.Count != 0)
                     {
-                        throw new InvalidDataException(
-                            "The Logical Track shared group does not match project.json.");
+                        MidoraPackageExceptionV1 failure = StructureFailure(targetPath, item.Path,
+                            track.EventInstrumentUsageId != expectedGroupId
+                                ? "The Logical Track and project.json disagree on the Event Instrument Usage."
+                                : "A Logical Track containing Segments must be bound to an Event Instrument Usage.");
+                        failure.Data["LogicalTrackId"] = expectedId.Value;
+                        failure.Data["IndexedUsageId"] = expectedGroupId?.Value;
+                        failure.Data["ObjectUsageId"] = track.EventInstrumentUsageId?.Value;
+                        throw failure;
                     }
                     project.Tracks.Add(track);
                 }

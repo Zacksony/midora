@@ -575,18 +575,15 @@ public static class SemanticValidator
         List<CompilerDiagnostic> diagnostics,
         CancellationToken cancellationToken)
     {
-        Dictionary<MidoraId, EventInstrument> instruments = project.EventInstruments
-            .GroupBy(value => value.Id)
-            .ToDictionary(value => value.Key, value => value.First());
-        Dictionary<MidoraId, EventInstrumentUsage> usages = project.EventInstrumentUsages
-            .GroupBy(value => value.Id)
-            .ToDictionary(value => value.Key, value => value.First());
+        HashSet<MidoraId> usages = project.EventInstrumentUsages.Select(value => value.Id).ToHashSet();
+        foreach (DamagedProjectObject damaged in project.DamagedEventInstrumentUsages)
+            usages.Add(damaged.Id);
         Dictionary<MidoraId, MidiChannelRoot> roots = project.MidiChannelRoots
             .GroupBy(value => value.Id)
             .ToDictionary(value => value.Key, value => value.First());
-        Dictionary<MidoraId, LogicalTrack> logicalTracks = project.Tracks
-            .GroupBy(value => value.Id)
-            .ToDictionary(value => value.Key, value => value.First());
+        HashSet<MidoraId> logicalTracks = project.Tracks.Select(t => t.Id).ToHashSet();
+        foreach (DamagedProjectObject damaged in project.DamagedLogicalTracks)
+            logicalTracks.Add(damaged.Id);
         Dictionary<MidoraId, PureMidiTrack> midiTracks = project.PureMidiTracks
             .GroupBy(value => value.Id)
             .ToDictionary(value => value.Key, value => value.First());
@@ -598,7 +595,7 @@ public static class SemanticValidator
             ArrangementTrackReference reference = project.ArrangementTracks[index];
             bool exists = reference.Kind switch
             {
-                ArrangementTrackKind.LogicalTrack => logicalTracks.ContainsKey(reference.TrackId),
+                ArrangementTrackKind.LogicalTrack => logicalTracks.Contains(reference.TrackId),
                 ArrangementTrackKind.PureMidiTrack => midiTracks.ContainsKey(reference.TrackId),
                 _ => false
             };
@@ -636,15 +633,20 @@ public static class SemanticValidator
             }
         }
 
+        // A damaged child still occupies its indexed slot. Its Segment data
+        // cannot be compiled, but it can own a Usage or connect its members.
+        var membersByUsage = project.Tracks
+            .Select(t => (t.Id, Parent: t.EventInstrumentUsageId))
+            .Concat(project.DamagedLogicalTracks.Select(t => (t.Id, Parent: t.ParentId)))
+            .Where(t => t.Parent.HasValue)
+            .ToLookup(t => t.Parent!.Value, t => t.Id);
         foreach (EventInstrumentUsage usage in project.EventInstrumentUsages)
         {
             SourceReference usageSource = new(
                 EventInstrumentId: usage.EventInstrumentId,
                 EventInstrumentUsageId: usage.Id);
-            // A missing or damaged Definition is retained as a recoverable broken
-            // reference. Participating Tracks report MIDORA1303/MIDORA1305 below;
-            // unrelated scoped consumers must not be poisoned by that damage.
-            if (!project.Tracks.Any(value => value.EventInstrumentUsageId == usage.Id))
+            // Resolve the Definition for participating tracks in ValidateTracks.
+            if (!membersByUsage.Contains(usage.Id))
             {
                 AddError(
                     "MIDORA1411",
@@ -668,7 +670,7 @@ public static class SemanticValidator
                 }
                 continue;
             }
-            if (!usages.TryGetValue(usageId, out EventInstrumentUsage? usage))
+            if (!usages.Contains(usageId))
             {
                 AddError(
                     "MIDORA1413",
@@ -681,11 +683,8 @@ public static class SemanticValidator
 
         ValidateContiguousGroup(
             project,
-            project.Tracks
-                .Where(value => value.EventInstrumentUsageId.HasValue)
-                .GroupBy(value => value.EventInstrumentUsageId!.Value)
-                .Where(value => value.Count() > 1)
-                .Select(value => (value.Key, value.Select(track => track.Id).ToHashSet())),
+            membersByUsage.Where(group => group.Count() > 1)
+                .Select(group => (group.Key, group.ToHashSet())),
             "MIDORA1415",
             "Logical Tracks sharing one Event Instrument Usage must be contiguous in the global Arrangement order.",
             diagnostics,
@@ -883,19 +882,30 @@ public static class SemanticValidator
             EventInstrument? boundInstrument = null;
             bool boundInstrumentIsDamaged = false;
             MidoraId? resolvedInstrumentId = ResolveEventInstrumentId(project, track);
-            if (resolvedInstrumentId.HasValue
+            if (resolvedInstrumentId is null && track.EventInstrumentUsageId is MidoraId usageId
+                && project.DamagedEventInstrumentUsages.FirstOrDefault(u => u.Id == usageId) is { } damagedUsage)
+            {
+                boundInstrumentIsDamaged = true;
+                AddError("MIDORA1305", "The Event Instrument Usage bound to the Logical Track is damaged.",
+                    trackSource with
+                    {
+                        EventInstrumentUsageId = usageId,
+                        EventInstrumentId = damagedUsage.ParentId ?? default
+                    }, diagnostics);
+            }
+            else if (resolvedInstrumentId.HasValue
                 && !instruments.TryGetValue(resolvedInstrumentId.Value, out boundInstrument))
             {
                 boundInstrumentIsDamaged = damagedInstrumentIds.Contains(resolvedInstrumentId.Value);
-                diagnostics.Add(boundInstrumentIsDamaged
-                    ? new("MIDORA1305", DiagnosticSeverity.Error,
-                        "The Event Instrument bound to the Logical Track is damaged; the Track is excluded from compilation.", trackSource with
-                        {
-                            EventInstrumentId = resolvedInstrumentId.Value,
-                            EventInstrumentUsageId = track.EventInstrumentUsageId ?? default
-                        })
-                    : new("MIDORA1303", DiagnosticSeverity.Info,
-                        "The Logical Track has a broken Event Instrument reference; it is treated as unbound for this compilation.", trackSource));
+                AddError(boundInstrumentIsDamaged ? "MIDORA1305" : "MIDORA1303",
+                    boundInstrumentIsDamaged
+                        ? "The Event Instrument bound to the Logical Track is damaged; the Track is excluded from compilation."
+                        : "The Logical Track binding does not reference an existing Event Instrument Definition.",
+                    trackSource with
+                    {
+                        EventInstrumentId = resolvedInstrumentId.Value,
+                        EventInstrumentUsageId = track.EventInstrumentUsageId ?? default
+                    }, diagnostics);
             }
             if (request.Purpose == CompilationPurpose.SegmentPreview
                 && boundInstrument is null
@@ -905,12 +915,6 @@ public static class SemanticValidator
                     "Segment Preview requires the Logical Track to be bound to an available Event Instrument.",
                     trackSource,
                     diagnostics);
-            }
-            if (boundInstrument is null && !boundInstrumentIsDamaged
-                && track.Segments.Any(segment => segment.Notes.Count != 0 || segment.ParameterLanes.Count != 0))
-            {
-                diagnostics.Add(new("MIDORA1304", DiagnosticSeverity.Info,
-                    "A non-empty Logical Track without an Event Instrument binding produces no compiled output.", trackSource));
             }
             Dictionary<MidoraId, LogicalParameterDefinition> parameters = [];
             if (boundInstrument is not null)
@@ -1111,6 +1115,19 @@ public static class SemanticValidator
                 continue;
             }
             Add(damagedInstrument.Id, new(EventInstrumentId: damagedInstrument.Id));
+        }
+        HashSet<MidoraId>? scopedUsages = request.IncludedTrackIds is null ? null
+            : project.Tracks.Where(t => request.IncludedTrackIds.Contains(t.Id) && t.EventInstrumentUsageId.HasValue)
+                .Select(t => t.EventInstrumentUsageId!.Value).ToHashSet();
+        foreach (EventInstrumentUsage usage in project.EventInstrumentUsages)
+        {
+            if (scopedUsages is null || scopedUsages.Contains(usage.Id))
+                Add(usage.Id, new(EventInstrumentUsageId: usage.Id, EventInstrumentId: usage.EventInstrumentId));
+        }
+        foreach (DamagedProjectObject damaged in project.DamagedEventInstrumentUsages)
+        {
+            if (scopedUsages is null || scopedUsages.Contains(damaged.Id))
+                Add(damaged.Id, new(EventInstrumentUsageId: damaged.Id, EventInstrumentId: damaged.ParentId ?? default));
         }
         foreach (LogicalTrack track in project.Tracks)
         {

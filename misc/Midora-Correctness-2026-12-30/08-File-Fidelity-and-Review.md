@@ -10,6 +10,8 @@
 
 ## GP8a · GAP-SRS20｜在编译出口明确表示未分配
 
+**GP2 实测交接（2026-12-30，尚未修复）：** [EmptySharedAutoWindowsEncodeBothTracksWithoutPhantomCleanup](../../src/midora-core/Midora.MidiExport.Tests/MidiExportPagedSourceIdentityTests.cs) 中，共享 Auto 的音符、CC11 两段均为 [0,100)，从 0 开始取空请求。编译无 Unit 和通道事件，实际写出后却各有通道初始化。GP2 只检查零占用、零音乐与清理、全部 EOT 为 0；导出专属的 CC91/93 零值例外不是正确期望。GP8a/b 改造时在 0、22、99、100、101 均恢复严格断言：每轨均无任何 ChannelVoice（包括 CC91/93）、无虚构路由，并补上分文件及回读。
+
 1. 从 [FreezeSmfTrackDescriptors](../../src/midora-core/Midora.Compiler/PureMidiCompilation.cs) 追到全量、增量、分页和导出缓存。按本次选轨、范围与路由结果，冻结每条入选轨的身份、原序、名称、组、模式、自身 EOT 和互斥的“实际 Unit / Auto 未分配”。明确未分配不能与分配失败、遗漏描述混同。检查比较器、指纹、缓存失效与所有读取者，禁用地址、上次结果、零哨兵均不算分配。未分配轨不占执行资源、不产生初始化或清理。
 2. A、B 共享 Auto，A 仅有 `[110,120)`，B 无段，请求 `[22,96)`。Conductor、A、B 的 EOT 应为 **74、0、0**。分别做部分相交、段在请求前、空请求、空成员与有段成员同组、长度不同和保留尾白。逐轨按真实交集重基，不把全曲终点给所有成员。
 3. A 改为相交正长空白段：两轨全选时 B 也有路由，单选 B 时无；正长空白段在 B 本身时单选也有。Fixed 入选仍预留。对照历史恢复承载与原事件、Compact / Preserve、换序、改变选择与反复移动段，不能从事件条数猜路由。

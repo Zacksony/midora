@@ -32,16 +32,16 @@ public sealed partial class MidoraCompiler
             long compiledStartTick,
             long compiledEndTick,
             CancellationToken cancellationToken,
-            PureMidiEndpointPrefixCache prefixCache)
+            PureMidiEndpointPrefixCache prefixCache, ChannelCache channelCache, ICollection<CompilerDiagnostic> diagnostics)
         {
             _plan = plan;
             _unitByRoot = new Dictionary<MidoraId, int>(unitByRoot);
             _resetDefaults = resetDefaults.Clone();
             _compiledStartTick = compiledStartTick;
             _compiledEndTick = compiledEndTick;
-            BuildAnalysis(cancellationToken);
+            channelCache.Build(this, cancellationToken);
             BuildTerminalNoteCounts(prefixCache, cancellationToken);
-            (EventCount, NoteOnEventCount) = CountEvents(cancellationToken);
+            (EventCount, NoteOnEventCount) = CountEvents(cancellationToken, diagnostics, channelCache.Statistics);
             PureMidiAudioFragments = BuildAudioFragments(cancellationToken);
             ContentFingerprint = CreateContentFingerprint(cancellationToken);
             PureMidiPresetReferences = BuildPresetReferences(cancellationToken);
@@ -127,13 +127,12 @@ public sealed partial class MidoraCompiler
             PureMidiRootInterval interval)
         {
             using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            // Paged descriptors hash source values, not the synthesized Reset messages.
-            // Preserve every unaffected V4 cache entry, but never reuse audio that
-            // implicitly initialized cutoff to 0. Targets are already sorted per Root.
+            // Source hashes cannot capture a change to generated resets or state recovery.
+            // Keep the implicit cutoff dependency in the new projection ABI.
             bool implicitCutoff = !_resetDefaults.Controllers.ContainsKey(74)
                 && Array.BinarySearch(_analysis[(rootPlan.Root.Id, interval.GroupId)].UsedTargets,
                     ControlTargetKey(74)) >= 0;
-            AppendText(implicitCutoff ? "MIDORA_PURE_MIDI_AUDIO_FRAGMENT_V5_CC74" : PureMidiAudioFragmentFingerprintAbi);
+            AppendText(PureMidiAudioFragmentFingerprintAbi);
             if (implicitCutoff) AppendLong(BuiltInControllerReset(74));
             AppendLong(rootPlan.Root.Id.Value);
             AppendLong((int)rootPlan.Root.ChannelMode);
@@ -304,7 +303,6 @@ public sealed partial class MidoraCompiler
                             channel,
                             startTick,
                             endTick,
-                            includeStateAtStart,
                             events,
                             cancellationToken);
                     }
@@ -324,7 +322,6 @@ public sealed partial class MidoraCompiler
                     channel,
                     startTick,
                     endTick,
-                    includeStateAtStart,
                     events,
                     cancellationToken);
             }
@@ -495,7 +492,7 @@ public sealed partial class MidoraCompiler
                     // SysEx modes and Root lifecycle are separate consumers.
                     if (segment.Notes.Count == 0 && segment.ChannelEvents.Count == 0) return;
                     AppendSegmentRange(rootPlan.Root, track, segment, port, channel, startTick,
-                        endTick, includeStateAtStart, sink, cancellationToken,
+                        endTick, sink, cancellationToken,
                         includeCompiledEnd: audioTerminal ?? true, reader: reader);
                 }
                 AppendRootRangeState(
@@ -515,7 +512,6 @@ public sealed partial class MidoraCompiler
                         channel,
                         startTick,
                         endTick,
-                        includeStateAtStart,
                         sink,
                         cancellationToken,
                         includeCompiledEnd: audioTerminal ?? true);
@@ -561,7 +557,6 @@ public sealed partial class MidoraCompiler
                         channel,
                         startTick,
                         endTick,
-                        includeStateAtStart: false,
                         sink,
                         cancellationToken);
                 }
@@ -574,7 +569,6 @@ public sealed partial class MidoraCompiler
                     channel,
                     startTick,
                     endTick,
-                    includeStateAtStart: false,
                     lifecycle,
                     cancellationToken,
                     requiredExportTrackId: exportTrackId);
@@ -647,7 +641,6 @@ public sealed partial class MidoraCompiler
             byte channel,
             long startTick,
             long endTick,
-            bool includeStateAtStart,
             ICollection<CanonicalMidiEvent> output,
             CancellationToken cancellationToken,
             bool includePairedNotes = true,
@@ -657,6 +650,10 @@ public sealed partial class MidoraCompiler
             bool terminal = includeCompiledEnd && endTick == _compiledEndTick;
             long segmentEnd = checked(segment.ProjectStartTick + segment.LengthTicks);
             if (segment.ProjectStartTick >= endTick || segmentEnd < startTick) return;
+            // A release at a page seam still belongs to its compiled lifetime.
+            // At the origin, exclude a disconnected predecessor (including
+            // Fixed roots reserved without any active segments in this cut).
+            if (segmentEnd == _compiledStartTick && !_channelAnalysis.ContainsKey(segment.Id)) return;
             long contentStart = segment.ContentOffsetTick;
             long contentEnd = checked(contentStart + segment.LengthTicks);
             long queryContentStart = ContentBoundary(segment, startTick);
@@ -833,49 +830,6 @@ public sealed partial class MidoraCompiler
             }
         }
 
-
-        private static int CompareRootStateCandidate(
-            RootStateCandidate left,
-            RootStateCandidate right)
-        {
-            int value = left.AbsoluteTick.CompareTo(right.AbsoluteTick);
-            if (value != 0) return value;
-            value = left.TrackPlan.TrackOrder.CompareTo(right.TrackPlan.TrackOrder);
-            if (value != 0) return value;
-            value = left.Value.Order.CompareTo(right.Value.Order);
-            return value != 0 ? value : left.Value.Id.CompareTo(right.Value.Id);
-        }
-
-
-        private void BuildAnalysis(CancellationToken cancellationToken)
-        {
-            foreach (PureMidiRootPlan root in _plan.Roots)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (root.Intervals.Length == 0) continue;
-                // BuildRootIntervals merges touching ranges across all selected
-                // tracks. A contributing Segment belongs to one component only.
-                // Group its analysis as we visit it instead of sorting and
-                // scanning every sibling again for each individual interval.
-                var groups = new HashSet<long>?[root.Intervals.Length];
-                foreach (var (_, segment, index) in EnumerateIntervalMembers(root))
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var channel = BuildSegmentChannelAnalysis(segment, cancellationToken);
-                    _channelAnalysis.TryAdd(segment.Id, channel);
-                    if (channel.UsedTargets.Length != 0)
-                        (groups[index] ??= []).UnionWith(channel.UsedTargets);
-                }
-                for (int i = 0; i < groups.Length; i++)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var targets = groups[i];
-                    _analysis.Add((root.Root.Id, root.Intervals[i].GroupId),
-                        new(targets is null ? [] : targets.Order().ToArray()));
-                }
-            }
-        }
-
         private IEnumerable<(PureMidiTrackPlan TrackPlan, MidiSegment Segment)>
             EnumerateAnalysisSegments(PureMidiRootPlan rootPlan) =>
             EnumerateIntervalMembers(rootPlan).Select(static item => (item.TrackPlan, item.Segment));
@@ -904,82 +858,6 @@ public sealed partial class MidoraCompiler
                 }
             }
         }
-
-        private static SegmentChannelAnalysis BuildSegmentChannelAnalysis(
-            MidiSegment segment,
-            CancellationToken cancellationToken)
-        {
-            const int CheckpointInterval = 16_384;
-            long contentStart = segment.ContentOffsetTick;
-            long contentEnd = checked(contentStart + segment.LengthTicks);
-            HashSet<long> targets = [];
-            HashSet<byte> banks = [0];
-            HashSet<byte> programs = [0];
-            long[] rawActiveNoteCounts = new long[128];
-            bool hasRawNotes = false;
-            long firstRawNoteTick = long.MaxValue;
-            Dictionary<long, DirectMidiChannelEventValue> state = [];
-            List<ChannelStateCheckpoint> checkpoints = [];
-            long rawNoteOnCount = 0;
-            int eventCount = 0;
-            foreach (DirectMidiChannelEventValue value in segment.ChannelEvents.QueryOrderedValues(
-                contentStart,
-                contentEnd))
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                MidiMessage message = ToMidiMessage(value, channel: 0);
-                long target = SemanticTargetForMessage(message);
-                if (target != long.MinValue)
-                {
-                    targets.Add(target);
-                    state[target] = value;
-                }
-                if (value.Kind == DirectMidiChannelEventKind.ControlChange && value.Data1 == 0)
-                {
-                    banks.Add(checked((byte)value.Data2));
-                }
-                else if (value.Kind == DirectMidiChannelEventKind.ProgramChange)
-                {
-                    programs.Add(checked((byte)value.Data1));
-                }
-                if (message.MessageType == MidiMessageType.NoteOn && message.Byte2 != 0)
-                {
-                    hasRawNotes = true;
-                    firstRawNoteTick = Math.Min(firstRawNoteTick, value.Tick);
-                    rawActiveNoteCounts[message.Byte1]++;
-                    rawNoteOnCount++;
-                }
-                else if (message.MessageType == MidiMessageType.NoteOff
-                    || message.MessageType == MidiMessageType.NoteOn && message.Byte2 == 0)
-                {
-                    hasRawNotes = true;
-                    firstRawNoteTick = Math.Min(firstRawNoteTick, value.Tick);
-                    if (rawActiveNoteCounts[message.Byte1] != 0)
-                    {
-                        rawActiveNoteCounts[message.Byte1]--;
-                    }
-                }
-                eventCount++;
-                if (eventCount % CheckpointInterval == 0 && state.Count != 0)
-                {
-                    checkpoints.Add(new(
-                        value.Tick,
-                        state.ToDictionary(entry => entry.Key, entry => entry.Value)));
-                }
-            }
-            return new(
-                contentStart,
-                targets.Order().ToArray(),
-                rawActiveNoteCounts,
-                rawNoteOnCount,
-                hasRawNotes,
-                firstRawNoteTick,
-                banks.Order().ToArray(),
-                programs.Order().ToArray(),
-                checkpoints.ToArray());
-        }
-
-
 
         private string CreateContentFingerprint(CancellationToken cancellationToken)
         {
@@ -1056,70 +934,13 @@ public sealed partial class MidoraCompiler
         private static long SaturatingAdd(long left, long right) =>
             right <= 0 || left > long.MaxValue - right ? long.MaxValue : left + right;
 
-        private sealed record RootIntervalAnalysis(long[] UsedTargets);
-
-        private readonly record struct RootStateCandidate(
-            PureMidiTrackPlan TrackPlan,
-            MidiSegment Segment,
-            DirectMidiChannelEventValue Value,
-            long AbsoluteTick);
-
         private sealed record SegmentChannelAnalysis(
-            long ContentStartTick,
             long[] UsedTargets,
             long[] RawBoundaryNoteKeys,
-            long RawNoteOnCount,
             bool HasRawNotes,
             long FirstRawNoteTick,
             byte[] ReferencedBanks,
-            byte[] ReferencedPrograms,
-            ChannelStateCheckpoint[] StateCheckpoints)
-        {
-            public Dictionary<long, DirectMidiChannelEventValue> GetStateAt(
-                DirectMidiChannelEventCollection events,
-                long tick)
-            {
-                Dictionary<long, DirectMidiChannelEventValue> result = [];
-                long scanStart = ContentStartTick;
-                int low = 0;
-                int high = StateCheckpoints.Length;
-                while (low < high)
-                {
-                    int middle = low + ((high - low) >> 1);
-                    if (StateCheckpoints[middle].Tick < tick) low = middle + 1;
-                    else high = middle;
-                }
-                int checkpointIndex = low - 1;
-                if (checkpointIndex >= 0)
-                {
-                    ChannelStateCheckpoint checkpoint = StateCheckpoints[checkpointIndex];
-                    foreach ((long target, DirectMidiChannelEventValue value) in checkpoint.State)
-                    {
-                        result.Add(target, value);
-                    }
-                    // Re-reading the checkpoint tick is intentional. A checkpoint
-                    // may split one same-tick suffix; deterministic assignment
-                    // makes replay idempotent and completes that suffix.
-                    scanStart = checkpoint.Tick;
-                }
-                foreach (DirectMidiChannelEventValue value in events.QueryOrderedValues(
-                    scanStart,
-                    tick))
-                {
-                    MidiMessage message = ToMidiMessage(value, channel: 0);
-                    long target = SemanticTargetForMessage(message);
-                    if (target != long.MinValue)
-                    {
-                        result[target] = value;
-                    }
-                }
-                return result;
-            }
-        }
-
-        private sealed record ChannelStateCheckpoint(
-            long Tick,
-            IReadOnlyDictionary<long, DirectMidiChannelEventValue> State);
+            byte[] ReferencedPrograms);
 
         private sealed class CanonicalSmfSortSink(BoundedCanonicalSmfEventSorter sorter) :
             ICollection<CanonicalMidiEvent>

@@ -92,12 +92,6 @@ public sealed class AudioRenderCompilationCoordinator
         }
 
         HashSet<MidoraId>? selected = request.SelectedTrackIds?.ToHashSet();
-        HashSet<MidoraId> instrumentIds = request.Project.EventInstruments
-            .Select(value => value.Id)
-            .ToHashSet();
-        HashSet<MidoraId> damagedInstrumentIds = request.Project.DamagedEventInstruments
-            .Select(value => value.Id)
-            .ToHashSet();
         List<AudioRenderTrackSnapshot> tracks = [];
         List<AudioRenderDiagnostic> diagnostics = [];
         LogicalTrack[] logicalTracks = request.Project.LogicalTracksInArrangementOrder().ToArray();
@@ -105,11 +99,10 @@ public sealed class AudioRenderCompilationCoordinator
         {
             LogicalTrack track = logicalTracks[index];
             bool selectedForTask = selected is null || selected.Contains(track.Id);
-            MidoraId? instrumentId = request.Project.ResolveEventInstrumentDefinitionId(track);
-            bool bound = instrumentId.HasValue && instrumentIds.Contains(instrumentId.Value);
-            bool damagedBinding = instrumentId.HasValue
-                && damagedInstrumentIds.Contains(instrumentId.Value);
-            bool participates = selectedForTask && (bound || damagedBinding);
+            // Only a genuinely unbound empty shell can be skipped. Resolve the
+            // binding (including a damaged Usage) in the canonical compiler.
+            bool unboundShell = track.EventInstrumentUsageId is null && track.Segments.Count == 0;
+            bool participates = selectedForTask && !unboundShell;
             int displayOrder = index + 1;
             string displayName = InitialReleaseOutputNaming.GetLogicalTrackDisplayName(
                 track.Name,
@@ -127,16 +120,12 @@ public sealed class AudioRenderCompilationCoordinator
                 displayName,
                 participates,
                 exclusion));
-            if (selectedForTask && !bound)
+            if (selectedForTask && unboundShell)
             {
-                if (damagedBinding)
-                {
-                    continue;
-                }
                 diagnostics.Add(new(
                     "MIDORA-AUDIO-RENDER-TRACK-UNBOUND",
                     AudioRenderDiagnosticSeverity.Info,
-                    "The selected Logical Track has no valid Event Instrument binding and is ignored.",
+                    "The selected empty Logical Track has no Event Instrument binding and is ignored.",
                     sourceKey,
                     track.Id));
             }
@@ -145,17 +134,9 @@ public sealed class AudioRenderCompilationCoordinator
         AudioRenderTrackSnapshot[] participatingLogicalTracks = tracks
             .Where(value => value.Participates)
             .ToArray();
-        HashSet<MidoraId> rootIds = request.Project.MidiChannelRoots
-            .Select(value => value.Id)
-            .ToHashSet();
-        HashSet<MidoraId> damagedRootIds = request.Project.DamagedMidiChannelRoots
-            .Select(value => value.Id)
-            .ToHashSet();
         MidoraId[] participatingPureMidiTrackIds = request.Mode == AudioRenderMode.WholeMix
             ? request.Project.PureMidiTracks
                 .Where(track => selected is null || selected.Contains(track.Id))
-                .Where(track => rootIds.Contains(track.MidiChannelRootId)
-                    || damagedRootIds.Contains(track.MidiChannelRootId))
                 .Select(track => track.Id)
                 .ToArray()
             : [];
@@ -208,7 +189,15 @@ public sealed class AudioRenderCompilationCoordinator
                 AudioRenderDiagnosticSeverity.Error,
                 "Independent audio render compilations did not freeze one common end tick."));
         }
-        if (!frozenEndTick.HasValue || frozenEndTick.Value <= request.StartTick)
+        AppendBindingFailure(items, diagnostics);
+        if (successfulEndTicks.Length == 0 && !diagnostics.Any(d => d.Severity == AudioRenderDiagnosticSeverity.Error))
+        {
+            diagnostics.Add(new(
+                "MIDORA-AUDIO-RENDER-NO-COMPILABLE-OUTPUT",
+                AudioRenderDiagnosticSeverity.Error,
+                "No selected output compiled successfully."));
+        }
+        else if (frozenEndTick.HasValue && frozenEndTick.Value <= request.StartTick)
         {
             diagnostics.Add(new(
                 "MIDORA-AUDIO-RENDER-EMPTY-RANGE",
@@ -223,6 +212,33 @@ public sealed class AudioRenderCompilationCoordinator
             tracks.ToArray(),
             items.ToArray(),
             diagnostics.ToArray());
+    }
+
+    private static void AppendBindingFailure(
+        List<AudioRenderCompilationItem> items,
+        List<AudioRenderDiagnostic> diagnostics)
+    {
+        // A broken parent graph is a task-wide preparation error (§15.17.5).
+        // A trustworthy index with a damaged object fails its own output
+        // (§15.13). Never enumerate the potentially huge overlap sequence here.
+        bool noOutput = !items.Any(i => i.Succeeded);
+        foreach (AudioRenderCompilationItem item in items)
+        {
+            if (item.CompiledResult.FailureStage != CompilationFailureStage.SemanticValidation) continue;
+            CompilerDiagnostic? error = item.Diagnostics.FirstOrDefault(d =>
+                d.Severity == DiagnosticSeverity.Error && (noOutput || IsParentError(d)));
+            if (error is null) continue;
+            MidoraId trackId = error.Source.TrackId != default ? error.Source.TrackId : error.Source.PureMidiTrackId;
+            diagnostics.Add(new(error.Code, AudioRenderDiagnosticSeverity.Error, error.Message, item.SourceKey, trackId));
+            return;
+        }
+
+        static bool IsParentError(CompilerDiagnostic diagnostic) => diagnostic.Code switch
+        {
+            "MIDORA1201" or "MIDORA1303" or "MIDORA1411" or "MIDORA1412" or "MIDORA1413" or "MIDORA1422" => true,
+            "MIDORA1003" => diagnostic.Source.EventInstrumentUsageId != default,
+            _ => false
+        };
     }
 
     private List<AudioRenderCompilationItem> CompileWholeMix(

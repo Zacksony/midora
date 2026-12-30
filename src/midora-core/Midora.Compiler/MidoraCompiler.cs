@@ -63,6 +63,7 @@ public sealed partial class MidoraCompiler : IDisposable
         }
         catch (Exception failure)
         {
+            _channelCache.Clear();
             _trackCache.Clear();
             foreach (KeyValuePair<MidoraId, TrackCacheEntry> item in committedCache)
             {
@@ -80,6 +81,7 @@ public sealed partial class MidoraCompiler : IDisposable
         _trackCache.Clear();
         _mapping.ClearCache();
         _pureMidiPrefixes.Clear();
+        _channelCache.Clear();
     }
 
     public void Dispose()
@@ -138,6 +140,7 @@ public sealed partial class MidoraCompiler : IDisposable
             project.EventInstruments.SelectMany(instrument => instrument.MappingFunctions),
             cancellationToken);
         LastTelemetry = default;
+        _channelCache.Begin();
         LastLogicalStorageTelemetry = default;
         List<CompilerDiagnostic> diagnostics = SemanticValidator.Validate(
             project,
@@ -145,8 +148,11 @@ public sealed partial class MidoraCompiler : IDisposable
             cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         ValidateMappingFunctions(project, request, diagnostics, cancellationToken);
-        long naturalEnd = GetNaturalEnd(project, request.IncludedTrackIds);
-        long endTick = request.EndTick ?? project.Conductor.EndMarkerTick ?? naturalEnd;
+        long? explicitEnd = request.EndTick ?? project.Conductor.EndMarkerTick;
+        // A selected silent continuation can extend a live Usage. Resolve the
+        // natural end only after expansion; a note-only estimate can reject a
+        // valid start in that continuation before we ever build the intervals.
+        long endTick = explicitEnd ?? Math.Max(request.StartTick, GetNaturalEnd(project, request.IncludedTrackIds));
         if (endTick < request.StartTick)
         {
             diagnostics.Add(new("MIDORA2001", DiagnosticSeverity.Error,
@@ -231,8 +237,7 @@ public sealed partial class MidoraCompiler : IDisposable
             instances,
             diagnostics,
             instanceExpansionDiagnosticStart,
-            request.HeldPreviewGateOpen,
-            request.HeldPreviewFinalGateLengthTicks,
+            request,
             cancellationToken,
             storageBudget);
 
@@ -245,11 +250,11 @@ public sealed partial class MidoraCompiler : IDisposable
         };
         double logicalExpansionMilliseconds = System.Diagnostics.Stopwatch.GetElapsedTime(logicalExpansionStart).TotalMilliseconds;
 
-        if (!request.EndTick.HasValue && !project.Conductor.EndMarkerTick.HasValue)
+        Dictionary<MidoraId, LogicalUsageInterval[]> logicalUsageIntervals = BuildLogicalUsageIntervals(
+            selectedTracks, instances, cancellationToken, out long logicalEnd);
+        if (!explicitEnd.HasValue)
         {
-            endTick = Math.Max(
-                instances.Select(static value => value.SegmentEndTick).DefaultIfEmpty(0).Max(),
-                GetPureMidiNaturalEnd(project, request.IncludedTrackIds));
+            endTick = Math.Max(logicalEnd, GetPureMidiNaturalEnd(project, request.IncludedTrackIds));
             if (endTick < request.StartTick)
             {
                 diagnostics.Add(new(
@@ -290,30 +295,21 @@ public sealed partial class MidoraCompiler : IDisposable
                 .ToList();
         }
 
-        LogicalUsageInterval[] logicalUsageIntervals = BuildLogicalUsageIntervals(
-            project,
-            instances,
-            cancellationToken);
-        instances = instances
-            .Where(instance =>
-                instance.StartTick < endTick && instance.EndTick > request.StartTick
-                || IsHistoricalSharedUsageStateSource(
-                    instance,
-                    request.StartTick,
-                    logicalUsageIntervals))
-            .ToList();
-        AppendEmptySubVoiceDiagnostics(instances, instruments, diagnostics);
+        List<RawInstance> participants = SelectRangeInstances(
+            instances, logicalUsageIntervals, request.StartTick, endTick, cancellationToken);
+        AppendEmptySubVoiceDiagnostics(participants, instruments, diagnostics);
         cancellationToken.ThrowIfCancellationRequested();
 
         int overlapDiagnosticStart = diagnostics.Count;
         request.Progress?.Report(CompilationPhase.CheckingOverlaps);
-        CompilerDiagnosticList overlapDiagnostics = CollectOverlapDiagnostics(instances, cancellationToken);
+        CompilerDiagnosticList overlapDiagnostics = CollectOverlapDiagnostics(participants, cancellationToken);
         bool overlapErrors = overlapDiagnostics.CountSeverity(DiagnosticSeverity.Error) != 0;
         int allocationDiagnosticStart = diagnostics.Count;
         request.Progress?.Report(CompilationPhase.AllocatingChannels);
         AllocationResult allocation = Allocate(
             project,
             instances,
+            logicalUsageIntervals,
             pureMidiPlan,
             diagnostics,
             cancellationToken);
@@ -337,7 +333,7 @@ public sealed partial class MidoraCompiler : IDisposable
             LastTelemetry = telemetry;
             CompilationStatistics failureStatistics = CreateStatistics(
                 selectedTracks.Count + selectedPureMidiTracks.Count,
-                instances,
+                participants,
                 0,
                 0,
                 allocation,
@@ -355,10 +351,6 @@ public sealed partial class MidoraCompiler : IDisposable
                 failureStatistics);
         }
 
-        bool usesPagedPureMidi = pureMidiPlan.Roots
-            .SelectMany(value => value.Tracks)
-            .SelectMany(value => value.Segments)
-            .Any(value => value.UsesPagedContent);
         long logicalMaterializationStart = System.Diagnostics.Stopwatch.GetTimestamp();
         using CompactCanonicalStore allEvents = MaterializeEvents(
             project,
@@ -405,7 +397,7 @@ public sealed partial class MidoraCompiler : IDisposable
         }
         logicalPageIndex.Dispose();
         ChannelUnitAllocation[] rangedAllocations = allocation.Allocations
-            .Where(value => value.StartTick < endTick && value.EndTick > request.StartTick)
+            .Where(value => IntersectsRange(value.StartTick, value.EndTick, request.StartTick, endTick))
             .ToArray();
         if (allocation.PeakUnits >= 248)
         {
@@ -430,9 +422,9 @@ public sealed partial class MidoraCompiler : IDisposable
                 project.GlobalResetDefaults,
                 request.StartTick,
                 endTick,
-                cancellationToken, _pureMidiPrefixes)
+                cancellationToken, _pureMidiPrefixes, _channelCache, diagnostics)
             : null;
-        if (!usesPagedPureMidi && pagedEventSource is not null)
+        if (!pureMidiPlan.IsDeferred && pagedEventSource is not null)
         {
             List<CanonicalMidiEvent> merged = new(ranged);
             foreach (CanonicalMidiEventPage page in pagedEventSource.QueryPages(
@@ -472,7 +464,7 @@ public sealed partial class MidoraCompiler : IDisposable
             + (pagedEventSource?.EventCount ?? 0));
         CompilationStatistics successStatistics = CreateStatistics(
             selectedTracks.Count + selectedPureMidiTracks.Count,
-            instances,
+            participants,
             eventCount,
             noteOnEventCount,
             allocation,
@@ -483,7 +475,7 @@ public sealed partial class MidoraCompiler : IDisposable
             diagnostics,
             successStatistics,
             null);
-        return new CanonicalCompiledResult(
+        var compiled = new CanonicalCompiledResult(
             project.TicksPerQuarterNote, CreateContextSummary(project, request, endTick),
             ranged, conductor, rangedAllocations, CompilerDiagnosticList.Insert(diagnostics, overlapDiagnosticStart, overlapDiagnostics),
             false, true, null, resultFingerprint,
@@ -493,6 +485,9 @@ public sealed partial class MidoraCompiler : IDisposable
             pagedEventSource,
             channelModeSystemExclusiveEvents,
             logicalEventSource);
+        if (pagedEventSource is PureMidiPagedCanonicalSource paged)
+            _channelCache.Remember(paged, compiled.Context.IsFullProject && request.StartTick == 0 && request.EndTick is null);
+        return compiled;
     }
 
     private static CanonicalCompiledResult Failure(
@@ -1011,8 +1006,7 @@ public sealed partial class MidoraCompiler : IDisposable
         List<RawInstance> instances,
         List<CompilerDiagnostic> diagnostics,
         int instanceExpansionDiagnosticStart,
-        bool heldPreviewGateOpen,
-        long? heldPreviewFinalGateLengthTicks,
+        CompilationRequest request,
         CancellationToken cancellationToken,
         CompilerStorageBudget? storageBudget = null)
     {
@@ -1074,10 +1068,18 @@ public sealed partial class MidoraCompiler : IDisposable
                 continue;
             }
 
+            // Resolve policy over the original lifetimes, even before the
+            // range. Reporting that conflict is a separate scope decision.
+            long limit = request.EndTick ?? project.Conductor.EndMarkerTick ?? long.MaxValue;
+            bool report = IntersectsRange(current.StartTick, current.EndTick, request.StartTick, limit)
+                && (request.IncludedSubVoiceIds is null
+                    || current.Voices.Any(v => request.IncludedSubVoiceIds.Contains(v.SubVoiceId)))
+                && conflicts.Any(index => instances[index].EndTick > request.StartTick);
             if (current.OverlapPolicy == OverlapPolicy.CutNewRejectNew)
             {
                 retained[currentIndex] = false;
                 rejected.Add(OverlapInstanceKey.For(current));
+                if (!report) continue;
                 overlapDiagnostics.Add(new(
                     "MIDORA2203",
                     DiagnosticSeverity.Warning,
@@ -1093,6 +1095,8 @@ public sealed partial class MidoraCompiler : IDisposable
 
             if (conflicts.Any(index => instances[index].StartTick == current.StartTick))
             {
+                active.Add(currentIndex);
+                if (!report) continue;
                 overlapDiagnostics.Add(new(
                     "MIDORA2204",
                     DiagnosticSeverity.Error,
@@ -1103,7 +1107,6 @@ public sealed partial class MidoraCompiler : IDisposable
                         current.InstanceId,
                         current.InstrumentId,
                         Tick: current.StartTick)));
-                active.Add(currentIndex);
                 continue;
             }
 
@@ -1116,8 +1119,8 @@ public sealed partial class MidoraCompiler : IDisposable
                     previous,
                     current.StartTick,
                     regeneratedDiagnostics,
-                    heldPreviewGateOpen,
-                    heldPreviewFinalGateLengthTicks,
+                    request.HeldPreviewGateOpen,
+                    request.HeldPreviewFinalGateLengthTicks,
                     cancellationToken,
                     storageBudget ??= new());
                 active.Remove(previousIndex);
@@ -2688,7 +2691,17 @@ public sealed partial class MidoraCompiler : IDisposable
     private const long PitchBendRangeSemitoneTargetKey = 0x6_0000;
     private const long PitchBendRangeCentsTargetKey = 0x6_0001;
     private const long PitchBendRangeTargetKey = 0x6_0002;
+    private const long ChannelPressureTargetKey = 0x7_0000;
     private const int AllSoundOffController = 120;
+
+    private static bool IsParameterController(int controller) => controller is 6 or 38 or >= 96 and <= 101;
+
+    // Use of a protocol byte or channel command is not a request to issue
+    // that command with data zero. Explicit user writes and semantic parameter
+    // defaults are handled separately, as are activation and terminal cleanup.
+    private static bool HasControllerReset(int controller, MidiInitialState defaults) =>
+        (!IsParameterController(controller) && controller < 120)
+        || defaults.Controllers.ContainsKey(controller);
 
     private static long ControlTargetKey(int controller) => ControlTargetKeyBase + controller;
 
@@ -2711,6 +2724,7 @@ public sealed partial class MidoraCompiler : IDisposable
         MidiMessageType.ControlChange => ControlTargetKey(message.Byte1),
         MidiMessageType.ProgramChange => ProgramTargetKey,
         MidiMessageType.PitchWheelChange => PitchBendTargetKey,
+        MidiMessageType.ChannelPressure => ChannelPressureTargetKey,
         _ => long.MinValue
     };
 
@@ -2801,6 +2815,7 @@ public sealed partial class MidoraCompiler : IDisposable
             switch (target.Kind)
             {
                 case MidiValueKind.ControlChange:
+                    if (!HasControllerReset(target.Number, resetDefaults)) break;
                     int controllerValue = resetDefaults.Controllers.GetValueOrDefault(
                         target.Number, BuiltInControllerReset(target.Number));
                     output.Add(RawMidiEvent.Control(tick, target.Number, controllerValue,
@@ -2843,87 +2858,141 @@ public sealed partial class MidoraCompiler : IDisposable
     private static int BuiltInControllerReset(int controller) =>
         MidiValueTargetDefaults.GetControllerDefaultValue(controller);
 
-    private static LogicalUsageInterval[] BuildLogicalUsageIntervals(
-        MidoraProject project,
-        IReadOnlyCollection<RawInstance> instances,
-        CancellationToken cancellationToken)
+    private static Dictionary<MidoraId, LogicalUsageInterval[]> BuildLogicalUsageIntervals(
+        IReadOnlyList<LogicalTrack> selectedTracks,
+        IReadOnlyList<RawInstance> instances,
+        CancellationToken cancellationToken,
+        out long naturalEnd)
     {
-        HashSet<MidoraId> participatingUsageIds = instances
-            .Where(value => !value.Isolated)
-            .Select(value => value.UsageId)
-            .ToHashSet();
-        Dictionary<MidoraId, int> trackOrder = project.LogicalTracksInArrangementOrder()
-            .Select((track, index) => (track.Id, index))
-            .ToDictionary(value => value.Id, value => value.index);
-        List<LogicalUsageInterval> result = [];
-        foreach (IGrouping<MidoraId, (LogicalTrack Track, Segment Segment)> usageSegments in project.Tracks
-            .SelectMany(track => track.Segments.Select(segment => (Track: track, Segment: segment)))
-            .Where(value => value.Segment.LengthTicks > 0)
-            .GroupBy(value => value.Track.EventInstrumentUsageId ?? value.Track.Id)
-            .Where(value => participatingUsageIds.Contains(value.Key)))
+        naturalEnd = 0;
+        Dictionary<MidoraId, long> lastStarts = [];
+        foreach (RawInstance instance in instances)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            (LogicalTrack Track, Segment Segment)[] ordered = usageSegments
-                .OrderBy(value => value.Segment.ProjectStartTick)
-                .ThenBy(value => trackOrder.GetValueOrDefault(value.Track.Id, int.MaxValue))
-                .ThenBy(value => value.Segment.Id)
-                .ToArray();
-            if (ordered.Length == 0)
+            if (instance.Isolated)
             {
-                continue;
+                naturalEnd = Math.Max(naturalEnd, instance.SegmentEndTick);
             }
-            MidoraId groupId = ordered[0].Segment.Id;
-            long start = ordered[0].Segment.ProjectStartTick;
-            long end = checked(start + ordered[0].Segment.LengthTicks);
-            for (int index = 1; index < ordered.Length; index++)
+            else if (!lastStarts.TryGetValue(instance.UsageId, out long last) || instance.StartTick > last)
             {
-                Segment segment = ordered[index].Segment;
-                long segmentEnd = checked(segment.ProjectStartTick + segment.LengthTicks);
-                if (segment.ProjectStartTick <= end)
-                {
-                    end = Math.Max(end, segmentEnd);
-                    continue;
-                }
-                result.Add(new(usageSegments.Key, groupId, start, end));
-                groupId = segment.Id;
-                start = segment.ProjectStartTick;
-                end = segmentEnd;
+                lastStarts[instance.UsageId] = instance.StartTick;
             }
-            result.Add(new(usageSegments.Key, groupId, start, end));
         }
-        return result.ToArray();
+
+        Dictionary<MidoraId, LogicalUsageInterval[]> result = [];
+        if (lastStarts.Count == 0) return result;
+
+        // Track enumeration is already in Arrangement order. Include silent
+        // selected siblings, never excluded siblings, even on a track-cache hit.
+        foreach (var usage in selectedTracks
+            .Where(track => track.EventInstrumentUsageId is MidoraId id && lastStarts.ContainsKey(id))
+            .GroupBy(track => track.EventInstrumentUsageId!.Value))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            List<LogicalUsageInterval> intervals = [];
+            foreach (var member in usage
+                .SelectMany((track, order) => track.Segments.Select(segment => (segment, order)))
+                .OrderBy(value => value.segment.ProjectStartTick)
+                .ThenBy(value => value.order)
+                .ThenBy(value => value.segment.Id))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                Segment segment = member.segment;
+                long end = checked(segment.ProjectStartTick + segment.LengthTicks);
+                if (intervals.Count != 0 && segment.ProjectStartTick <= intervals[^1].EndTick)
+                {
+                    LogicalUsageInterval current = intervals[^1];
+                    if (end > current.EndTick) intervals[^1] = current with { EndTick = end };
+                }
+                else
+                {
+                    intervals.Add(new(segment.Id, segment.ProjectStartTick, end));
+                }
+            }
+            // A disconnected interval without an instance owns no Unit. Only
+            // the interval containing the last surviving instance can extend it.
+            long last = lastStarts[usage.Key];
+            foreach (LogicalUsageInterval interval in intervals)
+            {
+                if (interval.EndTick <= last) continue;
+                naturalEnd = Math.Max(naturalEnd, interval.EndTick);
+                break;
+            }
+            result.Add(usage.Key, intervals.ToArray());
+        }
+        return result;
     }
 
-    private static bool IsHistoricalSharedUsageStateSource(
-        RawInstance instance,
-        long startTick,
-        IReadOnlyList<LogicalUsageInterval> intervals)
-    {
-        if (startTick <= 0 || instance.Isolated || instance.StartTick >= startTick)
-        {
-            return false;
-        }
+    private static bool IntersectsRange(long start, long end, long rangeStart, long rangeEnd) =>
+        Math.Max(start, rangeStart) < Math.Min(end, rangeEnd);
 
-        return intervals.Any(value =>
-            value.UsageId == instance.UsageId
-            && value.StartTick < startTick
-            && value.EndTick > startTick
-            && instance.StartTick >= value.StartTick
-            && instance.StartTick < value.EndTick);
+    // Compact only the per-compile list, not the track cache. Most requests
+    // need one list; split it only on encountering a history-only source.
+    private static List<RawInstance> SelectRangeInstances(
+        List<RawInstance> sources,
+        Dictionary<MidoraId, LogicalUsageInterval[]> intervals,
+        long startTick,
+        long endTick,
+        CancellationToken cancellationToken)
+    {
+        if (startTick >= endTick)
+        {
+            sources.Clear();
+            return sources;
+        }
+        Dictionary<MidoraId, long> historyStarts = SharedHistoryStarts(intervals, startTick);
+        List<RawInstance>? participants = null;
+        int kept = 0;
+        for (int i = 0; i < sources.Count; i++)
+        {
+            if ((i & 1023) == 0) cancellationToken.ThrowIfCancellationRequested();
+            RawInstance instance = sources[i];
+            if (IntersectsRange(instance.StartTick, instance.EndTick, startTick, endTick))
+            {
+                participants?.Add(instance);
+            }
+            else
+            {
+                if (instance.Isolated || instance.StartTick >= startTick
+                    || !historyStarts.TryGetValue(instance.UsageId, out long from)
+                    || instance.StartTick < from) continue;
+                participants ??= sources.GetRange(0, kept);
+            }
+            if (kept != i) sources[kept] = instance;
+            kept++;
+        }
+        if (kept < sources.Count) sources.RemoveRange(kept, sources.Count - kept);
+        return participants ?? sources;
+    }
+
+    private static Dictionary<MidoraId, long> SharedHistoryStarts(
+        Dictionary<MidoraId, LogicalUsageInterval[]> intervalsByUsage,
+        long startTick)
+    {
+        Dictionary<MidoraId, long> starts = [];
+        if (startTick <= 0) return starts;
+        foreach ((MidoraId usage, LogicalUsageInterval[] intervals) in intervalsByUsage)
+        {
+            foreach (LogicalUsageInterval interval in intervals)
+            {
+                if (interval.StartTick >= startTick) break;
+                if (interval.EndTick <= startTick) continue;
+                starts.Add(usage, interval.StartTick);
+                break;
+            }
+        }
+        return starts;
     }
 
     private static AllocationResult Allocate(
         MidoraProject project,
         List<RawInstance> instances,
+        Dictionary<MidoraId, LogicalUsageInterval[]> intervalsByUsage,
         PureMidiPlan pureMidiPlan,
         List<CompilerDiagnostic> diagnostics,
         CancellationToken cancellationToken)
     {
         List<AllocationGroup> groups = [];
-        Dictionary<MidoraId, LogicalUsageInterval[]> intervalsByUsage =
-            BuildLogicalUsageIntervals(project, instances, cancellationToken)
-                .GroupBy(value => value.UsageId)
-                .ToDictionary(value => value.Key, value => value.ToArray());
 
         foreach (IGrouping<(MidoraId UsageId, MidoraId InstrumentId), RawInstance> binding in instances
             .Where(value => !value.Isolated)
@@ -2931,35 +3000,21 @@ public sealed partial class MidoraCompiler : IDisposable
         {
             cancellationToken.ThrowIfCancellationRequested();
             RawInstance[] ordered = binding.OrderBy(value => value.StartTick).ThenBy(value => value.SourceOrder).ToArray();
-            if (!intervalsByUsage.TryGetValue(binding.Key.UsageId, out LogicalUsageInterval[]? intervals))
+            int next = 0;
+            foreach (LogicalUsageInterval interval in intervalsByUsage[binding.Key.UsageId])
             {
-                intervals = ordered
-                    .Select(value => new LogicalUsageInterval(
-                        value.UsageId,
-                        value.SegmentId,
-                        value.StartTick,
-                        value.SegmentEndTick))
-                    .ToArray();
-            }
-            foreach (LogicalUsageInterval interval in intervals)
-            {
-                RawInstance[] members = ordered
-                    .Where(value => value.StartTick >= interval.StartTick
-                        && value.StartTick < interval.EndTick)
-                    .ToArray();
-                if (members.Length == 0)
-                {
-                    continue;
-                }
+                cancellationToken.ThrowIfCancellationRequested();
+                if (next == ordered.Length) break;
+                if (ordered[next].StartTick >= interval.EndTick) continue;
                 AllocationGroup shared = new(
-                    members[0],
+                    ordered[next++],
                     interval.GroupId,
                     interval.StartTick,
                     interval.EndTick,
                     isSharedUsageGroup: true);
-                for (int instanceIndex = 1; instanceIndex < members.Length; instanceIndex++)
+                while (next < ordered.Length && ordered[next].StartTick < interval.EndTick)
                 {
-                    shared.Add(members[instanceIndex]);
+                    shared.Add(ordered[next++]);
                 }
                 groups.Add(shared);
             }
@@ -3403,13 +3458,14 @@ public sealed partial class MidoraCompiler : IDisposable
         Dictionary<(byte Port, byte Channel, byte Note), Queue<CompactCanonicalSource>> activeNotes = [];
         HashSet<(byte Port, byte Channel, long Target)> pollutedTargets = [];
         HashSet<(byte Port, byte Channel)> channelsNeedingSoundOff = [];
-        HashSet<(byte Port, byte Channel)> activeAtStart = [];
+        Dictionary<(byte Port, byte Channel), long> activeAtStart = [];
+        Dictionary<(byte Port, byte Channel), LogicalParameterHistory> protocol = [];
         foreach (ChannelUnitAllocation allocation in allocations)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (allocation.StartTick < startTick && allocation.EndTick > startTick)
             {
-                activeAtStart.Add((allocation.ZeroBasedPort, allocation.ZeroBasedChannel));
+                activeAtStart[(allocation.ZeroBasedPort, allocation.ZeroBasedChannel)] = allocation.StartTick;
             }
         }
         long sourceIndex = 0;
@@ -3457,16 +3513,41 @@ public sealed partial class MidoraCompiler : IDisposable
                 }
                 else if (value.SemanticTargetKey != long.MinValue)
                 {
+                    var unit = (value.ZeroBasedPort, value.ZeroBasedChannel);
+                    if (!activeAtStart.TryGetValue(unit, out long activation) || value.Tick < activation) continue;
+                    bool parameter = message.MessageType == MidiMessageType.ControlChange
+                        && IsParameterController(message.Byte1);
+                    if (parameter && value.SemanticTargetKey == ControlTargetKey(message.Byte1))
+                    {
+                        if (resetDefaults.Controllers.ContainsKey(message.Byte1))
+                            pollutedTargets.Add((unit.ZeroBasedPort, unit.ZeroBasedChannel, value.SemanticTargetKey));
+                        if (!protocol.TryGetValue(unit, out var history))
+                        {
+                            history = new();
+                            protocol.Add(unit, history);
+                            // Before the first raw byte only complete, self-addressed
+                            // groups can exist. Reconstruct those once in wire order.
+                            foreach (var entry in state.Where(p => p.Key.Port == unit.ZeroBasedPort
+                                && p.Key.Channel == unit.ZeroBasedChannel && IsAdvanced(p.Key.Target))
+                                .OrderBy(p => p.Value.Tick).ThenBy(p => p.Value.Role)
+                                .ThenBy(p => p.Value.Events[0].SmfTrackOrder).ThenBy(p => p.Value.StableOrder))
+                                foreach (var row in entry.Value.Events) history.Append(row, entry.Value);
+                        }
+                        history.Append(value, null);
+                        continue;
+                    }
                     (byte, byte, long) key = (
                         value.ZeroBasedPort, value.ZeroBasedChannel, value.SemanticTargetKey);
                     if (!state.TryGetValue(key, out CanonicalStateGroup? group)
-                        || group.SemanticGroup != value.SemanticGroup)
+                        || group.SemanticGroup != value.SemanticGroup || group.Tick != value.Tick)
                     {
                         group = new CanonicalStateGroup(
                             value.Tick, value.Role, value.StableOrder, value.SemanticGroup);
                         state[key] = group;
                     }
                     group.Events.Add(value);
+                    if (parameter && protocol.TryGetValue(unit, out var mixed))
+                        mixed.Append(value, group);
                 }
                 continue;
             }
@@ -3527,7 +3608,6 @@ public sealed partial class MidoraCompiler : IDisposable
 
         long restoreOrder = long.MinValue;
         foreach (((byte port, byte channel, long target), CanonicalStateGroup group) in state
-            .Where(value => activeAtStart.Contains((value.Key.Port, value.Key.Channel)))
             .OrderBy(value => value.Key.Port).ThenBy(value => value.Key.Channel)
             .ThenBy(value => RangeRestoreSortCategory(value.Key.Target, value.Value))
             .ThenBy(value => value.Key.Target)
@@ -3535,20 +3615,39 @@ public sealed partial class MidoraCompiler : IDisposable
             .ThenBy(value => value.Value.StableOrder))
         {
             pollutedTargets.Add((port, channel, target));
-            foreach (CompactCanonicalEvent compactPrevious in group.Events.OrderBy(value => value.StableOrder))
+            if (protocol.Count != 0 && protocol.TryGetValue((port, channel), out var history))
             {
-                CanonicalMidiEvent previous = sourceReader.Restore(compactPrevious);
-                result.Add(previous with
+                // One ordered stream contains both the advanced groups and
+                // raw writes. Restore it before dependent controllers/bend.
+                if (IsAdvanced(target)) continue;
+                if (target == PitchBendTargetKey)
                 {
-                    Tick = startTick,
-                    Role = CanonicalEventRole.RangeRestore,
-                    StableOrder = restoreOrder++,
-                    Source = previous.Source with { Origin = SourceOrigin.RangeRestore },
-                    SmfTrackOrder = int.MinValue + 1,
-                    SmfEventOrder = restoreOrder
-                });
+                    foreach (var row in history.Restore(cancellationToken)) Restore(row);
+                    protocol.Remove((port, channel));
+                }
             }
+            foreach (CompactCanonicalEvent compactPrevious in group.Events.OrderBy(value => value.StableOrder))
+                Restore(compactPrevious);
         }
+
+        foreach (var item in protocol.OrderBy(p => p.Key))
+            foreach (var row in item.Value.Restore(cancellationToken)) Restore(row);
+
+        void Restore(CompactCanonicalEvent compactPrevious)
+        {
+            CanonicalMidiEvent previous = sourceReader.Restore(compactPrevious);
+            result.Add(previous with
+            {
+                Tick = startTick,
+                Role = CanonicalEventRole.RangeRestore,
+                StableOrder = restoreOrder++,
+                Source = previous.Source with { Origin = SourceOrigin.RangeRestore },
+                SmfTrackOrder = int.MinValue + 1,
+                SmfEventOrder = restoreOrder
+            });
+        }
+
+        static bool IsAdvanced(long target) => target is >= RpnTargetKeyBase and <= PitchBendRangeTargetKey;
 
         if (suppressEndCleanup)
         {
@@ -3650,6 +3749,9 @@ public sealed partial class MidoraCompiler : IDisposable
         long target,
         CanonicalStateGroup group)
     {
+        // This cut has one preparation group. A retained bend depends on
+        // the entire restored range, even when it came from activation.
+        if (target == PitchBendTargetKey) return 9;
         if (group.Role == CanonicalEventRole.Reset)
         {
             return 0;
@@ -3660,7 +3762,6 @@ public sealed partial class MidoraCompiler : IDisposable
         if (target >= RpnTargetKeyBase && target < RpnTargetKeyBase + 16_384) return 4;
         if (target >= NrpnTargetKeyBase && target < NrpnTargetKeyBase + 16_384) return 5;
         if (target >= ControlTargetKeyBase && target < ControlTargetKeyBase + 128) return 6;
-        if (target == PitchBendTargetKey) return 7;
         return 8;
     }
 
@@ -3678,6 +3779,7 @@ public sealed partial class MidoraCompiler : IDisposable
         if (target >= ControlTargetKeyBase && target < ControlTargetKeyBase + 128)
         {
             int controller = checked((int)(target - ControlTargetKeyBase));
+            if (!HasControllerReset(controller, defaults)) return;
             int value = controller switch
             {
                 0 => defaults.BankMsb ?? 0,
@@ -3985,7 +4087,6 @@ public sealed partial class MidoraCompiler : IDisposable
         bool HasSoundingNotes);
 
     private readonly record struct LogicalUsageInterval(
-        MidoraId UsageId,
         MidoraId GroupId,
         long StartTick,
         long EndTick);
@@ -4163,7 +4264,7 @@ public sealed partial class MidoraCompiler : IDisposable
         {
             int value = x.Tick.CompareTo(y.Tick);
             if (value != 0) return value;
-            value = ((int)x.Role).CompareTo((int)y.Role);
+            value = CanonicalMidiOrdering.CompareRoles(x.Role, y.Role);
             if (value != 0) return value;
             value = x.ZeroBasedPort.CompareTo(y.ZeroBasedPort);
             if (value != 0) return value;

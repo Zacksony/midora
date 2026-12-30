@@ -17,6 +17,8 @@
 
 ## GP5b · GAP-SRS07｜取值优先级不是发送顺序
 
+- **GP3 实测补例，未解决**：[RangeExportDoesNotRestoreThePreviousExpressionOverANewActivation](../../src/midora-core/Midora.MidiExport.Tests/CanonicalMidiFileExporterTests.cs)。非隔离同一声部两次触发首尾相接；CC11 基线 77，首音相对 48 写入 40。导出 [95,192) 与 [96,192) 比较：后者在 96 先准备恢复组，再激活，输入的 CC11 已正确为 40 → 77，但合法的两个音色组仍触发 `MIDORA-MIDI-EXPORT-BANK-ORDER`。本步应把 96 的验证从编译序列扩至实际文件读回，检查 Tick 0 的 CC11=40 → 77 → Note On、音色及来源，并保留单组乱序反例。
+
 [角色和投影](../../src/midora-core/Midora.Compiler/Contracts.cs)、[CompactCanonicalComparer](../../src/midora-core/Midora.Compiler/CompactCanonicalStorage.cs)、[ValidateBankProgramEvent](../../src/midora-core/Midora.MidiExport/CanonicalMidiFileExporter.cs) 一起检查。先区分恢复、旧生命周期结束、激活和当前写入，再逐组判断胜出值与顺序。保留来源及角色，不能把所有 Bank 提到全 Tick 所有 PC 前面。
 
 - 激活初值 (5,7)、PC12，模板或映射只覆盖 LSB=9，首组为 `5 → 9 → PC12`。同组只覆盖 MSB=60 时保留 LSB 和 PC。运行中单写 Bank 不补 PC；普通 CC32 和 PC14 同组需先发 CC32。复跑 Tick 0/12、MSB/LSB 任意子集、带/不带 PC 及全量/增量。

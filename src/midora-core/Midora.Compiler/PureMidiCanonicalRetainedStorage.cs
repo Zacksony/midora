@@ -20,10 +20,7 @@ public sealed partial class MidoraCompiler
             // These are immutable analysis metadata, not note/event source pages.
             // Domain roots retain their own shared source/cache accounting.
             foreach (RootIntervalAnalysis value in _analysis.Values)
-            {
-                collector.Add(value, 32);
-                collector.Array(value.UsedTargets);
-            }
+                value.Collect(collector);
             foreach (SegmentChannelAnalysis value in _channelAnalysis.Values)
             {
                 collector.Add(value, 96);
@@ -31,15 +28,9 @@ public sealed partial class MidoraCompiler
                 collector.Array(value.RawBoundaryNoteKeys);
                 collector.Array(value.ReferencedBanks);
                 collector.Array(value.ReferencedPrograms);
-                collector.Array(value.StateCheckpoints);
-                foreach (ChannelStateCheckpoint checkpoint in value.StateCheckpoints)
-                {
-                    collector.Add(checkpoint, 40);
-                    collector.Dictionary(checkpoint.State);
-                }
             }
             collector.Add(_resetDefaults, 16 * 1024); // bounded MIDI initial-state maps
-            collector.Add(_plan, 48);
+            collector.Add(_plan, 56); // x64 header, four array references, IsDeferred and padding
             collector.Array(_plan.Roots);
             collector.Array(_plan.TrackDescriptors);
             collector.Array(_plan.ChannelModeSystemExclusiveEvents);

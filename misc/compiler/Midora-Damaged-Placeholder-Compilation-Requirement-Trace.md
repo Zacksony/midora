@@ -3,6 +3,8 @@
 状态：已实现并通过正式非 UI 发布门。
 日期：2026-08-06
 
+> 2026-12-30 · 以下为原实施记录。绑定边界按 [§12.6.1](../Midora-SRS-Initial-Release-v0.1/12-Compilation-and-Canonical-Compiled-Result.md#1261-logical-track-usage-验证) 和 [GP2a 复验](../Midora-Correctness-2026-12-30/02-Scope-and-Boundaries.md#gp2-evidence) 执行：非空轨无 Usage 报 MIDORA1412，参与轨的 Usage 指向不存在或错误类型的 Definition 报 MIDORA1303 Error，均不可消费。可信索引的损坏占位仍单列 MIDORA1305。
+
 上位规范：《Midora SRS》§3.9.5、§12.6.1、§16.19.1～16.19.3、§19.3.8，INV-001、INV-003、INV-009。
 
 ## 1. 输入与正式输出

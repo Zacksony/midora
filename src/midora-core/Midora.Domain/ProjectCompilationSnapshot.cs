@@ -271,7 +271,7 @@ internal static partial class ProjectCompilationSnapshot
             EventInstrumentId = source.EventInstrumentId
         };
 
-    private static MidiChannelRoot CloneMidiChannelRoot(
+    internal static MidiChannelRoot CloneMidiChannelRoot(
         MidoraProject project,
         MidiChannelRoot source)
     {
@@ -285,7 +285,7 @@ internal static partial class ProjectCompilationSnapshot
         };
     }
 
-    private static PureMidiTrack ClonePureMidiTrack(
+    internal static PureMidiTrack ClonePureMidiTrack(
         MidoraProject project,
         PureMidiTrack source,
         CancellationToken cancellationToken)

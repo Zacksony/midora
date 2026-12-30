@@ -14,7 +14,8 @@ public sealed partial class MidoraCompiler
         private void AppendRootRangeState(
             PureMidiRootPlan rootPlan, byte port, byte channel, long startTick,
             bool includeStateAtStart, IReadOnlySet<MidoraId>? demandedMonitoringSourceIds,
-            ICollection<CanonicalMidiEvent> output, CancellationToken cancellationToken)
+            ICollection<CanonicalMidiEvent> output, CancellationToken cancellationToken,
+            ICollection<CompilerDiagnostic>? diagnostics = null, RootChannelState? prepared = null)
         {
             // A compiled range's own restore is canonical content, not an optional
             // query decoration (SMF and sequential page readers need it as well).
@@ -24,38 +25,11 @@ public sealed partial class MidoraCompiler
             if (interval is null) return;
             List<CanonicalMidiEvent> initial = [];
             AppendNaturalStart(rootPlan, interval, port, channel, initial);
-            Dictionary<long, CanonicalMidiEvent> state = [];
-            foreach (CanonicalMidiEvent value in initial) state[value.SemanticTargetKey] = value;
-            Dictionary<long, RootStateCandidate> candidates = [];
-            foreach ((PureMidiTrackPlan track, MidiSegment segment) in EnumerateAnalysisSegments(rootPlan))
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (segment.ProjectStartTick >= startTick
-                    || segment.ProjectStartTick + segment.LengthTicks <= interval.StartTick
-                    || demandedMonitoringSourceIds is not null && !demandedMonitoringSourceIds.Contains(track.Track.Id)) continue;
-                long contentEnd = ContentBoundary(segment, startTick);
-                foreach ((long target, DirectMidiChannelEventValue value) in
-                    _channelAnalysis[segment.Id].GetStateAt(segment.ChannelEvents, contentEnd))
-                {
-                    long tick = ProjectTick(segment, value.Tick);
-                    RootStateCandidate candidate = new(track, segment, value, tick);
-                    if (tick < interval.StartTick || tick >= startTick) continue;
-                    if (!candidates.TryGetValue(target, out RootStateCandidate previous)
-                        || CompareRootStateCandidate(candidate, previous) > 0) candidates[target] = candidate;
-                }
-            }
-            foreach ((long target, RootStateCandidate candidate) in candidates)
-            {
-                DirectMidiChannelEventValue value = candidate.Value;
-                long order = EncodeDirectMidiStableOrder(ToMidiMessage(value, channel), value.Id);
-                state[target] = new(candidate.AbsoluteTick, port, channel, ToMidiMessage(value, channel),
-                    CanonicalEventRole.DirectMidi, order, target, order,
-                    DirectSource(rootPlan.Root.Id, candidate.TrackPlan.Track.Id, candidate.Segment.Id,
-                        value.Id, candidate.AbsoluteTick, SourceOrigin.DirectMidiChannelEvent),
-                    candidate.TrackPlan.Track.Id, candidate.TrackPlan.TrackOrder, value.Order);
-            }
+            var state = prepared ?? _analysis[(rootPlan.Root.Id, interval.GroupId)]
+                .Read(interval, startTick, demandedMonitoringSourceIds, cancellationToken);
+            if (diagnostics is not null) state.ReportUnknown(rootPlan.Root.Id, diagnostics, cancellationToken);
             long restoreOrder = long.MinValue;
-            foreach (CanonicalMidiEvent previous in state.Values.OrderBy(RestoreCategory).ThenBy(value => value.SemanticTargetKey))
+            foreach (var previous in state.Restore(rootPlan.Root.Id, port, channel, initial, cancellationToken))
             {
                 output.Add(previous with { Tick = startTick, Role = CanonicalEventRole.RangeRestore,
                     StableOrder = restoreOrder++, Source = previous.Source with { Origin = SourceOrigin.RangeRestore },
@@ -63,22 +37,12 @@ public sealed partial class MidoraCompiler
             }
         }
 
-        private static int RestoreCategory(CanonicalMidiEvent value) => value.Role == CanonicalEventRole.Reset ? 0 : value.Message.MessageType switch
-        {
-            MidiMessageType.ControlChange when value.Message.Byte1 == 0 => 1,
-            MidiMessageType.ControlChange when value.Message.Byte1 == 32 => 2,
-            MidiMessageType.ProgramChange => 3,
-            MidiMessageType.ControlChange => 6,
-            MidiMessageType.PitchWheelChange => 7,
-            _ => 8
-        };
-
         private void AppendNaturalStart(PureMidiRootPlan root, PureMidiRootInterval interval,
             byte port, byte channel, ICollection<CanonicalMidiEvent> output)
         {
             SourceReference source = RootLifecycleSource(root.Root.Id, interval.StartOwnerTrackId,
                 interval.StartOwnerSegmentId, interval.StartTick, interval.StartOwnerTrackId);
-            int trackOrder = root.Tracks.Single(value => value.Track.Id == interval.StartOwnerTrackId).TrackOrder;
+            int trackOrder = interval.StartOwnerOrder;
             long order = long.MinValue / 4 + interval.StartTick;
             output.Add(new(interval.StartTick, port, channel, MidiMessage.ControlChange(channel, 121, 0),
                 CanonicalEventRole.Reset, order++, ControlTargetKey(121), order, source,
@@ -99,7 +63,7 @@ public sealed partial class MidoraCompiler
         }
 
         private void AppendLifecycleRange(PureMidiRootPlan root, byte port, byte channel,
-            long startTick, long endTick, bool includeStateAtStart,
+            long startTick, long endTick,
             ICollection<CanonicalMidiEvent> output, CancellationToken cancellationToken,
             bool emitTerminalNotes = true, MidoraId requiredExportTrackId = default,
             bool includeCompiledEnd = true)
@@ -123,92 +87,26 @@ public sealed partial class MidoraCompiler
                 bool terminal = includeCompiledEnd && endTick == _compiledEndTick && interval.EndTick >= endTick;
                 if (!terminal && interval.EndTick >= endTick) continue;
                 long tick = terminal ? endTick : interval.EndTick;
-                (PureMidiTrackPlan TrackPlan, MidiSegment Segment) owner = terminal
-                    ? EnumerateAnalysisSegments(root).Where(value => value.Segment.ProjectStartTick < tick
-                        && value.Segment.ProjectStartTick + value.Segment.LengthTicks >= tick)
-                        .OrderBy(value => value.TrackPlan.TrackOrder).ThenBy(value => value.Segment.Id).First()
-                    : (root.Tracks.Single(value => value.Track.Id == interval.EndOwnerTrackId),
-                        root.Tracks.SelectMany(value => value.Track.Segments).Single(value => value.Id == interval.EndOwnerSegmentId));
-                if (requiredExportTrackId != default && owner.TrackPlan.Track.Id != requiredExportTrackId) continue;
+                MidoraId ownerId = interval.EndOwnerTrackId;
+                MidoraId segmentId = interval.EndOwnerSegmentId;
+                int ownerOrder = interval.EndOwnerOrder;
+                if (requiredExportTrackId != default && ownerId != requiredExportTrackId) continue;
                 if (terminal && emitTerminalNotes && _terminalNotes.TryGetValue(root.Root.Id, out long[]? remaining))
                     AppendRemainingNoteOffs(root.Root, EnumerateAnalysisSegments(root).Where(value =>
                         value.Segment.ProjectStartTick < tick && value.Segment.ProjectStartTick + value.Segment.LengthTicks > interval.StartTick),
                         remaining, tick, port, channel, output, cancellationToken, rawOnly: false,
-                        boundaryExportTrackId: owner.TrackPlan.Track.Id);
-                SourceReference source = RootLifecycleSource(root.Root.Id, owner.TrackPlan.Track.Id,
-                    owner.Segment.Id, tick, owner.TrackPlan.Track.Id);
-                long order = terminal ? long.MaxValue / 2 : long.MaxValue / 4 + tick;
-                if (!terminal || HasSoundSinceLastReset(root, interval, tick, cancellationToken))
-                    output.Add(new(tick, port, channel, MidiMessage.ControlChange(channel, AllSoundOffController, 0),
-                        CanonicalEventRole.RootBoundaryCleanup, order++, ControlTargetKey(AllSoundOffController),
-                        order, source, owner.TrackPlan.Track.Id, owner.TrackPlan.TrackOrder, order - 1));
-                IEnumerable<long> targets = terminal ? GetPollutedTargets(root, port, channel, cancellationToken)
-                    : _analysis[(root.Root.Id, interval.GroupId)].UsedTargets;
-                AppendDefaults(output, tick, port, channel, targets, source, owner.TrackPlan.Track.Id,
-                    owner.TrackPlan.TrackOrder, ref order, CanonicalEventRole.RootBoundaryCleanup);
+                        boundaryExportTrackId: ownerId);
+                SourceReference source = RootLifecycleSource(root.Root.Id, ownerId, segmentId, tick, ownerId);
+                // Notes are already closed. All Sound Off belongs to the Root
+                // boundary even for empty segments or after an explicit CC120.
+                long order = long.MaxValue / 2;
+                output.Add(new(tick, port, channel, MidiMessage.ControlChange(channel, AllSoundOffController, 0),
+                    CanonicalEventRole.RootBoundaryCleanup, order++, ControlTargetKey(AllSoundOffController),
+                    order, source, ownerId, ownerOrder, order - 1));
+                AppendDefaults(output, tick, port, channel, _analysis[(root.Root.Id, interval.GroupId)].UsedTargets,
+                    source, ownerId, ownerOrder, ref order, CanonicalEventRole.RootBoundaryCleanup);
             }
         }
-
-        private HashSet<long> GetPollutedTargets(PureMidiRootPlan root, byte port, byte channel, CancellationToken ct)
-        {
-            HashSet<long> result = [];
-            AppendRootRangeState(root, port, channel, _compiledStartTick, true, null,
-                new ActionSink(value => result.Add(value.SemanticTargetKey)), ct);
-            foreach ((PureMidiTrackPlan _, MidiSegment segment) in EnumerateAnalysisSegments(root))
-            {
-                long left = ContentBoundary(segment, _compiledStartTick);
-                long right = ContentBoundary(segment, _compiledEndTick);
-                if (right <= left) continue;
-                foreach (DirectMidiChannelEventValue value in segment.ChannelEvents.QueryOrderedValues(left, right))
-                {
-                    ct.ThrowIfCancellationRequested();
-                    long target = SemanticTargetForMessage(ToMidiMessage(value, channel));
-                    if (target != long.MinValue && target != ControlTargetKey(AllSoundOffController)) result.Add(target);
-                }
-            }
-            foreach (PureMidiRootInterval interval in root.Intervals)
-                if (interval.EndTick >= _compiledStartTick && interval.EndTick < _compiledEndTick)
-                    result.UnionWith(_analysis[(root.Root.Id, interval.GroupId)].UsedTargets);
-            return result;
-        }
-
-        private bool HasSoundSinceLastReset(PureMidiRootPlan root, PureMidiRootInterval interval, long end, CancellationToken ct)
-        {
-            CanonicalMidiEvent? lastReset = null;
-            foreach ((PureMidiTrackPlan track, MidiSegment segment) in EnumerateAnalysisSegments(root))
-            {
-                long left = ContentBoundary(segment, interval.StartTick);
-                long right = ContentBoundary(segment, end);
-                if (right <= left) continue;
-                foreach (DirectMidiChannelEventValue value in segment.ChannelEvents.QueryOrderedValues(left, right))
-                {
-                    ct.ThrowIfCancellationRequested();
-                    if (value.Kind != DirectMidiChannelEventKind.ControlChange || value.Data1 != AllSoundOffController) continue;
-                    List<CanonicalMidiEvent> one = [];
-                    AddDirect(ProjectTick(segment, value.Tick), value.Order, 1, value.Id,
-                        ToMidiMessage(value, 0), DirectSource(root.Root.Id, track.Track.Id, segment.Id, value.Id, value.Tick,
-                            SourceOrigin.DirectMidiChannelEvent), track, one, 0, 0);
-                    if (lastReset is null || CanonicalComparer.Instance.Compare(one[0], lastReset.Value) > 0) lastReset = one[0];
-                }
-            }
-            long start = lastReset?.Tick ?? interval.StartTick;
-            foreach ((PureMidiTrackPlan track, MidiSegment segment) in EnumerateAnalysisSegments(root))
-            {
-                if (CountStarts(segment, Math.Min(end, start + 1), end, ct) != 0) return true;
-                foreach (CanonicalMidiEvent value in QueryNoteOns(root.Root, track, segment, start, Math.Min(start + 1, end), false, ct))
-                    if (lastReset is null || CompareNoteWithReset(value, lastReset.Value) > 0) return true;
-                long left = ContentBoundary(segment, start);
-                long right = ContentBoundary(segment, end);
-                if (right <= left) continue;
-                foreach (DirectMidiChannelEventValue value in segment.ChannelEvents.QueryOrderedValues(left, right))
-                    if (value.Kind == DirectMidiChannelEventKind.NoteOn && value.Data2 > 0
-                        && ProjectTick(segment, value.Tick) > start) return true;
-            }
-            return false;
-        }
-
-        private static int CompareNoteWithReset(CanonicalMidiEvent note, CanonicalMidiEvent reset) =>
-            CanonicalComparer.Instance.Compare(note with { ZeroBasedPort = 0, ZeroBasedChannel = 0 }, reset);
 
         private void BuildTerminalNoteCounts(PureMidiEndpointPrefixCache prefixCache, CancellationToken ct)
         {
@@ -244,7 +142,7 @@ public sealed partial class MidoraCompiler
                         ActionSink notes = new(value => { if (value.Message.MessageType is MidiMessageType.NoteOn or MidiMessageType.NoteOff) sorter.Add(value); });
                         foreach (var (track, segment) in segments)
                             AppendSegmentRange(root.Root, track, segment, 0, 0, from,
-                                _compiledEndTick, false, notes, ct);
+                                _compiledEndTick, notes, ct);
                         foreach (CanonicalMidiRenderEventPage page in sorter.ReadPages(ct)) yield return page;
                     }
                 }
@@ -264,7 +162,7 @@ public sealed partial class MidoraCompiler
                 if (value.Message.MessageType is MidiMessageType.NoteOn or MidiMessageType.NoteOff) sorter.Add(value);
             });
             foreach (var (track, segment) in segments)
-                AppendSegmentRange(root, track, segment, 0, 0, start, end, false, raw, ct, includePairedNotes: false);
+                AppendSegmentRange(root, track, segment, 0, 0, start, end, raw, ct, includePairedNotes: false);
             foreach (CanonicalMidiEventPage page in sorter.ReadCanonicalPages(ct))
                 foreach (CanonicalMidiEvent value in page.Items)
                 {
@@ -424,7 +322,8 @@ public sealed partial class MidoraCompiler
             }
         }
 
-        private (long Events, long NoteOns) CountEvents(CancellationToken ct)
+        private (long Events, long NoteOns) CountEvents(CancellationToken ct, ICollection<CompilerDiagnostic> diagnostics,
+            ChannelHistoryStatistics stats)
         {
             long events = 0, noteOns = 0;
             foreach (PureMidiRootPlan root in _plan.Roots)
@@ -439,26 +338,32 @@ public sealed partial class MidoraCompiler
                         + ActivePairedNotes(segment, _compiledStartTick, true, ct).LongCount();
                     events = checked(events + starts + ends);
                     noteOns = checked(noteOns + starts);
-                    long left = ContentBoundary(segment, _compiledStartTick);
-                    long right = ContentBoundary(segment, _compiledEndTick);
-                    if (right < segment.ContentOffsetTick + segment.LengthTicks) right++;
-                    if (right > left) foreach (DirectMidiChannelEventValue value in segment.ChannelEvents.QueryOrderedValues(left, right))
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        long tick = ProjectTick(segment, value.Tick);
-                        MidiMessage message = ToMidiMessage(value, 0);
-                        if (tick >= _compiledEndTick && !IsNoteOff(message)) continue;
-                        events++;
-                        if (message.MessageType == MidiMessageType.NoteOn && message.Byte2 != 0) noteOns++;
-                    }
                     long end = segment.ProjectStartTick + segment.LengthTicks;
                     if (end >= _compiledStartTick && end <= _compiledEndTick)
                         events = checked(events + _channelAnalysis[segment.Id].RawBoundaryNoteKeys.Sum());
                 }
+                RootChannelState? prepared = null;
+                foreach (var interval in root.Intervals)
+                {
+                    var analysis = _analysis[(root.Root.Id, interval.GroupId)];
+                    if (analysis.Members.Length == 0) continue;
+                    var (count, on) = analysis.Index.CountTo(analysis.Members,
+                        interval.StartTick, _compiledEndTick, ct, stats);
+                    if (interval.StartTick < _compiledStartTick)
+                    {
+                        prepared = analysis.Index.Read(analysis.Members, interval.StartTick,
+                            _compiledStartTick, ct, out var prefix, stats);
+                        count -= prefix.Records;
+                        on -= prefix.NoteOns;
+                    }
+                    events = checked(events + count);
+                    noteOns = checked(noteOns + on);
+                }
                 ActionSink counter = new(_ => events++);
-                AppendRootRangeState(root, (byte)(unit >> 4), (byte)(unit & 15), _compiledStartTick, true, null, counter, ct);
+                AppendRootRangeState(root, (byte)(unit >> 4), (byte)(unit & 15), _compiledStartTick, true, null, counter, ct,
+                    diagnostics, prepared);
                 AppendLifecycleRange(root, (byte)(unit >> 4), (byte)(unit & 15), _compiledStartTick,
-                    _compiledEndTick, true, counter, ct, emitTerminalNotes: false);
+                    _compiledEndTick, counter, ct, emitTerminalNotes: false);
                 if (_terminalNotes.TryGetValue(root.Root.Id, out long[]? remaining)) events = checked(events + remaining.Sum());
             }
             return (events, noteOns);

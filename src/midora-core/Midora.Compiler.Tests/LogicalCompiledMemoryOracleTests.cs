@@ -35,7 +35,8 @@ public sealed class LogicalCompiledMemoryOracleTests
         CanonicalCompiledResult range = compiler.CompileFull(fixture.Project, LogicalCompiledMemoryOracle.Request(true));
         Assert.True(range.IsConsumable);
         Assert.Equal(262, range.TotalEventCount);
-        Assert.Equal("3f4c6936ec6d254fc93d9ef145849c41cc565bc294a357ba206215b7ed433fbd", LogicalCompiledMemoryOracle.Digest(range));
+        CheckRangeBeforeBend(range);
+        Assert.Equal("4a39398dccb8d855989725f25e3f6dfb1a9d75c25f65774bef78c1977600435c", LogicalCompiledMemoryOracle.Digest(range));
     }
 
     [Theory]
@@ -52,7 +53,31 @@ public sealed class LogicalCompiledMemoryOracleTests
         using MidoraCompiler compiler = new();
         CompilationRequest request = LogicalCompiledMemoryOracle.Request(range);
         CanonicalCompiledResult result = compiler.CompileFull(fixture.Project, request);
+        if (range) CheckRangeBeforeBend(result);
         Assert.Equal(LogicalCompiledMemoryOracle.Expected(scenario, range), LogicalCompiledMemoryOracle.Digest(result));
+    }
+
+    // GP3 / SRS 12.11.3: these fixtures have exactly four restored logical
+    // units. Only rotate bend past its six-message range group. Check the
+    // actual bytes and group adjacency, independently of the full digest.
+    private static void CheckRangeBeforeBend(CanonicalCompiledResult result)
+    {
+        var groups = result.QueryEventPages(200, 201).SelectMany(p => p.Items)
+            .Where(e => e.Role == CanonicalEventRole.RangeRestore && e.Source.SubVoiceId != default)
+            .GroupBy(e => (e.ZeroBasedPort, e.ZeroBasedChannel)).ToArray();
+        Assert.Equal(4, groups.Length);
+        foreach (var group in groups)
+        {
+            var messages = group.Select(e => e.Message).ToArray();
+            byte c = group.Key.ZeroBasedChannel;
+            Assert.Equal(new[]
+            {
+                MidiMessage.ControlChange(c, 101, 0), MidiMessage.ControlChange(c, 100, 0),
+                MidiMessage.ControlChange(c, 6, 2), MidiMessage.ControlChange(c, 38, 0),
+                MidiMessage.ControlChange(c, 101, 127), MidiMessage.ControlChange(c, 100, 127)
+            }, messages[^7..^1]);
+            Assert.Equal(MidiMessageType.PitchWheelChange, messages[^1].MessageType);
+        }
     }
 
     [Theory]
@@ -106,6 +131,15 @@ public sealed class LogicalCompiledMemoryOracleTests
         if (!range) Assert.True(result.HasPagedLogicalEvents);
         Assert.False(result.HasPagedPureMidiEvents);
         Assert.Contains(result.Events.ToArray(), value => value.Source.PureMidiTrackId != default);
+        if (range)
+        {
+            // GP2: the start Reset (121) is a command, not another polluted
+            // target. This Root used CC11 and pitch bend, nothing else.
+            Assert.Equal(new[] { MidiMessage.ControlChange(3, 120, 0), MidiMessage.ControlChange(3, 11, 127),
+                MidiMessage.PitchWheelChange(3, 8192) }, result.Events.ToArray()
+                .Where(e => e.Role == CanonicalEventRole.RootBoundaryCleanup && e.Tick == 1500)
+                .Select(e => e.Message));
+        }
         Assert.Equal(LogicalCompiledMemoryOracle.ExpectedConsumer(range), LogicalCompiledMemoryOracle.ConsumerDigest(result));
     }
 }
@@ -120,15 +154,15 @@ internal static class LogicalCompiledMemoryOracle
         ("shared", false) => "c492a50a5a8392c7fb7a184ccb6123bbe9e350543e181a3ef47a2db3106a3014",
         ("isolated", false) => "0c029f88e905ecabb1e106177006742ccdb4d9fd2457220bbb563f09f125a28b",
         ("complex", false) => "f6fe7d72980859a9fda48443a0866231e5541a00ce4babde7d6fac11be401b58",
-        ("complex", true) => "5523f957da33b6b1cd581f7b107a7a6e27f8360541b8e46e2d991920d65005e7",
+        ("complex", true) => "07106f91cc6c779edbcbe2a9fc084ff22ca8ab30af33eca026b4dd9c8132f832",
         ("invalid", false) => "56de5a4705156aeb30e378ada00f59e530305bb007dd5da4a9951a0df5c2fade",
         ("mixed", false) => "fbf9c36018b204ed8ada3d1106604199c489fdc554dba80683599bafa0b04bec",
-        ("mixed", true) => "0f072028ed4a6297480f87c4c4d8323af67fdb4e54f1b8c5a096a5f8df14f0a6",
+        ("mixed", true) => "858a7ead29943afa33f91e1901870850fa7449efa5195cd5b3634e94c85dd2cb",
         _ => throw new ArgumentOutOfRangeException(nameof(scenario))
     };
 
     public static string ExpectedConsumer(bool range) => range
-        ? "c6860476434999a7b8ac618f2e4b8c0397a9e9507a2cfe2fee3f1400a9a82720"
+        ? "109b238560bc9da0668c34392e5fb8835ea1343e7ddf27af8611c1b589c2e1d9"
         : "24258c23bb5a4e8b0faa6dd6e76a490981eeb610079c9edaf32cbf754c3302ad";
 
     public sealed record Fixture(MidoraProject Project, LogicalTrack Track, Segment Segment) : IDisposable
@@ -366,7 +400,14 @@ internal static class LogicalCompiledMemoryOracle
     private static int CompareRender(CanonicalMidiRenderEvent x, CanonicalMidiRenderEvent y)
     {
         int c = x.Tick.CompareTo(y.Tick); if (c != 0) return c;
-        c = x.Role.CompareTo(y.Role); if (c != 0) return c;
+        // Independent priority for the pre-T context (12.11.5). This
+        // oracle is also compiled against frozen pre-GP3 assemblies.
+        if (x.Role != y.Role)
+        {
+            if (x.Role == CanonicalEventRole.RangeRestore) return -1;
+            if (y.Role == CanonicalEventRole.RangeRestore) return 1;
+            return x.Role.CompareTo(y.Role);
+        }
         c = x.ZeroBasedPort.CompareTo(y.ZeroBasedPort); if (c != 0) return c;
         c = x.Message.ChannelNumber.CompareTo(y.Message.ChannelNumber); if (c != 0) return c;
         c = x.SmfTrackOrder.CompareTo(y.SmfTrackOrder); if (c != 0) return c;

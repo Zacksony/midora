@@ -3,6 +3,8 @@
 状态：已实现  
 日期：2026-08-06
 
+> 2026-12-30 · 以下为原实施记录。绑定边界按 [§12.6.1](../Midora-SRS-Initial-Release-v0.1/12-Compilation-and-Canonical-Compiled-Result.md#1261-logical-track-usage-验证) 和 [GP2a 复验](../Midora-Correctness-2026-12-30/02-Scope-and-Boundaries.md#gp2-evidence) 执行：预览沿用源 Usage 身份；可信的 Usage 或 Definition 占位仍报 MIDORA1305。普通断裂 Definition 与占位仍分开，但已是 MIDORA1303 Error。
+
 ## 1. 需求依据
 
 - SRS 13.1.1～13.1.3：Segment Preview 使用专用 CompileContext，但只允许改变范围和选择，不得改变正式编译语义；失败结果不得播放。

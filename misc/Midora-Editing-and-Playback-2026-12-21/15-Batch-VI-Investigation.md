@@ -234,7 +234,7 @@ A 每次读 1,843,396,608 B（28,128 次），B 每次 2,701,856 B（28,146 次�
 | 16000 | 400（追加空段） | 1469.7 / 1338 | 337.5 / 310 | 159.5 / 100 |
 
 - 进程读传输量 144 次全为零，**这里**不能用文件读取解释差距。400 条空轨明显轻于相同 400 轨但每条有空段。稀疏曲也能慢，不能只看 NoteOn/s，更不能把密度与耗时当作单调关系。
-- [BassMidiPort.RenderNextRawBlock](../../src/midora-audio/Midora.Audio.Bass/Internals/BassMidiPort.cs#L715) 按渲染位置请求前方事件；[生产端](../../src/midora-audio/Midora.Audio/MidiRenderEventStreamProtocol.cs#L169)的 250 ms 是**上限**。追平后，哪怕请求只向前挪一点也再查询一次，并非每秒只查 4 次。[Demand](../../src/midora-audio/Midora.Audio/MidiRenderEventStream.cs#L197) 拍启用和缓存绕过快照，[投影](../../src/midora-core/Midora.Playback/CanonicalMidiRenderEventPageProvider.cs#L80)按源查需要性，[分页源](../../src/midora-core/Midora.Compiler/PureMidiPagedCanonicalSource.cs#L363)再遍历有关 Track / Segment，分别查 NoteOn、终点与通道事件。空段也会触发目录与范围查询。
+- [BassMidiPort.RenderNextRawBlock](../../src/midora-audio/Midora.Audio.Bass/Internals/BassMidiPort.cs#L715) 按渲染位置请求前方事件；[生产端](../../src/midora-audio/Midora.Audio/MidiRenderEventStreamProtocol.cs#L169)的 250 ms 是**上限**。追平后，哪怕请求只向前挪一点也再查询一次，并非每秒只查 4 次。[Demand](../../src/midora-audio/Midora.Audio/MidiRenderEventStream.cs#L197) 拍启用和缓存绕过快照，[投影](../../src/midora-core/Midora.Playback/CanonicalMidiRenderEventPageProvider.cs#L80)按源查需要性，[分页源](../../src/midora-core/Midora.Compiler/PureMidiPagedCanonicalSource.cs#L452)再遍历有关 Track / Segment，分别查 NoteOn、终点与通道事件。空段也会触发目录与范围查询。
 - 本例每个有需求的窗口，即使只返回几个事件，排序器先分配 [4,096 条排序记录](../../src/midora-core/Midora.Compiler/BoundedCanonicalMidiRenderEventSorter.cs#L49)，[纯 MIDI 输出](../../src/midora-core/Midora.Compiler/BoundedCanonicalMidiRenderEventSorter.cs#L86)和[统一归并](../../src/midora-core/Midora.Compiler/CanonicalLogicalEventQueries.cs#L65)又各按 16,384 条预留。实测结构大小 128 / 80 B；仅三块数组元素便是 4096×128 + 2×16384×80 = **3 MiB / 窗**。282 窗的 846 MiB 下限吻合 16 轨实测。全命中无需求时会提前退出，不是每次调用都有此成本。
 
 
@@ -385,7 +385,7 @@ A 每次读 1,843,396,608 B（28,128 次），B 每次 2,701,856 B（28,146 次�
 
 2,160 次新起点请求，入锁、命中检查和编译后再次入锁合计最多 0.022 ms，不含写入缓存；相同位置的 2,160 次复查中位约 0.001 ms。六次新起点超过 100 ms，其中三次**不带并发查询**。最长 182.15 ms 中，增量编译 179.99 ms。没有背景线程读取时一次 151.50 ms 的请求中，增量编译 150.05 ms，GC 暂停计数仅增加 2.65 ms。不能用锁、WPF 或音频 I/O 解释此组现象。
 
-**稳定开销。** 单独加编译内部分段时间戳。不带背景分页、只看后两遍（每档 80 次）：400 轨一次新范围中位 10.42 ms，[分页事件统计](../../src/midora-core/Midora.Compiler/PureMidiRangeBoundaries.cs#L416)占 4.32 ms / 4.45 MiB（16 轨为 0.35 ms / 0.34 MiB），[音频片段描述与指纹](../../src/midora-core/Midora.Compiler/PureMidiPagedCanonicalSource.cs#L44)为 2.29 ms / 1.19 MiB，语义校验 1.27 ms / 1.63 MiB，[根计划](../../src/midora-core/Midora.Compiler/PureMidiCompilation.cs#L58) 0.98 ms / 1.11 MiB。即使只恢复一条轨的监听，也在构造**整个播放范围的正式结果**。优化应先在已验证的同修订上共享不变目录，再测按需构造恢复状态；不能用单轨新开一份编译替代全局共享状态。
+**稳定开销。** 单独加编译内部分段时间戳。不带背景分页、只看后两遍（每档 80 次）：400 轨一次新范围中位 10.42 ms，[分页事件统计](../../src/midora-core/Midora.Compiler/PureMidiRangeBoundaries.cs#L325)占 4.32 ms / 4.45 MiB（16 轨为 0.35 ms / 0.34 MiB），[音频片段描述与指纹](../../src/midora-core/Midora.Compiler/PureMidiPagedCanonicalSource.cs#L45)为 2.29 ms / 1.19 MiB，语义校验 1.27 ms / 1.63 MiB，[根计划](../../src/midora-core/Midora.Compiler/PureMidiCompilation.cs#L58) 0.98 ms / 1.11 MiB。即使只恢复一条轨的监听，也在构造**整个播放范围的正式结果**。优化应先在已验证的同修订上共享不变目录，再测按需构造恢复状态；不能用单轨新开一份编译替代全局共享状态。
 
 **偶发开销。** 对上述数据再作两组反证：
 

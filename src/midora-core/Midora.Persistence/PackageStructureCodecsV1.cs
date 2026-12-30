@@ -127,6 +127,7 @@ internal static class ProjectCodecV1
                 "project.json object indexes and arrangementTracks cannot be null.");
         }
         HashSet<StableIdJsonV1> ids = [];
+        HashSet<StableIdJsonV1> definitionIds = [];
         HashSet<StableIdJsonV1> usageIds = [];
         HashSet<StableIdJsonV1> rootIds = [];
         foreach (ProjectObjectIndexJsonV1 instrument in value.EventInstruments)
@@ -136,6 +137,7 @@ internal static class ProjectCodecV1
                 throw new InvalidDataException("project.json contains a null Event Instrument index.");
             }
             StableIdJsonV1 id = RequireIndexId(instrument.Id, "eventInstruments.id", ids);
+            definitionIds.Add(id);
             RequireObjectPath(
                 instrument.Path,
                 $"event-instruments/ei_{id}.pb",
@@ -157,10 +159,10 @@ internal static class ProjectCodecV1
                 usage.Path,
                 $"event-instrument-usages/eiu_{id}.pb",
                 "eventInstrumentUsages.path");
-            if (usage.EventInstrumentId.Value <= 0)
+            if (!definitionIds.Contains(usage.EventInstrumentId))
             {
-                throw new InvalidDataException(
-                    "project.json Event Instrument Usage Definition ID is invalid.");
+                throw InvalidUsageReference(value, usage,
+                    "A Logical Track binding does not reference an indexed Event Instrument Definition.");
             }
         }
         foreach (ProjectObjectIndexJsonV1 root in value.MidiChannelRoots)
@@ -180,6 +182,7 @@ internal static class ProjectCodecV1
                 "midiChannelRoots.nameSnapshot",
                 allowEmpty: false);
         }
+        HashSet<StableIdJsonV1> referencedUsages = [];
         foreach (ArrangementTrackIndexJsonV1 track in value.ArrangementTracks)
         {
             if (track is null || track.Kind is not "logical-track" and not "pure-midi-track")
@@ -198,11 +201,17 @@ internal static class ProjectCodecV1
                 "arrangementTracks.nameSnapshot");
             if (track.Kind == "logical-track")
             {
-                if (track.SharedGroupId is StableIdJsonV1 usageId
-                    && !usageIds.Contains(usageId))
+                if (track.SharedGroupId is StableIdJsonV1 usageId)
                 {
-                    throw new InvalidDataException(
-                        "project.json Logical Track sharedGroupId must reference an indexed Event Instrument Usage.");
+                    if (!usageIds.Contains(usageId))
+                    {
+                        InvalidDataException missing = new(
+                            "A Logical Track binding does not reference an indexed Event Instrument Usage.");
+                        missing.Data["LogicalTrackIds"] = new[] { track.Id.Value };
+                        missing.Data[UsageIdKey] = usageId.Value;
+                        throw missing;
+                    }
+                    referencedUsages.Add(usageId);
                 }
             }
             else if (track.SharedGroupId is not StableIdJsonV1 rootId
@@ -212,6 +221,32 @@ internal static class ProjectCodecV1
                     "project.json Pure MIDI Track sharedGroupId must reference an indexed MIDI Channel Root.");
             }
         }
+        if (referencedUsages.Count != usageIds.Count)
+        {
+            throw InvalidUsageReference(value, value.EventInstrumentUsages.First(u => !referencedUsages.Contains(u.Id)),
+                "An Event Instrument Usage has no Logical Track member.");
+        }
+    }
+
+    private const string UsageIdKey = "EventInstrumentUsageId";
+
+    internal static bool IsUsageReferenceError(Exception error) =>
+        error is InvalidDataException && error.Data.Contains(UsageIdKey);
+
+    internal static InvalidDataException InvalidUsageReference(
+        ProjectJsonV1 project,
+        EventInstrumentUsageIndexJsonV1 usage,
+        string message)
+    {
+        // Keep stable identities for diagnostics, never in the user-facing error.
+        InvalidDataException error = new(message);
+        error.Data["EventInstrumentUsagePath"] = usage.Path;
+        error.Data[UsageIdKey] = usage.Id.Value;
+        error.Data["EventInstrumentDefinitionId"] = usage.EventInstrumentId.Value;
+        error.Data["LogicalTrackIds"] = project.ArrangementTracks
+            .Where(t => t?.Kind == "logical-track" && t.SharedGroupId == usage.Id)
+            .Select(t => t.Id.Value).ToArray();
+        return error;
     }
 
     private static ArrangementTrackIndexJsonV1 CreateTrackIndex(

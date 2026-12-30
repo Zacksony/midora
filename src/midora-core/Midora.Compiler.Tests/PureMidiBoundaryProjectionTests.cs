@@ -5,6 +5,312 @@ namespace Midora.Compiler.Tests;
 
 public sealed class PureMidiBoundaryProjectionTests
 {
+    [Theory]
+    [InlineData(MidiChannelRootRoutingMode.Fixed, true)]
+    [InlineData(MidiChannelRootRoutingMode.Fixed, false)]
+    [InlineData(MidiChannelRootRoutingMode.Auto, true)]
+    [InlineData(MidiChannelRootRoutingMode.Auto, false)]
+    public void EmptyTicksNeverActivateASegmentButKeepFixedReservationsAndTrackStructure(
+        MidiChannelRootRoutingMode mode, bool blank)
+    {
+        using MidoraProject project = new(480);
+        MidiChannelRoot root = new(project) { Name = "Root", RoutingMode = mode, FixedZeroBasedChannel = 3 };
+        project.MidiChannelRoots.Add(root);
+        PureMidiTrack track = new(project) { Name = "Track", MidiChannelRootId = root.Id };
+        project.PureMidiTracks.Add(track);
+        project.ArrangementTracks.Add(new(ArrangementTrackKind.PureMidiTrack, track.Id));
+        MidiSegment segment = new(project) { LengthTicks = 100 };
+        track.Segments.Add(segment);
+        if (!blank)
+        {
+            segment.Notes.Add(new(project) { StartTick = 1, LengthTicks = 98, Key = 60, NoteOnVelocity = 90 });
+            segment.OpaqueEvents.Add(new(project)
+            {
+                Tick = 4, Kind = OpaqueMidiEventKind.SystemExclusive,
+                Payload = [0x43, 0x10, 0x4c, 0x08, 0x03, 0x07, 0x01, 0xf7], Order = 7
+            });
+        }
+        using MidoraCompiler compiler = new();
+        foreach (long tick in new long[] { 0, 22, 99, 100, 101 })
+        {
+            CanonicalCompiledResult result = compiler.CompileIncremental(project, new(),
+                new() { StartTick = tick, EndTick = tick, IncludedTrackIds = [track.Id] });
+            Assert.True(result.IsConsumable, string.Join(Environment.NewLine, result.Diagnostics));
+            Assert.Empty(result.Events.ToArray());
+            Assert.Empty(result.Allocations.ToArray());
+            Assert.Empty(result.ChannelModeSystemExclusiveEvents.ToArray());
+            Assert.Empty(result.OpaqueMidiEvents.ToArray());
+            Assert.Equal(0, Assert.Single(result.SmfTracks.ToArray()).EndTick);
+            int reserved = mode == MidiChannelRootRoutingMode.Fixed ? 1 : 0;
+            Assert.Equal(reserved, result.Statistics.ReservedMidiRootUnitCount);
+            Assert.Equal(reserved, result.Statistics.PeakChannelUnitCount);
+            Assert.Equal(reserved, result.Statistics.AllocatedMidiRootUnitCount);
+        }
+        CanonicalCompiledResult active = compiler.CompileFull(project, new() { StartTick = 22, EndTick = 23 });
+        Assert.True(active.IsConsumable);
+        Assert.Single(active.Allocations.ToArray());
+        Assert.Equal(1, active.Statistics.PeakChannelUnitCount);
+        Assert.Equal(blank ? 0 : 1, active.ChannelModeSystemExclusiveEvents.Length);
+    }
+
+    [Theory]
+    [InlineData("blank")]
+    [InlineData("text")]
+    [InlineData("control")]
+    [InlineData("ended")]
+    [InlineData("explicit")]
+    public void OneHardStopRegardlessOfRequestEndOrLastSound(string content)
+    {
+        using MidoraProject project = new(480);
+        MidiChannelRoot root = new(project) { Name = "Root" };
+        project.MidiChannelRoots.Add(root);
+        MidiSegment segment = AddMember(project, root, 0, 10);
+        switch (content)
+        {
+            case "control":
+                segment.ChannelEvents.Add(new(project)
+                    { Tick = 1, Kind = DirectMidiChannelEventKind.ControlChange, Data1 = 11, Data2 = 40 });
+                break;
+            case "ended":
+                segment.Notes.Add(new(project) { StartTick = 0, LengthTicks = 4, Key = 60, NoteOnVelocity = 90 });
+                break;
+            case "text":
+                segment.OpaqueEvents.Add(new(project)
+                    { Tick = 3, Kind = OpaqueMidiEventKind.Meta, MetaType = 1, Payload = "text"u8.ToArray() });
+                break;
+            case "explicit":
+                for (int i = 0; i < 2; i++) segment.ChannelEvents.Add(new(project)
+                    { Tick = 2, Kind = DirectMidiChannelEventKind.ControlChange, Data1 = 120, Data2 = i, Order = i });
+                break;
+        }
+        MidoraId owner = project.PureMidiTracks[0].Id;
+        string folder = Path.Combine(AppContext.BaseDirectory, ".tmp", "gp2-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            CanonicalMidiEvent[][] expected = Verify();
+            using PureMidiContentPack pack = Page(project, Path.Combine(folder, "source.mpk"));
+            CanonicalMidiEvent[][] actual = Verify();
+            Assert.Equal(expected.Length, actual.Length);
+            for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i]);
+        }
+        finally { Directory.Delete(folder, true); }
+
+        CanonicalMidiEvent[][] Verify()
+        {
+            using MidoraCompiler compiler = new();
+            List<CanonicalMidiEvent[]> results = [];
+            project.SetEndMarker(null);
+            foreach ((long start, long? end, long stop) in new (long, long?, long)[]
+                { (0, null, 10), (0, 10, 10), (0, 11, 10), (0, 6, 6), (5, 10, 10), (2, 10, 10), (0, null, 7) })
+            {
+                if (stop == 7) project.SetEndMarker(7);
+                CanonicalCompiledResult result = compiler.CompileFull(project, new() { StartTick = start, EndTick = end });
+                Assert.True(result.IsConsumable, string.Join(Environment.NewLine, result.Diagnostics));
+                CanonicalMidiEvent[] events = result.QueryEventPages(start, result.EndTick).SelectMany(p => p.Items).ToArray();
+                Assert.Equal(events.LongLength, result.TotalEventCount);
+                Assert.Equal(content == "text" && start <= 3 ? 1 : 0,
+                    result.QuerySmfTrackOpaqueEventPages(owner).SelectMany(p => p.Items).Count());
+                CanonicalMidiEvent[] stops = events.Where(IsSoundOff).ToArray();
+                CanonicalMidiEvent cleanup = Assert.Single(stops, e => e.Role == CanonicalEventRole.RootBoundaryCleanup);
+                Assert.Equal(stop, cleanup.Tick);
+                Assert.Equal(0, cleanup.Message.Byte2);
+                Assert.Equal(SourceOrigin.MidiChannelRootLifecycle, cleanup.Source.Origin);
+                Assert.Equal(root.Id, cleanup.Source.MidiChannelRootId);
+                Assert.Equal(owner, cleanup.ExportTrackId);
+                Assert.Equal(segment.Id, cleanup.Source.MidiSegmentId);
+                Assert.Equal(content == "explicit" && start <= 2 ? 3 : 1, stops.Length);
+                Assert.All(stops[..^1], e => Assert.Equal(CanonicalEventRole.DirectMidi, e.Role));
+                if (content == "control")
+                    Assert.Equal(new byte[] { 120, 11 }, events.Where(e => e.Tick == stop).Select(e => e.Message.Byte1));
+                if (result.EndTick == 11)
+                    Assert.Equal(events, result.QueryEventPages(0, 10).Concat(result.QueryEventPages(10, 11))
+                        .SelectMany(p => p.Items).ToArray());
+                results.Add(events);
+            }
+            return results.ToArray();
+        }
+    }
+
+    private static bool IsSoundOff(CanonicalMidiEvent e) =>
+        e.Message.MessageType == MidiMessageType.ControlChange && e.Message.Byte1 == 120;
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SelectedRootFreezesBoundaryOwnerAndResetTargetsPerConnectedComponent(bool paged)
+    {
+        using MidoraProject p = new(480);
+        MidiChannelRoot root = new(p) { Name = "Shared" };
+        p.MidiChannelRoots.Add(root);
+        MidiSegment a = AddMember(p, root, 0, 10);
+        MidiSegment b = AddMember(p, root, 10, 10);
+        MidiSegment c = AddMember(p, root, 25, 10);
+        MidiSegment d = AddMember(p, root, 5, 15);
+        a.ChannelEvents.Add(new(p) { Tick = 1, Kind = DirectMidiChannelEventKind.ControlChange, Data1 = 7, Data2 = 41 });
+        b.ChannelEvents.Add(new(p) { Tick = 2, Kind = DirectMidiChannelEventKind.ControlChange, Data1 = 10, Data2 = 56 });
+        c.ChannelEvents.Add(new(p) { Tick = 3, Kind = DirectMidiChannelEventKind.ControlChange, Data1 = 11, Data2 = 97 });
+        d.Notes.Add(new(p) { StartTick = 0, LengthTicks = 1, Key = 40, NoteOnVelocity = 71 });
+        MidoraId[] ids = p.PureMidiTracks.Select(t => t.Id).ToArray();
+        string folder = Path.Combine(AppContext.BaseDirectory, ".tmp", "gp2-owner-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            using PureMidiContentPack? pack = paged ? Page(p, Path.Combine(folder, "source.mpk")) : null;
+            using MidoraCompiler compiler = new();
+            Check([ids[0]], 35, (10, 0, [120, 7]));
+            Check([ids[1], ids[0]], 35, (20, 1, [120, 7, 10]));
+            Check(ids, 35, (20, 1, [120, 7, 10]), (35, 2, [120, 11]));
+            Check(ids, 10, (10, 0, [120, 7]));
+            Check(ids, 14, (14, 1, [120, 7, 10]));
+            p.ArrangementTracks.Reverse();
+            Check(ids, 14, (14, 3, [120, 7, 10]));
+            Check(ids, 36, (20, 3, [120, 7, 10]), (35, 2, [120, 11]));
+            p.ArrangementTracks.Reverse();
+            Check(ids, 35, (20, 1, [120, 7, 10]), (35, 2, [120, 11]));
+
+            void Check(MidoraId[] selected, long end, params (long Tick, int Track, byte[] Ccs)[] boundaries)
+            {
+                CompilationRequest request = new() { EndTick = end, IncludedTrackIds = [.. selected] };
+                CanonicalCompiledResult result = compiler.CompileIncremental(p, new(), request);
+                using MidoraCompiler independent = new();
+                CanonicalCompiledResult full = independent.CompileFull(p, request);
+                Assert.True(result.IsConsumable, string.Join(Environment.NewLine, result.Diagnostics));
+                Assert.Equal(full.Fingerprint, result.Fingerprint);
+                CanonicalMidiEvent[] events = result.QueryEventPages(0, end).SelectMany(page => page.Items).ToArray();
+                Assert.Equal(full.QueryEventPages(0, end).SelectMany(page => page.Items), events);
+                Assert.Equal(events.LongLength, result.TotalEventCount);
+                var cleanups = events.Where(e => e.Role == CanonicalEventRole.RootBoundaryCleanup).ToArray();
+                Assert.Equal(boundaries.Select(b => b.Tick), cleanups.Where(IsSoundOff).Select(e => e.Tick));
+                foreach ((long tick, int track, byte[] ccs) in boundaries)
+                {
+                    var at = cleanups.Where(e => e.Tick == tick).ToArray();
+                    Assert.Equal(ccs, at.Select(e => e.Message.Byte1));
+                    Assert.All(at, e =>
+                    {
+                        Assert.Equal(ids[track], e.ExportTrackId);
+                        Assert.Equal(p.PureMidiTracks[track].Segments[0].Id, e.Source.MidiSegmentId);
+                    });
+                }
+                foreach (MidoraId track in selected)
+                    Assert.Equal(cleanups.Where(e => e.ExportTrackId == track).Select(e => (e.Tick, e.Message)),
+                        result.QuerySmfTrackChannelEventPages(track).SelectMany(page => page.Items)
+                            .Where(e => e.Role == CanonicalEventRole.RootBoundaryCleanup).Select(e => (e.Tick, e.Message)));
+            }
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DisconnectedPredecessorIsNotAStartReleaseButASliceStillClosesIt(bool paged)
+    {
+        using MidoraProject p = new(480);
+        MidiChannelRoot root = new(p) { Name = "Shared" };
+        p.MidiChannelRoots.Add(root);
+        MidiSegment previous = AddMember(p, root, 0, 10);
+        previous.Notes.Add(new(p) { StartTick = 1, LengthTicks = 9, Key = 60, NoteOnVelocity = 100 });
+        previous.Notes.Add(new(p) { StartTick = 1, LengthTicks = 24, Key = 61, NoteOnVelocity = 90 });
+        previous.ChannelEvents.Add(new(p) { Tick = 3, Kind = DirectMidiChannelEventKind.NoteOn, Data1 = 62, Data2 = 95 });
+        MidiSegment next = AddMember(p, root, 20, 10);
+        next.ChannelEvents.Add(new(p) { Tick = 2, Kind = DirectMidiChannelEventKind.ControlChange, Data1 = 11, Data2 = 71 });
+        string folder = Path.Combine(AppContext.BaseDirectory, ".tmp", "gp2-disjoint-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            using PureMidiContentPack? pack = paged ? Page(p, Path.Combine(folder, "source.mpk")) : null;
+            using MidoraCompiler compiler = new();
+            CanonicalCompiledResult cut = compiler.CompileFull(p, new() { StartTick = 10, EndTick = 30 });
+            Assert.True(cut.IsConsumable);
+            var events = cut.QueryEventPages(10, 30).SelectMany(page => page.Items).ToArray();
+            Assert.DoesNotContain(events, e => e.Tick < 20);
+            Assert.Equal(events.LongLength, cut.TotalEventCount);
+            Assert.Empty(cut.QuerySmfTrackChannelEventPages(p.PureMidiTracks[0].Id).SelectMany(page => page.Items));
+            CanonicalCompiledResult whole = compiler.CompileFull(p);
+            var slice = whole.QueryEventPages(10, 30).SelectMany(page => page.Items).Where(e => e.Tick == 10).ToArray();
+            Assert.Equal(new byte[] { 60, 61, 62 }, slice.Where(e => e.Message.MessageType == MidiMessageType.NoteOff)
+                .Select(e => e.Message.Byte1).Order());
+            Assert.Single(slice, IsSoundOff);
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EveryTrackSubsetClosesOnlyOnTheLastOccupiedTickOfEachRun(bool paged)
+    {
+        using MidoraProject project = new(480);
+        MidiChannelRoot root = new(project) { Name = "Shared" };
+        project.MidiChannelRoots.Add(root);
+        // Ties at both ends, a bridge, a one-tick gap and blank members.
+        foreach (var (start, length) in new[] { (2, 3), (0, 2), (4, 5), (6, 3), (10, 1) })
+        {
+            var segment = AddMember(project, root, start, length);
+            if (length != 3) segment.ChannelEvents.Add(new(project)
+            {
+                Kind = DirectMidiChannelEventKind.ControlChange, Data1 = 11, Data2 = 50, Tick = 0
+            });
+        }
+        string folder = Path.Combine(AppContext.BaseDirectory, ".tmp", "boundary-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            using PureMidiContentPack? pack = paged ? Page(project, Path.Combine(folder, "source.mpk")) : null;
+            using MidoraCompiler compiler = new();
+            for (int mask = 1; mask < (1 << project.PureMidiTracks.Count); mask++)
+            {
+                var selected = project.PureMidiTracks.Where((_, i) => (mask & (1 << i)) != 0).ToArray();
+                foreach (var (start, end) in new[] { (0, 12), (2, 5), (4, 7), (5, 11), (6, 6), (9, 11) })
+                {
+                    var request = new CompilationRequest
+                    {
+                        StartTick = start, EndTick = end,
+                        IncludedTrackIds = selected.Reverse().Select(t => t.Id).ToHashSet()
+                    };
+                    var result = compiler.CompileIncremental(project, new(), request);
+                    Assert.True(result.IsConsumable, string.Join(Environment.NewLine, result.Diagnostics));
+                    // Independent discrete-time oracle: no interval merge, no compiler range helpers.
+                    var expected = new List<(long Tick, MidoraId Owner)>();
+                    PureMidiTrack? previous = null;
+                    for (int tick = start; tick <= end; tick++)
+                    {
+                        var owner = tick == end ? null : selected.FirstOrDefault(t =>
+                            t.Segments.Any(s => s.ProjectStartTick <= tick && tick < s.ProjectStartTick + s.LengthTicks));
+                        if (previous is not null && owner is null) expected.Add((tick, previous.Id));
+                        previous = owner;
+                    }
+                    Assert.Equal(start, result.StartTick);
+                    Assert.Equal(end, result.EndTick);
+                    if (start == end)
+                    {
+                        Assert.Empty(expected);
+                        Assert.Equal(0, result.TotalEventCount);
+                        continue; // The page API requires a nonempty subrange.
+                    }
+                    var events = result.QueryEventPages(start, end).SelectMany(p => p.Items).ToArray();
+                    Assert.Equal(expected, events.Where(e => e.Role == CanonicalEventRole.RootBoundaryCleanup && IsSoundOff(e))
+                        .Select(e => (e.Tick, e.ExportTrackId)));
+                    Assert.Equal(events.LongLength, result.TotalEventCount);
+                    Assert.Equal(events, Enumerable.Range(start, end - start)
+                        .SelectMany(t => result.QueryEventPages(t, t + 1, false)).SelectMany(p => p.Items));
+                }
+            }
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
+    private static MidiSegment AddMember(MidoraProject p, MidiChannelRoot root, long start, long length)
+    {
+        PureMidiTrack track = new(p) { Name = "T" + p.PureMidiTracks.Count, MidiChannelRootId = root.Id };
+        MidiSegment segment = new(p) { ProjectStartTick = start, LengthTicks = length };
+        track.Segments.Add(segment);
+        p.PureMidiTracks.Add(track);
+        p.ArrangementTracks.Add(new(ArrangementTrackKind.PureMidiTrack, track.Id));
+        return segment;
+    }
+
     [Fact]
     public void CowEditsInvalidateRawFifoPrefixesAndIncrementalMatchesFreshFullCompile()
     {
@@ -73,12 +379,18 @@ public sealed class PureMidiBoundaryProjectionTests
             Assert.True(before.IsConsumable);
             Assert.Contains(before.PureMidiPresetReferences, r => r.Bank == 3 && r.Program == 41);
             var fragment = Assert.Single(before.PureMidiAudioFragments);
+            CanonicalMidiEvent[] original = before.QueryEventPages(40, 60, true).SelectMany(p => p.Items).ToArray();
             Assert.Contains(p.PureMidiTracks[1].Id, fragment.ContributingTrackIds);
             p.PureMidiTracks[1].Segments[0].ChannelEvents.Single(e => e.Kind == DirectMidiChannelEventKind.ProgramChange).Data1 = 42;
             CanonicalCompiledResult after = compiler.CompileFull(p, request);
             Assert.Contains(after.PureMidiPresetReferences, r => r.Bank == 3 && r.Program == 42);
             Assert.NotEqual(fragment.SemanticFingerprint, Assert.Single(after.PureMidiAudioFragments).SemanticFingerprint);
             Assert.NotEqual(before.Fingerprint, after.Fingerprint);
+            Assert.Equal(original, before.QueryEventPages(40, 60, true).SelectMany(p => p.Items).ToArray());
+            p.PureMidiTracks[0].Segments[0].LengthTicks = 50;
+            p.PureMidiTracks[1].Segments.Clear();
+            p.MidiChannelRoots[0].ChannelMode = MidiChannelMode.Percussion;
+            Assert.Equal(original, before.QueryEventPages(40, 60, true).SelectMany(p => p.Items).ToArray());
         }
         finally { Directory.Delete(folder, true); }
     }
@@ -166,10 +478,11 @@ public sealed class PureMidiBoundaryProjectionTests
         {
             foreach (DirectMidiNote n in s.Notes) writer.AddNote(s.Id, new(n.Id, n.StartTick, n.LengthTicks, n.Key, n.NoteOnVelocity, n.NoteOffVelocity, n.NoteOnOrder, n.NoteOffOrder));
             foreach (DirectMidiChannelEvent e in s.ChannelEvents) writer.AddChannelEvent(s.Id, new(e.Id, e.Tick, e.Kind, e.Data1, e.Data2, e.Order));
+            foreach (OpaqueMidiEvent e in s.OpaqueEvents) writer.AddOpaqueEvent(s.Id, new(e.Id, e.Tick, e.Kind, e.MetaType, e.Payload, e.Order));
         }
         PureMidiContentPack pack = writer.Complete();
         foreach (MidiSegment s in p.PureMidiTracks.SelectMany(t => t.Segments))
-        { s.Notes.Clear(); s.ChannelEvents.Clear(); s.AttachPagedContent(pack.GetSegmentSource(s.Id)); }
+        { s.Notes.Clear(); s.ChannelEvents.Clear(); s.OpaqueEvents.Clear(); s.AttachPagedContent(pack.GetSegmentSource(s.Id)); }
         return pack;
     }
 

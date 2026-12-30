@@ -114,8 +114,16 @@ public sealed class PureMidiRangeLayoutEquivalenceTests(ITestOutputHelper output
         Assert.Contains(events, value => value.Tick == 300 && value.Role == CanonicalEventRole.RangeRestore
             && value.Message.MessageType == MidiMessageType.ControlChange
             && value.Message.Byte1 == 11 && value.Message.Byte2 == 55);
-        Assert.Single(events, value => value.Tick == 600 && value.Role == CanonicalEventRole.RootBoundaryCleanup
+        CanonicalMidiEvent stop = Assert.Single(events, value => value.Tick == 600 && value.Role == CanonicalEventRole.RootBoundaryCleanup
             && value.Message.MessageType == MidiMessageType.ControlChange && value.Message.Byte1 == 120);
+        Assert.Equal(project.PureMidiTracks[0].Id, stop.ExportTrackId);
+        Assert.Equal(project.PureMidiTracks[0].Segments[0].Id, stop.Source.MidiSegmentId);
+        Assert.Equal(2, Array.IndexOf(events.Where(e => e.Tick == 600).ToArray(), stop));
+        Assert.Single(result.QuerySmfTrackChannelEventPages(stop.ExportTrackId).SelectMany(page => page.Items),
+            item => item.Tick == 600 && item.Role == CanonicalEventRole.RootBoundaryCleanup && item.Message.Equals(stop.Message));
+        if (result.HasPagedEvents)
+            Assert.Single(result.QueryMidiRenderEventPages(300, 600).SelectMany(page => page.Items),
+                item => item.Tick == 600 && item.Role == CanonicalEventRole.RootBoundaryCleanup && item.Message.Equals(stop.Message));
         Assert.Contains(events, value => value.Tick == 600 && value.Role == CanonicalEventRole.RootBoundaryCleanup
             && value.Message.MessageType == MidiMessageType.ControlChange
             && value.Message.Byte1 == 11 && value.Message.Byte2 == 23);

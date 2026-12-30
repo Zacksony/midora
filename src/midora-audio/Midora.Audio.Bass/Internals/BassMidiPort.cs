@@ -365,6 +365,10 @@ public sealed unsafe class BassMidiRenderer
     }
 
     internal uint GetPressedKeyCountForDiagnostics(int zeroBasedPortNumber, int zeroBasedChannel)
+        => GetChannelStateForDiagnostics(zeroBasedPortNumber, zeroBasedChannel, NativeBassMidi.MIDI_EVENT_NOTES);
+
+    // Read on the owning decoder thread only, between pulls. Never poll an output callback.
+    internal uint GetChannelStateForDiagnostics(int zeroBasedPortNumber, int zeroBasedChannel, uint eventType)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (zeroBasedPortNumber is < 0 or >= 16)
@@ -384,18 +388,18 @@ public sealed unsafe class BassMidiRenderer
                 nameof(zeroBasedChannel));
         }
 
-        uint count = NativeBassMidi.StreamGetEvent(
+        uint value = NativeBassMidi.StreamGetEvent(
             _units[unitIndex].StreamHandle,
             0,
-            NativeBassMidi.MIDI_EVENT_NOTES);
-        if (count == uint.MaxValue)
+            eventType);
+        if (value == uint.MaxValue)
         {
             int error = NativeBass.ErrorGetCode();
             throw new MidoraAudioException(
-                $"BASS_MIDI_StreamGetEvent(MIDI_EVENT_NOTES) failed with BASS error {error}.");
+                $"BASS_MIDI_StreamGetEvent({eventType}) failed with BASS error {error}.");
         }
 
-        return count;
+        return value;
     }
 
     internal float GetStreamAttributeForDiagnostics(int zeroBasedPortNumber, uint attribute)

@@ -2,9 +2,9 @@
 
 [当前交接](../STATUS.md) · [25 组差异原件](../maintenance/srs-consistency.md#实现差异) · [播放调查原件](../audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md) · [逐项去向](#coverage) · [工程验证](09-Verification.md) · [人工验收](10-Acceptance.md)
 
-2026-12-30 · 初始调查基线 `435fbfe`，当时的产品变更 `a68110a`。**GP1a/b 已完成（2/33 步），静默工程复验和[人工 01.a～b](10-Acceptance.md#uat-gp-01-result) 均通过。** GP2～8 未启动，02～05 尚未交付。
+2026-12-30 · 初始调查基线 `435fbfe`，当时的产品变更 `a68110a`。**GP1a/b、GP2a～e、GP3a～e 已完成工程复验（12/33 步），[人工 01.a～b](10-Acceptance.md#uat-gp-01-result)、[人工 02.a～c 及两首实曲补听](10-Acceptance.md#uat-gp-02-result) 均已通过。** GP4～8 未启动，03～05 尚未交付。
 
-**最近交付：[GP1 修前 / 修后证据](01-Monitoring-Commands.md#gp1-evidence)**。解除静音报错与中途变调分开处理。下一步 [GP2](02-Scope-and-Boundaries.md) 限定参与和生命周期，再用 GP3 修复通道状态；静音时仍传控制和误停其他轨的声音由 GP6 处理。
+**最近验收：[GP2 范围与硬边界](02-Scope-and-Boundaries.md#gp2-evidence) + [GP3 通道恢复](03-Channel-State.md#gp3-evidence)**。11 个实曲切点及相邻位置的 19 项通道读数已离线核对，eek 和 Cyber Night 补听均通过；PM-01 部分完成。后续 [GP4](04-Mapping-and-Parameters.md) 校正映射和高级参数，GP5 复核音色、承载与预载（含[同 Tick 多组被拒](05-Program-and-Projection.md#gp5b)），再合验。解除静音报错见 [GP1](01-Monitoring-Commands.md#gp1-evidence)；静音时仍传控制和误停其他轨的声音由 GP6 处理。
 
 <a id="order"></a>
 
@@ -13,8 +13,8 @@
 | 顺序 | 实施范围与交付结果 | 直接依赖和风险 | 人工验收 |
 |---|---|---|---|
 | [GP1](01-Monitoring-Commands.md) | 解除 Mute/Solo 不再误拒绝合法 MIDI，真正无效的批次仍原子拒绝 | 独立；另验队列边界和代次隔离 | [01 已通过](10-Acceptance.md#uat-gp-01-result) |
-| [GP2](02-Scope-and-Boundaries.md) | 工程引用、显式选轨、空范围、诊断、Root 终点 | 独立；GP3 的参与范围基线 | 与 GP3 合验 |
-| [GP3](03-Channel-State.md) | 普通控制、参数、重置、压力的恢复；从头 / 起播 / 跳转对照 | GP2；跨页和高密度风险高 | [02](10-Acceptance.md#uat-gp-02) |
+| [GP2](02-Scope-and-Boundaries.md#gp2-evidence) | 工程引用、显式选轨、空范围、诊断、Root 终点 | 已完成工程复验；GP3 的参与范围基线 | [02 已通过](10-Acceptance.md#uat-gp-02-result) |
+| [GP3](03-Channel-State.md#gp3-evidence) | 普通控制、参数、重置、压力的恢复；从头 / 起播 / 跳转对照 | 已完成工程复验；PM-01 留 GP5e 合验 | [02 已通过](10-Acceptance.md#uat-gp-02-result) |
 | [GP4](04-Mapping-and-Parameters.md) | 逻辑映射、弯音范围、高级参数合法性及存量数据修正 | GP2；用 GP3 复核手写控制 | 与 GP5 合验 |
 | [GP5](05-Program-and-Projection.md) | 音色组、采用与待用状态、恢复承载轨和预载 | GP3、GP4；同步收尾 PM-01 | [03](10-Acceptance.md#uat-gp-03) |
 | [GP6](06-Live-Monitoring.md) | 静音轨仍传控制；切换不误停其他来源 | GP1～5；先过规格、方案两道检查，风险最高 | [04](10-Acceptance.md#uat-gp-04) |

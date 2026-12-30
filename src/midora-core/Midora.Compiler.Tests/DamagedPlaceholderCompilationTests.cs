@@ -4,6 +4,42 @@ namespace Midora.Compiler.Tests;
 
 public sealed class DamagedPlaceholderCompilationTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void IndexedDamagedMemberKeepsItsArrangementPositionButDoesNotGenerateMusic(bool shared)
+    {
+        var fixture = CompilerTestProject.Create(segmentLength: 480);
+        using MidoraProject p = fixture.Project;
+        fixture.Voice.Events.Add(TemplateEvent.Note(p, 0, 120, 60, 100));
+        CompilerTestProject.AddNote(fixture.Segment, fixture.Instrument, 0, 240);
+        EventInstrumentUsage parent = Assert.Single(p.EventInstrumentUsages);
+        if (!shared)
+        {
+            parent = new(p) { EventInstrumentId = fixture.Instrument.Id };
+            p.EventInstrumentUsages.Add(parent);
+        }
+        MidoraId missing = p.AllocateStableId();
+        p.DamagedLogicalTracks.Add(new(missing, "Unreadable", "logical-tracks/missing.pb",
+            "checksum mismatch", 1, parent.Id));
+        p.ArrangementTracks.Add(new(ArrangementTrackKind.LogicalTrack, missing));
+        LogicalTrack sibling = new(p) { Name = "Healthy", EventInstrumentUsageId = fixture.Track.EventInstrumentUsageId };
+        if (shared)
+        {
+            p.Tracks.Add(sibling);
+            p.ArrangementTracks.Add(new(ArrangementTrackKind.LogicalTrack, sibling.Id));
+        }
+
+        using MidoraCompiler compiler = new();
+        foreach (CompilationRequest request in new CompilationRequest[] { new(), new() { IncludedTrackIds = [fixture.Track.Id] } })
+        {
+            CanonicalCompiledResult result = compiler.CompileFull(p, request);
+            Assert.True(result.IsConsumable, string.Join(Environment.NewLine, result.Diagnostics));
+            Assert.Equal(1, result.TotalNoteOnEventCount);
+            Assert.DoesNotContain(result.Allocations.ToArray(), a => a.TrackId == missing);
+        }
+    }
+
     [Fact]
     public void TrackBoundToDamagedInstrumentFailsOnlyWhenItParticipates()
     {
@@ -68,11 +104,15 @@ public sealed class DamagedPlaceholderCompilationTests
         AssertDamagedBindingFailure(damagedSelection, damagedTrack.Id, damagedInstrumentId);
     }
 
-    [Fact]
-    public void OrdinaryBrokenInstrumentReferenceRemainsNonBlockingInformation()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MissingOrWrongKindDefinitionIsAnErrorEvenWithWarningsAllowed(bool pointsAtTrack)
     {
         var fixture = CompilerTestProject.Create(segmentLength: 480);
-        MidoraId missingInstrumentId = MidoraId.FromSequence(fixture.Project.NextStableId + 100);
+        MidoraId missingInstrumentId = pointsAtTrack
+            ? fixture.Track.Id
+            : MidoraId.FromSequence(fixture.Project.NextStableId + 100);
         fixture.Project.FindEventInstrumentUsage(fixture.Track)!.EventInstrumentId = missingInstrumentId;
         CompilerTestProject.AddNote(fixture.Segment, fixture.Instrument, 0, 120);
 
@@ -80,13 +120,53 @@ public sealed class DamagedPlaceholderCompilationTests
             fixture.Project,
             new CompilationRequest { EndTick = 480 });
 
-        Assert.True(result.IsConsumable);
+        Assert.False(result.IsConsumable);
+        Assert.Equal(CompilationFailureStage.SemanticValidation, result.FailureStage);
         Assert.Empty(result.Events.ToArray());
         Assert.Contains(result.Diagnostics, value =>
             value.Code == "MIDORA1303"
-            && value.Severity == DiagnosticSeverity.Info
+            && value.Severity == DiagnosticSeverity.Error
+            && value.Source.EventInstrumentUsageId == fixture.Track.EventInstrumentUsageId
+            && value.Source.EventInstrumentId == missingInstrumentId
             && value.Source.TrackId == fixture.Track.Id);
-        Assert.DoesNotContain(result.Diagnostics, value => value.Code == "MIDORA1305");
+        Assert.DoesNotContain(result.Diagnostics, value => value.Code is "MIDORA1304" or "MIDORA1305");
+    }
+
+    [Fact]
+    public void DuplicateParticipatingUsageIsRejectedWithoutSilentlyPickingOneBinding()
+    {
+        var f = CompilerTestProject.Create();
+        using var project = f.Project;
+        var usage = Assert.Single(project.EventInstrumentUsages);
+        project.EventInstrumentUsages.Add(usage);
+        using MidoraCompiler compiler = new();
+        var result = compiler.CompileFull(project, new() { IncludedTrackIds = [f.Track.Id], EndTick = 480 });
+        Assert.False(result.IsConsumable);
+        Assert.Contains(result.Diagnostics, d => d.Code == "MIDORA1003" && d.Source.EventInstrumentUsageId == usage.Id);
+        Assert.Empty(result.Events.ToArray());
+    }
+
+    [Fact]
+    public void DamagedUsageWithIndexedParentIsNotAnUnboundTrackOrAProjectWideFailure()
+    {
+        var fixture = CompilerTestProject.Create(segmentLength: 480);
+        EventInstrumentUsage usage = Assert.Single(fixture.Project.EventInstrumentUsages);
+        fixture.Project.EventInstrumentUsages.Clear();
+        fixture.Project.DamagedEventInstrumentUsages.Add(new(
+            usage.Id, "Damaged", "usage.pb", "hash mismatch", 0, usage.EventInstrumentId));
+        LogicalTrack healthy = new(fixture.Project) { Name = "Healthy" };
+        ProjectGraphConstruction.AddIndependentLogicalTrack(fixture.Project, healthy, fixture.Instrument.Id);
+        MidoraCompiler compiler = new();
+        CanonicalCompiledResult broken = compiler.CompileFull(fixture.Project, new() { EndTick = 480 });
+        AssertDamagedBindingFailure(broken, fixture.Track.Id, fixture.Instrument.Id);
+        Assert.DoesNotContain(broken.Diagnostics, d => d.Code == "MIDORA1413");
+        CanonicalCompiledResult scoped = compiler.CompileFull(fixture.Project, new()
+        {
+            IncludedTrackIds = [healthy.Id],
+            EndTick = 480
+        });
+        Assert.True(scoped.IsConsumable);
+        Assert.DoesNotContain(scoped.Diagnostics, d => d.Source.EventInstrumentUsageId == usage.Id);
     }
 
     [Theory]

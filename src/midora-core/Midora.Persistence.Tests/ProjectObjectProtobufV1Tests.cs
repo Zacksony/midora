@@ -1,5 +1,7 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json.Nodes;
 using Google.Protobuf;
 using Google.Protobuf.Reflection;
 using Midora.Domain;
@@ -215,6 +217,159 @@ public sealed class ProjectObjectProtobufV1Tests
                 $"logical-tracks/lt_{track.Id}.pb"
             },
             archive.Entries.Select(entry => entry.FullName));
+    }
+
+    [Fact]
+    public async Task ValidUsageGraphSurvivesOpenSaveCopyAndReopen()
+    {
+        using TemporaryDirectory temporary = new();
+        string original = temporary.PathFor("graph.midora");
+        string copy = temporary.PathFor("copy.midora");
+        MidoraProject source = CreateObjectProject();
+        source.EventInstruments.Add(new(source) { Name = "Unused", TemplateLengthTicks = 480 });
+        LogicalTrack empty = new(source) { Name = "Empty" };
+        source.Tracks.Add(empty);
+        source.ArrangementTracks.Add(new(ArrangementTrackKind.LogicalTrack, empty.Id));
+        MidoraProjectPackageV1 packages = CreateService();
+        await packages.SaveCopyAsync(source, original);
+        MidoraProject first = (await packages.OpenAsync(original)).Project;
+        await packages.SaveCopyAsync(first, copy);
+        MidoraProject second = (await packages.OpenAsync(copy)).Project;
+        Assert.Equal(2, second.EventInstruments.Count);
+        Assert.Equal(source.EventInstruments[0].Id, second.ResolveEventInstrumentDefinitionId(second.Tracks[0]));
+        Assert.Null(second.Tracks[1].EventInstrumentUsageId);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("track")]
+    [InlineData("usage")]
+    [InlineData("object-only")]
+    [InlineData("no-members")]
+    public async Task ChecksumCorrectButInconsistentUsageGraphRefusedBeforeAdoption(string corruption)
+    {
+        using TemporaryDirectory temporary = new();
+        string path = temporary.PathFor("usage.midora");
+        MidoraProject source = CreateObjectProject();
+        MidoraProjectPackageV1 packages = CreateService();
+        await packages.SaveCopyAsync(source, path);
+        EventInstrumentUsage usage = Assert.Single(source.EventInstrumentUsages);
+        string objectPath = $"event-instrument-usages/eiu_{usage.Id}.pb";
+        JsonNode index = JsonNode.Parse(ReadEntry(path, "project.json"))!;
+        if (corruption == "no-members")
+        {
+            index["arrangementTracks"]![0]!["sharedGroupId"] = null;
+        }
+        else
+        {
+            long invalid = corruption switch
+            {
+                "track" => source.Tracks[0].Id.Value,
+                "usage" => usage.Id.Value,
+                _ => source.NextStableId + 100
+            };
+            EventInstrumentUsageV1 wire = EventInstrumentUsageV1.Parser.ParseFrom(ReadEntry(path, objectPath));
+            wire.EventInstrumentId = invalid;
+            ReplaceEntryAndUpdateManifest(path, objectPath, StrictProtobufWireV1.SerializeDeterministic(wire));
+            if (corruption != "object-only")
+                index["eventInstrumentUsages"]![0]!["eventInstrumentId"] = invalid;
+        }
+        ReplaceEntryAndUpdateManifest(path, "project.json", Encoding.UTF8.GetBytes(index.ToJsonString()));
+        byte[] before = await File.ReadAllBytesAsync(path);
+        MidoraPackageExceptionV1 failure = await Assert.ThrowsAsync<MidoraPackageExceptionV1>(() =>
+            packages.OpenAsync(path));
+        Assert.Equal(MidoraPackageStageV1.Structure, failure.Stage);
+        Assert.Equal(corruption == "object-only" ? objectPath : "project.json", failure.PackagePath);
+        InvalidDataException detail = Assert.IsType<InvalidDataException>(failure.InnerException);
+        Assert.Equal(usage.Id.Value, detail.Data["EventInstrumentUsageId"]);
+        Assert.Equal(objectPath, detail.Data["EventInstrumentUsagePath"]);
+        Assert.Equal(corruption == "no-members" ? Array.Empty<long>() : [source.Tracks[0].Id.Value],
+            Assert.IsType<long[]>(detail.Data["LogicalTrackIds"]));
+        Assert.Equal(before, await File.ReadAllBytesAsync(path));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task BoundTrackWithConflictingOrAbsentOwnerIsNotAdopted(bool conflictingOwner)
+    {
+        using TemporaryDirectory temporary = new();
+        string path = temporary.PathFor("track-owner.midora");
+        using MidoraProject source = CreateObjectProject();
+        MidoraProjectPackageV1 packages = CreateService();
+        await packages.SaveCopyAsync(source, path);
+        string trackPath = $"logical-tracks/lt_{source.Tracks[0].Id}.pb";
+        LogicalTrackV1 track = LogicalTrackV1.Parser.ParseFrom(ReadEntry(path, trackPath));
+        if (conflictingOwner)
+        {
+            track.EventInstrumentUsageId = source.Tracks[0].Id.Value;
+        }
+        else
+        {
+            // Keep a well-formed track payload and a consistent, empty Usage index;
+            // removing the binding cannot turn a non-empty track into an empty shell.
+            track.ClearEventInstrumentUsageId();
+            JsonNode index = JsonNode.Parse(ReadEntry(path, "project.json"))!;
+            index["arrangementTracks"]![0]!["sharedGroupId"] = null;
+            index["eventInstrumentUsages"]!.AsArray().Clear();
+            ReplaceEntryAndUpdateManifest(path, "project.json", Encoding.UTF8.GetBytes(index.ToJsonString()));
+        }
+        ReplaceEntryAndUpdateManifest(path, trackPath, StrictProtobufWireV1.SerializeDeterministic(track));
+        byte[] before = await File.ReadAllBytesAsync(path);
+        MidoraPackageExceptionV1 failure = await Assert.ThrowsAsync<MidoraPackageExceptionV1>(() =>
+            packages.OpenAsync(path));
+        Assert.Equal(MidoraPackageStageV1.Structure, failure.Stage);
+        Assert.Equal(trackPath, failure.PackagePath);
+        Assert.Equal(source.Tracks[0].Id.Value, failure.Data["LogicalTrackId"]);
+        Assert.Equal(before, await File.ReadAllBytesAsync(path));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InvalidUsageCannotReplaceAValidPackage(bool wrongKind)
+    {
+        using TemporaryDirectory temporary = new();
+        string path = temporary.PathFor("keep.midora");
+        using MidoraProject source = CreateObjectProject();
+        MidoraProjectPackageV1 packages = CreateService();
+        await packages.SaveProjectAsync(source, path);
+        byte[] before = await File.ReadAllBytesAsync(path);
+        Assert.Single(source.EventInstrumentUsages).EventInstrumentId = wrongKind
+            ? source.Tracks[0].Id : new MidoraId(source.NextStableId + 100);
+        await Assert.ThrowsAsync<MidoraPackageExceptionV1>(() => packages.SaveProjectAsync(source, path));
+        Assert.Equal(before, await File.ReadAllBytesAsync(path));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TrustedUsageIndexRetainsDamagedChildIdentityAndPreventsSave(bool wrongIdentity)
+    {
+        using TemporaryDirectory temporary = new();
+        string path = temporary.PathFor("usage.midora");
+        MidoraProject source = CreateObjectProject();
+        MidoraProjectPackageV1 packages = CreateService();
+        await packages.SaveCopyAsync(source, path);
+        EventInstrumentUsage usage = Assert.Single(source.EventInstrumentUsages);
+        string objectPath = $"event-instrument-usages/eiu_{usage.Id}.pb";
+        if (wrongIdentity)
+        {
+            EventInstrumentUsageV1 wire = EventInstrumentUsageV1.Parser.ParseFrom(ReadEntry(path, objectPath));
+            wire.Id = source.NextStableId + 100;
+            ReplaceEntryAndUpdateManifest(path, objectPath, StrictProtobufWireV1.SerializeDeterministic(wire));
+        }
+        else
+        {
+            TamperEntryWithoutUpdatingManifest(path, objectPath);
+        }
+        MidoraProject opened = (await packages.OpenAsync(path)).Project;
+        DamagedProjectObject damaged = Assert.Single(opened.DamagedEventInstrumentUsages);
+        Assert.Equal(usage.Id, damaged.Id);
+        Assert.Equal(usage.EventInstrumentId, damaged.ParentId);
+        Assert.Equal(damaged.Id, Assert.Single(opened.Tracks).EventInstrumentUsageId);
+        Assert.Empty(opened.EventInstrumentUsages);
+        await Assert.ThrowsAsync<MidoraPackageExceptionV1>(() => packages.SaveCopyAsync(opened, temporary.PathFor("refused.midora")));
     }
 
     [Fact]

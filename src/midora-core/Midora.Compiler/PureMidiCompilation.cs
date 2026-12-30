@@ -6,15 +6,16 @@ namespace Midora.Compiler;
 public sealed partial class MidoraCompiler
 {
     internal const string PureMidiAudioFragmentFingerprintAbi =
-        "MIDORA_PURE_MIDI_AUDIO_FRAGMENT_V4";
+        "MIDORA_PURE_MIDI_AUDIO_FRAGMENT_V7_CHANNEL_HISTORY";
 
     private sealed record PureMidiPlan(
         PureMidiRootPlan[] Roots,
         CanonicalSmfTrackDescriptor[] TrackDescriptors,
         CanonicalOpaqueMidiEvent[] OpaqueEvents,
-        PureMidiChannelModeSystemExclusiveEvent[] ChannelModeSystemExclusiveEvents)
+        PureMidiChannelModeSystemExclusiveEvent[] ChannelModeSystemExclusiveEvents,
+        bool IsDeferred)
     {
-        public static PureMidiPlan Empty { get; } = new([], [], [], []);
+        public static PureMidiPlan Empty { get; } = new([], [], [], [], false);
     }
 
     private sealed record PureMidiRootPlan(
@@ -36,11 +37,15 @@ public sealed partial class MidoraCompiler
     private sealed record PureMidiRootInterval(
         long StartTick,
         long EndTick,
-        MidoraId GroupId,
         MidoraId StartOwnerTrackId,
         MidoraId StartOwnerSegmentId,
+        int StartOwnerOrder,
         MidoraId EndOwnerTrackId,
-        MidoraId EndOwnerSegmentId);
+        MidoraId EndOwnerSegmentId,
+        int EndOwnerOrder)
+    {
+        public MidoraId GroupId => StartOwnerSegmentId;
+    }
 
 
     private readonly record struct PureMidiChannelModeSystemExclusiveEvent(
@@ -68,6 +73,17 @@ public sealed partial class MidoraCompiler
         }
 
         PureMidiTrack[] globalTracks = project.PureMidiTracksInArrangementOrder().ToArray();
+        // A single participating paged segment makes the whole Pure projection
+        // lazy. Freeze its selected siblings (including earlier sources) too:
+        // a later edit must not change a published result or its hard boundary.
+        bool deferred = globalTracks.Any(track =>
+            (request.IncludedTrackIds is null || request.IncludedTrackIds.Contains(track.Id))
+            && track.Segments.Any(segment => segment.UsesPagedContent && IsRepresentableMidiSegment(segment)
+                && IntersectsRange(segment.ProjectStartTick, segment.ProjectStartTick + segment.LengthTicks,
+                    startTick, endTick)));
+        MidoraProject? owner = deferred
+            ? new(project.TicksPerQuarterNote, project.NextStableId, project.Metadata.CreatedAtUtc)
+            : null;
         Dictionary<MidoraId, int> globalTrackOrder = globalTracks
             .Select((track, index) => (track.Id, index))
             .ToDictionary(value => value.Id, value => value.index);
@@ -85,24 +101,26 @@ public sealed partial class MidoraCompiler
             bool participatesInRequest = request.IncludedTrackIds is null
                 || rootTracks.Any(value => request.IncludedTrackIds.Contains(value.Id));
             List<PureMidiTrackPlan> tracks = [];
-            foreach (PureMidiTrack track in rootTracks)
+            foreach (PureMidiTrack selected in rootTracks)
             {
                 if (request.IncludedTrackIds is not null
-                    && !request.IncludedTrackIds.Contains(track.Id))
+                    && !request.IncludedTrackIds.Contains(selected.Id))
                 {
                     continue;
                 }
+                PureMidiTrack track = owner is null ? selected
+                    : ProjectCompilationSnapshot.ClonePureMidiTrack(owner, selected, cancellationToken);
                 int childOrder = globalTrackOrder[track.Id];
 
                 MidiSegment[] segments = track.Segments
-                    .Where(segment => IsRepresentable(segment)
-                        && segment.ProjectStartTick < endTick
-                        && segment.ProjectStartTick + segment.LengthTicks > startTick)
+                    .Where(segment => IsRepresentableMidiSegment(segment)
+                        && IntersectsRange(segment.ProjectStartTick, segment.ProjectStartTick + segment.LengthTicks,
+                            startTick, endTick))
                     .OrderBy(segment => segment.ProjectStartTick)
                     .ThenBy(segment => segment.Id)
                     .ToArray();
                 long trackEnd = track.Segments
-                    .Where(IsRepresentable)
+                    .Where(IsRepresentableMidiSegment)
                     .Select(segment => segment.ProjectStartTick + segment.LengthTicks)
                     .DefaultIfEmpty(0)
                     .Max();
@@ -131,33 +149,20 @@ public sealed partial class MidoraCompiler
             }
 
             PureMidiTrackPlan[] rangeTracks = tracks.ToArray();
-            PureMidiTrackPlan[] fullTracks = rangeTracks
-                .Select(value => value with
-                {
-                    Segments = value.Track.Segments
-                        .Where(IsRepresentable)
-                        .OrderBy(segment => segment.ProjectStartTick)
-                        .ThenBy(segment => segment.Id)
-                        .ToArray()
-                })
-                .ToArray();
-            PureMidiRootInterval[] intervals = BuildRootIntervals(fullTracks, cancellationToken)
-                .Where(value => value.StartTick < endTick && value.EndTick > startTick)
-                .ToArray();
-            roots.Add(new(root, rangeTracks, intervals, participatesInRequest));
+            PureMidiRootInterval[] intervals = rangeTracks.Any(t => t.Segments.Length != 0)
+                ? BuildRootIntervals(rangeTracks, startTick, endTick, cancellationToken)
+                : [];
+            roots.Add(new(owner is null ? root : ProjectCompilationSnapshot.CloneMidiChannelRoot(owner, root),
+                rangeTracks, intervals, participatesInRequest));
             rootOrder++;
             request.Progress?.Report(CompilationPhase.MidiRoots, rootOrder, project.MidiChannelRoots.Count);
         }
 
         request.Progress?.Report(CompilationPhase.MidiMetadata);
-        bool usesPagedContent = roots
-            .SelectMany(value => value.Tracks)
-            .SelectMany(value => value.Segments)
-            .Any(value => value.UsesPagedContent);
 
         // Small in-memory Projects freeze opaque events here. Paged Projects keep
         // them in the immutable source pack and project them by SMF Track on demand.
-        foreach (PureMidiRootPlan rootPlan in usesPagedContent
+        foreach (PureMidiRootPlan rootPlan in deferred
             ? Enumerable.Empty<PureMidiRootPlan>()
             : roots)
         {
@@ -214,14 +219,8 @@ public sealed partial class MidoraCompiler
                 roots,
                 startTick,
                 endTick,
-                cancellationToken));
-
-        static bool IsRepresentable(MidiSegment segment) =>
-            segment.ProjectStartTick >= 0
-            && segment.LengthTicks > 0
-            && segment.ProjectStartTick <= long.MaxValue - segment.LengthTicks
-            && segment.ContentOffsetTick >= 0
-            && segment.ContentOffsetTick <= long.MaxValue - segment.LengthTicks;
+                cancellationToken),
+            deferred);
     }
 
     private static PureMidiChannelModeSystemExclusiveEvent[]
@@ -235,6 +234,7 @@ public sealed partial class MidoraCompiler
         foreach (PureMidiRootPlan rootPlan in roots)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (!rootPlan.HasParticipatingSegments) continue;
             List<PureMidiChannelModeSystemExclusiveEvent> all = [];
             foreach (PureMidiTrackPlan trackPlan in rootPlan.Tracks)
             {
@@ -275,7 +275,7 @@ public sealed partial class MidoraCompiler
             result.AddRange(all.Where(value => value.Tick >= startTick && value.Tick < endTick));
 
             if (startTick <= 0) continue;
-            PureMidiRootInterval? activeInterval = BuildFullRootIntervals(rootPlan)
+            PureMidiRootInterval? activeInterval = rootPlan.Intervals
                 .FirstOrDefault(value => value.StartTick < startTick && value.EndTick > startTick);
             if (activeInterval is null) continue;
             PureMidiChannelModeSystemExclusiveEvent[] restoreCandidates = all
@@ -295,28 +295,13 @@ public sealed partial class MidoraCompiler
         return result.ToArray();
     }
 
-    private static PureMidiRootInterval[] BuildFullRootIntervals(PureMidiRootPlan rootPlan)
-    {
-        PureMidiTrackPlan[] fullTracks = rootPlan.Tracks
-            .Select(value => value with
-            {
-                Segments = value.Track.Segments
-                    .Where(IsRepresentableMidiSegment)
-                    .OrderBy(segment => segment.ProjectStartTick)
-                    .ThenBy(segment => segment.Id)
-                    .ToArray()
-            })
-            .ToArray();
-        return BuildRootIntervals(fullTracks, CancellationToken.None);
-    }
-
     private static int CompareChannelModeSystemExclusive(
         PureMidiChannelModeSystemExclusiveEvent left,
         PureMidiChannelModeSystemExclusiveEvent right)
     {
         int value = left.Tick.CompareTo(right.Tick);
         if (value != 0) return value;
-        value = left.Role.CompareTo(right.Role);
+        value = CanonicalMidiOrdering.CompareRoles(left.Role, right.Role);
         if (value != 0) return value;
         value = left.SmfTrackOrder.CompareTo(right.SmfTrackOrder);
         if (value != 0) return value;
@@ -637,14 +622,18 @@ public sealed partial class MidoraCompiler
 
     private static PureMidiRootInterval[] BuildRootIntervals(
         IReadOnlyList<PureMidiTrackPlan> tracks,
+        long rangeStart,
+        long rangeEnd,
         CancellationToken cancellationToken)
     {
         List<(long Start, long End, int TrackOrder, MidoraId TrackId, MidoraId SegmentId)> ranges = [];
         foreach (PureMidiTrackPlan track in tracks)
         {
-            foreach (MidiSegment segment in track.Segments)
+            // Merge all segments of the selected tracks, including history.
+            foreach (MidiSegment segment in track.Track.Segments)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (!IsRepresentableMidiSegment(segment)) continue;
                 ranges.Add((
                     segment.ProjectStartTick,
                     checked(segment.ProjectStartTick + segment.LengthTicks),
@@ -670,35 +659,29 @@ public sealed partial class MidoraCompiler
         while (index < ranges.Count)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var first = ranges[index];
-            long start = first.Start;
+            // Ranges are already ordered by (start, track order, segment id).
+            // Keep the true extent for history and a separate frozen owner
+            // for cleanup, chosen just before the (possibly clipped) end.
+            var first = ranges[index++];
+            if (first.Start >= rangeEnd) break;
+            var last = first;
             long end = first.End;
-            List<(long Start, long End, int TrackOrder, MidoraId TrackId, MidoraId SegmentId)> members = [first];
-            index++;
             while (index < ranges.Count && ranges[index].Start <= end)
             {
                 var current = ranges[index++];
                 end = Math.Max(end, current.End);
-                members.Add(current);
+                if (current.Start >= rangeEnd) continue;
+                long candidateEnd = Math.Min(current.End, rangeEnd);
+                long lastEnd = Math.Min(last.End, rangeEnd);
+                if (candidateEnd > lastEnd || candidateEnd == lastEnd &&
+                    (current.TrackOrder < last.TrackOrder ||
+                     current.TrackOrder == last.TrackOrder && current.SegmentId.CompareTo(last.SegmentId) < 0))
+                    last = current;
             }
-            var startOwner = members
-                .Where(value => value.Start == start)
-                .OrderBy(value => value.TrackOrder)
-                .ThenBy(value => value.SegmentId)
-                .First();
-            var endOwner = members
-                .Where(value => value.End == end)
-                .OrderBy(value => value.TrackOrder)
-                .ThenBy(value => value.SegmentId)
-                .First();
-            result.Add(new(
-                start,
-                end,
-                startOwner.SegmentId,
-                startOwner.TrackId,
-                startOwner.SegmentId,
-                endOwner.TrackId,
-                endOwner.SegmentId));
+            if (!IntersectsRange(first.Start, end, rangeStart, rangeEnd)) continue;
+            result.Add(new(first.Start, end,
+                first.TrackId, first.SegmentId, first.TrackOrder,
+                last.TrackId, last.SegmentId, last.TrackOrder));
         }
         return result.ToArray();
     }

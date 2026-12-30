@@ -77,13 +77,15 @@ public sealed class PagedPureMidiCompilationTests
             CanonicalMidiEvent[] pagedDirect = DirectEvents(paged);
             Assert.Equal(materializedDirect, pagedDirect);
             Assert.Equal(
-                "MIDORA_PURE_MIDI_AUDIO_FRAGMENT_V4",
+                "MIDORA_PURE_MIDI_AUDIO_FRAGMENT_V7_CHANNEL_HISTORY",
                 MidoraCompiler.PureMidiAudioFragmentFingerprintAbi);
             string audioFragmentFingerprint = Assert.Single(
                 paged.PureMidiAudioFragments).SemanticFingerprint;
-            // V4 invalidates reusable PCM produced with the old range/boundary projection.
+            // V7 also invalidates pre-ordered-history PCM, even for identical source rows.
+            Assert.NotEqual("8943293cadd9db42ae1e483bffe96873e0934cae0ebaf391e0312cf0e4a82efa", audioFragmentFingerprint);
+            Assert.NotEqual("6973d0b1b6e05c9466922f3866b07aeb6a80d927bcdeddf85536587b3cd9e9e5", audioFragmentFingerprint);
             Assert.Equal(
-                "8943293cadd9db42ae1e483bffe96873e0934cae0ebaf391e0312cf0e4a82efa",
+                "510566b227f030a27f1c339d75ea01c6a47d600b0a544536c09ce8c8ea583208",
                 audioFragmentFingerprint);
 
             CanonicalMidiEvent[] boundary = materializedDirect
@@ -487,6 +489,11 @@ public sealed class PagedPureMidiCompilationTests
                         11,
                         tick % 128,
                         tick));
+                    // Exercise both checkpoint construction and the replayed suffix.
+                    if (tick is 100 or 18_000)
+                        writer.AddChannelEvent(segment.Id, new(
+                            project.AllocateStableId(), tick, DirectMidiChannelEventKind.ControlChange,
+                            120, 0, tick + 1));
                 }
                 using PureMidiContentPack pack = writer.Complete();
                 segment.AttachPagedContent(pack.GetSegmentSource(segment.Id));
@@ -507,6 +514,14 @@ public sealed class PagedPureMidiCompilationTests
 
                 Assert.Equal(19_500, restored.Tick);
                 Assert.Equal(19_499 % 128, restored.Message.Byte2);
+                static bool IsAllSoundOff(CanonicalMidiEvent e) =>
+                    e.Message.MessageType == Midora.Midi.MidiMessageType.ControlChange && e.Message.Byte1 == 120;
+
+                Assert.Equal(new long[] { 100, 18_000 }, result.QueryEventPages(0, 20_000)
+                    .SelectMany(page => page.Items).Where(IsAllSoundOff).Select(e => e.Tick));
+                foreach (long start in new long[] { 17_000, 19_500 })
+                    Assert.DoesNotContain(result.QueryEventPages(start, start + 1, includeStateAtStart: true)
+                        .SelectMany(page => page.Items), IsAllSoundOff);
             }
         }
         finally

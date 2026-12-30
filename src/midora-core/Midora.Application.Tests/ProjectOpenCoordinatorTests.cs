@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -13,6 +14,68 @@ public sealed class ProjectOpenCoordinatorTests
 {
     private static readonly DateTimeOffset CreatedAt =
         new(2026, 8, 6, 10, 11, 12, TimeSpan.Zero);
+
+    [Fact]
+    public async Task InvalidDefinitionIndexReleasesCandidateWithoutTakingCurrentOwnershipOrUndo()
+    {
+        using TemporaryDirectory temporary = new();
+        string current = temporary.PathFor("active.midora");
+        string other = temporary.PathFor("other.midora");
+        MidoraProjectPackageV1 packages = new("1.0.0");
+        using (MidoraProject source = new(480, CreatedAt))
+        {
+            ProjectDomainEditCommands.CreateEventInstrument("Instrument").Prepare(source).Apply(source);
+            ProjectDomainEditCommands.CreateLogicalTrack("A", source.EventInstruments[0].Id).Prepare(source).Apply(source);
+            await packages.SaveCopyAsync(source, current);
+        }
+        File.Copy(current, other);
+        using (ZipArchive archive = ZipFile.Open(other, ZipArchiveMode.Update))
+        {
+            byte[] Replace(string name, Action<JsonNode> modify)
+            {
+                ZipArchiveEntry entry = archive.GetEntry(name)!;
+                JsonNode json;
+                using (Stream input = entry.Open()) json = JsonNode.Parse(input)!;
+                modify(json);
+                entry.Delete();
+                byte[] bytes = Encoding.UTF8.GetBytes(json.ToJsonString());
+                using Stream destination = archive.CreateEntry(name).Open();
+                destination.Write(bytes);
+                return bytes;
+            }
+
+            byte[] bytes = Replace("project.json", json =>
+                json["eventInstrumentUsages"]![0]!["eventInstrumentId"] = json["arrangementTracks"]![0]!["id"]!.DeepClone());
+            Replace("manifest.json", manifest => manifest["files"]!.AsArray()
+                .Single(f => f!["path"]!.GetValue<string>() == "project.json")!["sha256"] =
+                    Convert.ToHexStringLower(SHA256.HashData(bytes)));
+        }
+
+        ProjectOpenCoordinator opener = new(packages);
+        await using var active = await opener.OpenAsync(current);
+        using var compilation = new ProjectCompilationSession(active.Project);
+        using var document = active.CreateDocumentSession(compilation);
+        var persistence = active.CreatePersistenceCoordinator(document);
+        document.Execute(ProjectDomainEditCommands.CreateLogicalTrack("Unsaved"));
+        byte[] original = await File.ReadAllBytesAsync(current);
+        byte[] corrupt = await File.ReadAllBytesAsync(other);
+        RecordingProgress stages = new();
+        var failure = await Assert.ThrowsAsync<MidoraPackageExceptionV1>(() => opener.OpenAsync(other, stages));
+        Assert.Equal(MidoraPackageStageV1.Structure, failure.Stage);
+        Assert.Equal("project.json", failure.PackagePath);
+        Assert.Contains("Definition", failure.Message);
+        Assert.DoesNotContain(stages.Values, item => item.Stage == ProjectOpenCandidateStage.CandidateReady);
+        await ProjectOpenCoordinator.CheckAvailabilityAsync(other);
+        Assert.True(persistence.OwnsFile(current));
+        Assert.True(document.IsModified);
+        Assert.True(document.CanUndo);
+        Assert.Equal(2, active.Project.Tracks.Count);
+        document.Undo();
+        Assert.Equal("A", Assert.Single(active.Project.Tracks).Name);
+        Assert.False(document.IsModified);
+        Assert.Equal(original, await File.ReadAllBytesAsync(current));
+        Assert.Equal(corrupt, await File.ReadAllBytesAsync(other));
+    }
 
     [Fact]
     public async Task ValidPackageReturnsPersistedCandidateWithoutHoldingSourceFile()

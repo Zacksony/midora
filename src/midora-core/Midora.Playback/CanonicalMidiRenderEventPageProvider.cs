@@ -216,7 +216,7 @@ internal sealed partial class CanonicalMidiRenderEventPageProvider :
         {
             int value = x.Tick.CompareTo(y.Tick);
             if (value != 0) return value;
-            value = ((byte)x.Role).CompareTo((byte)y.Role);
+            value = CanonicalMidiOrdering.CompareRoles(x.Role, y.Role);
             if (value != 0) return value;
             value = x.ZeroBasedPort.CompareTo(y.ZeroBasedPort);
             if (value != 0) return value;

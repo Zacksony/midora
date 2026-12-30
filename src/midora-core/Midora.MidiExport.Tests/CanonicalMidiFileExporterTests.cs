@@ -8,6 +8,91 @@ namespace Midora.MidiExport.Tests;
 
 public sealed class CanonicalMidiFileExporterTests
 {
+    [Fact]
+    public void RangeExportDoesNotRestoreThePreviousExpressionOverANewActivation()
+    {
+        var f = CreateProject();
+        using var project = f.Project;
+        project.GlobalResetDefaults.Controllers[11] = 77;
+        f.Instrument.RequiresChannelIsolation = false;
+        f.Instrument.ShortLifecycle = ShortNoteLifecycle.CutAtNoteOff;
+        f.Voice.Events.Add(TemplateEvent.ControlChange(project, 48, 11, 40));
+        var segment = f.Track.Segments[0];
+        segment.Notes[0].LengthTicks = 96;
+        segment.Notes.Add(new(project) { StartTick = 96, LengthTicks = 96, Note = 67, Velocity = 100 });
+        using MidoraCompiler compiler = new();
+        // At 96 there are two legal Bank/Program groups. Check the exact
+        // input to the writer even while its multi-group validation awaits
+        // GP5b. At 95 the two groups fall on distinct Ticks: read the SMF too.
+        var atStart = compiler.CompileFull(project, new()
+            { Purpose = CompilationPurpose.MidiExport, StartTick = 96, EndTick = 192 });
+        Assert.True(atStart.IsConsumable);
+        Assert.Equal(new byte[] { 40, 77, 100 }, atStart.EnumerateResidentAndLogicalUnitEvents(0, 0)
+            .TakeWhile(e => e.Tick == 96)
+            .Where(e => e.Message.MessageType == MidiMessageType.ControlChange && e.Message.Byte1 == 11
+                     || e.Message.MessageType == MidiMessageType.NoteOn && e.Message.Byte2 != 0)
+            .Select(e => e.Message.Byte2));
+        var compiled = compiler.CompileFull(project, new()
+            { Purpose = CompilationPurpose.MidiExport, StartTick = 95, EndTick = 192 });
+        var result = CanonicalMidiFileExporter.EncodeWholeProject(new()
+        {
+            CompiledResult = compiled, ConductorTrackName = "State",
+            LogicalTracks = [Layout(f.Track.Id, 0, "State")]
+        });
+        Assert.True(result.Succeeded, string.Join("\n", result.Diagnostics));
+        StandardMidiFile.ValidateType1(result.FileBytes);
+        var first = ParseTracks(result.FileBytes)[1].ChannelEvents
+            .TakeWhile(e => e.Tick <= 1)
+            .Where(e => (e.Data[0] & 0xf0) == 0xb0 && e.Data[1] == 11
+                     || (e.Data[0] & 0xf0) == 0x90 && e.Data[2] != 0).ToArray();
+        Assert.Equal(new long[] { 0, 1, 1 }, first.Select(e => e.Tick));
+        Assert.Equal(new byte[] { 40, 77, 100 }, first.Select(e => e.Data[2]));
+    }
+
+    [Fact]
+    public void WholeProjectExportCleansUpAtTheEndOfTheCheckedSharedUsage()
+    {
+        var fixture = CreateProject();
+        using var project = fixture.Project;
+        fixture.Instrument.RequiresChannelIsolation = false;
+        fixture.Instrument.ShortLifecycle = ShortNoteLifecycle.CutAtNoteOff;
+        fixture.Voice.Events[0].LengthTicks = 8;
+        fixture.Track.Segments[0].LengthTicks = 40;
+        fixture.Track.Segments[0].Notes[0].LengthTicks = 10;
+        LogicalTrack sibling = new(project) { Name = "B", EventInstrumentUsageId = fixture.Track.EventInstrumentUsageId };
+        Segment segment = new(project) { ProjectStartTick = 40, LengthTicks = 40 };
+        segment.Notes.Add(new(project) { StartTick = 0, LengthTicks = 10, Note = 65, Velocity = 100 });
+        sibling.Segments.Add(segment);
+        project.Tracks.Add(sibling);
+        project.ArrangementTracks.Add(new(ArrangementTrackKind.LogicalTrack, sibling.Id));
+
+        using MidoraCompiler compiler = new();
+        MidiExportCompilationCoordinator coordinator = new(compiler);
+        foreach (bool both in new[] { true, false, true })
+        {
+            var compilation = coordinator.Compile(new()
+            {
+                Project = project, Mode = MidiExportMode.WholeProject,
+                Routing = MidiExportRoutingStrategy.Preserve, StartTick = 0, EndTick = 100,
+                SelectedTrackIds = both ? new HashSet<MidoraId> { fixture.Track.Id, sibling.Id }
+                    : new HashSet<MidoraId> { fixture.Track.Id }
+            });
+            Assert.True(compilation.Succeeded, string.Join("\n", compilation.Diagnostics));
+            var encoded = CanonicalMidiFileExporter.EncodeWholeProject(new()
+            {
+                CompiledResult = compilation.CompiledResult, ConductorTrackName = "Song",
+                LogicalTracks = compilation.Layouts
+            });
+            Assert.True(encoded.Succeeded, string.Join("\n", encoded.Diagnostics));
+            StandardMidiFile.ValidateType1(encoded.FileBytes);
+            var events = ParseTracks(encoded.FileBytes).SelectMany(t => t.ChannelEvents).ToArray();
+            Assert.Equal(both ? 2 : 1, events.Count(e => (e.Data[0] & 0xf0) == 0x90 && e.Data[2] != 0));
+            var cleanup = Assert.Single(events, e => (e.Data[0] & 0xf0) == 0xb0 && e.Data[1] == 120);
+            Assert.Equal(both ? 80L : 40L, cleanup.Tick);
+            Assert.Equal(0, cleanup.Data[2]);
+        }
+    }
+
     [Theory]
     [InlineData(null, 64)]
     [InlineData(0, 0)]

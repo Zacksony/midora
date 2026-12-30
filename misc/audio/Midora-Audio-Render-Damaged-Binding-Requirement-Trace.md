@@ -3,6 +3,8 @@
 状态：已实现  
 日期：2026-08-06
 
+> 2026-12-30 · 以下为原实施记录。绑定边界按 [§12.6.1](../Midora-SRS-Initial-Release-v0.1/12-Compilation-and-Canonical-Compiled-Result.md#1261-logical-track-usage-验证) 和 [GP2a 复验](../Midora-Correctness-2026-12-30/02-Scope-and-Boundaries.md#gp2-evidence) 执行：只有合法未绑定空壳可以按 Info 忽略。参与轨的父引用结构错误会阻断任务；有可信索引的损坏对象仍按受影响输出处理。
+
 ## 1. 需求依据
 
 - SRS 2.3、3.15、12.1.1：正式消费者只消费 Canonical Compiled Result，不得绕过编译器重解释 Project 语义。

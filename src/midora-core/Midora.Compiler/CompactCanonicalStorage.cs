@@ -213,7 +213,7 @@ public sealed partial class MidoraCompiler
         {
             int value = x.Tick.CompareTo(y.Tick);
             if (value != 0) return value;
-            value = ((int)x.Role).CompareTo((int)y.Role);
+            value = CanonicalMidiOrdering.CompareRoles(x.Role, y.Role);
             if (value != 0) return value;
             value = x.ZeroBasedPort.CompareTo(y.ZeroBasedPort);
             if (value != 0) return value;
@@ -253,7 +253,10 @@ public sealed partial class MidoraCompiler
             foreach (CompactCanonicalEvent value in descending)
             {
                 if (value.Tick != currentTick) { groups.Clear(); currentTick = value.Tick; }
-                if (value.SemanticTargetKey != long.MinValue && value.Role != CanonicalEventRole.DirectMidi)
+                // A range restore is a separate preparation group. Neither a
+                // write at T nor a second selector can fold away its context.
+                if (value.SemanticTargetKey != long.MinValue
+                    && value.Role is not (CanonicalEventRole.DirectMidi or CanonicalEventRole.RangeRestore))
                 {
                     var key = (value.ZeroBasedPort, value.ZeroBasedChannel, value.SemanticTargetKey);
                     if (!groups.TryGetValue(key, out long selected)) groups.Add(key, value.SemanticGroup);

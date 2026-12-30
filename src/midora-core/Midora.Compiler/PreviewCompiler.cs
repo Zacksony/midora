@@ -239,7 +239,7 @@ public sealed class PreviewCompiler
             Velocity = request.Velocity
         });
         track.Segments.Add(segment);
-        AddPreviewLogicalTrack(context, track, instrument.Id);
+        ProjectGraphConstruction.AddIndependentLogicalTrack(context, track, instrument.Id);
 
         using MidoraCompiler compiler = new();
         return compiler.CompileFull(context, new CompilationRequest
@@ -369,7 +369,7 @@ public sealed class PreviewCompiler
         {
             throw new ArgumentOutOfRangeException(nameof(noteGateLengthTicks));
         }
-        (LogicalTrack sourceTrack, Segment sourceSegment, EventInstrument instrument) =
+        (LogicalTrack sourceTrack, Segment sourceSegment, _) =
             RequireSegmentNoteContext(source, request);
         long projectStartTick = checked(
             sourceSegment.ProjectStartTick
@@ -390,8 +390,6 @@ public sealed class PreviewCompiler
             0,
             GetTempoAt(source.Conductor, projectStartTick)));
         context.Conductor.TimeSignatures.Add(new TimeSignatureChange(context, 0, 4, 4));
-        EventInstrument previewInstrument = CreateTimelineIndependentPreviewInstrument(context, instrument);
-        AddInstrumentContext(context, previewInstrument);
         LogicalTrack track = new(context)
         {
             Id = sourceTrack.Id,
@@ -414,7 +412,7 @@ public sealed class PreviewCompiler
             Velocity = request.Velocity
         });
         track.Segments.Add(segment);
-        AddPreviewLogicalTrack(context, track, instrument.Id);
+        AddSourceLogicalTrack(context, track, source, sourceTrack, timelineIndependent: true);
 
         using MidoraCompiler compiler = new();
         return compiler.CompileFull(context, new CompilationRequest
@@ -504,18 +502,6 @@ public sealed class PreviewCompiler
 
         MidoraProject context = CreateContextShell(source);
         CopyConductor(source.Conductor, context);
-        MidoraId? sourceInstrumentId = source.ResolveEventInstrumentDefinitionId(sourceTrack);
-        if (sourceInstrumentId.HasValue)
-        {
-            EventInstrument? instrument = source.EventInstruments.FirstOrDefault(
-                value => value.Id == sourceInstrumentId.Value);
-            if (instrument is not null)
-            {
-                AddInstrumentContext(context, instrument);
-            }
-            context.DamagedEventInstruments.AddRange(source.DamagedEventInstruments.Where(
-                value => value.Id == sourceInstrumentId.Value));
-        }
         LogicalTrack track = new(context)
         {
             Id = sourceTrack.Id,
@@ -523,7 +509,7 @@ public sealed class PreviewCompiler
             LastBoundEventInstrumentName = sourceTrack.LastBoundEventInstrumentName
         };
         track.Segments.Add(sourceSegment);
-        AddPreviewLogicalTrack(context, track, sourceInstrumentId);
+        AddSourceLogicalTrack(context, track, source, sourceTrack);
 
         long endTick = sourceSegment.LengthTicks > 0
             && sourceSegment.ProjectStartTick > long.MaxValue - sourceSegment.LengthTicks
@@ -584,19 +570,25 @@ public sealed class PreviewCompiler
         return result;
     }
 
-    private static void AddPreviewLogicalTrack(
-        MidoraProject context,
-        LogicalTrack track,
-        MidoraId? eventInstrumentId)
+    private static void AddSourceLogicalTrack(
+        MidoraProject context, LogicalTrack track, MidoraProject source, LogicalTrack sourceTrack,
+        bool timelineIndependent = false)
     {
-        if (eventInstrumentId is MidoraId definitionId)
+        // Segment preview is scoped to a real binding. Keep its source identity,
+        // including damaged or duplicate indexed entries, for semantic validation.
+        track.EventInstrumentUsageId = sourceTrack.EventInstrumentUsageId;
+        if (track.EventInstrumentUsageId is MidoraId id)
         {
-            EventInstrumentUsage usage = new(context)
-            {
-                EventInstrumentId = definitionId
-            };
-            context.EventInstrumentUsages.Add(usage);
-            track.EventInstrumentUsageId = usage.Id;
+            context.EventInstrumentUsages.AddRange(source.EventInstrumentUsages.Where(u => u.Id == id));
+            context.DamagedEventInstrumentUsages.AddRange(source.DamagedEventInstrumentUsages.Where(u => u.Id == id));
+        }
+        if (context.ResolveEventInstrumentDefinitionId(track) is MidoraId definitionId)
+        {
+            foreach (var definition in source.EventInstruments.Where(d => d.Id == definitionId))
+                AddInstrumentContext(context, timelineIndependent
+                    ? CreateTimelineIndependentPreviewInstrument(context, definition)
+                    : definition);
+            context.DamagedEventInstruments.AddRange(source.DamagedEventInstruments.Where(d => d.Id == definitionId));
         }
         context.Tracks.Add(track);
         context.ArrangementTracks.Add(new(

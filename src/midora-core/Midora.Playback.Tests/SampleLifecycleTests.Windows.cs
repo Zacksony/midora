@@ -79,6 +79,44 @@ public sealed partial class SampleLifecycleTests
             { IsTerminal = e.SampleFrame == p.TotalFrameCount })).ToArray();
 
     [Theory]
+    [InlineData(96, 96)]
+    [InlineData(96, 97)]
+    [InlineData(96, 105)]
+    [InlineData(96, 64)]
+    public void ControlOnlyRootHasOneCleanupAtItsHardFrameAndNotAtPageSeams(long length, long end)
+    {
+        const int hz = 48000;
+        using var project = Score();
+        var segment = Add(project, 0, length);
+        AddExpression(project, segment, 5, 60, 1);
+        using var compiler = new MidoraCompiler();
+        var resident = MidiRenderPlanAdapter.CreateRealtime(Compile(project, compiler, 0, end), hz);
+        var expected = Inline(resident);
+        long stop = Frame(Math.Min(length, end), hz);
+        var cleanup = Assert.Single(expected, e => e.Scheduled.Message.MessageType == MidiMessageType.ControlChange
+            && e.Scheduled.Message.Byte1 == 120);
+        Assert.Equal(stop, cleanup.Scheduled.SampleFrame);
+        // At this TPQN, 96 and 97 map to the same frame; 105 does not.
+        Assert.Equal(stop == Frame(end, hz), cleanup.IsTerminal);
+        string directory = Path.Combine(AppContext.BaseDirectory, ".tmp", $"gp2-playback-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            using var pack = Page(project, Path.Combine(directory, "controls.mpk"));
+            using var second = new MidoraCompiler();
+            var result = Compile(project, second, 0, end);
+            Assert.True(result.HasPagedPureMidiEvents);
+            var streamed = MidiRenderPlanAdapter.CreateRealtime(result, hz);
+            long[] cuts = [1, stop - 1, stop];
+            Assert.Equal(expected, Slice(streamed, cuts, null));
+            Assert.Equal(expected, Slice(streamed, cuts, new MidiRenderEventDemandState(streamed).Capture()));
+            var hot = Cache(streamed, _ => true);
+            Assert.Empty(Slice(streamed, cuts, new MidiRenderEventDemandState(hot).Capture()));
+        }
+        finally { Directory.Delete(directory, true); }
+    }
+
+    [Theory]
     [InlineData(0L, 0L)]
     [InlineData(long.MaxValue - 60000L, 100000L)]
     [InlineData(100000L, long.MaxValue - 60000L)]
@@ -103,6 +141,39 @@ public sealed partial class SampleLifecycleTests
             Assert.Single(events, e => e.Scheduled.SampleFrame == 243 && e.Scheduled.Message.PackedValue == MidiMessage.NoteOn(0, 73, 64).PackedValue);
             Assert.Single(events, e => e.Scheduled.SampleFrame == 243 && e.Scheduled.Message.PackedValue == MidiMessage.ControlChange(0, 11, 47).PackedValue);
             Assert.Single(events, e => e.IsTerminal && e.Scheduled.Message.PackedValue == MidiMessage.NoteOff(0, 73, 50).PackedValue);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void NonzeroOriginRestoresParametersBeforeEveryOriginalTickOnTheFirstFrame()
+    {
+        using var p = Score();
+        var selector = Add(p, 0, 640);
+        var data = Add(p, 0, 640, p.MidiChannelRoots[0]);
+        void Write(MidiSegment s, int tick, int cc, int value) => s.ChannelEvents.Add(new(p)
+        {
+            Tick = tick, Kind = DirectMidiChannelEventKind.ControlChange, Data1 = cc,
+            Data2 = value, Order = s.ChannelEvents.Count
+        });
+        Write(selector, 15, 101, 0); Write(selector, 15, 100, 0);
+        Write(data, 16, 6, 12); Write(data, 100, 38, 8); Write(data, 101, 6, 24);
+        Write(data, 102, 6, 36); Write(data, 500, 6, 49);
+        AddNote(p, data, 160, 400, 70, 8);
+        Assert.Equal(0, Frame(1, 48000));
+        Assert.Equal(1, Frame(2, 48000));
+        using var compiler = new MidoraCompiler();
+        var inline = Inline(MidiRenderPlanAdapter.CreateRealtime(Compile(p, compiler, 100, 500), 48000));
+        Assert.Equal(new[] { "0:101=0", "0:100=0", "0:6=12", "0:38=8", "0:6=24", "1:6=36" },
+            inline.Select(x => x.Scheduled).Where(s => s.Message.MessageType == MidiMessageType.ControlChange
+                && s.Message.Byte1 is 101 or 100 or 6 or 38)
+                .Select(e => $"{e.SampleFrame}:{e.Message.Byte1}={e.Message.Byte2}"));
+        string path = Path.Combine(Path.GetTempPath(), $"state-{Guid.NewGuid():N}.mpk");
+        try
+        {
+            using var pack = Page(p, path);
+            var plan = MidiRenderPlanAdapter.CreateRealtime(Compile(p, compiler, 100, 500), 48000);
+            Assert.Equal(inline, Slice(plan, [1, 2, 30, plan.TotalFrameCount - 1], new MidiRenderEventDemandState(plan).Capture()));
         }
         finally { File.Delete(path); }
     }

@@ -52,6 +52,46 @@ public sealed class PureMidiRangeExportTests
         finally { Directory.Delete(folder, true); }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RangeFileRetainsTheProtocolAndUserMessageOrderOnTheSameTrack(bool paged)
+    {
+        using var project = Create();
+        var s = project.PureMidiTracks[0].Segments[0];
+        void Send(int tick, int cc, int value) => s.ChannelEvents.Add(new(project)
+        {
+            Tick = tick, Kind = DirectMidiChannelEventKind.ControlChange,
+            Data1 = cc, Data2 = value, Order = s.ChannelEvents.Count
+        });
+        Send(1, 101, 0); Send(1, 100, 0); Send(1, 6, 12); Send(1, 38, 35);
+        Send(2, 101, 127); Send(2, 100, 127);
+        Send(3, 99, 1); Send(3, 98, 2); Send(3, 6, 5);
+        Send(22, 38, 44);
+        Send(23, 96, 0); Send(23, 96, 0); Send(23, 97, 0);
+        var dir = Directory.CreateTempSubdirectory("midora-range-smf-");
+        try
+        {
+            using var pack = paged ? Page(project, Path.Combine(dir.FullName, "source.mpk")) : null;
+            using MidoraCompiler compiler = new();
+            var result = compiler.CompileFull(project, new()
+            {
+                Purpose = CompilationPurpose.MidiExport, StartTick = 22, EndTick = 96,
+                IncludedTrackIds = new HashSet<MidoraId> { project.PureMidiTracks[0].Id }
+            });
+            Assert.True(result.IsConsumable);
+            var encoded = Encode(result);
+            Assert.True(encoded.Succeeded, string.Join("\n", encoded.Diagnostics));
+            var parsed = StandardMidiFile.ParseType0Or1(encoded.FileBytes);
+            var controls = parsed.Tracks[1].Events.Where(e => e.Kind == StandardMidiFileEventKind.ChannelVoice
+                && e.Message.MessageType == MidiMessageType.ControlChange && e.Message.Byte1 is 6 or 38 or >= 96 and <= 101);
+            Assert.Equal(new[] { "0:101=0", "0:100=0", "0:6=12", "0:38=35", "0:101=127", "0:100=127",
+                "0:99=1", "0:98=2", "0:6=5", "0:38=44", "1:96=0", "1:96=0", "1:97=0" },
+                controls.Select(e => $"{e.Tick}:{e.Message.Byte1}={e.Message.Byte2}"));
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
     private static MidiExportEncodingResult Encode(CanonicalCompiledResult result) =>
         CanonicalMidiFileExporter.EncodeWholeProject(new() { CompiledResult = result, ConductorTrackName = "Range", LogicalTracks = [] });
 
