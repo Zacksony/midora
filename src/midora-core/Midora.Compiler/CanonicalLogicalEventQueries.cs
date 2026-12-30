@@ -137,7 +137,7 @@ public sealed partial class CanonicalCompiledResult
     private static int CompareRender(CanonicalMidiRenderEvent x, CanonicalMidiRenderEvent y)
     {
         int c = x.Tick.CompareTo(y.Tick); if (c != 0) return c;
-        c = CanonicalMidiOrdering.CompareRoles(x.Role, y.Role); if (c != 0) return c;
+        c = CanonicalMidiOrdering.CompareMessages(x.Role, x.Message, y.Role, y.Message); if (c != 0) return c;
         c = x.ZeroBasedPort.CompareTo(y.ZeroBasedPort); if (c != 0) return c;
         c = x.Message.ChannelNumber.CompareTo(y.Message.ChannelNumber); if (c != 0) return c;
         c = x.SmfTrackOrder.CompareTo(y.SmfTrackOrder); if (c != 0) return c;

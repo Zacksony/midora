@@ -18,8 +18,11 @@ public static class MidiStateValueRules
             MidiValueKind.BankMsb or MidiValueKind.BankLsb or MidiValueKind.Program
                 when target.Number == 0 => (0, 127),
             MidiValueKind.PitchBend when target.Number == 0 => (-8192, 8191),
+            MidiValueKind.RegisteredParameter when target.Number == MidiParameterRules.MaximumData =>
+                throw new ArgumentOutOfRangeException(nameof(target), MidiParameterRules.ReservedNumberMessage),
             MidiValueKind.RegisteredParameter or MidiValueKind.NonRegisteredParameter
-                when target.Number is >= 0 and <= 16_383 => (0, 16_383),
+                when MidiParameterRules.IsAssignable(target.Kind == MidiValueKind.RegisteredParameter, target.Number)
+                => (0, MidiParameterRules.MaximumData),
             MidiValueKind.PitchBendRangeSemitones when target.Number == 0 => (0, 127),
             MidiValueKind.PitchBendRangeCents when target.Number == 0 => (0, 99),
             _ => throw new ArgumentOutOfRangeException(
@@ -30,7 +33,9 @@ public static class MidiStateValueRules
     public static int Clamp(MidiValueTarget target, int value)
     {
         (int minimum, int maximum) = GetRange(target);
-        return Math.Clamp(value, minimum, maximum);
+        int result = Math.Clamp(value, minimum, maximum);
+        ValidateBendRange(target, result);
+        return result;
     }
 
     public static void Validate(MidiValueTarget target, int? value)
@@ -40,5 +45,12 @@ public static class MidiStateValueRules
         {
             throw new ArgumentOutOfRangeException(nameof(value));
         }
+        if (value is int data) ValidateBendRange(target, data);
+    }
+
+    private static void ValidateBendRange(MidiValueTarget target, int data)
+    {
+        if (MidiParameterRules.IsBendRange(target) && !MidiParameterRules.IsValidBendRange(data))
+            throw new ArgumentOutOfRangeException(nameof(data), MidiParameterRules.InvalidBendRangeMessage);
     }
 }

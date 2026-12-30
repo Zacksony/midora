@@ -50,7 +50,8 @@ internal readonly record struct MusicLane(MusicShape Shape, int Number = 0)
         MusicShape.Controller or MusicShape.PolyPressure => kind == Kind.DirectMidiEvents && Number is >= 0 and <= 127,
         MusicShape.Pressure or MusicShape.Program or MusicShape.Bend => kind == Kind.DirectMidiEvents && Number == 0,
         MusicShape.TemplateController => kind == Kind.SubVoiceTimelineEvents && Number is >= 0 and <= 119 and not (91 or 93),
-        MusicShape.Rpn or MusicShape.Nrpn => kind == Kind.SubVoiceTimelineEvents && Number is >= 0 and <= 16383,
+        MusicShape.Rpn or MusicShape.Nrpn => kind == Kind.SubVoiceTimelineEvents
+            && MidiParameterRules.IsAssignable(Shape == MusicShape.Rpn, Number),
         MusicShape.Bank => kind == Kind.SubVoiceTimelineEvents && Number is >= 1 and <= 3, // MSB, LSB, both
         MusicShape.TemplateNote or MusicShape.TemplateProgram or MusicShape.TemplateBend or MusicShape.BendRange =>
             kind == Kind.SubVoiceTimelineEvents && Number == 0,
@@ -147,7 +148,8 @@ internal readonly record struct MusicRow(long Tick, long Gate, long Order, long 
         MusicShape.Bend => Seven(Value) && Seven(Secondary),
         MusicShape.TemplateBend => Value is >= -8192 and <= 8191 && Secondary == 0,
         MusicShape.Bank => Number == 0 && Seven(Value) && Seven(Secondary),
-        MusicShape.Rpn or MusicShape.Nrpn => Value is >= 0 and <= 16383 && Secondary == 0,
+        MusicShape.Rpn when Number == 0 => MidiParameterRules.IsValidBendRange(Value) && Secondary == 0,
+        MusicShape.Rpn or MusicShape.Nrpn => Value is >= 0 and <= MidiParameterRules.MaximumData && Secondary == 0,
         MusicShape.BendRange => Seven(Value) && Secondary is >= 0 and <= 99,
         _ => false
     };

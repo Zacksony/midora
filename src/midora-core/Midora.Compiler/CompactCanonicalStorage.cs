@@ -213,7 +213,7 @@ public sealed partial class MidoraCompiler
         {
             int value = x.Tick.CompareTo(y.Tick);
             if (value != 0) return value;
-            value = CanonicalMidiOrdering.CompareRoles(x.Role, y.Role);
+            value = CanonicalMidiOrdering.CompareMessages(x.Role, x.Message, y.Role, y.Message);
             if (value != 0) return value;
             value = x.ZeroBasedPort.CompareTo(y.ZeroBasedPort);
             if (value != 0) return value;
@@ -258,7 +258,12 @@ public sealed partial class MidoraCompiler
                 if (value.SemanticTargetKey != long.MinValue
                     && value.Role is not (CanonicalEventRole.DirectMidi or CanonicalEventRole.RangeRestore))
                 {
-                    var key = (value.ZeroBasedPort, value.ZeroBasedChannel, value.SemanticTargetKey);
+                    // An advanced Reset establishes the activation baseline,
+                    // not a competing value of the subsequent state group.
+                    long keyTarget = value.Role == CanonicalEventRole.Reset &&
+                        value.SemanticTargetKey is >= RpnTargetKeyBase and <= PitchBendRangeTargetKey
+                        ? ~value.SemanticTargetKey : value.SemanticTargetKey;
+                    var key = (value.ZeroBasedPort, value.ZeroBasedChannel, keyTarget);
                     if (!groups.TryGetValue(key, out long selected)) groups.Add(key, value.SemanticGroup);
                     else if (selected != value.SemanticGroup) continue;
                 }

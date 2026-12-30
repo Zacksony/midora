@@ -14,6 +14,7 @@ public static partial class ProjectObjectClipboard
             .SingleOrDefault(value => value.Id == eventInstrumentId)
             ?? throw new ArgumentOutOfRangeException(nameof(eventInstrumentId));
         ReserveInstrumentClipboardMetadata(source);
+        MidiParameterRules.ValidateCopy(source, BulkEditPreparationContext.Current!.Token);
         MidoraProject snapshotProject = new(document.Project.TicksPerQuarterNote);
         EventInstrument snapshot = ProjectCompilationSnapshot.CloneInstrument(snapshotProject, source,
             BulkEditPreparationContext.Current!.Token);
@@ -75,6 +76,7 @@ public static partial class ProjectDomainEditCommands
         Command("Paste event instrument", project =>
         {
             ArgumentNullException.ThrowIfNull(snapshot);
+            MidiParameterRules.ValidateCopy(snapshot, BulkEditPreparationContext.Current?.Token ?? default);
             int index = insertionIndex ?? project.EventInstruments.Count;
             ValidateInsertionIndex(index, project.EventInstruments.Count, nameof(insertionIndex));
             EventInstrument? copy = null;

@@ -8,6 +8,60 @@ namespace Midora.MidiExport.Tests;
 
 public sealed class CanonicalMidiFileExporterTests
 {
+    [Theory]
+    [InlineData(0)]
+    [InlineData(13)]
+    public void AdvancedGroupsKeepSelectionDataAndRpnNullTogetherInEncodedTrack(int start)
+    {
+        var f = CreateProject();
+        using var project = f.Project;
+        f.Voice.Events.Add(new(project)
+            { Kind = TemplateEventKind.NonRegisteredParameter, Number = 16383, Tick = 12, Value = 257 });
+        f.Voice.Events.Add(new(project)
+            { Kind = TemplateEventKind.RegisteredParameter, Number = 16382, Tick = 12, Value = 16383 });
+        f.Voice.Events.Add(new(project)
+            { Kind = TemplateEventKind.RegisteredParameter, Number = 0, Tick = 12, Value = 931 });
+        f.Voice.Events.Add(new(project) { Kind = TemplateEventKind.PitchBend, Tick = 12, Value = 512 });
+
+        using MidoraCompiler compiler = new();
+        var compiled = compiler.CompileFull(project, new()
+            { Purpose = CompilationPurpose.MidiExport, StartTick = start, EndTick = 150 });
+        var result = CanonicalMidiFileExporter.EncodeWholeProject(new()
+        {
+            CompiledResult = compiled, ConductorTrackName = "Parameters",
+            LogicalTracks = [Layout(f.Track.Id, 0, "Data")]
+        });
+        Assert.True(result.Succeeded, string.Join("\n", result.Diagnostics));
+        StandardMidiFile.ValidateType1(result.FileBytes);
+        var rows = ParseTracks(result.FileBytes)[1].ChannelEvents;
+        byte[][] messages = rows.Where(e => e.Tick == (start == 0 ? 12 : 0)).Select(e => e.Data).ToArray();
+        int bend = CheckParameter(messages, 101, 0, 0, 7, 35);
+        CheckParameter(messages, 101, 127, 126, 127, 127);
+        CheckParameter(messages, 99, 127, 127, 2, 1);
+        Assert.True(Find(messages, 0xe0, 0, 68) > bend + 5);
+        Assert.Equal(3, messages.Count(m => m[0] == 0xb0 && m[1] == 6));
+
+        byte[][] reset = rows.Where(e => e.Tick == 150 - start).Select(e => e.Data).ToArray();
+        CheckParameter(reset, 99, 127, 127, 0, 0);
+        CheckParameter(reset, 101, 127, 126, 0, 0);
+        int range = CheckParameter(reset, 101, 0, 0, 2, 0);
+        Assert.True(Find(reset, 0xe0, 0, 64) > range + 5);
+
+        // Read back the encoded bytes, including adjacent messages, rather
+        // than filtering away intervening writes from unrelated targets.
+        static int CheckParameter(byte[][] bytes, byte selector, byte msb, byte lsb, byte high, byte low)
+        {
+            int startIndex = Assert.Single(Enumerable.Range(0, bytes.Length),
+                i => bytes[i].AsSpan().SequenceEqual([(byte)0xb0, selector, msb])
+                    && i + 1 < bytes.Length && bytes[i + 1].AsSpan().SequenceEqual([(byte)0xb0, (byte)(selector - 1), lsb]));
+            Assert.Equal<byte>([0xb0, 6, high], bytes[startIndex + 2]);
+            Assert.Equal<byte>([0xb0, 38, low], bytes[startIndex + 3]);
+            Assert.Equal<byte>([0xb0, 101, 127], bytes[startIndex + 4]);
+            Assert.Equal<byte>([0xb0, 100, 127], bytes[startIndex + 5]);
+            return startIndex;
+        }
+    }
+
     [Fact]
     public void RangeExportDoesNotRestoreThePreviousExpressionOverANewActivation()
     {

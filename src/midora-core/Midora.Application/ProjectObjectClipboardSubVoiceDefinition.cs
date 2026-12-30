@@ -17,6 +17,7 @@ public static partial class ProjectObjectClipboard
         SubVoice voice = instrument.SubVoices
             .SingleOrDefault(value => value.Id == subVoiceId)
             ?? throw new ArgumentOutOfRangeException(nameof(subVoiceId));
+        MidiParameterRules.ValidateCopy(voice, BulkEditPreparationContext.Current!.Token);
         ClipboardCaptureScope.ReserveMetadata(checked((long)voice.EventMappings.Count + voice.Curves.Count
             + instrument.LogicalParameters.Count + instrument.Envelopes.Count + instrument.MappingFunctions.Count));
         foreach (SubVoiceEventMapping mapping in voice.EventMappings)

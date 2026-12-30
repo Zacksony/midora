@@ -14,7 +14,11 @@ public sealed class ProjectMidiStateEditCommandsTests
         { MidiValueTarget.BankLsb, 0 },
         { MidiValueTarget.Program, 64 },
         { MidiValueTarget.PitchBend, -8192 },
-        { MidiValueTarget.Rpn(16_383), 16_383 },
+        { MidiValueTarget.Rpn(16_382), 16_383 },
+        { MidiValueTarget.Nrpn(16_383), 16_383 },
+        { MidiValueTarget.Rpn(0), 1635 },
+        { MidiValueTarget.Rpn(0), 1664 },
+        { MidiValueTarget.Rpn(0), 16355 },
         { MidiValueTarget.Nrpn(0), 0 },
         { MidiValueTarget.PitchBendRangeSemitones, 127 },
         { MidiValueTarget.PitchBendRangeCents, 99 }
@@ -27,6 +31,11 @@ public sealed class ProjectMidiStateEditCommandsTests
         { new MidiValueTarget(MidiValueKind.Program, 1), 10 },
         { MidiValueTarget.PitchBend, 8_192 },
         { MidiValueTarget.Rpn(16_384), 0 },
+        { MidiValueTarget.Rpn(16_383), 0 },
+        { MidiValueTarget.Rpn(0), 1636 },
+        { MidiValueTarget.Rpn(0), 1663 },
+        { MidiValueTarget.Rpn(0), 16356 },
+        { MidiValueTarget.Rpn(0), 16383 },
         { MidiValueTarget.Nrpn(0), 16_384 },
         { MidiValueTarget.PitchBendRangeCents, 100 },
         { new MidiValueTarget((MidiValueKind)999), 0 }
@@ -60,6 +69,82 @@ public sealed class ProjectMidiStateEditCommandsTests
         int controller) =>
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             MidiStateValueRules.Clamp(MidiValueTarget.ControlChange(controller), 64));
+
+    [Theory]
+    [InlineData(16383, 16383)]
+    [InlineData(0, 1636)]
+    public void LegacyInvalidStateCanBeRemovedAndRestoredWithoutRevalidation(int number, int data)
+    {
+        Fixture fixture = CreateFixture();
+        var state = fixture.Voice.InitialState.RegisteredParameters;
+        state[number] = data;
+        using ProjectCompilationSession compilation = new(fixture.Project);
+        ProjectDocumentSession document = PersistedDocument(compilation);
+        Assert.False(compilation.LastAttempt.IsConsumable);
+        document.Execute(ProjectDomainEditCommands.UpdateSubVoiceInitialStateValue(
+            fixture.Instrument.Id, fixture.Voice.Id, MidiValueTarget.Rpn(number), null));
+        Assert.True(compilation.LastAttempt.IsConsumable);
+        Assert.Empty(state);
+        document.Undo();
+        Assert.Equal(data, state[number]);
+        Assert.False(compilation.LastAttempt.IsConsumable);
+        document.Redo();
+        Assert.True(compilation.LastAttempt.IsConsumable);
+        AssertCurrentCompilationMatchesFull(compilation);
+    }
+
+    [Theory]
+    [InlineData(16383, 1)]
+    [InlineData(0, 1636)]
+    public void RejectInvalidTemplateAndWholeStrokeAtomically(int number, int bad)
+    {
+        Fixture f = CreateFixture();
+        using ProjectCompilationSession compilation = new(f.Project);
+        var document = PersistedDocument(compilation);
+        var target = MidiValueTarget.Rpn(number);
+        long first = f.Project.NextStableId;
+        Assert.Throws<ArgumentOutOfRangeException>(() => MidiStateValueRules.Clamp(target, bad));
+        Assert.Throws<ArgumentOutOfRangeException>(() => document.Execute(
+            ProjectDomainEditCommands.CreateTemplateRegisteredParameter(f.Instrument.Id, f.Voice.Id, 96, number, bad)));
+        foreach (int size in new[] { 2, 4097 })
+        {
+            var edits = Enumerable.Range(1, size).Select(t =>
+                new TemplateEventPointEdit(t, t == size ? bad : 256)).ToArray();
+            Assert.Throws<ArgumentOutOfRangeException>(() => document.Execute(
+                ProjectDomainEditCommands.UpsertTemplateEventPoints(f.Instrument.Id, f.Voice.Id, target, edits)));
+        }
+        Assert.False(document.CanUndo);
+        Assert.False(document.IsModified);
+        Assert.Single(f.Voice.Events);
+        Assert.Equal(first, f.Project.NextStableId);
+        Assert.Equal(480, f.Instrument.TemplateLengthTicks);
+    }
+
+    [Fact]
+    public void PackedRangeCurveChecksItsOwnRoundingBeforePublishing()
+    {
+        Fixture f = CreateFixture();
+        using ProjectCompilationSession compilation = new(f.Project);
+        var document = PersistedDocument(compilation);
+        var instrument = f.Instrument.Id;
+        var voice = f.Voice.Id;
+        Assert.ThrowsAny<ArgumentException>(() => document.Execute(
+            ProjectDomainEditCommands.CreateValueCurve(instrument, voice, MidiValueTarget.Rpn(16383))));
+        Assert.Empty(f.Voice.Curves);
+        document.Execute(ProjectDomainEditCommands.CreateValueCurve(
+            instrument, voice, MidiValueTarget.Rpn(0), MappingRounding.Floor, MappingOverflow.Clamp));
+        var curve = Assert.Single(f.Voice.Curves);
+        document.Execute(ProjectDomainEditCommands.CreateValueCurvePoint(
+            instrument, voice, curve.Id, 0, 1635.8, CurveInterpolation.Step));
+        Assert.Throws<ArgumentOutOfRangeException>(() => document.Execute(
+            ProjectDomainEditCommands.CreateValueCurvePoint(instrument, voice, curve.Id, 70, 1636)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => document.Execute(
+            ProjectDomainEditCommands.UpdateValueCurveTargetSettings(
+                instrument, voice, curve.Id, MappingRounding.Round, MappingOverflow.Clamp)));
+        Assert.Equal(MappingRounding.Floor, curve.TargetSettings.Rounding);
+        Assert.Single(curve.Points);
+        AssertCurrentCompilationMatchesFull(compilation);
+    }
 
     [Fact]
     public void InitialStateScopesUseProjectInstrumentVoicePrecedenceAndUndoExactly()
@@ -237,6 +322,173 @@ public sealed class ProjectMidiStateEditCommandsTests
             && item.Message.MessageType == MidiMessageType.ControlChange
             && item.Message.Byte1 == controller);
         Assert.Equal((byte)expectedValue, value.Message.Byte2);
+    }
+
+    [Theory]
+    [InlineData(false, 2)]
+    [InlineData(true, 2)]
+    [InlineData(false, 4096)]
+    [InlineData(true, 4096)]
+    public void PackedComponentHoleRejectsAnEntireMoveOrCopy(bool duplicate, int count)
+    {
+        var f = CreateFixture();
+        var target = MidiValueTarget.Rpn(0);
+        var events = Enumerable.Range(0, count).Select(i => new TemplateEvent(f.Project)
+        {
+            Kind = TemplateEventKind.RegisteredParameter, Tick = i, Value = i + 1 == count ? 1635 : 256
+        }).ToArray();
+        f.Voice.Events.AddRange(events);
+        f.Instrument.TemplateLengthTicks = count + 480;
+        var ids = events.Select(e => e.Id).ToArray();
+        long next = f.Project.NextStableId;
+        var command = ProjectDomainEditCommands.AdjustSubVoiceEventPoints(
+            f.Instrument.Id, f.Voice.Id, ids, target, 200, 1, duplicate);
+        Assert.Throws<ArgumentOutOfRangeException>(() => command.Prepare(f.Project));
+        Assert.Equal(count + 1, f.Voice.Events.Count);
+        Assert.Equal(next, f.Project.NextStableId);
+        Assert.Equal(0, events[0].Tick);
+        Assert.Equal(1635, events[^1].Value);
+    }
+
+    [Fact]
+    public async Task LegacyAdvancedStateSurvivesRealSaveReopenThenEditableRepair()
+    {
+        var f = CreateFixture();
+        using var original = f.Project;
+        original.GlobalInitialState.RegisteredParameters.Add(16383, 16383);
+        original.GlobalResetDefaults.RegisteredParameters.Add(0, 1663);
+        f.Instrument.InitialState.RegisteredParameters.Add(0, 1636);
+        f.Voice.InitialState.RegisteredParameters.Add(0, 16356);
+        f.Voice.Events.Add(new(original)
+            { Kind = TemplateEventKind.RegisteredParameter, Number = 16383, Tick = 5, Value = 257 });
+        var bad = new TemplateEvent(original)
+            { Kind = TemplateEventKind.RegisteredParameter, Number = 0, Tick = 6, Value = 1636 };
+        f.Voice.Events.Add(bad);
+        var curve = new ValueCurve(original) { Target = MidiValueTarget.Rpn(0) };
+        var point = new CurvePoint(original, 10, 16383, CurveInterpolation.Step);
+        curve.Points.Add(point);
+        f.Voice.Curves.Add(curve);
+        var dir = Directory.CreateTempSubdirectory("midora-legacy-rpn-");
+        try
+        {
+            var package = new Persistence.MidoraProjectPackageV1("1.0.0-dev");
+            string first = Path.Combine(dir.FullName, "legacy.midora");
+            string second = Path.Combine(dir.FullName, "again.midora");
+            await package.SaveCopyAsync(original, first);
+            using var opened = (await package.OpenAsync(first)).Project;
+            await package.SaveCopyAsync(opened, second);
+            using var project = (await package.OpenAsync(second)).Project;
+            var instrument = Assert.Single(project.EventInstruments);
+            var voice = Assert.Single(instrument.SubVoices);
+            Assert.Equal(original.NextStableId, project.NextStableId);
+            Assert.Equal(16383, project.GlobalInitialState.RegisteredParameters[16383]);
+            Assert.Equal(1663, project.GlobalResetDefaults.RegisteredParameters[0]);
+            Assert.Equal(1636, instrument.InitialState.RegisteredParameters[0]);
+            Assert.Equal(16356, voice.InitialState.RegisteredParameters[0]);
+            Assert.Equal(1636, voice.Events.Single(e => e.Id == bad.Id).Value);
+            Assert.Equal(257, voice.Events.Single(e => e.Number == 16383).Value);
+            Assert.Equal(point.Id, Assert.Single(Assert.Single(voice.Curves).Points).Id);
+            Assert.Equal(16383, voice.Curves[0].Points[0].Value);
+            using var compilation = new ProjectCompilationSession(project);
+            var doc = PersistedDocument(compilation);
+            Assert.False(compilation.LastAttempt.IsConsumable);
+            doc.Execute(ProjectDomainEditCommands.UpdateProjectInitialStateValue(MidiValueTarget.Rpn(16383), null));
+            doc.Execute(ProjectDomainEditCommands.UpdateProjectResetDefaultValue(MidiValueTarget.Rpn(0), 256));
+            doc.Execute(ProjectDomainEditCommands.UpdateEventInstrumentInitialStateValue(
+                instrument.Id, MidiValueTarget.Rpn(0), 931));
+            doc.Execute(ProjectDomainEditCommands.UpdateSubVoiceInitialStateValue(
+                instrument.Id, voice.Id, MidiValueTarget.Rpn(0), null));
+            doc.Execute(ProjectDomainEditCommands.DeleteSubVoiceEventLane(
+                instrument.Id, voice.Id, MidiValueTarget.Rpn(16383), true));
+            doc.Execute(ProjectDomainEditCommands.UpdateTemplateRegisteredParameter(
+                instrument.Id, voice.Id, bad.Id, bad.Tick, 0, 1635));
+            doc.Execute(ProjectDomainEditCommands.DeleteValueCurve(
+                instrument.Id, voice.Id, curve.Id));
+            Assert.True(compilation.LastAttempt.IsConsumable, string.Join("\n", compilation.LastAttempt.Diagnostics));
+            AssertCurrentCompilationMatchesFull(compilation);
+            while (doc.CanUndo) doc.Undo();
+            Assert.False(doc.IsModified);
+            Assert.Equal(16383, project.GlobalInitialState.RegisteredParameters[16383]);
+            Assert.Equal(1636, voice.Events.Single(e => e.Id == bad.Id).Value);
+            Assert.False(compilation.LastAttempt.IsConsumable);
+            while (doc.CanRedo) doc.Redo();
+            Assert.True(compilation.LastAttempt.IsConsumable);
+            AssertCurrentCompilationMatchesFull(compilation);
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("initial")]
+    [InlineData("chain")]
+    [InlineData("template")]
+    [InlineData("curve")]
+    public void CreatingAnotherLegacyViolationByDefinitionCopyIsRejectedBeforeIdAllocation(string kind)
+    {
+        var f = CreateFixture();
+        var voice = f.Voice;
+        switch (kind)
+        {
+            case "initial": voice.InitialState.RegisteredParameters[0] = 1636; break;
+            case "chain": voice.GetOrCreateEventMapping(TemplateEventMidiTargets.ToMappingTarget(MidiValueTarget.Rpn(16383))); break;
+            case "template": voice.Events.Add(new(f.Project) { Kind = TemplateEventKind.RegisteredParameter, Value = 1636 }); break;
+            case "curve":
+                var curve = new ValueCurve(f.Project) { Target = MidiValueTarget.Rpn(0) };
+                curve.Points.Add(new(f.Project, 0, 1636));
+                voice.Curves.Add(curve);
+                break;
+        }
+        using var compilation = new ProjectCompilationSession(f.Project);
+        var doc = PersistedDocument(compilation);
+        long next = f.Project.NextStableId;
+        Assert.Throws<InvalidOperationException>(() => ProjectObjectClipboard.CopySubVoice(doc, f.Instrument.Id, voice.Id));
+        Assert.Throws<InvalidOperationException>(() => ProjectObjectClipboard.CopyEventInstrument(doc, f.Instrument.Id));
+        Assert.Throws<InvalidOperationException>(() => doc.Execute(
+            ProjectDomainEditCommands.DuplicateSubVoice(f.Instrument.Id, voice.Id)));
+        Assert.Throws<InvalidOperationException>(() => doc.Execute(
+            ProjectDomainEditCommands.DuplicateEventInstrument(f.Instrument.Id)));
+        Assert.False(doc.CanUndo);
+        Assert.False(doc.IsModified);
+        Assert.Equal(next, f.Project.NextStableId);
+    }
+
+    [Fact]
+    public void LegacyRpnLaneDeletionAndUndoWorkAcrossStoragePages()
+    {
+        var f = CreateFixture();
+        using var project = f.Project;
+        f.Instrument.TemplateLengthTicks = 8192;
+        var target = MidiValueTarget.Rpn(16383);
+        var owner = f.Voice.GetOrCreateEventMapping(TemplateEventMidiTargets.ToMappingTarget(target));
+        var bad = Enumerable.Range(0, 4100).Select(i => new TemplateEvent(project)
+        {
+            Kind = TemplateEventKind.RegisteredParameter, Tick = i, Number = 16383, Value = i
+        }).ToArray();
+        f.Voice.Events.AddRange(bad);
+        var keep = new TemplateEvent(project)
+        {
+            Kind = TemplateEventKind.NonRegisteredParameter, Tick = 8, Number = 16383, Value = 257
+        };
+        f.Voice.Events.Add(keep);
+        using var compilation = new ProjectCompilationSession(project);
+        var doc = PersistedDocument(compilation);
+        Assert.False(compilation.LastAttempt.IsConsumable);
+        doc.Execute(ProjectDomainEditCommands.DeleteSubVoiceEventLane(f.Instrument.Id, f.Voice.Id, target, true));
+        var after = Assert.Single(f.Instrument.SubVoices);
+        Assert.Equal(2, after.Events.Count);
+        Assert.Equal(257, after.Events.Single(e => e.Id == keep.Id).Value);
+        Assert.True(compilation.LastAttempt.IsConsumable);
+        AssertCurrentCompilationMatchesFull(compilation);
+        doc.Undo();
+        var restored = Assert.Single(f.Instrument.SubVoices);
+        Assert.Contains(restored.EventMappings, m => m.Steps.Id == owner.Steps.Id);
+        Assert.Equal(bad.Select(e => (e.Id, e.Value)),
+            restored.Events.Where(e => e.Kind == TemplateEventKind.RegisteredParameter).Select(e => (e.Id, e.Value)));
+        Assert.False(compilation.LastAttempt.IsConsumable);
+        Assert.False(doc.IsModified);
+        doc.Redo();
+        Assert.True(compilation.LastAttempt.IsConsumable);
+        AssertCurrentCompilationMatchesFull(compilation);
     }
 
     private static Fixture CreateFixture()

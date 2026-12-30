@@ -9,6 +9,79 @@ namespace Midora.Application.Tests;
 
 public sealed class ProjectLogicalParameterEventBindingEditCommandsTests
 {
+    [Theory]
+    [InlineData(true, 0, 256)]
+    [InlineData(true, 16382, 0)]
+    [InlineData(false, 16383, 0)]
+    public void AdvancedBindingRejectsRpnNullBeforeAllocatingAnOwnerButKeepsLegalNumbers(
+        bool registered, int number, int expectedDefault)
+    {
+        (MidoraProject project, EventInstrument instrument) = CreateFixture(1);
+        using var owned = project;
+        var voice = instrument.SubVoices[0];
+        var request = CreateOverrideRequest(voice.Id, LogicalParameterEventBindingConflictPolicy.Append) with
+        {
+            Target = MidiValueTarget.Rpn(16383), SourceMaximum = 16383
+        };
+        var high = project.NextStableId;
+        var before = voice.EventMappings.ToArray();
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            ProjectDomainEditCommands.CreateLogicalParameterEventBinding(instrument.Id, request).Prepare(project));
+        Assert.Equal(high, project.NextStableId);
+        Assert.Equal(before, voice.EventMappings);
+        Assert.Empty(instrument.ParameterMappings);
+        Assert.Empty(instrument.LogicalParameters);
+        var target = registered ? MidiValueTarget.Rpn(number) : MidiValueTarget.Nrpn(number);
+        var edit = ProjectDomainEditCommands.CreateLogicalParameterEventBinding(instrument.Id,
+            request with { Target = target }).Prepare(project);
+        edit.Apply(project);
+        Assert.Equal(expectedDefault, Assert.Single(instrument.LogicalParameters).DefaultValue);
+        Assert.Equal(target, Assert.Single(instrument.ParameterMappings).Target);
+        Assert.Contains(voice.EventMappings, m => m.Target == TemplateEventMidiTargets.ToMappingTarget(target));
+        edit.Undo(project);
+        Assert.Equal(before, voice.EventMappings);
+        Assert.Empty(instrument.LogicalParameters);
+    }
+
+    [Theory]
+    [InlineData(LogicalParameterEventBindingConflictPolicy.Append, 101)]
+    [InlineData(LogicalParameterEventBindingConflictPolicy.Replace, 40)]
+    public void ShortcutUsesOnlyTheFinalTargetPolicyAfterAppendOrReplace(
+        LogicalParameterEventBindingConflictPolicy policy, int expected)
+    {
+        var (project, instrument) = CreateFixture(1);
+        using var owned = project;
+        var voice = instrument.SubVoices[0];
+        voice.Events.Add(TemplateEvent.ControlChange(project, 0, 11, 80));
+        voice.Events.Add(TemplateEvent.Note(project, 0, 12, 60, 100));
+        LogicalTrack track = new(project) { Name = "Track" };
+        ProjectGraphConstruction.AddIndependentLogicalTrack(project, track, instrument.Id);
+        Segment segment = new(project) { LengthTicks = 20 };
+        segment.Notes.Add(new LogicalNote(project) { LengthTicks = 20, Note = 60, Velocity = 99 });
+        track.Segments.Add(segment);
+
+        var request = CreateOverrideRequest(voice.Id, LogicalParameterEventBindingConflictPolicy.Append);
+        Bind(request with { Name = "Offset", Operation = LogicalParameterEventBindingOperation.Add }, 121);
+        Bind(request with
+        {
+            Name = "Gain", Operation = LogicalParameterEventBindingOperation.Multiply,
+            SourceMaximum = 100, FactorMinimum = 0, FactorMaximum = 2, ConflictPolicy = policy
+        }, 25);
+        using var compiler = new MidoraCompiler();
+        var result = compiler.CompileFull(project);
+        Assert.True(result.IsConsumable);
+        Assert.Equal(expected, GetLogicalParameterControlChange(result, 11));
+
+        void Bind(LogicalParameterEventBindingRequest binding, int value)
+        {
+            ProjectDomainEditCommands.CreateLogicalParameterEventBinding(instrument.Id, binding)
+                .Prepare(project).Apply(project);
+            LogicalParameterLane lane = new(project) { ParameterId = instrument.LogicalParameters.Last().Id };
+            lane.Points.Add(new(project, 0, value, CurveInterpolation.Step));
+            segment.ParameterLanes.Add(lane);
+        }
+    }
+
     [Fact]
     public void NewCutoffOverrideUsesRawCenterWithoutReinterpretingTheSourceRange()
     {

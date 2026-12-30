@@ -16,7 +16,8 @@ internal sealed record MusicPointReview(MusicPointQuestion Input, MusicPointPoli
 
 // Domain is expressed in the numeric paste contract, NOT the on-screen axis.
 // In particular Pitch Bend is unsigned here, even for a signed template.
-internal readonly record struct MusicPointDomain(double Low, double High, bool Integer, double? Neutral = null)
+internal readonly record struct MusicPointDomain(double Low, double High, bool Integer, double? Neutral = null,
+    bool PackedBendRange = false)
 {
     internal static MusicPointDomain Parameter(P type, double low, double high) =>
         new(low, high, type != P.Double, low < 0 && high > 0 ? 0 : null);
@@ -25,7 +26,9 @@ internal readonly record struct MusicPointDomain(double Low, double High, bool I
     {
         MusicShape.BendRange when component == MusicComponent.Cents => new(0, 99, true),
         MusicShape.Bend or MusicShape.TemplateBend => new(0, 16383, true, 8192),
-        MusicShape.Rpn or MusicShape.Nrpn => new(0, 16383, true),
+        MusicShape.Rpn or MusicShape.Nrpn => MidiParameterRules.IsAssignable(lane.Shape == MusicShape.Rpn, lane.Number)
+            ? new(0, MidiParameterRules.MaximumData, true, PackedBendRange: lane is { Shape: MusicShape.Rpn, Number: 0 })
+            : throw new InvalidOperationException(MidiParameterRules.ReservedNumberMessage),
         MusicShape.Controller or MusicShape.TemplateController when MidiEditingValueDomain.ControllerOffset(lane.Number) != 0 =>
             new(0, 127, true, 64),
         _ => new(0, 127, true)
@@ -59,6 +62,8 @@ internal readonly record struct MusicPointDomain(double Low, double High, bool I
             result = Math.Clamp(value, target.Low, target.High);
         }
         if (target.Integer) result = Math.Round(result, MidpointRounding.AwayFromZero);
+        if (target.PackedBendRange && !MidiParameterRules.IsValidBendRange((int)result))
+            throw new InvalidOperationException(MidiParameterRules.InvalidBendRangeMessage);
         return true;
     }
 

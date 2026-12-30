@@ -9,6 +9,7 @@ public static class MidiValueTargetDefaults
     {
         MidiValueKind.ControlChange => GetControllerDefaultValue(target.Number),
         MidiValueKind.PitchBend => 0,
+        MidiValueKind.RegisteredParameter when target.Number == 0 => MidiParameterRules.DefaultBendRange,
         MidiValueKind.PitchBendRangeSemitones => 2,
         MidiValueKind.PitchBendRangeCents => 0,
         _ => 0

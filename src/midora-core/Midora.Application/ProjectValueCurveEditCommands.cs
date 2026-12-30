@@ -27,6 +27,11 @@ public static partial class ProjectDomainEditCommands
                 curve.TargetSettings.Rounding,
                 curve.TargetSettings.Overflow);
             IntegerTargetSettingsValue replacement = new(rounding, overflow);
+            if (old.Rounding != rounding && MidiParameterRules.IsBendRange(curve.Target))
+            {
+                foreach (var point in curve.Points.CreateQuerySnapshot().EnumerateAll())
+                    ValidateCurveBendRange(curve.Target, rounding, point.Value);
+            }
             return Prepared(
                 old != replacement,
                 EventInstrumentChange(eventInstrumentId),
@@ -140,11 +145,18 @@ public static partial class ProjectDomainEditCommands
                 "Only one Value Curve point is allowed at a tick.");
         }
         (double minimum, double maximum) = ValueCurveTargetRange(curve.Target);
+        ValidateCurveBendRange(curve.Target, curve.TargetSettings.Rounding, value);
         if ((value < minimum || value > maximum)
             && curve.TargetSettings.Overflow == MappingOverflow.Fail)
         {
             throw new ArgumentOutOfRangeException(nameof(value));
         }
+    }
+
+    private static void ValidateCurveBendRange(MidiValueTarget target, MappingRounding rounding, double value)
+    {
+        if (MidiParameterRules.IsBendRange(target) && !MidiParameterRules.HasValidBendRangeComponents(value, rounding))
+            throw new ArgumentOutOfRangeException(nameof(value), MidiParameterRules.InvalidBendRangeMessage);
     }
 
     private static (double Minimum, double Maximum) ValueCurveTargetRange(
@@ -154,8 +166,8 @@ public static partial class ProjectDomainEditCommands
             MidiValueKind.ControlChange when target.Number is >= 0 and <= 119
                 && target.Number is not 91 and not 93 => (0, 127),
             MidiValueKind.PitchBend when target.Number == 0 => (-8192, 8191),
-            MidiValueKind.RegisteredParameter or MidiValueKind.NonRegisteredParameter
-                when target.Number is >= 0 and <= 16_383 => (0, 16_383),
+            MidiValueKind.RegisteredParameter or MidiValueKind.NonRegisteredParameter =>
+                MidiStateValueRules.GetRange(target),
             MidiValueKind.PitchBendRangeSemitones when target.Number == 0 => (0, 127),
             MidiValueKind.PitchBendRangeCents when target.Number == 0 => (0, 99),
             _ => throw new InvalidOperationException(

@@ -161,6 +161,8 @@ public partial class LogicalParameterEventBindingDialog : Window
 
             if (TryGetTarget(out MidiValueTarget target, showValidation: false))
             {
+                if (MidiParameterInput.IsBendTarget(kind, RpnBox.Text))
+                    OperationHelpText.Text += " " + MidiParameterInput.BendOrderHint;
                 if (forceName || !_nameWasEdited)
                 {
                     NameBox.Text = DefaultParameterName(target);
@@ -497,9 +499,9 @@ public partial class LogicalParameterEventBindingDialog : Window
         {
             TextBox box = kind == MidiValueKind.RegisteredParameter ? RpnBox : NrpnBox;
             if (!int.TryParse(box.Text, NumberStyles.None, CultureInfo.InvariantCulture, out number)
-                || number is < 0 or > 16_383)
+                || !MidiParameterInput.IsValid(kind, number))
             {
-                if (showValidation) ShowValidation("RPN/NRPN Number must be an integer from 0 through 16,383.", box);
+                if (showValidation) ShowValidation(MidiParameterInput.NumberHint(kind), box);
                 return false;
             }
         }

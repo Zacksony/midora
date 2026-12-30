@@ -57,7 +57,9 @@ public static partial class ProjectDomainEditCommands
         int? value) =>
         Command(commandName, project =>
         {
-            MidiStateValueRules.Validate(target, value);
+            // Legacy RPN Null entries can be removed and restored verbatim by Undo.
+            if (value.HasValue || target != MidiValueTarget.Rpn(MidiParameterRules.MaximumData))
+                MidiStateValueRules.Validate(target, value);
             MidiInitialState state = selectState(project);
             int? oldValue = GetMidiStateValue(state, target);
             return Prepared(

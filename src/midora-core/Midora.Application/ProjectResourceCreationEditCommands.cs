@@ -49,6 +49,7 @@ public static partial class ProjectDomainEditCommands
         {
             EventInstrument instrument = FindEventInstrument(project, eventInstrumentId);
             SubVoice source = FindSubVoice(instrument, subVoiceId);
+            MidiParameterRules.ValidateCopy(source, BulkEditPreparationContext.Current?.Token ?? default);
             EnsureSubVoiceCapacity(instrument);
             string? normalizedName = name is null
                 ? source.Name
@@ -872,66 +873,9 @@ public static partial class ProjectDomainEditCommands
         }
     }
 
-    private static void ValidateTemplateEventCreation(TemplateEventValue value)
-    {
-        if (!Enum.IsDefined(value.Kind) || value.Tick < 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(value));
-        }
-        switch (value.Kind)
-        {
-            case TemplateEventKind.Note:
-                if (value.LengthTicks <= 0 || value.Tick > long.MaxValue - value.LengthTicks)
-                {
-                    throw new ArgumentOutOfRangeException(nameof(value));
-                }
-                if (value.Number is < 0 or > 127 || value.Value is < 1 or > 127)
-                {
-                    throw new ArgumentOutOfRangeException(nameof(value));
-                }
-                break;
-            case TemplateEventKind.ControlChange:
-                if (value.Number is < 0 or > 119 or 91 or 93)
-                {
-                    throw new ArgumentOutOfRangeException(nameof(value));
-                }
-                ValidateSevenBit(value.Value, nameof(value));
-                break;
-            case TemplateEventKind.Bank:
-                if (!value.HasBankMsb && !value.HasBankLsb)
-                {
-                    throw new ArgumentException("Bank must contain an MSB, an LSB, or both.", nameof(value));
-                }
-                if (value.HasBankMsb) ValidateSevenBit(value.Value, nameof(value));
-                if (value.HasBankLsb) ValidateSevenBit(value.SecondaryValue, nameof(value));
-                break;
-            case TemplateEventKind.Program:
-                ValidateSevenBit(value.Value, nameof(value));
-                break;
-            case TemplateEventKind.PitchBend:
-                if (value.Value is < -8192 or > 8191)
-                {
-                    throw new ArgumentOutOfRangeException(nameof(value));
-                }
-                break;
-            case TemplateEventKind.RegisteredParameter:
-            case TemplateEventKind.NonRegisteredParameter:
-                ValidateFourteenBit(value.Number, nameof(value));
-                ValidateFourteenBit(value.Value, nameof(value));
-                break;
-            case TemplateEventKind.PitchBendRange:
-                ValidateSevenBit(value.Value, nameof(value));
-                if (value.SecondaryValue is < 0 or > 99)
-                {
-                    throw new ArgumentOutOfRangeException(nameof(value));
-                }
-                break;
-        }
-        if (value.Kind != TemplateEventKind.Note && value.Tick == long.MaxValue)
-        {
-            throw new ArgumentOutOfRangeException(nameof(value));
-        }
-    }
+    private static void ValidateTemplateEventCreation(TemplateEventValue value) =>
+        ValidateTemplateEventValue(new(default, value.Kind, value.Tick, value.LengthTicks, value.Number,
+            value.Value, value.SecondaryValue, value.HasBankMsb, value.HasBankLsb, value.FollowPitchDelta));
 
     private static SubVoice CloneSubVoice(
         MidoraProject project,

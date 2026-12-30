@@ -2,15 +2,17 @@
 
 [文档入口](README.md) · [按需求查证](workstreams.md) · [规格衔接](alignment.md)
 
-核对至 **2026-12-30，`d51fe12` 基线上的 GP2、GP3 已通过人工验收**。这里只写影响接续的变化。实际开工范围、实窗、实时音频、外部样本及发布仍需当次明确授权。
+核对至 **2026-12-30，`fe7ab4e` 基线上的 GP4 已完成工程复验**。这里只写影响接续的变化。实际开工范围、实窗、实时音频、外部样本及发布仍需当次明确授权。
 
-## GP 正确性修复 · GP1～3 已验收，下一步 GP4
+## GP 正确性修复 · GP1～3 已验收，GP4 待合验，下一步 GP5
 
 [GP1 工程复验](Midora-Correctness-2026-12-30/01-Monitoring-Commands.md#gp1-evidence)：统一合法 CC91/93 的音频投影，补强批次及代次交接。Cyber Night 解除 Mute、Solo 失败分别从 49/235、4/5 降至 0；此数据取自离线命令复测。[UAT-GP-01.a～b](Midora-Correctness-2026-12-30/10-Acceptance.md#uat-gp-01-result) 已由用户确认全部通过。
 
 [GP2 工程复验](Midora-Correctness-2026-12-30/02-Scope-and-Boundaries.md#gp2-evidence)：拒绝矛盾的 Usage → Definition 引用；按选轨和正长交集限定参与范围，区分共享历史与当前诊断，修正 Root 清理。按[根 §5](../AGENTS.md#srs-sync)核对，SRS 无需更新。
 
-[GP3 工程复验](Midora-Correctness-2026-12-30/03-Channel-State.md#gp3-evidence)：修复参数、压力、命令、重置和共享声部新激活时的切点恢复。SRS 无需更新。[UAT-GP-02.a～c](Midora-Correctness-2026-12-30/10-Acceptance.md#uat-gp-02-result) 及 eek、Cyber Night 补听均已通过。[GP4](Midora-Correctness-2026-12-30/04-Mapping-and-Parameters.md) 将处理逻辑映射与高级参数，尚未启动。两组合法 Bank 消息在同 Tick 被导出校验误拒的复现已交 [GP5b](Midora-Correctness-2026-12-30/05-Program-and-Projection.md#gp5b)。[GP6a](Midora-Correctness-2026-12-30/06-Live-Monitoring.md#gp6a) 实施时先同步已确认的监听规则，无需重复申请修订许可。
+[GP3 工程复验](Midora-Correctness-2026-12-30/03-Channel-State.md#gp3-evidence)：修复参数、压力、命令、重置和共享声部新激活时的切点恢复。SRS 无需更新。[UAT-GP-02.a～c](Midora-Correctness-2026-12-30/10-Acceptance.md#uat-gp-02-result) 及 eek、Cyber Night 补听均已通过。
+
+[GP4 工程复验](Midora-Correctness-2026-12-30/04-Mapping-and-Parameters.md#gp4-evidence)：修复逐层求值、持续覆盖、弯音范围及高级 RPN/NRPN 的值域、发送与旧数据修正。SRS 无需更新。[03.a/b](Midora-Correctness-2026-12-30/10-Acceptance.md#uat-gp-03) 测试工程已准备，待 GP5 补足 03.c 后合验。两组合法 Bank 消息在同 Tick 被导出校验误拒的复现已交 [GP5b](Midora-Correctness-2026-12-30/05-Program-and-Projection.md#gp5b)。[GP6a](Midora-Correctness-2026-12-30/06-Live-Monitoring.md#gp6a) 实施时先同步已确认的监听规则，无需重复申请修订许可。
 
 ## PM 播放正确性 · PM-02 已关闭，01 部分完成，03、04 未实施
 

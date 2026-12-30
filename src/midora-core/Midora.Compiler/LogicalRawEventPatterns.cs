@@ -16,8 +16,8 @@ public sealed partial class MidoraCompiler
     private readonly record struct RawSourcePattern(SourceReference Source, byte Inherited);
 
     private sealed record RawVoiceState(MidiInitialState InitialState,
-        HashSet<MidiValueTarget> UsedTargets, HashSet<MidiValueTarget> TickZeroTargets,
-        MidiValueTarget[] RetainedTargets);
+        HashSet<MidiValueTarget> TickZeroTargets,
+        MidiValueTarget[] RetainedTargets, ScalarPlan? Scalars, BendPlan? Bend);
 
     private sealed class RawEventPatternPool
     {
@@ -44,10 +44,20 @@ public sealed partial class MidoraCompiler
         {
             if (_voiceStates.TryGetValue(voice.Id, out RawVoiceState? prepared)) return prepared;
             MidiInitialState state = MergeState(project.GlobalInitialState, instrument.InitialState, voice.InitialState);
-            HashSet<MidiValueTarget> targets = CollectUsedTargets(instrument, voice, state);
-            prepared = new(state, targets, GetTickZeroTargets(voice), targets
-                .Where(static target => target.Kind != MidiValueKind.ControlChange || target.Number != AllSoundOffController)
-                .OrderBy(static target => target.Kind).ThenBy(static target => target.Number).ToArray());
+            HashSet<MidiValueTarget> targets = CollectUsedTargets(instrument, voice, state, out bool hasBendEdits);
+            HashSet<MidiValueTarget> tickZero = GetTickZeroTargets(voice);
+            if (hasBendEdits)
+            {
+                tickZero.Add(MidiValueTarget.PitchBendRangeSemitones);
+                tickZero.Add(MidiValueTarget.PitchBendRangeCents);
+            }
+            ScalarPlan? scalars = instrument.ParameterMappings.Count == 0 && voice.EventMappings.Count == 0
+                ? null : new(instrument, voice, tickZero);
+            prepared = new(state, tickZero, ResetOrder(targets
+                .Where(static target => target.Kind != MidiValueKind.ControlChange || target.Number != AllSoundOffController))
+                .ToArray(),
+                scalars is { Groups.Length: > 0 } ? scalars : null,
+                hasBendEdits ? new(instrument, voice) : null);
             _voiceStates.Add(voice.Id, prepared);
             return prepared;
         }

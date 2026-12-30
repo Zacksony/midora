@@ -292,6 +292,7 @@ public static partial class ProjectDomainEditCommands
         Command("Duplicate event instrument", project =>
         {
             EventInstrument source = FindEventInstrument(project, eventInstrumentId);
+            MidiParameterRules.ValidateCopy(source, BulkEditPreparationContext.Current?.Token ?? default);
             string? normalized = name is null
                 ? null
                 : EventInstrumentLibrary.ValidateUniqueName(project, name, default);

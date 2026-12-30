@@ -12,6 +12,7 @@ public static partial class ProjectDomainEditCommands
         {
             EventInstrument instrument = FindEventInstrument(project, eventInstrumentId);
             SubVoice voice = FindSubVoice(instrument, subVoiceId);
+            MidiStateValueRules.Validate(target, value: null);
             TemplateEventMappingTarget mappingTarget = TemplateEventMidiTargets.ToMappingTarget(target);
             if (voice.EventMappings.Any(value => value.Target == mappingTarget))
             {

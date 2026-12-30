@@ -63,8 +63,13 @@ internal sealed partial class MusicStructureCodec
                 : row.Kind == TemplateEventKind.Bank && row.HasBankMsb && row.HasBankLsb);
             return row.TickOffset;
         });
-        var curves = ArrayOf(v?.Curves, c => new ValueCurveClipboardSnapshot(
-            Target(c?.Target ?? default), Settings(c?.TargetSettings ?? default), Points(c?.Points, relative: false)));
+        var curves = ArrayOf(v?.Curves, c =>
+        {
+            var target = Target(c?.Target ?? default);
+            var settings = Settings(c?.TargetSettings ?? default);
+            return new ValueCurveClipboardSnapshot(target, settings, Points(c?.Points, relative: false,
+                MidiParameterRules.IsBendRange(target) ? settings.Rounding : null));
+        });
         Require(curves.Select(c => c.Target).Distinct().Count() == curves.Length);
         foreach (var c in curves) ProjectDomainEditCommands.ValidateStructureCurve(c.Target);
         return new(id, new(name, note, state, mappings, events, curves, [], [], []) { InstrumentChanges = groups });
@@ -107,7 +112,8 @@ internal sealed partial class MusicStructureCodec
         return result;
     }
 
-    private IReadOnlyList<CurvePointClipboardSnapshot> Points(IReadOnlyList<CurvePointClipboardSnapshot>? values, bool relative)
+    private IReadOnlyList<CurvePointClipboardSnapshot> Points(IReadOnlyList<CurvePointClipboardSnapshot>? values,
+        bool relative, MappingRounding? bendRounding = null)
     {
         long previous = -1;
         return Series(values, 17, p =>
@@ -117,6 +123,7 @@ internal sealed partial class MusicStructureCodec
             if (!relative) _requiredLength = Math.Max(_requiredLength, tick + 1);
             previous = tick;
             double value = D(p.Value);
+            if (bendRounding is { } rounding) Require(MidiParameterRules.HasValidBendRangeComponents(value, rounding));
             Require(!Writing || p.Interpolation is CurveInterpolation.Linear or CurveInterpolation.Step);
             return new(tick, value, Flag(p.Interpolation == CurveInterpolation.Linear)
                 ? CurveInterpolation.Linear : CurveInterpolation.Step);

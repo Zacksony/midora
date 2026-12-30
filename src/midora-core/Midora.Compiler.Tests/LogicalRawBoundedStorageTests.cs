@@ -92,55 +92,55 @@ public sealed class LogicalRawBoundedStorageTests
     }
 
     [Fact]
-    public void BoundedTargetStateGroupingPreservesFirstTickLastValueAndStableOrder()
+    public void BoundedNumericInputsPreserveTargetTickTieOrderAndWholeParameterData()
     {
+        // Target reduction now takes typed scalar inputs, before any CC bytes exist.
+        // Adversarial ties and non-contiguous inputs straddle two 4096-row runs.
+        var f = CompilerTestProject.Create();
+        using var project = f.Project;
         CompilerStorageBudget budget = new(maximumResidentBytes: 0);
-        object pool = Pool(budget);
-        SourceReference context = new(Tick: 0);
-        object buffer = CreateBuffer(pool, context);
-        MethodInfo add = buffer.GetType().GetMethod("Add")!;
-        List<(long Tick, long Sequence, long Group, int Value, int Ordinal)> source = [];
-        using ((IDisposable)buffer)
+        var targets = new[] { MidiValueTarget.ControlChange(11), MidiValueTarget.Nrpn(16383) };
+        foreach (var target in targets)
+            f.Instrument.ParameterMappings.Add(new(project) { SubVoiceId = f.Voice.Id, Target = target });
+        MidoraCompiler.ScalarPlan plan = new(f.Instrument, f.Voice, []);
+        List<MidoraCompiler.ScalarInput> expected = [];
+        using (MidoraCompiler.ScalarInputs inputs = new(plan, budget, default))
         {
             for (int i = 0; i < 8400; i++)
             {
-                long group = i % 4200;
-                // The same group is deliberately non-contiguous in emission
-                // order. The bounded reducer must match the old GroupBy path.
+                int group = i % 2;
                 long tick = (i % 37) * 3;
-                int value = i % 128;
-                source.Add((tick, i, group, value, i));
-                add.Invoke(buffer, [Event(tick, i, group, 11, value, context with { Tick = tick })]);
+                int value = group == 0 ? i % 128 : 16383 - i;
+                MidoraId id = new(70 + i);
+                bool curve = i < 4200;
+                Assert.True(inputs.Capture(targets[group], tick, value, id, curve));
+                Assert.False(inputs.Capture(MidiValueTarget.ControlChange(7), tick, 42, id, curve));
+                expected.Add(new(group, tick, i, value, id, curve));
             }
-            object timeline = typeof(MidoraCompiler).GetMethod("BuildBoundedTargetStateTimeline",
-                BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null,
-                [buffer, MidiValueTarget.ControlChange(11)])!;
-            using ((IDisposable)timeline)
+            using var reader = inputs.Read()!;
+            var ordered = expected.OrderBy(e => e.Index).ThenBy(e => e.Tick).ThenBy(e => e.Ordinal);
+            foreach (var item in ordered)
             {
-                (long Tick, double Value)[] expected = source.GroupBy(value => value.Group)
-                    .Select(group => (Tick: group.First().Tick, Value: (double)group.Last().Value,
-                        Sequence: group.Max(value => value.Sequence), Ordinal: group.First().Ordinal))
-                    .OrderBy(value => value.Tick).ThenBy(value => value.Sequence).ThenBy(value => value.Ordinal)
-                    .Select(value => (value.Tick, value.Value)).ToArray();
-                var actual = ((IEnumerable)timeline).Cast<object>().Select(value => (
-                    (long)value.GetType().GetProperty("Tick")!.GetValue(value)!,
-                    (double)value.GetType().GetProperty("Value")!.GetValue(value)!)).ToArray();
-                Assert.Equal(expected, actual);
+                Assert.True(reader.MoveNext());
+                Assert.Equal(item, reader.Current);
             }
+            Assert.False(reader.MoveNext());
+            Assert.True(budget.SpillBytes > 0);
+            Assert.Equal(0, budget.ResidentBytes);
         }
+        Assert.Equal(0, budget.SpillBytes);
+        Assert.Equal(0, budget.MetadataBytes);
+        using var allWorking = budget.ReserveWorking(budget.MaximumWorkingBytes);
     }
 
     private static readonly Type PoolType = typeof(MidoraCompiler).GetNestedType("RawEventPatternPool", BindingFlags.NonPublic)!;
     private static readonly Type RawEventType = typeof(MidoraCompiler).GetNestedType("RawMidiEvent", BindingFlags.NonPublic)!;
-    private static readonly Type RawKindType = typeof(MidoraCompiler).GetNestedType("RawMessageKind", BindingFlags.NonPublic)!;
     private static object Pool(CompilerStorageBudget budget) => Activator.CreateInstance(PoolType, [budget])!;
     private static object CreateBuffer(object pool, SourceReference context) => PoolType.GetMethod("CreateBuffer")!
         .Invoke(pool, [context, 0L, CancellationToken.None])!;
     private static object Event(long tick, long sequence, long group, int controller, int value, SourceReference source)
     {
-        long target = (long)typeof(MidoraCompiler).GetMethod("SemanticTargetForTarget", BindingFlags.Static | BindingFlags.NonPublic)!
-            .Invoke(null, [MidiValueTarget.ControlChange(controller)])!;
-        return Activator.CreateInstance(RawEventType, tick, Enum.Parse(RawKindType, "ControlChange"), controller,
-            value, CanonicalEventRole.ControlChange, sequence, target, group, source)!;
+        return RawEventType.GetMethod("Control", BindingFlags.Static | BindingFlags.Public)!
+            .Invoke(null, [tick, controller, value, CanonicalEventRole.ControlChange, sequence, source, long.MinValue, group])!;
     }
 }

@@ -49,6 +49,68 @@ public sealed partial class BassMidiRendererIntegrationTests
     }
 
     [Theory, SupportedOSPlatform("windows")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LogicalMappingFinalStateSurvivesStartAndSeek(bool isolated)
+    {
+        EnsureEnvironment();
+        using var project = new MidoraProject(480);
+        EventInstrument instrument = new(project)
+        {
+            Name = "Expression and bend", TemplateLengthTicks = 240,
+            RequiresChannelIsolation = isolated, ShortLifecycle = ShortNoteLifecycle.CutAtNoteOff
+        };
+        SubVoice voice = new(project);
+        instrument.SubVoices.Add(voice);
+        project.EventInstruments.Add(instrument);
+        LogicalTrack track = new(project) { Name = "Mapped channel" };
+        ProjectGraphConstruction.AddIndependentLogicalTrack(project, track, instrument.Id);
+        Segment segment = new(project) { LengthTicks = 240 };
+        track.Segments.Add(segment);
+        segment.Notes.Add(new(project) { StartTick = 0, LengthTicks = 200, Note = 60, Velocity = 100 });
+        voice.Events.Add(TemplateEvent.Note(project, 160, 24, 60, 80));
+        foreach (var (tick, value) in new[] { (0, 80), (20, 20), (25, 30), (31, 40) })
+            voice.Events.Add(TemplateEvent.ControlChange(project, tick, 11, value));
+
+        var level = new LogicalParameterDefinition(project)
+        {
+            Name = "Level", Type = LogicalParameterType.Double, Minimum = 0, Maximum = 254, DefaultValue = 201
+        };
+        instrument.LogicalParameters.Add(level);
+        LogicalParameterLane lane = new(project) { ParameterId = level.Id };
+        segment.ParameterLanes.Add(lane);
+        lane.Points.Add(new(project, 25, 70, CurveInterpolation.Step));
+        // No explicit steps -> assign input. Only the combined value has to fit in a CC.
+        Map(MidiValueTarget.ControlChange(11));
+        Map(MidiValueTarget.ControlChange(11)).Steps.Add(new(project)
+            { Operation = MappingOperation.Multiply, Source = MappingSource.Constant, Constant = 0.5 });
+
+        voice.InitialState.RegisteredParameters[0] = 7 * 128;
+        voice.Events.Add(new(project)
+            { Kind = TemplateEventKind.RegisteredParameter, Number = 0, Tick = 20, Value = 12 * 128 });
+        voice.Events.Add(new(project) { Tick = 20, Kind = TemplateEventKind.PitchBend, Value = 1024 });
+        Map(MidiValueTarget.PitchBendRangeSemitones).Steps.Add(new(project)
+            { Operation = MappingOperation.Add, Source = MappingSource.Constant, Constant = 1 });
+        CheckChannelState(project, SoundFontPath, [1, 19, 20, 21, 24, 25, 26, 31, 32, 159], 1, false,
+            (tick, state) =>
+            {
+                Assert.Equal(tick < 25 ? 101u : 35u, state[MIDI_EVENT_EXPRESSION]);
+                Assert.Equal(tick < 20 ? 8u : 13u, state[MIDI_EVENT_PITCHRANGE]);
+                Assert.Equal(tick < 20 ? 8192u : 9216u, state[MIDI_EVENT_PITCH]);
+            });
+
+        LogicalParameterMapping Map(MidiValueTarget target)
+        {
+            LogicalParameterMapping mapping = new(project)
+                { ParameterId = level.Id, SubVoiceId = voice.Id, Target = target };
+            mapping.TargetSettings.Overflow = MappingOverflow.Fail;
+            mapping.TargetSettings.Rounding = MappingRounding.Round;
+            instrument.ParameterMappings.Add(mapping);
+            return mapping;
+        }
+    }
+
+    [Theory, SupportedOSPlatform("windows")]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]

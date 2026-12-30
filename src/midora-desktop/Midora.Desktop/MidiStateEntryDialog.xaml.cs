@@ -21,6 +21,7 @@ public partial class MidiStateEntryDialog : Window
         KindBox.ItemsSource = SupportedKinds;
         ControllerBox.ItemsSource = MidiControlChangeCatalog.EditableControllers;
         ControllerBox.SelectionChanged += (_, _) => UpdateValueHint();
+        NumberBox.TextChanged += (_, _) => UpdateValueHint();
         ControllerBox.SelectedIndex = 0;
         KindBox.SelectedIndex = 0;
     }
@@ -56,17 +57,24 @@ public partial class MidiStateEntryDialog : Window
         {
             MidiValueKind.ControlChange => number is >= 0 and <= 119 and not 91 and not 93,
             MidiValueKind.RegisteredParameter or MidiValueKind.NonRegisteredParameter =>
-                number is >= 0 and <= 16_383,
+                MidiParameterInput.IsValid(kind, number),
             _ => false
         };
         if (!valid)
         {
             ValidationText.Text = kind == MidiValueKind.ControlChange
                 ? "CC number must be 0–119 except 91/93."
-                : "RPN/NRPN Number must be 0–16,383.";
+                : MidiParameterInput.NumberHint(kind);
             return;
         }
-        Target = new MidiValueTarget(kind, number);
+        MidiValueTarget target = new(kind, number);
+        if (MidiParameterRules.IsBendRange(target)
+            && !MidiParameterRules.IsValidBendRange(Math.Clamp(value, 0, MidiParameterRules.MaximumData)))
+        {
+            ValidationText.Text = MidiParameterRules.InvalidBendRangeMessage;
+            return;
+        }
+        Target = target;
         Value = MidiEditingValueDomain.ClampInitialState(Target.Value, value);
         DialogResult = true;
     }
@@ -83,10 +91,16 @@ public partial class MidiStateEntryDialog : Window
     private void UpdateValueHint()
     {
         if (ValueBox is null) return;
+        bool bend = MidiParameterInput.IsBendTarget(KindBox.SelectedItem as MidiValueKind?, NumberBox.Text);
+        EntryHint.Text = bend
+            ? "RPN 0 = 128 × semitones + cents (0–99). Separate semitone and cent settings apply afterward."
+            : "Adds one explicit CC, RPN, or NRPN state value. Clear the resulting field later to remove it.";
         ValueBox.ToolTip = KindBox.SelectedItem is MidiValueKind.ControlChange
             ? ControllerBox.SelectedItem is MidiControlChangeInfo cc && MidiEditingValueDomain.ControllerOffset(cc.Number) != 0
                 ? "Value: -64 to 63; 0 is the center." : "Value: 0 to 127."
-            : "Value: 0 to 16383.";
+            : bend
+                ? "Pitch Bend Range: 128 × semitones (0–127) + cents (0–99)."
+                : "Value: 0 to 16383.";
     }
 
     private void OnCancelClick(object sender, RoutedEventArgs e) => DialogResult = false;

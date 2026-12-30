@@ -190,22 +190,7 @@ public static partial class ProjectDomainEditCommands
         {
             throw new ArgumentOutOfRangeException(nameof(point.Tick));
         }
-        bool valid = target.Kind switch
-        {
-            MidiValueKind.ControlChange => target.Number is >= 0 and <= 119 and not 91 and not 93
-                && point.Value is >= 0 and <= 127,
-            MidiValueKind.BankMsb or MidiValueKind.BankLsb or MidiValueKind.Program
-                or MidiValueKind.PitchBendRangeSemitones => point.Value is >= 0 and <= 127,
-            MidiValueKind.PitchBend => point.Value is >= -8192 and <= 8191,
-            MidiValueKind.RegisteredParameter or MidiValueKind.NonRegisteredParameter =>
-                target.Number is >= 0 and <= 16_383 && point.Value is >= 0 and <= 16_383,
-            MidiValueKind.PitchBendRangeCents => point.Value is >= 0 and <= 99,
-            _ => false
-        };
-        if (!valid)
-        {
-            throw new ArgumentOutOfRangeException(nameof(point));
-        }
+        MidiStateValueRules.Validate(target, point.Value);
     }
 
     private static TemplateEvent CreateTemplateEventPoint(

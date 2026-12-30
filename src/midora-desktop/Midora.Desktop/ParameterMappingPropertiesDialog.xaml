@@ -44,6 +44,8 @@
             <TextBox x:Name="NrpnBox" Margin="0,4,0,0"/>
           </StackPanel>
 
+          <TextBlock x:Name="BendHint" Style="{StaticResource Text.Caption}" Margin="0,0,0,12"
+                     Visibility="Collapsed" TextWrapping="Wrap"/>
           <TextBlock Margin="0,2,0,6" Style="{StaticResource Text.Section}" Text="Integer Target Settings"/>
           <Grid>
             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>

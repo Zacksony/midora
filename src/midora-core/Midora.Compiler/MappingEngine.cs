@@ -58,8 +58,45 @@ internal sealed class MappingEngine : IDisposable
         MappingOverflow overflow,
         bool allowClamp)
     {
+        double current = ApplySteps(value, steps, context, parameters, envelopes, functions,
+            legalMaximum, targetDefault, out ValueMappingStep? lastAppliedStep);
+        if (current < legalMinimum || current > legalMaximum)
+        {
+            if (overflow == MappingOverflow.Clamp && allowClamp)
+            {
+                current = Math.Clamp(current, legalMinimum, legalMaximum);
+            }
+            else
+            {
+                throw new MappingException($"Mapping result {current} is outside [{legalMinimum}, {legalMaximum}].")
+                {
+                    MappingStepId = lastAppliedStep?.Id,
+                    MappingFunctionId = lastAppliedStep?.MappingFunctionId,
+                    LogicalParameterId = lastAppliedStep?.LogicalParameterId,
+                    EnvelopeId = lastAppliedStep?.EnvelopeId
+                };
+            }
+        }
+
+        return current;
+    }
+
+    // One logical target group can contain several ordered routes. A route
+    // does not own a numeric boundary: only the group (or a standalone event
+    // chain above) does. Step faults and explicit limits still apply here.
+    public double ApplySteps(
+        double value,
+        IReadOnlyList<ValueMappingStep> steps,
+        in MappingContextV2 context,
+        IReadOnlyDictionary<MidoraId, double> parameters,
+        IReadOnlyDictionary<MidoraId, double> envelopes,
+        IReadOnlyDictionary<MidoraId, CSharpMappingFunction> functions,
+        double legalMaximum,
+        double targetDefault,
+        out ValueMappingStep? lastAppliedStep)
+    {
         double current = value;
-        ValueMappingStep? lastAppliedStep = null;
+        lastAppliedStep = null;
         foreach (ValueMappingStep step in steps)
         {
             if (!step.IsEnabled) continue;
@@ -105,25 +142,6 @@ internal sealed class MappingEngine : IDisposable
                 throw;
             }
         }
-
-        if (current < legalMinimum || current > legalMaximum)
-        {
-            if (overflow == MappingOverflow.Clamp && allowClamp)
-            {
-                current = Math.Clamp(current, legalMinimum, legalMaximum);
-            }
-            else
-            {
-                throw new MappingException($"Mapping result {current} is outside [{legalMinimum}, {legalMaximum}].")
-                {
-                    MappingStepId = lastAppliedStep?.Id,
-                    MappingFunctionId = lastAppliedStep?.MappingFunctionId,
-                    LogicalParameterId = lastAppliedStep?.LogicalParameterId,
-                    EnvelopeId = lastAppliedStep?.EnvelopeId
-                };
-            }
-        }
-
         return current;
     }
 

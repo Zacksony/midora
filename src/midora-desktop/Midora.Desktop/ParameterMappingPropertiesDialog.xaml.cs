@@ -29,6 +29,8 @@ public partial class ParameterMappingPropertiesDialog : Window
         ControllerBox.ItemsSource = MidiControlChangeCatalog.EditableControllers;
         RoundingBox.ItemsSource = Enum.GetValues<MappingRounding>();
         OverflowBox.ItemsSource = Enum.GetValues<MappingOverflow>();
+        BendHint.Text = MidiParameterInput.BendOrderHint;
+        RpnBox.TextChanged += (_, _) => UpdateTargetRows();
 
         SourceBox.SelectedValuePath = nameof(Choice.Value);
         SubVoiceBox.SelectedValuePath = nameof(Choice.Value);
@@ -59,7 +61,7 @@ public partial class ParameterMappingPropertiesDialog : Window
 
     private void UpdateTargetRows()
     {
-        if (ControllerRow is null) return;
+        if (BendHint is null) return;
         MidiValueKind? kind = KindBox.SelectedItem as MidiValueKind?;
         ControllerRow.Visibility = kind == MidiValueKind.ControlChange
             ? Visibility.Visible
@@ -70,6 +72,8 @@ public partial class ParameterMappingPropertiesDialog : Window
         NrpnRow.Visibility = kind == MidiValueKind.NonRegisteredParameter
             ? Visibility.Visible
             : Visibility.Collapsed;
+        BendHint.Visibility = MidiParameterInput.IsBendTarget(kind, RpnBox.Text)
+            ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void OnOkClick(object sender, RoutedEventArgs e)
@@ -98,9 +102,9 @@ public partial class ParameterMappingPropertiesDialog : Window
         {
             string text = kind == MidiValueKind.RegisteredParameter ? RpnBox.Text : NrpnBox.Text;
             if (!int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out number)
-                || number is < 0 or > 16_383)
+                || !MidiParameterInput.IsValid(kind, number))
             {
-                ValidationText.Text = "RPN/NRPN number must be a base-10 integer from 0 through 16,383.";
+                ValidationText.Text = MidiParameterInput.NumberHint(kind);
                 return;
             }
         }

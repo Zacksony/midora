@@ -9,6 +9,64 @@ namespace Midora.Playback.Tests;
 
 public sealed class CanonicalAudioUnitProjectionTests
 {
+    [Fact]
+    public void EffectiveParameterStateReachesCroppedAndLivePlansAndInvalidatesWarmAudio()
+    {
+        using MidoraProject project = new(480);
+        var (instrument, track, _) = AddVoice(project, 60);
+        var voice = instrument.SubVoices[0];
+        voice.Events.Add(TemplateEvent.ControlChange(project, 0, 11, 80));
+        voice.Events.Add(TemplateEvent.ControlChange(project, 16, 11, 20));
+        voice.Events.Add(TemplateEvent.ControlChange(project, 32, 11, 30));
+        voice.Events.Add(TemplateEvent.ControlChange(project, 48, 11, 40));
+        voice.Events.Add(new(project) { Tick = 12, Kind = TemplateEventKind.RegisteredParameter, Number = 0, Value = 931 });
+        voice.Events.Add(new(project) { Tick = 12, Kind = TemplateEventKind.PitchBend, Value = 512 });
+        LogicalParameterDefinition parameter = new(project)
+            { Name = "Expression", Type = LogicalParameterType.Double, Minimum = 0, Maximum = 127, DefaultValue = 60 };
+        instrument.LogicalParameters.Add(parameter);
+        instrument.ParameterMappings.Add(new(project)
+            { ParameterId = parameter.Id, SubVoiceId = voice.Id, Target = MidiValueTarget.ControlChange(11) });
+        using ProjectCompilationSession session = new(project);
+
+        (MidiRenderPlan Plan, string Key) Inspect(int expected)
+        {
+            MidiRenderPlan Get(long tick) => session.GetOrCreateRealtimeRenderPlan(
+                session.CompileForPlayback(tick, null), 48000, new HashSet<MidoraId> { track.Id });
+
+            var full = Get(0);
+            var fragment = Assert.Single(full.UnitFragments.ToArray());
+            Check(fragment.Events.ToArray(), 600);
+            Check(Get(21).Ports[0].Events.ToArray(), 0);
+            return (full, MidiUnitPcmCacheKey.Create(fragment, 48000, new('a', 64), "native", 500));
+
+            void Check(ScheduledMidiMessage[] messages, long bendFrame)
+            {
+                Assert.Equal(new[] { expected }, messages.Where(m => m.SampleFrame < 10000
+                    && m.Message.MessageType == MidiMessageType.ControlChange && m.Message.Byte1 == 11)
+                    .Select(m => (int)m.Message.Byte2));
+                var atBend = messages.Where(m => m.SampleFrame == bendFrame).Select(m => m.Message).ToArray();
+                int i = Array.FindIndex(atBend, m => m.Equals(MidiMessage.ControlChange(0, 101, 0)));
+                Assert.True(i >= 0);
+                Assert.Equal(new[] { (101, 0), (100, 0), (6, 7), (38, 35), (101, 127), (100, 127) },
+                    atBend.Skip(i).Take(6).Select(m => ((int)m.Byte1, (int)m.Byte2)));
+                Assert.True(Array.FindIndex(atBend, m => m.MessageType == MidiMessageType.PitchWheelChange) > i + 5);
+            }
+        }
+
+        var before = Inspect(60);
+        var messages = before.Plan.Ports[0].Events.ToArray();
+        Assert.Equal(before.Key, Inspect(60).Key);
+        ProjectChangeSet changes = new();
+        changes.EventInstrumentIds.Add(instrument.Id);
+        parameter.DefaultValue = 35;
+        Assert.True(session.Recompile(changes).IsConsumable);
+        Assert.NotEqual(before.Key, Inspect(35).Key);
+        Assert.Equal(messages, before.Plan.Ports[0].Events.ToArray());
+        parameter.DefaultValue = 60;
+        Assert.True(session.Recompile(changes).IsConsumable);
+        Assert.Equal(before.Key, Inspect(60).Key);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

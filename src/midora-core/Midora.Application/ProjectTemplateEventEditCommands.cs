@@ -329,8 +329,8 @@ public static partial class ProjectDomainEditCommands
                 break;
             case TemplateEventKind.RegisteredParameter:
             case TemplateEventKind.NonRegisteredParameter:
-                ValidateFourteenBit(value.Number, nameof(value.Number));
-                ValidateFourteenBit(value.Value, nameof(value.Value));
+                MidiStateValueRules.Validate(value.Kind == TemplateEventKind.RegisteredParameter
+                    ? MidiValueTarget.Rpn(value.Number) : MidiValueTarget.Nrpn(value.Number), value.Value);
                 break;
             case TemplateEventKind.PitchBendRange:
                 ValidateSevenBit(value.Value, nameof(value.Value));
@@ -351,14 +351,6 @@ public static partial class ProjectDomainEditCommands
     private static void ValidateSevenBit(int value, string parameterName)
     {
         if (value is < 0 or > 127)
-        {
-            throw new ArgumentOutOfRangeException(parameterName);
-        }
-    }
-
-    private static void ValidateFourteenBit(int value, string parameterName)
-    {
-        if (value is < 0 or > 16_383)
         {
             throw new ArgumentOutOfRangeException(parameterName);
         }

@@ -1,4 +1,5 @@
 using Midora.Domain;
+using Midora.Mapping.Contract.V2;
 
 namespace Midora.Compiler;
 
@@ -16,166 +17,154 @@ public sealed partial class MidoraCompiler
         }
     }
 
-    private static CompilerValueStore<EventMappingStatePoint> BuildBoundedEnvelopeRawState(
-        RawEventBuffer output, EventInstrument instrument, SubVoice voice,
-        TemplateEventMappingTarget target, long projectStart, long gateEnd, long actualEnd,
-        long instanceGateEndLocalTick, bool shortNote, bool looping)
+    // A single compact, spillable stream for all continuously owned targets of
+    // this instance. Sort on target first: one cursor, not one run per CC.
+    internal sealed record ScalarGroup(MidiValueTarget Target,
+        SubVoiceEventMapping? Continuous, LogicalParameterMapping[] Logical);
+
+    internal sealed class ScalarPlan
     {
-        CancellationToken token = output.CancellationToken;
-        using CompilerExternalSorter<EventMappingStatePoint> sorter = new(output.Storage,
-            EventMappingStatePointComparer.Instance, token);
-        int eventOrder = 0;
-        foreach (TemplateEventSnapshotValue templateEvent in voice.Events.CreateQuerySnapshot().EnumerateAll())
+        public readonly ScalarGroup[] Groups;
+        public readonly Dictionary<MidiValueTarget, int> Index = [];
+
+        public ScalarPlan(EventInstrument instrument, SubVoice voice, HashSet<MidiValueTarget> suppressed)
         {
-            int currentEventOrder = eventOrder++;
-            if (!TemplateEventMappingTarget.Enumerate(templateEvent).Contains(target)) continue;
-            foreach (EventOccurrence occurrence in EnumerateOccurrences(instrument, templateEvent.Tick,
-                instanceGateEndLocalTick, looping, actualEnd - projectStart))
+            Dictionary<MidiValueTarget, SubVoiceEventMapping> continuous = [];
+            foreach (var mapping in voice.EventMappings)
+                if (IsContinuous(mapping) && TemplateEventMidiTargets.TryFromMappingTarget(mapping.Target, out var target)
+                    && !IsBendScalar(target))
+                    continuous.Add(target, mapping);
+
+            var logical = instrument.ParameterMappings
+                .Where(m => m.Steps.IsEnabled && m.SubVoiceId == voice.Id && !IsBendScalar(m.Target))
+                .ToLookup(m => m.Target);
+            Groups = continuous.Keys.Union(logical.Select(g => g.Key))
+                .OrderBy(t => t.Kind).ThenBy(t => t.Number)
+                .Select(t => new ScalarGroup(t, continuous.GetValueOrDefault(t), logical[t].ToArray()))
+                .ToArray();
+            for (int i = 0; i < Groups.Length; i++)
             {
-                token.ThrowIfCancellationRequested();
-                if (occurrence.LocalTick >= actualEnd - projectStart) continue;
-                long tick = projectStart + occurrence.LocalTick;
-                if (shortNote && instrument.ShortLifecycle == ShortNoteLifecycle.CutAtNoteOff && tick >= gateEnd)
-                    continue;
-                sorter.Add(new(occurrence.LocalTick, GetOriginalEventMappingValue(target, templateEvent),
-                    templateEvent.Id, currentEventOrder));
+                Index.Add(Groups[i].Target, i);
+                suppressed.Add(Groups[i].Target);
             }
         }
-        CompilerValueStore<EventMappingStatePoint> result = new(output.Storage, token);
-        try
-        {
-            foreach (EventMappingStatePoint value in sorter.ReadSorted(token)) result.Add(value);
-            result.Seal();
-            return result;
-        }
-        catch { result.Dispose(); throw; }
     }
 
-    private sealed class EventMappingStatePointComparer : IComparer<EventMappingStatePoint>
+    private static bool IsContinuous(SubVoiceEventMapping? mapping) =>
+        mapping is { Steps.IsEnabled: true } && mapping.Steps.Any(static step =>
+            step.IsEnabled && step.Source == MappingSource.Envelope);
+
+    internal readonly record struct ScalarInput(int Index, long Tick, long Ordinal, int Value,
+        MidoraId Id, bool IsCurve);
+
+    internal sealed class ScalarInputs(ScalarPlan plan, CompilerStorageBudget storage,
+        CancellationToken token) : IDisposable
     {
-        public static readonly EventMappingStatePointComparer Instance = new();
-        public int Compare(EventMappingStatePoint x, EventMappingStatePoint y)
+        private static readonly IComparer<ScalarInput> Order = Comparer<ScalarInput>.Create((x, y) =>
         {
-            int tick = x.LocalTick.CompareTo(y.LocalTick);
-            return tick != 0 ? tick : x.EventOrder.CompareTo(y.EventOrder);
+            int group = x.Index.CompareTo(y.Index);
+            if (group != 0) return group;
+            int tick = x.Tick.CompareTo(y.Tick);
+            return tick != 0 ? tick : x.Ordinal.CompareTo(y.Ordinal);
+        });
+
+        private CompilerExternalSorter<ScalarInput>? _sorter;
+        private long _ordinal;
+
+        public bool Capture(MidiValueTarget target, long tick, int value, MidoraId id, bool curve)
+        {
+            if (!plan.Index.TryGetValue(target, out int index)) return false;
+            // Curves are visited before explicit events. Equal-tick inputs are
+            // consumed in that order so a discrete point wins (SRS 8.58.6).
+            _sorter ??= new(storage, Order, token, runSize: 4096);
+            _sorter.Add(new(index, tick, _ordinal++, value, id, curve));
+            return true;
         }
+
+        public ScalarGroup[] Groups => plan.Groups;
+        public IEnumerator<ScalarInput>? Read() => _sorter?.ReadSorted(token).GetEnumerator();
+        public void Dispose() => _sorter?.Dispose();
     }
 
-    private readonly record struct TargetRawStateRecord(long Tick, long Sequence, long Group,
-        long Ordinal, int Data1, int Data2, RawMessageKind Kind, CanonicalEventRole Role);
-    private readonly record struct OrderedTargetStatePoint(long Tick, double Value,
-        CanonicalEventRole Role, long Sequence, long Ordinal);
-
-    private static CompilerValueStore<TargetStatePoint> BuildBoundedTargetStateTimeline(
-        RawEventBuffer events, MidiValueTarget target)
+    private void EmitMappedStates(RawEventBuffer output, in VoiceMappingInputs inputs,
+        long end, MidiInitialState initial, ScalarInputs changes, ref long sequence,
+        List<CompilerDiagnostic> diagnostics)
     {
-        CancellationToken token = events.CancellationToken;
-        using CompilerExternalSorter<TargetRawStateRecord> groups = new(events.Storage,
-            TargetRawStateRecordComparer.Instance, token);
-        using CompilerExternalSorter<OrderedTargetStatePoint> points = new(events.Storage,
-            OrderedTargetStatePointComparer.Instance, token);
-        long targetKey = SemanticTargetForTarget(target);
-        long ordinal = 0;
-        foreach (RawMidiEvent value in events)
+        using var reader = changes.Read();
+        bool pending = reader?.MoveNext() == true;
+        for (int index = 0; index < changes.Groups.Length; index++)
         {
-            if (value.SemanticTargetKey == targetKey)
-                groups.Add(new(value.Tick, value.Sequence, value.SemanticGroup,
-                    ordinal, value.Data1, value.Data2, value.Kind, value.Role));
-            ordinal++;
-        }
-
-        bool active = false;
-        TargetStateAccumulator accumulator = default;
-        foreach (TargetRawStateRecord record in groups.ReadSorted(token))
-        {
-            if (!active || record.Group != accumulator.Group)
+            ScalarGroup group = changes.Groups[index];
+            var target = group.Target;
+            int? previous = null;
+            double held = GetInitialTargetValue(initial, target);
+            SourceReference origin = inputs.Source with { Origin = SourceOrigin.MergedInitialState };
+            for (long tick = inputs.Start; tick < end; tick++)
             {
-                if (active) points.Add(accumulator.Finish(target));
-                accumulator = new(record);
-                active = true;
+                if ((tick & 255) == 0) output.CancellationToken.ThrowIfCancellationRequested();
+                bool explicitProgram = false;
+                while (pending && reader!.Current.Index == index && reader.Current.Tick <= tick)
+                {
+                    ScalarInput item = reader.Current;
+                    held = item.Value;
+                    origin = item.IsCurve
+                        ? inputs.Source with { ValueCurveId = item.Id, Origin = SourceOrigin.ValueCurve }
+                        : inputs.Source with { SourceEventId = item.Id, Origin = SourceOrigin.TemplateEvent };
+                    explicitProgram = !item.IsCurve && target.Kind == MidiValueKind.Program;
+                    pending = reader.MoveNext();
+                }
+                MappingFrame frame = inputs.At(tick);
+                SourceReference source = origin with { Tick = tick };
+                int current = (int)held;
+                if (group.Continuous != null && !TryMapVoiceScalar(inputs, frame, group.Continuous,
+                    target, current, true, ref source, diagnostics, out current)) break;
+                bool logical = group.Logical.Length != 0;
+                if (logical && !TryMapLogicalGroup(inputs, frame, group.Logical,
+                    current, diagnostics, out current, out source)) break;
+                if (!explicitProgram && previous == current) continue;
+                previous = current;
+                EmitTarget(output, tick, target, current, source, ref sequence,
+                    logical ? CanonicalEventRole.LogicalParameter : null);
             }
-            accumulator.Add(record);
+            // A failed group need not evaluate again; still advance to the
+            // next independent target to retain its diagnostics.
+            while (pending && reader!.Current.Index == index) pending = reader.MoveNext();
         }
-        if (active) points.Add(accumulator.Finish(target));
-        CompilerValueStore<TargetStatePoint> result = new(events.Storage, token);
+    }
+
+    private bool TryMapVoiceScalar(in VoiceMappingInputs inputs, in MappingFrame frame,
+        SubVoiceEventMapping mapping, MidiValueTarget target, int original, bool continuous,
+        ref SourceReference source, List<CompilerDiagnostic> diagnostics, out int result)
+    {
+        source = source with { Tick = frame.Context.ProjectTick };
+        MappingContextV2 context = frame.Context with
+        {
+            CurrentValue = original,
+            CurrentEventId = source.SourceEventId == default ? default : ToMappingId(source.SourceEventId),
+            CurrentParameter = mapping.Target.Parameter == TemplateEventMappingParameter.SecondaryValue
+                ? MappingTargetParameterV2.SecondaryValue : MappingTargetParameterV2.Value,
+            CurrentEventKind = ToMappingEventKind(mapping.Target.EventKind),
+            TargetOriginalValue = original,
+            TemplateNote = continuous ? mapping.Target.EventNumber : 0,
+            TemplateVelocity = continuous ? original : 0
+        };
+        // Record the last step actually reached, including the one that threw.
+        // The configured tail may refer to an unrelated function or envelope.
+        ValueMappingStep? reached = null;
         try
         {
-            foreach (OrderedTargetStatePoint value in points.ReadSorted(token))
-                result.Add(new(value.Tick, value.Value));
-            result.Seal();
-            return result;
+            double mapped = _mapping.ApplySteps(original, mapping.Steps, context, frame.Parameters, frame.Envelopes,
+                inputs.Functions, TargetMaximum(target), DefaultTargetValue(target), out reached);
+            result = NormalizeTargetValue(target, mapped, mapping.TargetSettings);
+            if (reached != null) source = WithMappingStep(source, reached);
+            return true;
         }
-        catch { result.Dispose(); throw; }
-    }
-
-    private struct TargetStateAccumulator
-    {
-        public long Group;
-        private long _tick, _sequence, _ordinal;
-        private CanonicalEventRole _role;
-        private int? _control, _program, _pitch, _data6, _data38;
-
-        public TargetStateAccumulator(TargetRawStateRecord first)
+        catch (Exception error) when (error is MappingException or OverflowException)
         {
-            Group = first.Group;
-            _tick = first.Tick;
-            _sequence = first.Sequence;
-            _ordinal = first.Ordinal;
-            _role = first.Role;
-        }
-
-        public void Add(TargetRawStateRecord record)
-        {
-            _sequence = Math.Max(_sequence, record.Sequence);
-            if (record.Role > _role) _role = record.Role;
-            if (record.Kind == RawMessageKind.ControlChange) _control = record.Data2;
-            if (record.Kind == RawMessageKind.ProgramChange) _program = record.Data1;
-            if (record.Kind == RawMessageKind.PitchBend) _pitch = record.Data1;
-            // The reference decoder selects by controller number for compound
-            // targets; preserve that predicate exactly, not an inferred kind.
-            if (record.Data1 == 6) _data6 = record.Data2;
-            if (record.Data1 == 38) _data38 = record.Data2;
-        }
-
-        public readonly OrderedTargetStatePoint Finish(MidiValueTarget target)
-        {
-            double value = target.Kind switch
-            {
-                MidiValueKind.ControlChange or MidiValueKind.BankMsb or MidiValueKind.BankLsb => Required(_control),
-                MidiValueKind.Program => Required(_program),
-                MidiValueKind.PitchBend => Required(_pitch),
-                MidiValueKind.RegisteredParameter or MidiValueKind.NonRegisteredParameter =>
-                    (Required(_data6) << 7) | Required(_data38),
-                MidiValueKind.PitchBendRangeSemitones => Required(_data6),
-                MidiValueKind.PitchBendRangeCents => Required(_data38),
-                _ => throw new InvalidOperationException($"Unsupported target {target}.")
-            };
-            return new(_tick, value, _role, _sequence, _ordinal);
-        }
-
-        private static int Required(int? value) => value
-            ?? throw new InvalidOperationException("A raw MIDI target group is incomplete.");
-    }
-
-    private sealed class TargetRawStateRecordComparer : IComparer<TargetRawStateRecord>
-    {
-        public static readonly TargetRawStateRecordComparer Instance = new();
-        public int Compare(TargetRawStateRecord x, TargetRawStateRecord y)
-        {
-            int group = x.Group.CompareTo(y.Group);
-            return group != 0 ? group : x.Ordinal.CompareTo(y.Ordinal);
-        }
-    }
-
-    private sealed class OrderedTargetStatePointComparer : IComparer<OrderedTargetStatePoint>
-    {
-        public static readonly OrderedTargetStatePointComparer Instance = new();
-        public int Compare(OrderedTargetStatePoint x, OrderedTargetStatePoint y)
-        {
-            int result = x.Tick.CompareTo(y.Tick);
-            if (result == 0) result = x.Role.CompareTo(y.Role);
-            if (result == 0) result = x.Sequence.CompareTo(y.Sequence);
-            return result != 0 ? result : x.Ordinal.CompareTo(y.Ordinal);
+            if (reached != null) source = WithMappingStep(source, reached);
+            diagnostics.Add(new("MIDORA2101", DiagnosticSeverity.Error, error.Message, AddMappingSource(source, error)));
+            result = 0;
+            return false;
         }
     }
 }

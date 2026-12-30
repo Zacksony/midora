@@ -41,6 +41,8 @@ public static class EventInstrumentLibrary
     {
         ArgumentNullException.ThrowIfNull(project);
         ArgumentNullException.ThrowIfNull(source);
+        // Command callers validate in Prepare, before entering their reversible edit.
+        if (copyTimeline is null) MidiParameterRules.ValidateCopy(source, cancellationToken);
         string name = requestedName is null
             ? GenerateUniqueName(project, $"{source.Name} Copy")
             : ValidateUniqueName(project, requestedName, default);

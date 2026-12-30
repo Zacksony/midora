@@ -14,12 +14,13 @@ public static partial class ProjectDomainEditCommands
         ValueCurve curve = FindValueCurve(voice, curveId);
         CurvePointQuerySnapshot source = curve.Points.CreateQuerySnapshot();
         long length = instrument.TemplateLengthTicks;
-        (double minimum, double maximum) = ValueCurveTargetRange(curve.Target);
         using BoundedCurvePointPlan plan = BoundedCurvePointPlan.Transform(source, pointIds,
             _ => transform, resolveCollisions: true, duplicate: false,
             static () => throw new InvalidOperationException("A Value Curve transformation cannot allocate IDs."),
             value =>
             {
+                (double minimum, double maximum) = ValueCurveTargetRange(curve.Target);
+                ValidateCurveBendRange(curve.Target, curve.TargetSettings.Rounding, value.Value);
                 if (value.Tick < 0 || value.Tick == long.MaxValue || !double.IsFinite(value.Value)
                     || !Enum.IsDefined(value.Interpolation)
                     || ((value.Value < minimum || value.Value > maximum) && curve.TargetSettings.Overflow == MappingOverflow.Fail))

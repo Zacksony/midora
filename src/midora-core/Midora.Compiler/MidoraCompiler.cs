@@ -964,9 +964,7 @@ public sealed partial class MidoraCompiler : IDisposable
         RawEventPatternPool rawPatterns = new(storageBudget);
         foreach (Segment segment in new[] { requestedSegment })
         {
-            Dictionary<MidoraId, LogicalParameterLane> lanes = segment.ParameterLanes
-                .Where(value => definitions.ContainsKey(value.ParameterId))
-                .ToDictionary(value => value.ParameterId);
+            using var lanes = new MappingTimelines(segment, storageBudget, cancellationToken);
             foreach (LogicalNoteSnapshotValue note in segment.Notes.CreateQuerySnapshot().EnumerateAll().OrderBy(value => value.StartTick))
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -980,15 +978,11 @@ public sealed partial class MidoraCompiler : IDisposable
                 long instanceStart = checked(logicalGateStart - instrument.PreRollTicks);
                 long segmentEnd = checked(segment.ProjectStartTick + segment.LengthTicks);
                 long gateEnd = AddDurationClamped(logicalGateStart, note.LengthTicks, segmentEnd);
-                Dictionary<MidoraId, double> parameterValues = EvaluateParameters(
-                    definitions,
-                    lanes,
-                    checked(note.StartTick - instrument.PreRollTicks));
                 int instanceSourceOrder = sourceOrder++;
                 RawInstance instance = ExpandInstance(
                     project, track, segment, note, instrument,
                     instanceStart, logicalGateStart, gateEnd, segmentEnd,
-                    parameterValues, definitions, lanes, functions, eventMappingsByVoice,
+                    definitions, lanes, functions, eventMappingsByVoice,
                     instanceSourceOrder, diagnostics,
                     heldPreviewGateOpen,
                     heldPreviewFinalGateLengthTicks,
@@ -1189,13 +1183,7 @@ public sealed partial class MidoraCompiler : IDisposable
             instrument.SubVoices
                 .Select(voice => voice.EventMappings.ToDictionary(value => value.Target))
                 .ToArray();
-        Dictionary<MidoraId, LogicalParameterLane> lanes = segment.ParameterLanes
-            .Where(value => definitions.ContainsKey(value.ParameterId))
-            .ToDictionary(value => value.ParameterId);
-        Dictionary<MidoraId, double> parameterValues = EvaluateParameters(
-            definitions,
-            lanes,
-            checked(note.StartTick - instrument.PreRollTicks));
+        using var lanes = new MappingTimelines(segment, storageBudget, cancellationToken);
         long logicalGateStart = checked(
             segment.ProjectStartTick + (note.StartTick - segment.ContentOffsetTick));
         long segmentEnd = checked(segment.ProjectStartTick + segment.LengthTicks);
@@ -1209,7 +1197,6 @@ public sealed partial class MidoraCompiler : IDisposable
             logicalGateStart,
             replacementGateEnd,
             segmentEnd,
-            parameterValues,
             definitions,
             lanes,
             functions,
@@ -1244,9 +1231,8 @@ public sealed partial class MidoraCompiler : IDisposable
         long logicalGateStart,
         long gateEnd,
         long segmentEnd,
-        Dictionary<MidoraId, double> initialParameters,
         IReadOnlyDictionary<MidoraId, LogicalParameterDefinition> definitions,
-        IReadOnlyDictionary<MidoraId, LogicalParameterLane> lanes,
+        MappingTimelines lanes,
         IReadOnlyDictionary<MidoraId, CSharpMappingFunction> functions,
         IReadOnlyList<Dictionary<TemplateEventMappingTarget, SubVoiceEventMapping>> eventMappingsByVoice,
         int sourceOrder,
@@ -1354,14 +1340,14 @@ public sealed partial class MidoraCompiler : IDisposable
             using RawEventBuffer events = rawPatterns.CreateBuffer(
                 source, ((long)sourceOrder) << 32, cancellationToken);
             RawVoiceState preparedState = rawPatterns.GetVoiceState(project, instrument, voice);
+            using ScalarInputs? scalars = preparedState.Scalars == null
+                ? null : new(preparedState.Scalars, events.Storage, cancellationToken);
             MidiInitialState state = preparedState.InitialState;
-            HashSet<MidiValueTarget> usedTargets = preparedState.UsedTargets;
             HashSet<MidiValueTarget> tickZeroTargets = preparedState.TickZeroTargets;
             EmitReset(
                 events,
                 instanceStart,
-                usedTargets.Where(static target => target.Kind != MidiValueKind.ControlChange
-                    || target.Number != AllSoundOffController),
+                preparedState.RetainedTargets,
                 project.GlobalResetDefaults,
                 source with { Origin = SourceOrigin.ProjectResetDefaults },
                 ref sequence);
@@ -1374,8 +1360,12 @@ public sealed partial class MidoraCompiler : IDisposable
                 ref sequence);
             int root = voice.RootNoteOverride ?? instrument.RootNote;
             int pitchDelta = note.Note - root;
+            using BendInputs? bend = preparedState.Bend == null ? null : new(events);
             EmitVoiceCurves(
                 events,
+                bend,
+                scalars,
+                lanes,
                 instrument,
                 voice,
                 instanceStart,
@@ -1384,6 +1374,7 @@ public sealed partial class MidoraCompiler : IDisposable
                 actualEnd,
                 source,
                 ref sequence,
+                diagnostics,
                 cancellationToken);
             foreach (TemplateEventSnapshotValue templateEvent in rawPatterns.GetOrderedTemplateEvents(voice, cancellationToken))
             {
@@ -1406,6 +1397,15 @@ public sealed partial class MidoraCompiler : IDisposable
                         || (shortNote && instrument.ShortLifecycle == ShortNoteLifecycle.CutAtNoteOff && afterGate)
                         || (releaseTriggered && afterGate && templateEvent.Kind == TemplateEventKind.Note))
                     {
+                        continue;
+                    }
+                    if (templateEvent.Kind == TemplateEventKind.PitchBendRange
+                        || templateEvent.Kind == TemplateEventKind.RegisteredParameter && templateEvent.Number == 0)
+                    {
+                        bool pair = templateEvent.Kind == TemplateEventKind.PitchBendRange;
+                        bend!.Add(tick, templateEvent.Id,
+                            pair ? (templateEvent.Value << 7) | templateEvent.SecondaryValue : templateEvent.Value,
+                            pair ? BendInputKind.TemplatePair : BendInputKind.TemplateWhole);
                         continue;
                     }
                     Dictionary<MidoraId, double> parametersAtTick = EvaluateParameters(
@@ -1445,7 +1445,7 @@ public sealed partial class MidoraCompiler : IDisposable
                             instrument,
                             templateEvent,
                             looping);
-                        EmitTemplateEvent(events, eventMappings, templateEvent, tick, gateEnd, actualEnd,
+                        EmitTemplateEvent(events, scalars, eventMappings, templateEvent, tick, gateEnd, actualEnd,
                             releaseTriggered, pitchDelta, note.Velocity,
                             context, parametersAtTick, envelopesAtTick, functions,
                             source with
@@ -1474,44 +1474,18 @@ public sealed partial class MidoraCompiler : IDisposable
                 }
             }
 
-            EmitEnvelopeEventMappings(
-                events,
-                instrument,
-                voice,
-                voiceIndex,
-                segment,
-                note,
-                state,
-                instanceStart,
-                gateEnd,
-                actualEnd,
-                instanceGateEndLocalTick,
-                mappingGateLength,
-                shortNote,
-                looping,
-                releaseStartLocalTick,
-                usedEnvelopeIds,
-                definitions,
-                lanes,
-                functions,
-                source,
-                ref sequence,
-                diagnostics);
-            EmitParameterMappings(events, instrument, segment, instanceStart, actualEnd, note, pitchDelta,
-                instanceGateEndLocalTick,
-                mappingGateLength,
-                looping,
-                releaseStartLocalTick,
-                usedEnvelopeIds,
-                definitions,
-                lanes,
-                initialParameters,
-                functions, source, ref sequence, diagnostics);
+            VoiceMappingInputs mappingInputs = new(instrument, segment, voice, voiceIndex, note,
+                instanceStart, instanceGateEndLocalTick, mappingGateLength, looping,
+                releaseStartLocalTick, usedEnvelopeIds, definitions, lanes, functions, source);
+            BendParts bendAtStart = bend == null ? BendParts.None :
+                EmitBendState(events, mappingInputs, actualEnd, state, preparedState.Bend!, bend, ref sequence, diagnostics);
+            if (scalars != null)
+                EmitMappedStates(events, mappingInputs, actualEnd, state, scalars, ref sequence, diagnostics);
             voices[voiceIndex] = new RawSubVoice(
                 voice.Id,
                 rawPatterns.Freeze(events, source, ((long)sourceOrder) << 32, cancellationToken),
                 preparedState.RetainedTargets,
-                events.HasSoundingNotes);
+                events.HasSoundingNotes, bendAtStart, preparedState.Bend != null);
         }
 
         MidoraId usageId = track.EventInstrumentUsageId ?? track.Id;
@@ -1526,6 +1500,7 @@ public sealed partial class MidoraCompiler : IDisposable
 
     private void EmitTemplateEvent(
         ICollection<RawMidiEvent> output,
+        ScalarInputs? scalars,
         IReadOnlyDictionary<TemplateEventMappingTarget, SubVoiceEventMapping> eventMappings,
         TemplateEventSnapshotValue value,
         long tick,
@@ -1555,6 +1530,15 @@ public sealed partial class MidoraCompiler : IDisposable
             eventMappings,
             value,
             TemplateEventMappingParameter.SecondaryValue);
+        if (value.Kind != TemplateEventKind.Note)
+        {
+            // A continuous chain runs once over the held value, never a second
+            // time at the discrete event which supplied that value.
+            if (IsContinuous(valueMapping) || value.Kind == TemplateEventKind.Bank && !value.HasBankMsb)
+                valueMapping = null;
+            if (IsContinuous(secondaryMapping) || value.Kind == TemplateEventKind.Bank && !value.HasBankLsb)
+                secondaryMapping = null;
+        }
         int number = ApplyMappedInt(value.Number, numberMapping,
             context with { CurrentParameter = MappingTargetParameterV2.Number, TargetOriginalValue = value.Number },
             parameters, envelopes, functions, 0, 127, value.Number, false);
@@ -1572,9 +1556,7 @@ public sealed partial class MidoraCompiler : IDisposable
             DefaultTemplateValue(value.Kind, number), true);
         int secondary = ApplyMappedInt(value.SecondaryValue, secondaryMapping,
             context with { CurrentParameter = MappingTargetParameterV2.SecondaryValue, TargetOriginalValue = value.SecondaryValue },
-            parameters, envelopes, functions, 0,
-            value.Kind == TemplateEventKind.PitchBendRange ? 99 : 127,
-            value.Kind == TemplateEventKind.PitchBendRange ? 0 : value.SecondaryValue, true);
+            parameters, envelopes, functions, 0, 127, value.SecondaryValue, true);
         SourceReference numberSource = AddFinalMappingStepSource(source, numberMapping?.Steps);
         SourceReference valueSource = AddFinalMappingStepSource(source, valueMapping?.Steps);
         SourceReference secondarySource = AddFinalMappingStepSource(source, secondaryMapping?.Steps);
@@ -1620,41 +1602,26 @@ public sealed partial class MidoraCompiler : IDisposable
                     output.Add(RawMidiEvent.NoteOff(offTick, number, sequence++, noteSource with { Tick = offTick }));
                 }
                 break;
-            case TemplateEventKind.ControlChange:
-                output.Add(RawMidiEvent.Control(tick, number, eventValue, CanonicalEventRole.ControlChange, sequence++, valueSource));
-                break;
             case TemplateEventKind.Bank:
                 if (value.HasBankMsb)
-                {
-                    output.Add(RawMidiEvent.Control(tick, 0, eventValue, CanonicalEventRole.Bank, sequence++, valueSource));
-                }
+                    EmitOrHold(output, scalars, tick, MidiValueTarget.BankMsb, eventValue, valueSource, ref sequence);
                 if (value.HasBankLsb)
-                {
-                    output.Add(RawMidiEvent.Control(tick, 32, secondary, CanonicalEventRole.Bank, sequence++, secondarySource));
-                }
+                    EmitOrHold(output, scalars, tick, MidiValueTarget.BankLsb, secondary, secondarySource, ref sequence);
                 break;
-            case TemplateEventKind.Program:
-                output.Add(RawMidiEvent.Program(tick, eventValue, sequence++, valueSource));
-                break;
-            case TemplateEventKind.PitchBend:
-                output.Add(RawMidiEvent.PitchBend(tick, eventValue, sequence++, valueSource));
-                break;
-            case TemplateEventKind.RegisteredParameter:
-                EmitParameter(output, tick, true, number, eventValue, valueSource, ref sequence);
-                break;
-            case TemplateEventKind.NonRegisteredParameter:
-                EmitParameter(output, tick, false, number, eventValue, valueSource, ref sequence);
-                break;
-            case TemplateEventKind.PitchBendRange:
-                EmitPitchBendRange(
-                    output,
-                    tick,
-                    eventValue,
-                    Math.Clamp(secondary, 0, 99),
-                    valueSource,
-                    ref sequence);
+            default:
+                var key = TemplateEventMappingTarget.Create(value.Kind, number, TemplateEventMappingParameter.Value);
+                if (!TemplateEventMidiTargets.TryFromMappingTarget(key, out MidiValueTarget target))
+                    throw new InvalidOperationException("A template event has no MIDI value target.");
+                EmitOrHold(output, scalars, tick, target, eventValue, valueSource, ref sequence);
                 break;
         }
+    }
+
+    private static void EmitOrHold(ICollection<RawMidiEvent> output, ScalarInputs? scalars,
+        long tick, MidiValueTarget target, int value, SourceReference source, ref long sequence)
+    {
+        if (scalars?.Capture(target, tick, value, source.SourceEventId, curve: false) != true)
+            EmitTarget(output, tick, target, value, source, ref sequence);
     }
 
     private static bool ShouldSustainNoteAcrossLoop(
@@ -1722,22 +1689,21 @@ public sealed partial class MidoraCompiler : IDisposable
         ValueMappingStep? step = chain is { IsEnabled: true }
             ? chain.LastOrDefault(value => value.IsEnabled)
             : null;
-        return step is null
-            ? source
-            : source with
-            {
-                MappingStepId = step.Id,
-                MappingFunctionId = step.MappingFunctionId ?? default,
-                LogicalParameterId = step.LogicalParameterId ?? source.LogicalParameterId,
-                EnvelopeId = step.EnvelopeId ?? default
-            };
+        return step is null ? source : WithMappingStep(source, step);
     }
+
+    private static SourceReference WithMappingStep(SourceReference source, ValueMappingStep step) => source with
+    {
+        MappingStepId = step.Id,
+        MappingFunctionId = step.MappingFunctionId ?? default,
+        LogicalParameterId = step.LogicalParameterId ?? source.LogicalParameterId,
+        EnvelopeId = step.EnvelopeId ?? default
+    };
 
     private static int DefaultTemplateValue(TemplateEventKind kind, int number) => kind switch
     {
         // Keep the existing template mapping fallbacks for unrelated controllers.
         TemplateEventKind.ControlChange when number == 74 => MidiValueTargetDefaults.GetControllerDefaultValue(number),
-        TemplateEventKind.PitchBendRange => 2,
         _ => 0
     };
 
@@ -1817,24 +1783,9 @@ public sealed partial class MidoraCompiler : IDisposable
         {
             output.Add(RawMidiEvent.Program(tick, state.Program ?? 0, sequence++, source, CanonicalEventRole.InitialState));
         }
-        bool suppressSemitones = suppressedTargets.Contains(MidiValueTarget.PitchBendRangeSemitones);
-        bool suppressCents = suppressedTargets.Contains(MidiValueTarget.PitchBendRangeCents);
-        if (!suppressSemitones && !suppressCents)
+        if (!suppressedTargets.Contains(MidiValueTarget.PitchBendRangeSemitones))
         {
             EmitPitchBendRange(output, tick, state.PitchBendRangeSemitones ?? 2, state.PitchBendRangeCents ?? 0, source, ref sequence, CanonicalEventRole.InitialState);
-        }
-        else
-        {
-            if (!suppressSemitones)
-            {
-                EmitPitchBendRangeComponent(output, tick, true, state.PitchBendRangeSemitones ?? 2,
-                    source, ref sequence, CanonicalEventRole.InitialState);
-            }
-            if (!suppressCents)
-            {
-                EmitPitchBendRangeComponent(output, tick, false, state.PitchBendRangeCents ?? 0,
-                    source, ref sequence, CanonicalEventRole.InitialState);
-            }
         }
         foreach ((int controller, int value) in state.Controllers.OrderBy(value => value.Key))
         {
@@ -1863,6 +1814,13 @@ public sealed partial class MidoraCompiler : IDisposable
         }
     }
 
+    private static int EffectiveBendRange(MidiInitialState state)
+    {
+        int packed = state.RegisteredParameters.GetValueOrDefault(0, MidiParameterRules.DefaultBendRange);
+        return ((state.PitchBendRangeSemitones ?? (packed >> 7)) << 7)
+            | (state.PitchBendRangeCents ?? (packed & 127));
+    }
+
     private static MidiInitialState MergeState(params MidiInitialState[] states)
     {
         MidiInitialState result = new();
@@ -1872,6 +1830,11 @@ public sealed partial class MidoraCompiler : IDisposable
             result.BankLsb = state.BankLsb ?? result.BankLsb;
             result.Program = state.Program ?? result.Program;
             result.PitchBend = state.PitchBend ?? result.PitchBend;
+            if (state.RegisteredParameters.TryGetValue(0, out int packed))
+            {
+                result.PitchBendRangeSemitones = packed >> 7;
+                result.PitchBendRangeCents = packed & 127;
+            }
             result.PitchBendRangeSemitones = state.PitchBendRangeSemitones ?? result.PitchBendRangeSemitones;
             result.PitchBendRangeCents = state.PitchBendRangeCents ?? result.PitchBendRangeCents;
             foreach ((int controller, int value) in state.Controllers)
@@ -1880,7 +1843,7 @@ public sealed partial class MidoraCompiler : IDisposable
             }
             foreach ((int parameter, int value) in state.RegisteredParameters)
             {
-                result.RegisteredParameters[parameter] = value;
+                if (parameter != 0) result.RegisteredParameters[parameter] = value;
             }
             foreach ((int parameter, int value) in state.NonRegisteredParameters)
             {
@@ -1892,6 +1855,9 @@ public sealed partial class MidoraCompiler : IDisposable
 
     private static void EmitVoiceCurves(
         ICollection<RawMidiEvent> output,
+        BendInputs? bend,
+        ScalarInputs? scalars,
+        MappingTimelines timelines,
         EventInstrument instrument,
         SubVoice voice,
         long projectStart,
@@ -1900,15 +1866,13 @@ public sealed partial class MidoraCompiler : IDisposable
         long actualEnd,
         SourceReference source,
         ref long sequence,
+        List<CompilerDiagnostic> diagnostics,
         CancellationToken cancellationToken)
     {
         foreach (ValueCurve curve in voice.Curves.OrderBy(value => value.Target.Kind).ThenBy(value => value.Target.Number))
         {
-            CurvePointSnapshotValue[] points = curve.Points.CreateQuerySnapshot().EnumerateAll().OrderBy(value => value.Tick).ToArray();
-            if (points.Length == 0)
-            {
-                continue;
-            }
+            if (curve.Points.Count == 0) continue;
+            OrderedPoints points = timelines.Get(curve.Points);
             int? previousOutputValue = null;
             for (long localTick = 0; projectStart + localTick < actualEnd; localTick++)
             {
@@ -1918,17 +1882,36 @@ public sealed partial class MidoraCompiler : IDisposable
                     localTick,
                     instanceGateEndLocalTick,
                     looping);
-                if (templateTick < points[0].Tick || templateTick >= instrument.TemplateLengthTicks)
-                {
+                if (templateTick >= instrument.TemplateLengthTicks || !points.TryCurve(templateTick, out double value))
                     continue;
+                int normalized;
+                try
+                {
+                    normalized = NormalizeTargetValue(curve.Target, value, curve.TargetSettings);
                 }
-                double value = EvaluateCurve(points, templateTick, 0);
-                int normalized = NormalizeTargetValue(curve.Target, value, curve.TargetSettings);
+                catch (Exception error) when (error is MappingException or OverflowException)
+                {
+                    diagnostics.Add(new("MIDORA2101", DiagnosticSeverity.Error, error.Message,
+                        source with { Tick = projectStart + localTick, ValueCurveId = curve.Id, Origin = SourceOrigin.ValueCurve }));
+                    break;
+                }
                 if (previousOutputValue == normalized)
                 {
                     continue;
                 }
                 previousOutputValue = normalized;
+                if (IsBendScalar(curve.Target))
+                {
+                    bend!.Add(projectStart + localTick, curve.Id, normalized, curve.Target.Kind switch
+                    {
+                        MidiValueKind.PitchBendRangeSemitones => BendInputKind.CurveSemi,
+                        MidiValueKind.PitchBendRangeCents => BendInputKind.CurveCent,
+                        _ => BendInputKind.CurveWhole
+                    });
+                    continue;
+                }
+                if (scalars?.Capture(curve.Target, projectStart + localTick, normalized, curve.Id, curve: true) == true)
+                    continue;
                 EmitTarget(output, projectStart + localTick, curve.Target, normalized,
                     source with
                     {
@@ -1937,311 +1920,6 @@ public sealed partial class MidoraCompiler : IDisposable
                         Origin = SourceOrigin.ValueCurve
                     },
                     ref sequence);
-            }
-        }
-    }
-
-    private void EmitEnvelopeEventMappings(
-        RawEventBuffer output,
-        EventInstrument instrument,
-        SubVoice voice,
-        int voiceIndex,
-        Segment segment,
-        LogicalNoteSnapshotValue note,
-        MidiInitialState initialState,
-        long projectStart,
-        long gateEnd,
-        long actualEnd,
-        long instanceGateEndLocalTick,
-        long mappingGateLength,
-        bool shortNote,
-        bool looping,
-        long? releaseStartLocalTick,
-        IReadOnlySet<MidoraId> usedEnvelopeIds,
-        IReadOnlyDictionary<MidoraId, LogicalParameterDefinition> definitions,
-        IReadOnlyDictionary<MidoraId, LogicalParameterLane> lanes,
-        IReadOnlyDictionary<MidoraId, CSharpMappingFunction> functions,
-        SourceReference source,
-        ref long sequence,
-        List<CompilerDiagnostic> diagnostics)
-    {
-        int root = voice.RootNoteOverride ?? instrument.RootNote;
-        int pitchDelta = note.Note - root;
-        foreach (SubVoiceEventMapping mapping in voice.EventMappings
-            .Where(static value => value.Steps.IsEnabled
-                && value.Steps.Any(step => step.IsEnabled
-                    && step.Source == MappingSource.Envelope))
-            .OrderBy(static value => value.Target.EventKind)
-            .ThenBy(static value => value.Target.EventNumber)
-            .ThenBy(static value => value.Target.Parameter))
-        {
-            if (!TryGetStatefulEventMappingTarget(mapping.Target, out MidiValueTarget target))
-            {
-                continue;
-            }
-
-            using CompilerValueStore<EventMappingStatePoint> rawState = BuildBoundedEnvelopeRawState(
-                output, instrument, voice, mapping.Target, projectStart, gateEnd, actualEnd,
-                instanceGateEndLocalTick, shortNote, looping);
-            using IEnumerator<EventMappingStatePoint> rawStateReader = rawState
-                .Enumerate(false, output.CancellationToken).GetEnumerator();
-            bool hasRawState = rawStateReader.MoveNext();
-
-            double currentRawValue = GetInitialTargetValue(initialState, target);
-            MidoraId currentEventId = default;
-            int? previousOutputValue = null;
-            ValueMappingStep? outputStep = mapping.Steps.LastOrDefault(static step => step.IsEnabled);
-            for (long tick = projectStart; tick < actualEnd; tick++)
-            {
-                if ((tick & 255) == 0) output.CancellationToken.ThrowIfCancellationRequested();
-                long localTick = tick - projectStart;
-                while (hasRawState && rawStateReader.Current.LocalTick <= localTick)
-                {
-                    EventMappingStatePoint point = rawStateReader.Current;
-                    currentRawValue = point.Value;
-                    currentEventId = point.SourceEventId;
-                    hasRawState = rawStateReader.MoveNext();
-                }
-                long contentTick = checked(
-                    segment.ContentOffsetTick + (tick - segment.ProjectStartTick));
-                IReadOnlyDictionary<MidoraId, double> parameters = EvaluateParameters(
-                    definitions,
-                    lanes,
-                    contentTick);
-                IReadOnlyDictionary<MidoraId, double> envelopes = EvaluateEnvelopes(
-                    instrument,
-                    localTick,
-                    releaseStartLocalTick,
-                    usedEnvelopeIds);
-                long templateTick = MapInstanceTickToTemplate(
-                    instrument,
-                    localTick,
-                    instanceGateEndLocalTick,
-                    looping);
-                MappingContextV2 context = new(
-                    currentRawValue,
-                    note.Note,
-                    note.Velocity,
-                    mappingGateLength,
-                    pitchDelta,
-                    templateTick,
-                    tick,
-                    mapping.Target.EventNumber,
-                    MappingEngine.Round(currentRawValue, MappingRounding.Round))
-                {
-                    EffectiveRootNote = root,
-                    CurrentParameter = mapping.Target.Parameter switch
-                    {
-                        TemplateEventMappingParameter.SecondaryValue =>
-                            MappingTargetParameterV2.SecondaryValue,
-                        _ => MappingTargetParameterV2.Value
-                    },
-                    CurrentEventId = currentEventId == default
-                        ? default
-                        : ToMappingId(currentEventId),
-                    CurrentEventKind = ToMappingEventKind(mapping.Target.EventKind),
-                    TargetOriginalValue = currentRawValue,
-                    SegmentLocalTick = contentTick,
-                    TrackId = ToMappingId(source.TrackId),
-                    SegmentId = ToMappingId(source.SegmentId),
-                    SubVoiceId = ToMappingId(voice.Id),
-                    SubVoiceName = voice.Name,
-                    SubVoiceIndex = voiceIndex,
-                    SubVoiceEffectiveRootNote = root,
-                    EventInstrumentId = ToMappingId(instrument.Id),
-                    EventInstrumentName = instrument.Name,
-                    EventInstrumentRootNote = instrument.RootNote
-                };
-                try
-                {
-                    double mapped = _mapping.Apply(
-                        currentRawValue,
-                        mapping.Steps,
-                        context,
-                        parameters,
-                        envelopes,
-                        functions,
-                        TargetMinimum(target),
-                        TargetMaximum(target),
-                        DefaultTargetValue(target),
-                        mapping.TargetSettings.Overflow,
-                        allowClamp: true);
-                    int normalized = NormalizeTargetValue(target, mapped, mapping.TargetSettings);
-                    if (previousOutputValue == normalized)
-                    {
-                        continue;
-                    }
-                    previousOutputValue = normalized;
-                    EmitTarget(output, tick, target, normalized, source with
-                    {
-                        Tick = tick,
-                        SourceEventId = currentEventId,
-                        MappingStepId = outputStep?.Id ?? default,
-                        MappingFunctionId = outputStep?.MappingFunctionId ?? default,
-                        LogicalParameterId = outputStep?.LogicalParameterId ?? default,
-                        EnvelopeId = outputStep?.EnvelopeId ?? default,
-                        Origin = currentEventId == default
-                            ? SourceOrigin.MergedInitialState
-                            : SourceOrigin.TemplateEvent
-                    }, ref sequence);
-                }
-                catch (Exception exception) when (exception is MappingException or OverflowException)
-                {
-                    SourceReference failureSource = source with
-                    {
-                        Tick = tick,
-                        SourceEventId = currentEventId,
-                        Origin = SourceOrigin.TemplateEvent
-                    };
-                    diagnostics.Add(new(
-                        "MIDORA2101",
-                        DiagnosticSeverity.Error,
-                        exception.Message,
-                        AddMappingSource(failureSource, exception)));
-                    break;
-                }
-            }
-        }
-    }
-
-    private void EmitParameterMappings(
-        RawEventBuffer output,
-        EventInstrument instrument,
-        Segment segment,
-        long projectStart,
-        long actualEnd,
-        LogicalNoteSnapshotValue note,
-        int pitchDelta,
-        long instanceGateEndLocalTick,
-        long mappingGateLength,
-        bool looping,
-        long? releaseStartLocalTick,
-        IReadOnlySet<MidoraId> usedEnvelopeIds,
-        IReadOnlyDictionary<MidoraId, LogicalParameterDefinition> definitions,
-        IReadOnlyDictionary<MidoraId, LogicalParameterLane> lanes,
-        IReadOnlyDictionary<MidoraId, double> initialParameters,
-        IReadOnlyDictionary<MidoraId, CSharpMappingFunction> functions,
-        SourceReference source,
-        ref long sequence,
-        List<CompilerDiagnostic> diagnostics)
-    {
-        _ = initialParameters;
-        int targetVoiceIndex = instrument.SubVoices.FindIndex(voice => voice.Id == source.SubVoiceId);
-        SubVoice targetVoice = instrument.SubVoices[targetVoiceIndex];
-        int targetVoiceRoot = targetVoice.RootNoteOverride ?? instrument.RootNote;
-        foreach (IGrouping<MidiValueTarget, LogicalParameterMapping> group in instrument.ParameterMappings
-            .Where(value => value.Steps.IsEnabled && value.SubVoiceId == source.SubVoiceId)
-            .GroupBy(value => value.Target)
-            .OrderBy(value => value.Key.Kind).ThenBy(value => value.Key.Number))
-        {
-            LogicalParameterMapping[] mappings = group.ToArray();
-            MidiIntegerTargetSettings targetSettings = mappings[0].TargetSettings;
-            double baseValue = DefaultTargetValue(group.Key);
-            using CompilerValueStore<TargetStatePoint> rawState = BuildBoundedTargetStateTimeline(output, group.Key);
-            using IEnumerator<TargetStatePoint> rawStateReader = rawState
-                .Enumerate(false, output.CancellationToken).GetEnumerator();
-            bool hasRawState = rawStateReader.MoveNext();
-            double currentRawValue = baseValue;
-            int? previousOutputValue = null;
-            LogicalParameterMapping? currentMapping = null;
-            for (long tick = projectStart; tick < actualEnd; tick++)
-            {
-                if ((tick & 255) == 0) output.CancellationToken.ThrowIfCancellationRequested();
-                while (hasRawState && rawStateReader.Current.Tick <= tick)
-                {
-                    currentRawValue = rawStateReader.Current.Value;
-                    hasRawState = rawStateReader.MoveNext();
-                }
-                long contentTick = checked(
-                    segment.ContentOffsetTick + (tick - segment.ProjectStartTick));
-                Dictionary<MidoraId, double> parameters = EvaluateParameters(definitions, lanes, contentTick);
-                Dictionary<MidoraId, double> envelopes = EvaluateEnvelopes(
-                    instrument, tick - projectStart, releaseStartLocalTick, usedEnvelopeIds);
-                double current = currentRawValue;
-                currentMapping = null;
-                try
-                {
-                    foreach (LogicalParameterMapping mapping in mappings)
-                    {
-                        currentMapping = mapping;
-                        double logical = parameters[mapping.ParameterId];
-                        long instanceTick = tick - projectStart;
-                        long templateTick = MapInstanceTickToTemplate(
-                            instrument,
-                            instanceTick,
-                            instanceGateEndLocalTick,
-                            looping);
-                        MappingContextV2 context = new(
-                            current,
-                            note.Note,
-                            note.Velocity,
-                            mappingGateLength,
-                            pitchDelta,
-                            templateTick,
-                            tick,
-                            0,
-                            0)
-                        {
-                            EffectiveRootNote = targetVoiceRoot,
-                            CurrentParameter = MappingTargetParameterV2.LogicalParameterOutput,
-                            CurrentEventKind = ToMappingEventKind(group.Key.Kind),
-                            LogicalParameterId = ToMappingId(mapping.ParameterId),
-                            LogicalParameterName = definitions[mapping.ParameterId].Name,
-                            LogicalParameterValue = logical,
-                            TargetOriginalValue = currentRawValue,
-                            SegmentLocalTick = contentTick,
-                            TrackId = ToMappingId(source.TrackId),
-                            SegmentId = ToMappingId(source.SegmentId),
-                            SubVoiceId = ToMappingId(source.SubVoiceId),
-                            SubVoiceName = targetVoice.Name,
-                            SubVoiceIndex = targetVoiceIndex,
-                            SubVoiceEffectiveRootNote = targetVoiceRoot,
-                            EventInstrumentId = ToMappingId(instrument.Id),
-                            EventInstrumentName = instrument.Name,
-                            EventInstrumentRootNote = instrument.RootNote
-                        };
-                        IReadOnlyList<ValueMappingStep> steps = mapping.Steps;
-                        current = steps.Count == 0 || !steps.Any(item => item.IsEnabled)
-                            ? logical
-                            : _mapping.Apply(current, steps, context, parameters, envelopes, functions,
-                                TargetMinimum(group.Key), TargetMaximum(group.Key),
-                                DefaultTargetValue(group.Key), mapping.TargetSettings.Overflow, true);
-                    }
-                    int normalized = NormalizeTargetValue(group.Key, current, targetSettings);
-                    if (previousOutputValue != normalized)
-                    {
-                        previousOutputValue = normalized;
-                        LogicalParameterMapping outputMapping = mappings[^1];
-                        ValueMappingStep? outputStep = outputMapping.Steps
-                            .LastOrDefault(step => step.IsEnabled);
-                        EmitTarget(output, tick, group.Key, normalized, source with
-                        {
-                            Tick = tick,
-                            LogicalParameterId = outputMapping.ParameterId,
-                            LogicalParameterMappingId = outputMapping.Id,
-                            MappingStepId = outputStep?.Id ?? default,
-                            MappingFunctionId = outputStep?.MappingFunctionId ?? default,
-                            Origin = SourceOrigin.LogicalParameterMapping
-                        }, ref sequence,
-                            CanonicalEventRole.LogicalParameter);
-                    }
-                }
-                catch (Exception exception) when (exception is MappingException or OverflowException)
-                {
-                    SourceReference failureSource = source with
-                    {
-                        Tick = tick,
-                        LogicalParameterId = currentMapping?.ParameterId ?? default,
-                        LogicalParameterMappingId = currentMapping?.Id ?? default,
-                        Origin = SourceOrigin.LogicalParameterMapping
-                    };
-                    diagnostics.Add(new(
-                        "MIDORA2102",
-                        DiagnosticSeverity.Error,
-                        exception.Message,
-                        AddMappingSource(failureSource, exception)));
-                    break;
-                }
             }
         }
     }
@@ -2360,15 +2038,13 @@ public sealed partial class MidoraCompiler : IDisposable
 
     private static Dictionary<MidoraId, double> EvaluateParameters(
         IReadOnlyDictionary<MidoraId, LogicalParameterDefinition> definitions,
-        IReadOnlyDictionary<MidoraId, LogicalParameterLane> lanes,
+        MappingTimelines lanes,
         long contentTick)
     {
         Dictionary<MidoraId, double> result = new(definitions.Count);
         foreach ((MidoraId id, LogicalParameterDefinition definition) in definitions)
         {
-            double value = lanes.TryGetValue(id, out LogicalParameterLane? lane)
-                ? EvaluateStepCurve(lane.Points, contentTick, definition.DefaultValue)
-                : definition.DefaultValue;
+            double value = lanes.Step(id, contentTick, definition.DefaultValue);
             value = definition.Type switch
             {
                 LogicalParameterType.Integer or LogicalParameterType.Enum =>
@@ -2378,66 +2054,6 @@ public sealed partial class MidoraCompiler : IDisposable
             result.Add(id, Math.Clamp(value, definition.Minimum, definition.Maximum));
         }
         return result;
-    }
-
-    private static double EvaluateStepCurve(
-        CurvePointCollection unsorted,
-        long tick,
-        double defaultValue)
-    {
-        if (unsorted.Count == 0) return defaultValue;
-        CurvePointSnapshotValue? winner = null;
-        foreach (CurvePointSnapshotValue point in unsorted.CreateQuerySnapshot().EnumerateAll())
-        {
-            if (point.Tick <= tick
-                && (winner is null || point.Tick > winner.Value.Tick))
-            {
-                winner = point;
-            }
-        }
-        return winner?.Value ?? defaultValue;
-    }
-
-    private static double EvaluateCurve(IReadOnlyList<CurvePointSnapshotValue> unsorted, long tick, double defaultValue)
-    {
-        if (unsorted.Count == 0)
-        {
-            return defaultValue;
-        }
-        IReadOnlyList<CurvePointSnapshotValue> points = unsorted;
-        for (int i = 1; i < unsorted.Count; i++)
-        {
-            if (unsorted[i].Tick < unsorted[i - 1].Tick)
-            {
-                points = unsorted.OrderBy(value => value.Tick).ToArray();
-                break;
-            }
-        }
-        if (tick < points[0].Tick)
-        {
-            return defaultValue;
-        }
-        int low = 0;
-        int high = points.Count - 1;
-        while (low < high)
-        {
-            int middle = (low + high + 1) >> 1;
-            if (points[middle].Tick <= tick)
-            {
-                low = middle;
-            }
-            else
-            {
-                high = middle - 1;
-            }
-        }
-        CurvePointSnapshotValue left = points[low];
-        if (low == points.Count - 1 || left.Interpolation == CurveInterpolation.Step)
-        {
-            return left.Value;
-        }
-        CurvePointSnapshotValue right = points[low + 1];
-        return Interpolate(left.Value, right.Value, tick - left.Tick, right.Tick - left.Tick);
     }
 
     private static void EmitTarget(
@@ -2503,7 +2119,10 @@ public sealed partial class MidoraCompiler : IDisposable
                 throw new MappingException($"Target value {value} is outside [{minimum}, {maximum}].");
             }
         }
-        return MappingEngine.Round(value, settings.Rounding);
+        int rounded = MappingEngine.Round(value, settings.Rounding);
+        if (MidiParameterRules.IsBendRange(target) && !MidiParameterRules.IsValidBendRange(rounded))
+            throw new MappingException(MidiParameterRules.InvalidBendRangeMessage);
+        return rounded;
     }
 
     private static double DefaultTargetValue(MidiValueTarget target) =>
@@ -2520,6 +2139,7 @@ public sealed partial class MidoraCompiler : IDisposable
             MidiValueKind.BankLsb => state.BankLsb ?? DefaultTargetValue(target),
             MidiValueKind.Program => state.Program ?? DefaultTargetValue(target),
             MidiValueKind.PitchBend => state.PitchBend ?? DefaultTargetValue(target),
+            MidiValueKind.RegisteredParameter when target.Number == 0 => EffectiveBendRange(state),
             MidiValueKind.RegisteredParameter => state.RegisteredParameters.TryGetValue(target.Number, out int value)
                 ? value
                 : DefaultTargetValue(target),
@@ -2531,91 +2151,6 @@ public sealed partial class MidoraCompiler : IDisposable
             MidiValueKind.PitchBendRangeCents =>
                 state.PitchBendRangeCents ?? DefaultTargetValue(target),
             _ => DefaultTargetValue(target)
-        };
-
-    private static bool TryGetStatefulEventMappingTarget(
-        TemplateEventMappingTarget mappingTarget,
-        out MidiValueTarget target)
-    {
-        switch (mappingTarget)
-        {
-            case
-            {
-                EventKind: TemplateEventKind.ControlChange,
-                Parameter: TemplateEventMappingParameter.Value
-            }:
-                target = MidiValueTarget.ControlChange(mappingTarget.EventNumber);
-                return true;
-            case
-            {
-                EventKind: TemplateEventKind.Bank,
-                Parameter: TemplateEventMappingParameter.Value
-            }:
-                target = MidiValueTarget.BankMsb;
-                return true;
-            case
-            {
-                EventKind: TemplateEventKind.Bank,
-                Parameter: TemplateEventMappingParameter.SecondaryValue
-            }:
-                target = MidiValueTarget.BankLsb;
-                return true;
-            case
-            {
-                EventKind: TemplateEventKind.Program,
-                Parameter: TemplateEventMappingParameter.Value
-            }:
-                target = MidiValueTarget.Program;
-                return true;
-            case
-            {
-                EventKind: TemplateEventKind.PitchBend,
-                Parameter: TemplateEventMappingParameter.Value
-            }:
-                target = MidiValueTarget.PitchBend;
-                return true;
-            case
-            {
-                EventKind: TemplateEventKind.RegisteredParameter,
-                Parameter: TemplateEventMappingParameter.Value
-            }:
-                target = MidiValueTarget.Rpn(mappingTarget.EventNumber);
-                return true;
-            case
-            {
-                EventKind: TemplateEventKind.NonRegisteredParameter,
-                Parameter: TemplateEventMappingParameter.Value
-            }:
-                target = MidiValueTarget.Nrpn(mappingTarget.EventNumber);
-                return true;
-            case
-            {
-                EventKind: TemplateEventKind.PitchBendRange,
-                Parameter: TemplateEventMappingParameter.Value
-            }:
-                target = MidiValueTarget.PitchBendRangeSemitones;
-                return true;
-            case
-            {
-                EventKind: TemplateEventKind.PitchBendRange,
-                Parameter: TemplateEventMappingParameter.SecondaryValue
-            }:
-                target = MidiValueTarget.PitchBendRangeCents;
-                return true;
-            default:
-                target = default;
-                return false;
-        }
-    }
-
-    private static int GetOriginalEventMappingValue(
-        TemplateEventMappingTarget mappingTarget,
-        TemplateEventSnapshotValue value) => mappingTarget.Parameter switch
-        {
-            TemplateEventMappingParameter.Value => value.Value,
-            TemplateEventMappingParameter.SecondaryValue => value.SecondaryValue,
-            TemplateEventMappingParameter.Number => value.Number,
-            _ => throw new ArgumentOutOfRangeException(nameof(mappingTarget))
         };
 
     private static double TargetMinimum(MidiValueTarget target) => target.Kind == MidiValueKind.PitchBend ? -8192 : 0;
@@ -2638,13 +2173,14 @@ public sealed partial class MidoraCompiler : IDisposable
         CanonicalEventRole role = CanonicalEventRole.Parameter)
     {
         long group = sequence;
-        long targetKey = (registered ? RpnTargetKeyBase : NrpnTargetKeyBase) + parameter;
+        long targetKey = registered && parameter == 0 ? PitchBendRangeTargetKey :
+            (registered ? RpnTargetKeyBase : NrpnTargetKeyBase) + parameter;
         output.Add(RawMidiEvent.Control(tick, registered ? 101 : 99, (parameter >> 7) & 127, role, sequence++, source, targetKey, group));
         output.Add(RawMidiEvent.Control(tick, registered ? 100 : 98, parameter & 127, role, sequence++, source, targetKey, group));
         output.Add(RawMidiEvent.Control(tick, 6, (value >> 7) & 127, role, sequence++, source, targetKey, group));
         output.Add(RawMidiEvent.Control(tick, 38, value & 127, role, sequence++, source, targetKey, group));
-        output.Add(RawMidiEvent.Control(tick, registered ? 101 : 99, 127, role, sequence++, source, targetKey, group));
-        output.Add(RawMidiEvent.Control(tick, registered ? 100 : 98, 127, role, sequence++, source, targetKey, group));
+        output.Add(RawMidiEvent.Control(tick, 101, 127, role, sequence++, source, targetKey, group));
+        output.Add(RawMidiEvent.Control(tick, 100, 127, role, sequence++, source, targetKey, group));
     }
 
     private static void EmitPitchBendRange(
@@ -2654,13 +2190,14 @@ public sealed partial class MidoraCompiler : IDisposable
         int cents,
         SourceReference source,
         ref long sequence,
-        CanonicalEventRole role = CanonicalEventRole.Parameter)
+        CanonicalEventRole role = CanonicalEventRole.Parameter,
+        SourceReference? centsSource = null)
     {
         long group = sequence;
         output.Add(RawMidiEvent.Control(tick, 101, 0, role, sequence++, source, PitchBendRangeTargetKey, group));
         output.Add(RawMidiEvent.Control(tick, 100, 0, role, sequence++, source, PitchBendRangeTargetKey, group));
         output.Add(RawMidiEvent.Control(tick, 6, semitones, role, sequence++, source, PitchBendRangeTargetKey, group));
-        output.Add(RawMidiEvent.Control(tick, 38, cents, role, sequence++, source, PitchBendRangeTargetKey, group));
+        output.Add(RawMidiEvent.Control(tick, 38, cents, role, sequence++, centsSource ?? source, PitchBendRangeTargetKey, group));
         output.Add(RawMidiEvent.Control(tick, 101, 127, role, sequence++, source, PitchBendRangeTargetKey, group));
         output.Add(RawMidiEvent.Control(tick, 100, 127, role, sequence++, source, PitchBendRangeTargetKey, group));
     }
@@ -2705,20 +2242,6 @@ public sealed partial class MidoraCompiler : IDisposable
 
     private static long ControlTargetKey(int controller) => ControlTargetKeyBase + controller;
 
-    private static long SemanticTargetForTarget(MidiValueTarget target) => target.Kind switch
-    {
-        MidiValueKind.ControlChange => ControlTargetKey(target.Number),
-        MidiValueKind.BankMsb => ControlTargetKey(0),
-        MidiValueKind.BankLsb => ControlTargetKey(32),
-        MidiValueKind.Program => ProgramTargetKey,
-        MidiValueKind.PitchBend => PitchBendTargetKey,
-        MidiValueKind.RegisteredParameter => RpnTargetKeyBase + target.Number,
-        MidiValueKind.NonRegisteredParameter => NrpnTargetKeyBase + target.Number,
-        MidiValueKind.PitchBendRangeSemitones => PitchBendRangeSemitoneTargetKey,
-        MidiValueKind.PitchBendRangeCents => PitchBendRangeCentsTargetKey,
-        _ => long.MinValue
-    };
-
     private static long SemanticTargetForMessage(MidiMessage message) => message.MessageType switch
     {
         MidiMessageType.ControlChange => ControlTargetKey(message.Byte1),
@@ -2748,15 +2271,14 @@ public sealed partial class MidoraCompiler : IDisposable
     private static HashSet<MidiValueTarget> CollectUsedTargets(
         EventInstrument instrument,
         SubVoice voice,
-        MidiInitialState explicitState)
+        MidiInitialState explicitState,
+        out bool hasBendEdits)
     {
         HashSet<MidiValueTarget> result = [];
         if (explicitState.BankMsb.HasValue) result.Add(MidiValueTarget.BankMsb);
         if (explicitState.BankLsb.HasValue) result.Add(MidiValueTarget.BankLsb);
         if (explicitState.Program.HasValue) result.Add(MidiValueTarget.Program);
         if (explicitState.PitchBend.HasValue) result.Add(MidiValueTarget.PitchBend);
-        if (explicitState.PitchBendRangeSemitones.HasValue) result.Add(MidiValueTarget.PitchBendRangeSemitones);
-        if (explicitState.PitchBendRangeCents.HasValue) result.Add(MidiValueTarget.PitchBendRangeCents);
         foreach (int controller in explicitState.Controllers.Keys) result.Add(MidiValueTarget.ControlChange(controller));
         foreach (int parameter in explicitState.RegisteredParameters.Keys) result.Add(MidiValueTarget.Rpn(parameter));
         foreach (int parameter in explicitState.NonRegisteredParameters.Keys) result.Add(MidiValueTarget.Nrpn(parameter));
@@ -2767,6 +2289,15 @@ public sealed partial class MidoraCompiler : IDisposable
         {
             result.Add(mapping.Target);
         }
+        foreach (SubVoiceEventMapping chain in voice.EventMappings)
+            if (IsContinuous(chain) && TemplateEventMidiTargets.TryFromMappingTarget(chain.Target, out var target))
+                result.Add(target);
+        // One advanced state participates in the Reset closure, regardless of
+        // the scalar(s) that caused it to be used. Do not touch the source.
+        hasBendEdits = result.Remove(MidiValueTarget.PitchBendRangeSemitones)
+            | result.Remove(MidiValueTarget.PitchBendRangeCents) | result.Contains(MidiValueTarget.Rpn(0));
+        if (hasBendEdits || explicitState.PitchBendRangeSemitones.HasValue || explicitState.PitchBendRangeCents.HasValue)
+            result.Add(MidiValueTarget.Rpn(0));
         return result;
     }
 
@@ -2802,15 +2333,23 @@ public sealed partial class MidoraCompiler : IDisposable
         }
     }
 
+    // A Reset must also establish the range before the wheel at internal
+    // Segment releases and on channel reuse. Prepare once for repeated voices.
+    private static IEnumerable<MidiValueTarget> ResetOrder(IEnumerable<MidiValueTarget> targets) =>
+        targets.OrderBy(static value => MidiParameterRules.IsBendRange(value)
+                ? MidiValueKind.PitchBend : value.Kind)
+            .ThenBy(static value => value.Kind == MidiValueKind.PitchBend)
+            .ThenBy(static value => value.Number);
+
     private static void EmitReset(
         ICollection<RawMidiEvent> output,
         long tick,
-        IEnumerable<MidiValueTarget> targets,
+        IEnumerable<MidiValueTarget> orderedTargets,
         MidiInitialState resetDefaults,
         SourceReference source,
         ref long sequence)
     {
-        foreach (MidiValueTarget target in targets.OrderBy(value => value.Kind).ThenBy(value => value.Number))
+        foreach (MidiValueTarget target in orderedTargets)
         {
             switch (target.Kind)
             {
@@ -2837,19 +2376,13 @@ public sealed partial class MidoraCompiler : IDisposable
                     break;
                 case MidiValueKind.RegisteredParameter:
                     EmitParameter(output, tick, true, target.Number,
-                        resetDefaults.RegisteredParameters.GetValueOrDefault(target.Number), source, ref sequence, CanonicalEventRole.Reset);
+                        target.Number == 0 ? EffectiveBendRange(resetDefaults)
+                            : resetDefaults.RegisteredParameters.GetValueOrDefault(target.Number),
+                        source, ref sequence, CanonicalEventRole.Reset);
                     break;
                 case MidiValueKind.NonRegisteredParameter:
                     EmitParameter(output, tick, false, target.Number,
                         resetDefaults.NonRegisteredParameters.GetValueOrDefault(target.Number), source, ref sequence, CanonicalEventRole.Reset);
-                    break;
-                case MidiValueKind.PitchBendRangeSemitones:
-                    EmitPitchBendRangeComponent(output, tick, true,
-                        resetDefaults.PitchBendRangeSemitones ?? 2, source, ref sequence, CanonicalEventRole.Reset);
-                    break;
-                case MidiValueKind.PitchBendRangeCents:
-                    EmitPitchBendRangeComponent(output, tick, false,
-                        resetDefaults.PitchBendRangeCents ?? 0, source, ref sequence, CanonicalEventRole.Reset);
                     break;
             }
         }
@@ -3242,9 +2775,9 @@ public sealed partial class MidoraCompiler : IDisposable
             .Where(value => logicalTrackIds.Contains(value.TrackId))
             .GroupBy(value => value.TrackId)
             .ToDictionary(value => value.Key, value => value.First().index);
-        HashSet<MidoraId> laneActivationInstances = GetLaneActivationInstances(
-            groups,
-            cancellationToken);
+        var laneActivationInstances = GetLaneActivationInstances(groups, cancellationToken);
+        using SharedBendWrites? sharedBends = laneActivationInstances.Count < instances.Count
+            ? new(storageBudget, cancellationToken) : null;
         progress?.Report(CompilationPhase.LogicalInstances, 0, instances.Count);
         int completedInstances = 0;
         long nextProgressInstance = 0;
@@ -3257,7 +2790,8 @@ public sealed partial class MidoraCompiler : IDisposable
                 nextProgressInstance += progressInterval;
             }
             cancellationToken.ThrowIfCancellationRequested();
-            bool includeLaneActivationState = laneActivationInstances.Contains(instance.InstanceId);
+            bool includeLaneActivationState = laneActivationInstances.TryGetValue(instance.InstanceId, out bool hasFollowers);
+            bool sharesState = !includeLaneActivationState || hasFollowers;
             foreach (RawSubVoice voice in instance.Voices)
             {
                 if (!unitByVoice.TryGetValue((instance.InstanceId, voice.SubVoiceId), out int unit))
@@ -3275,11 +2809,25 @@ public sealed partial class MidoraCompiler : IDisposable
                     {
                         continue;
                     }
+                    if (sharedBends != null && sharesState && voice.HasBendEdits
+                        && value.Role != CanonicalEventRole.Reset
+                        && value.SemanticTargetKey is >= PitchBendRangeSemitoneTargetKey and <= PitchBendRangeTargetKey)
+                    {
+                        // Followers must not write the other half of their
+                        // local initial state onto an occupied lane.
+                        if (!includeLaneActivationState && value.Tick == instance.StartTick
+                            && (voice.BendAtStart == BendParts.Semitones && value.Message.Byte1 == 38
+                                || voice.BendAtStart == BendParts.Cents && value.Message.Byte1 == 6))
+                            continue;
+                        sharedBends.Add(value, reader);
+                        continue;
+                    }
                     sorter.Add(value);
                 }
             }
         }
 
+        sharedBends?.Flush(sorter);
         long cleanupSequence = CanonicalMidiOrdering.FirstCleanupOrder;
         foreach (AllocationGroup group in groups)
         {
@@ -3323,7 +2871,8 @@ public sealed partial class MidoraCompiler : IDisposable
         return FoldCompactDescendingEvents(sorter.ReadSorted(cancellationToken), sources, storageBudget, cancellationToken);
     }
 
-    private static HashSet<MidoraId> GetLaneActivationInstances(
+    // The value records whether this activation has any overlapping followers.
+    private static Dictionary<MidoraId, bool> GetLaneActivationInstances(
         ReadOnlySpan<AllocationGroup> groups,
         CancellationToken cancellationToken)
     {
@@ -3331,7 +2880,7 @@ public sealed partial class MidoraCompiler : IDisposable
         // formal state ownership restarts after the preceding instance cluster
         // no longer overlaps. Followers inside one shared cluster must not reset
         // channel-wide state underneath instances that are still active.
-        HashSet<MidoraId> result = [];
+        Dictionary<MidoraId, bool> result = [];
         foreach (AllocationGroup group in groups)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -3339,18 +2888,21 @@ public sealed partial class MidoraCompiler : IDisposable
                 .OrderBy(static value => value.StartTick)
                 .ThenBy(static value => value.SourceOrder)
                 .ToArray();
-            result.Add(orderedInstances[0].InstanceId);
+            int start = 0;
+            result.Add(orderedInstances[start].InstanceId, false);
             long activeClusterEndTick = orderedInstances[0].EndTick;
             for (int instanceIndex = 1; instanceIndex < orderedInstances.Length; instanceIndex++)
             {
                 RawInstance instance = orderedInstances[instanceIndex];
                 if (instance.StartTick >= activeClusterEndTick)
                 {
-                    result.Add(instance.InstanceId);
+                    start = instanceIndex;
+                    result.Add(instance.InstanceId, false);
                     activeClusterEndTick = instance.EndTick;
                 }
                 else
                 {
+                    if (instanceIndex == start + 1) result[orderedInstances[start].InstanceId] = true;
                     activeClusterEndTick = Math.Max(activeClusterEndTick, instance.EndTick);
                 }
             }
@@ -3406,14 +2958,10 @@ public sealed partial class MidoraCompiler : IDisposable
         {
             usedTargetSet.UnionWith(instance.Voices[voiceIndex].UsedTargets);
         }
-        MidiValueTarget[] usedTargets = usedTargetSet
-            .OrderBy(static target => target.Kind)
-            .ThenBy(static target => target.Number)
-            .ToArray();
         EmitReset(
             cleanup,
             tick,
-            usedTargets,
+            ResetOrder(usedTargetSet),
             resetDefaults,
             source,
             ref sequence);
@@ -3536,6 +3084,28 @@ public sealed partial class MidoraCompiler : IDisposable
                         history.Append(value, null);
                         continue;
                     }
+                    if (value.SemanticTargetKey is PitchBendRangeSemitoneTargetKey or PitchBendRangeCentsTargetKey
+                        && !protocol.ContainsKey(unit)
+                        && state.TryGetValue((unit.ZeroBasedPort, unit.ZeroBasedChannel, PitchBendRangeTargetKey),
+                            out CanonicalStateGroup? range))
+                    {
+                        // Until a raw protocol byte occurs these are complete,
+                        // self-addressed transactions. Restore one effective range;
+                        // keep the actual origin of each data byte. Once raw bytes
+                        // participate the ordered protocol history takes precedence.
+                        if (message.Byte1 is 6 or 38)
+                        {
+                            int slot = message.Byte1 == 6 ? 2 : 3;
+                            var original = range.Events[slot];
+                            range.Events[slot] = value with
+                            {
+                                StableOrder = original.StableOrder,
+                                SemanticTargetKey = PitchBendRangeTargetKey,
+                                SemanticGroup = range.SemanticGroup
+                            };
+                        }
+                        continue;
+                    }
                     (byte, byte, long) key = (
                         value.ZeroBasedPort, value.ZeroBasedChannel, value.SemanticTargetKey);
                     if (!state.TryGetValue(key, out CanonicalStateGroup? group)
@@ -3582,7 +3152,7 @@ public sealed partial class MidoraCompiler : IDisposable
                 && value.SemanticTargetKey != long.MinValue
                 && value.SemanticTargetKey != ControlTargetKey(AllSoundOffController))
             {
-                pollutedTargets.Add((value.ZeroBasedPort, value.ZeroBasedChannel, value.SemanticTargetKey));
+                pollutedTargets.Add((value.ZeroBasedPort, value.ZeroBasedChannel, ResetTarget(value.SemanticTargetKey)));
             }
             if (message.MessageType == MidiMessageType.NoteOn && message.Byte2 != 0)
             {
@@ -3614,7 +3184,7 @@ public sealed partial class MidoraCompiler : IDisposable
             .ThenBy(value => value.Value.Tick)
             .ThenBy(value => value.Value.StableOrder))
         {
-            pollutedTargets.Add((port, channel, target));
+            pollutedTargets.Add((port, channel, ResetTarget(target)));
             if (protocol.Count != 0 && protocol.TryGetValue((port, channel), out var history))
             {
                 // One ordered stream contains both the advanced groups and
@@ -3646,6 +3216,9 @@ public sealed partial class MidoraCompiler : IDisposable
                 SmfEventOrder = restoreOrder
             });
         }
+
+        static long ResetTarget(long target) =>
+            target is PitchBendRangeSemitoneTargetKey or PitchBendRangeCentsTargetKey ? PitchBendRangeTargetKey : target;
 
         static bool IsAdvanced(long target) => target is >= RpnTargetKeyBase and <= PitchBendRangeTargetKey;
 
@@ -3709,7 +3282,7 @@ public sealed partial class MidoraCompiler : IDisposable
             foreach ((byte statePort, byte stateChannel, long target) in pollutedTargets
                 .OrderBy(value => value.Port)
                 .ThenBy(value => value.Channel)
-                .ThenBy(value => value.Target))
+                .ThenBy(static value => value.Target == PitchBendTargetKey ? long.MaxValue : value.Target))
             {
                 if (statePort != port || stateChannel != channel)
                 {
@@ -3799,7 +3372,8 @@ public sealed partial class MidoraCompiler : IDisposable
         else if (target >= RpnTargetKeyBase && target < RpnTargetKeyBase + 16_384)
         {
             int parameter = checked((int)(target - RpnTargetKeyBase));
-            AddParameter(true, parameter, defaults.RegisteredParameters.GetValueOrDefault(parameter));
+            AddParameter(true, parameter, parameter == 0 ? EffectiveBendRange(defaults)
+                : defaults.RegisteredParameters.GetValueOrDefault(parameter));
         }
         else if (target >= NrpnTargetKeyBase && target < NrpnTargetKeyBase + 16_384)
         {
@@ -3808,24 +3382,7 @@ public sealed partial class MidoraCompiler : IDisposable
         }
         else if (target == PitchBendRangeTargetKey)
         {
-            Add(MidiMessage.ControlChange(channel, 101, 0));
-            Add(MidiMessage.ControlChange(channel, 100, 0));
-            Add(MidiMessage.ControlChange(channel, 6, checked((byte)(defaults.PitchBendRangeSemitones ?? 2))));
-            Add(MidiMessage.ControlChange(channel, 38, checked((byte)(defaults.PitchBendRangeCents ?? 0))));
-            Add(MidiMessage.ControlChange(channel, 101, 127));
-            Add(MidiMessage.ControlChange(channel, 100, 127));
-        }
-        else if (target is PitchBendRangeSemitoneTargetKey or PitchBendRangeCentsTargetKey)
-        {
-            bool semitones = target == PitchBendRangeSemitoneTargetKey;
-            Add(MidiMessage.ControlChange(channel, 101, 0));
-            Add(MidiMessage.ControlChange(channel, 100, 0));
-            Add(MidiMessage.ControlChange(channel, semitones ? (byte)6 : (byte)38,
-                checked((byte)(semitones
-                    ? defaults.PitchBendRangeSemitones ?? 2
-                    : defaults.PitchBendRangeCents ?? 0))));
-            Add(MidiMessage.ControlChange(channel, 101, 127));
-            Add(MidiMessage.ControlChange(channel, 100, 127));
+            AddParameter(true, 0, EffectiveBendRange(defaults));
         }
 
         void AddParameter(bool registered, int parameter, int value)
@@ -3834,8 +3391,8 @@ public sealed partial class MidoraCompiler : IDisposable
             Add(MidiMessage.ControlChange(channel, registered ? (byte)100 : (byte)98, checked((byte)(parameter & 127))));
             Add(MidiMessage.ControlChange(channel, 6, checked((byte)(value >> 7))));
             Add(MidiMessage.ControlChange(channel, 38, checked((byte)(value & 127))));
-            Add(MidiMessage.ControlChange(channel, registered ? (byte)101 : (byte)99, 127));
-            Add(MidiMessage.ControlChange(channel, registered ? (byte)100 : (byte)98, 127));
+            Add(MidiMessage.ControlChange(channel, 101, 127));
+            Add(MidiMessage.ControlChange(channel, 100, 127));
         }
 
         void Add(MidiMessage message) => output.Add(new(
@@ -4074,17 +3631,13 @@ public sealed partial class MidoraCompiler : IDisposable
         LogicalNoteSnapshotValue SourceNote,
         EventInstrument SourceInstrument);
 
-    private readonly record struct EventMappingStatePoint(
-        long LocalTick,
-        int Value,
-        MidoraId SourceEventId,
-        int EventOrder);
-
     private sealed record RawSubVoice(
         MidoraId SubVoiceId,
         RawEventSequence Events,
         MidiValueTarget[] UsedTargets,
-        bool HasSoundingNotes);
+        bool HasSoundingNotes,
+        BendParts BendAtStart,
+        bool HasBendEdits);
 
     private readonly record struct LogicalUsageInterval(
         MidoraId GroupId,
@@ -4108,7 +3661,6 @@ public sealed partial class MidoraCompiler : IDisposable
     }
 
     private readonly record struct EventOccurrence(long LocalTick, long TemplateTick);
-    private readonly record struct TargetStatePoint(long Tick, double Value);
 
     private enum RawMessageKind : byte
     {
@@ -4264,7 +3816,7 @@ public sealed partial class MidoraCompiler : IDisposable
         {
             int value = x.Tick.CompareTo(y.Tick);
             if (value != 0) return value;
-            value = CanonicalMidiOrdering.CompareRoles(x.Role, y.Role);
+            value = CanonicalMidiOrdering.CompareMessages(x.Role, x.Message, y.Role, y.Message);
             if (value != 0) return value;
             value = x.ZeroBasedPort.CompareTo(y.ZeroBasedPort);
             if (value != 0) return value;

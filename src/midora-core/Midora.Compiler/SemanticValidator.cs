@@ -32,8 +32,8 @@ public static class SemanticValidator
 
         ValidateConductor(project, diagnostics);
         ValidateArrangementHierarchy(project, diagnostics, cancellationToken);
-        ValidateState(project.GlobalInitialState, projectSource, diagnostics);
-        ValidateState(project.GlobalResetDefaults, projectSource, diagnostics);
+        ValidateState(project.GlobalInitialState, projectSource with { Origin = SourceOrigin.MergedInitialState }, diagnostics);
+        ValidateState(project.GlobalResetDefaults, projectSource with { Origin = SourceOrigin.ProjectResetDefaults }, diagnostics);
 
         Dictionary<MidoraId, EventInstrument> instruments = [];
         HashSet<string> names = new(StringComparer.OrdinalIgnoreCase);
@@ -371,6 +371,12 @@ public static class SemanticValidator
                     {
                         AddError("MIDORA1224", "A Curve point is outside the target MIDI value range.", curveSource with { Tick = point.Tick }, diagnostics);
                     }
+                    else if (MidiParameterRules.IsBendRange(curve.Target) && double.IsFinite(point.Value)
+                        && !MidiParameterRules.HasValidBendRangeComponents(point.Value, curve.TargetSettings.Rounding))
+                    {
+                        AddError("MIDORA1224", MidiParameterRules.InvalidBendRangeMessage,
+                            curveSource with { Tick = point.Tick, Origin = SourceOrigin.ValueCurve }, diagnostics);
+                    }
                     previous = point.Tick;
                 }
             }
@@ -382,7 +388,9 @@ public static class SemanticValidator
                 {
                     AddError(
                         "MIDORA1255",
-                        "Each SubVoice event Mapping target must be valid and unique.",
+                        mapping.Target is { EventKind: TemplateEventKind.RegisteredParameter, EventNumber: 16383 }
+                            ? MidiParameterRules.ReservedNumberMessage
+                            : "Each SubVoice event Mapping target must be valid and unique.",
                         subSource,
                         diagnostics);
                 }
@@ -559,6 +567,13 @@ public static class SemanticValidator
                 if (value.Number is < 0 or > 16383 || value.Value is < 0 or > 16383)
                 {
                     AddError("MIDORA1246", "RPN/NRPN parameter and data values must be 14-bit.", eventSource, diagnostics);
+                }
+                else if (value.Kind == TemplateEventKind.RegisteredParameter)
+                {
+                    if (value.Number == MidiParameterRules.MaximumData)
+                        AddError("MIDORA1246", MidiParameterRules.ReservedNumberMessage, eventSource, diagnostics);
+                    else if (value.Number == 0 && !MidiParameterRules.IsValidBendRange(value.Value))
+                        AddError("MIDORA1246", MidiParameterRules.InvalidBendRangeMessage, eventSource, diagnostics);
                 }
                 break;
             case TemplateEventKind.PitchBendRange:
@@ -1256,6 +1271,12 @@ public static class SemanticValidator
                 AddError("MIDORA1251", "Initial State CC numbers must be in 0–119, values in 0–127, and CC91/CC93 are prohibited.", source, diagnostics);
             }
         }
+        string context = source.Origin == SourceOrigin.ProjectResetDefaults ? "Reset Defaults" : "Initial State";
+        if (state.RegisteredParameters.ContainsKey(MidiParameterRules.MaximumData))
+            AddError("MIDORA1252", $"{context}: {MidiParameterRules.ReservedNumberMessage}", source, diagnostics);
+        if (state.RegisteredParameters.TryGetValue(0, out int range) && range is >= 0 and <= 16383
+            && !MidiParameterRules.IsValidBendRange(range))
+            AddError("MIDORA1252", $"{context}: {MidiParameterRules.InvalidBendRangeMessage}", source, diagnostics);
         foreach ((int parameter, int value) in state.RegisteredParameters.Concat(state.NonRegisteredParameters))
         {
             if (parameter is < 0 or > 16383 || value is < 0 or > 16383)
@@ -1270,12 +1291,15 @@ public static class SemanticValidator
         bool invalid = !Enum.IsDefined(target.Kind) || target.Kind switch
         {
             MidiValueKind.ControlChange => target.Number is < 0 or > 119 || target.Number is 91 or 93,
-            MidiValueKind.RegisteredParameter or MidiValueKind.NonRegisteredParameter => target.Number is < 0 or > 16383,
+            MidiValueKind.RegisteredParameter or MidiValueKind.NonRegisteredParameter =>
+                !MidiParameterRules.IsAssignable(target.Kind == MidiValueKind.RegisteredParameter, target.Number),
             _ => target.Number != 0
         };
         if (invalid)
         {
-            AddError("MIDORA1260", "The Mapping/Curve target is invalid or uses prohibited CC91/CC93.", source, diagnostics);
+            AddError("MIDORA1260", target is { Kind: MidiValueKind.RegisteredParameter, Number: 16383 }
+                ? MidiParameterRules.ReservedNumberMessage
+                : "The Mapping/Curve target is invalid or uses prohibited CC91/CC93.", source, diagnostics);
         }
     }
 
@@ -1330,7 +1354,7 @@ public static class SemanticValidator
             TemplateEventKind.ControlChange =>
                 target.EventNumber is >= 0 and <= 119 and not 91 and not 93,
             TemplateEventKind.RegisteredParameter or TemplateEventKind.NonRegisteredParameter =>
-                target.EventNumber is >= 0 and <= 16_383,
+                MidiParameterRules.IsAssignable(target.EventKind == TemplateEventKind.RegisteredParameter, target.EventNumber),
             _ => true
         };
 

@@ -434,6 +434,7 @@ public static partial class ProjectDomainEditCommands
         (double minimum, double maximum) = ValueCurveTargetRange(curve.Target);
         foreach (CurvePoint point in replacement)
         {
+            ValidateCurveBendRange(curve.Target, curve.TargetSettings.Rounding, point.Value);
             if (point.Tick < 0 || point.Tick == long.MaxValue)
             {
                 throw new ArgumentOutOfRangeException(nameof(replacement));

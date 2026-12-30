@@ -17,6 +17,7 @@ public partial class MidiTargetDialog : Window
         DialogTitleText.Text = title;
         KindBox.ItemsSource = Enum.GetValues<MidiValueKind>();
         ControllerBox.ItemsSource = MidiControlChangeCatalog.EditableControllers;
+        NumberBox.TextChanged += (_, _) => UpdateHint();
         MidiValueTarget initial = selectedTarget ?? MidiValueTarget.ControlChange(0);
         KindBox.SelectedItem = initial.Kind;
         if (initial.Kind == MidiValueKind.ControlChange)
@@ -45,7 +46,13 @@ public partial class MidiTargetDialog : Window
         NumberLabel.Visibility = controller || numberedParameter ? Visibility.Visible : Visibility.Collapsed;
         NumberLabel.Text = controller ? "CONTROLLER" : "PARAMETER NUMBER";
         if (!numberedParameter) NumberBox.Text = "0";
+        UpdateHint();
     }
+
+    private void UpdateHint() => TargetHint.Text =
+        MidiParameterInput.IsBendTarget(KindBox.SelectedItem as MidiValueKind?, NumberBox.Text)
+            ? MidiParameterInput.BendOrderHint
+            : "Select a non-Note MIDI or advanced value target. CC91 and CC93 are rejected by the initial-release profile.";
 
     private void OnSelectClick(object sender, RoutedEventArgs e)
     {
@@ -80,14 +87,14 @@ public partial class MidiTargetDialog : Window
         bool valid = kind switch
         {
             MidiValueKind.ControlChange => MidiControlChangeCatalog.IsEditable(number),
-            MidiValueKind.RegisteredParameter or MidiValueKind.NonRegisteredParameter => number is >= 0 and <= 16_383,
+            MidiValueKind.RegisteredParameter or MidiValueKind.NonRegisteredParameter => MidiParameterInput.IsValid(kind, number),
             _ => number == 0
         };
         if (!valid)
         {
             ValidationText.Text = kind == MidiValueKind.ControlChange
                 ? "Select a Control Change supported by Midora's BASSMIDI profile."
-                : "RPN/NRPN number must be 0–16,383.";
+                : MidiParameterInput.NumberHint(kind);
             return;
         }
         Result = new(kind, number);

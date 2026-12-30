@@ -20,6 +20,29 @@ internal static class CanonicalMidiOrdering
         return (int)left - (int)right;
     }
 
+    // Pitch is interpreted in the range prepared by this group (SRS 8.56.3).
+    // Give only generated wheels a later wire position. Keep their actual roles
+    // for conflict resolution; raw MIDI and pre-cut state retain their own order.
+    // Pure MIDI sort runs contain no generated logical wheels. They can use
+    // CompareRoles directly; mixed and logical merges must use CompareMessages.
+    public static int CompareMessages(CanonicalEventRole left, MidiMessage a,
+        CanonicalEventRole right, MidiMessage b)
+    {
+        if (left == CanonicalEventRole.DirectMidi && right == left) return 0;
+        bool leftWheel = IsPreparedWheel(left, a);
+        bool rightWheel = IsPreparedWheel(right, b);
+        if (leftWheel != rightWheel)
+        {
+            if (leftWheel) return right >= CanonicalEventRole.NoteOn ? -1 : 1;
+            return left >= CanonicalEventRole.NoteOn ? 1 : -1;
+        }
+        return CompareRoles(left, right);
+
+        static bool IsPreparedWheel(CanonicalEventRole role, MidiMessage message) =>
+            role is CanonicalEventRole.InitialState or CanonicalEventRole.PitchBend or CanonicalEventRole.LogicalParameter
+            && message.MessageType == MidiMessageType.PitchWheelChange;
+    }
+
     public static int DirectEndpointOrder(MidiMessage message) =>
         message.MessageType == MidiMessageType.NoteOff
             || message.MessageType == MidiMessageType.NoteOn && message.Byte2 == 0
@@ -786,7 +809,7 @@ public sealed partial class CanonicalCompiledResult
     {
         int value = x.Tick.CompareTo(y.Tick);
         if (value != 0) return value;
-        value = CanonicalMidiOrdering.CompareRoles(x.Role, y.Role);
+        value = CanonicalMidiOrdering.CompareMessages(x.Role, x.Message, y.Role, y.Message);
         if (value != 0) return value;
         value = x.ZeroBasedPort.CompareTo(y.ZeroBasedPort);
         if (value != 0) return value;
@@ -877,7 +900,7 @@ public sealed partial class CanonicalCompiledResult
     {
         int value = x.Tick.CompareTo(y.Tick);
         if (value != 0) return value;
-        value = CanonicalMidiOrdering.CompareRoles(x.Role, y.Role);
+        value = CanonicalMidiOrdering.CompareMessages(x.Role, x.Message, y.Role, y.Message);
         if (value != 0) return value;
         value = x.EventOrder.CompareTo(y.EventOrder);
         if (value != 0) return value;

@@ -229,7 +229,7 @@ public sealed partial class MusicTimelineTests : IDisposable
             TemplateEvent.Bank(p, 9, null, 127), TemplateEvent.Bank(p, 10, 12, 95),
             TemplateEvent.Program(p, 10, 0), new(p) { Tick = 2, Kind = Template.PitchBend, Value = -8192 },
             new(p) { Tick = 3, Kind = Template.PitchBend, Value = 8191 },
-            new(p) { Tick = 11, Kind = Template.RegisteredParameter, Number = 16383, Value = 16383 },
+            new(p) { Tick = 11, Kind = Template.RegisteredParameter, Number = 16382, Value = 16383 },
             new(p) { Tick = 12, Kind = Template.NonRegisteredParameter, Number = 300, Value = 10005 },
             new(p) { Tick = 13, Kind = Template.PitchBendRange, Value = 127, SecondaryValue = 99 }];
         foreach (var e in events) a.Voice.Events.Add(e);
@@ -380,6 +380,8 @@ public sealed partial class MusicTimelineTests : IDisposable
             TemplateEvent.ControlChange(a.Project, 20, 120, 3), TemplateEvent.Bank(a.Project, 8, null, null),
             new(a.Project) { Kind = Template.PitchBend, Value = 8192 },
             new(a.Project) { Kind = Template.RegisteredParameter, Number = -1 },
+            new(a.Project) { Kind = Template.RegisteredParameter, Number = 16383, Value = 16383 },
+            new(a.Project) { Kind = Template.RegisteredParameter, Number = 0, Value = 1636 },
             new(a.Project) { Kind = Template.NonRegisteredParameter, Value = 16384 },
             new(a.Project) { Kind = Template.PitchBendRange, SecondaryValue = 100 },
             TemplateEvent.Note(a.Project, 3, 478, 12, 77)];

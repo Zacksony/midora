@@ -283,6 +283,33 @@ public sealed partial class MusicTimelineTests
         Assert.Empty(CurrentLogical(b).ParameterLanes.Single().Points);
     }
 
+    [Theory]
+    [InlineData(100, false)]
+    [InlineData(127, true)]
+    public void RejectWholeForeignStrokeIfAnyConvertedBendRangeIsInvalid(int raw, bool scale)
+    {
+        using Song source = new(), dest = new();
+        var first = source.Event(Direct.ControlChange, 11, 1, 4);
+        var last = source.Event(Direct.ControlChange, 11, raw, 8);
+        var slot = Share(source, source.Events, first, last);
+        var reader = new MusicSlot(_paths);
+        var lane = VoiceLane(dest, Shape.Rpn, 0);
+        Assert.False(MusicTimelinePolicy.Paste(dest.Doc, VoiceLane(dest, Shape.Rpn, 16383), slot, 501).Allowed);
+        var policy = scale ? MusicPointPolicy.Proportional : MusicPointPolicy.Clamp;
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            new MusicPasteRequest(dest.Doc, lane, reader.Query(), 501).Prepare(reader,
+                chooseValues: _ => policy, confirmPoints: _ => true));
+        Assert.Contains("RPN 0", error.Message);
+        Assert.Empty(dest.Voice.Events);
+        Assert.False(dest.Doc.CanUndo);
+        Assert.Equal(480, dest.Instrument.TemplateLengthTicks);
+        using var paste = new MusicPasteRequest(dest.Doc, VoiceLane(dest, Shape.Nrpn, 16383), slot, 501).Prepare(
+            reader, chooseValues: _ => policy, confirmPoints: _ => true);
+        Assert.True(paste.Commit(dest.Doc).Changed);
+        Assert.Contains(dest.Voice.Events, e => e.Kind == TemplateEventKind.NonRegisteredParameter
+            && e.Number == 16383 && e.Value == (scale ? 16383 : raw));
+    }
+
     [Fact]
     public void PointPasteExtendsOnlyTheReceivingTemplateRegardlessOfOrigin()
     {

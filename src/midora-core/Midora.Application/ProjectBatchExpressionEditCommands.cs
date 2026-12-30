@@ -837,18 +837,7 @@ public static partial class ProjectDomainEditCommands
             : value with { Value = pointValue };
 
     private static (double Minimum, double Maximum) MidiEventTargetRange(
-        MidiValueTarget target) => target.Kind switch
-        {
-            MidiValueKind.ControlChange when target.Number is >= 0 and <= 119
-                && target.Number is not 91 and not 93 => (0, 127),
-            MidiValueKind.BankMsb or MidiValueKind.BankLsb or MidiValueKind.Program => (0, 127),
-            MidiValueKind.PitchBend => (-8192, 8191),
-            MidiValueKind.RegisteredParameter or MidiValueKind.NonRegisteredParameter
-                when target.Number is >= 0 and <= 16_383 => (0, 16_383),
-            MidiValueKind.PitchBendRangeSemitones => (0, 127),
-            MidiValueKind.PitchBendRangeCents => (0, 99),
-            _ => throw new ArgumentOutOfRangeException(nameof(target))
-        };
+        MidiValueTarget target) => MidiStateValueRules.GetRange(target);
 
     private static long? RoundTickOrDiscard(double value)
     {

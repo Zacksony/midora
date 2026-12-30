@@ -538,6 +538,7 @@ public sealed partial class WpfInteractionRegressionTests(Xunit.Abstractions.ITe
             {
                 Style combo = Assert.IsType<Style>(controls[typeof(ComboBox)]);
                 AssertA1DialogLayoutsAndInitialSettingsPage();
+                AssertAdvancedParameterHints();
                 AssertInstrumentSelectionDialogBamlAndDraft();
                 Style comboItem = Assert.IsType<Style>(controls[typeof(ComboBoxItem)]);
                 Style scrollBar = Assert.IsType<Style>(controls[typeof(ScrollBar)]);

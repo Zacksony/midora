@@ -116,6 +116,37 @@ public sealed partial class MusicTimelineTests
     }
 
     [Theory]
+    [InlineData(MappingRounding.Floor, 1635.8, true)]
+    [InlineData(MappingRounding.Round, 1635.8, false)]
+    [InlineData(MappingRounding.Ceiling, 1663.5, true)]
+    [InlineData(MappingRounding.Floor, 1663.5, false)]
+    public void StructureBendCurveHonorsStoredRoundingBeforeChangingTheSlot(
+        MappingRounding rounding, double value, bool valid)
+    {
+        using Song a = new(), b = new();
+        var previous = Send(b, b.DirectNotes, b.Note());
+        var curve = new ValueCurve(a.Project) { Target = MidiValueTarget.Rpn(0) };
+        curve.TargetSettings.Rounding = rounding;
+        curve.Points.Add(new(a.Project, 2, 256, CurveInterpolation.Step));
+        curve.Points.Add(new(a.Project, 5, value, CurveInterpolation.Step));
+        a.Voice.Curves.Add(curve);
+        var source = Structure(a, Kind.SubVoice);
+        if (!valid)
+        {
+            Assert.Throws<InvalidDataException>(() => CopyRequest(a, source, a.Voice.Id).Publish(_slot));
+            Assert.Equal(previous, _slot.Query());
+            Assert.False(a.Doc.CanUndo);
+            Assert.False(b.Doc.CanUndo);
+            return;
+        }
+        Share(a, source, a.Voice.Id);
+        var id = Assert.Single(Insert(b, Structure(b, Kind.SubVoice), 0));
+        var copy = Assert.Single(Live(b).SubVoices.Single(v => v.Id == id).Curves);
+        Assert.Equal(rounding, copy.TargetSettings.Rounding);
+        Assert.Equal(value, copy.Points[1].Value);
+    }
+
+    [Theory]
     [InlineData(20)]
     [InlineData(51)]
     public void StructureRejectsDuplicateAndOutOfRangeEnumValuesBeforePublication(int number)

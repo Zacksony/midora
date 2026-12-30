@@ -73,6 +73,39 @@ public sealed class EventDisplayProjectionTests
         }
     }
 
+    [Theory]
+    [InlineData("settings.initial")]
+    [InlineData("settings.reset")]
+    public void ReservedRpnAndPackedRangeCanBeRepairedFromTheDisplayedProjectFields(string prefix)
+    {
+        using var project = new MidoraProject(480);
+        var state = prefix == "settings.initial" ? project.GlobalInitialState : project.GlobalResetDefaults;
+        state.RegisteredParameters[16383] = 1024;
+        state.RegisteredParameters[0] = 1636;
+        IPreparedProjectEdit Edit(string suffix, string text) => ProjectSettingsProjection
+            .CreateEditCommand(project, new PropertyField($"{prefix}.{suffix}", "Advanced parameter", text))
+            .Prepare(project);
+        Assert.False(MidiParameterInput.IsValid(MidiValueKind.RegisteredParameter, 16383));
+        Assert.True(MidiParameterInput.IsValid(MidiValueKind.NonRegisteredParameter, 16383));
+        Assert.True(MidiParameterInput.IsValid(MidiValueKind.RegisteredParameter, 16382));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Edit("rpn.16383", "123"));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Edit("rpn.0", "1637"));
+        Assert.Equal(1024, state.RegisteredParameters[16383]);
+        Assert.Equal(1636, state.RegisteredParameters[0]);
+        var delete = Edit("rpn.16383", "");
+        delete.Apply(project);
+        Assert.False(state.RegisteredParameters.ContainsKey(16383));
+        var change = Edit("rpn.0", "1635");
+        change.Apply(project);
+        Assert.Equal(1635, state.RegisteredParameters[0]);
+        Edit("nrpn.16383", "16383").Apply(project);
+        Assert.Equal(16383, state.NonRegisteredParameters[16383]);
+        change.Undo(project);
+        delete.Undo(project);
+        Assert.Equal(1636, state.RegisteredParameters[0]);
+        Assert.Equal(1024, state.RegisteredParameters[16383]);
+    }
+
     [Fact]
     public void MixedCcPropertySummaryIsBasedOnDisplayValuesAndEncodesPerTarget()
     {

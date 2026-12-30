@@ -18,7 +18,8 @@ public sealed class LogicalCompiledMemoryOracleTests
         Assert.True(result.IsConsumable);
         Assert.True(result.HasPagedLogicalEvents);
         Assert.Equal(5766, result.TotalEventCount);
-        Assert.Equal("1ba54f96581dafba211f87f3763a960ff3e196cb3d1e6d8f847a679678bd03b0", LogicalCompiledMemoryOracle.Digest(result));
+        CheckBoundaryWheels(result);
+        Assert.Equal("66b128873dc57c82b055ad59d0185f0629c743097db8d602b0a08fcd99486bd7", LogicalCompiledMemoryOracle.Digest(result));
         CanonicalMidiEvent[] all = result.QueryEventPages(result.StartTick, result.EndTick).SelectMany(page => page.Items).ToArray();
         Assert.Equal(5766, all.Length);
         Assert.Contains(all, item => item.Message.MessageType == MidiMessageType.ControlChange
@@ -36,7 +37,8 @@ public sealed class LogicalCompiledMemoryOracleTests
         Assert.True(range.IsConsumable);
         Assert.Equal(262, range.TotalEventCount);
         CheckRangeBeforeBend(range);
-        Assert.Equal("4a39398dccb8d855989725f25e3f6dfb1a9d75c25f65774bef78c1977600435c", LogicalCompiledMemoryOracle.Digest(range));
+        CheckBoundaryWheels(range);
+        Assert.Equal("54043e16ec1945080f573a8c07a0d488343f745228fe3825389e37895a06c511", LogicalCompiledMemoryOracle.Digest(range));
     }
 
     [Theory]
@@ -54,7 +56,35 @@ public sealed class LogicalCompiledMemoryOracleTests
         CompilationRequest request = LogicalCompiledMemoryOracle.Request(range);
         CanonicalCompiledResult result = compiler.CompileFull(fixture.Project, request);
         if (range) CheckRangeBeforeBend(result);
+        if (result.IsConsumable) CheckBoundaryWheels(result);
         Assert.Equal(LogicalCompiledMemoryOracle.Expected(scenario, range), LogicalCompiledMemoryOracle.Digest(result));
+    }
+
+    // GP4 / §8.56.3 and §12.11.3. For these fixtures the logical end
+    // transaction used to reset the wheel just before the RPN 0 write.
+    // Independently check the exact six bytes, adjacency, group boundary
+    // and wheel neutral, including full, range, shared and paged variants.
+    private static void CheckBoundaryWheels(CanonicalCompiledResult result)
+    {
+        var groups = result.QueryEventPages(result.EndTick - 1, result.EndTick)
+            .SelectMany(p => p.Items)
+            .Where(e => e.Tick == result.EndTick && e.Role == CanonicalEventRole.Reset)
+            .GroupBy(e => (e.ZeroBasedPort, e.ZeroBasedChannel)).ToArray();
+        Assert.NotEmpty(groups);
+        foreach (var unit in groups)
+        {
+            var rows = unit.ToArray();
+            byte c = unit.Key.ZeroBasedChannel;
+            Assert.Equal(new[]
+            {
+                MidiMessage.ControlChange(c, 101, 0), MidiMessage.ControlChange(c, 100, 0),
+                MidiMessage.ControlChange(c, 6, 2), MidiMessage.ControlChange(c, 38, 0),
+                MidiMessage.ControlChange(c, 101, 127), MidiMessage.ControlChange(c, 100, 127),
+                MidiMessage.PitchWheelChange(c, 8192)
+            }, rows.TakeLast(7).Select(e => e.Message));
+            Assert.Single(rows[^7..^1].Select(e => e.SemanticGroup).Distinct());
+            Assert.NotEqual(rows[^2].SemanticGroup, rows[^1].SemanticGroup);
+        }
     }
 
     // GP3 / SRS 12.11.3: these fixtures have exactly four restored logical
@@ -151,19 +181,19 @@ internal static class LogicalCompiledMemoryOracle
 {
     public static string Expected(string scenario, bool range) => (scenario, range) switch
     {
-        ("shared", false) => "c492a50a5a8392c7fb7a184ccb6123bbe9e350543e181a3ef47a2db3106a3014",
-        ("isolated", false) => "0c029f88e905ecabb1e106177006742ccdb4d9fd2457220bbb563f09f125a28b",
-        ("complex", false) => "f6fe7d72980859a9fda48443a0866231e5541a00ce4babde7d6fac11be401b58",
-        ("complex", true) => "07106f91cc6c779edbcbe2a9fc084ff22ca8ab30af33eca026b4dd9c8132f832",
+        ("shared", false) => "fc629fc094f0769fba7d9fc3ae8125a47e10d47fb6d8fe73a820c0bdd40e6a62",
+        ("isolated", false) => "fb49a21af47ec72ad19020dc4c2b183b1dbdccce3ada6afdf93606dc1f93b3de",
+        ("complex", false) => "bf7ee5c652d5cbe05dbcb8a556c1e7cb70129f80d8a8baef557600ba1ed9f87d",
+        ("complex", true) => "3ae129e47042d97cffb4b878cd842afd66f80fbe6c6f3db265c957d5ca2b7403",
         ("invalid", false) => "56de5a4705156aeb30e378ada00f59e530305bb007dd5da4a9951a0df5c2fade",
-        ("mixed", false) => "fbf9c36018b204ed8ada3d1106604199c489fdc554dba80683599bafa0b04bec",
-        ("mixed", true) => "858a7ead29943afa33f91e1901870850fa7449efa5195cd5b3634e94c85dd2cb",
+        ("mixed", false) => "d9a133e2bf0ad9f530b89131b84fdfb92f2400afadf854cb0c765b2bc7f1afa7",
+        ("mixed", true) => "ed6adc4e7f5e693458c300a9d0afc6f7f08fcd74d6141ef8013493e9d428f726",
         _ => throw new ArgumentOutOfRangeException(nameof(scenario))
     };
 
     public static string ExpectedConsumer(bool range) => range
-        ? "109b238560bc9da0668c34392e5fb8835ea1343e7ddf27af8611c1b589c2e1d9"
-        : "24258c23bb5a4e8b0faa6dd6e76a490981eeb610079c9edaf32cbf754c3302ad";
+        ? "0a27bed49eab8369cb8813e000a25929ecafae3387ca3bb6156c50f6ac80d37f"
+        : "8451ac42654e9bee4d2dd8512afd74868616771afae6abd09f435b4169d6c9ad";
 
     public sealed record Fixture(MidoraProject Project, LogicalTrack Track, Segment Segment) : IDisposable
     {
@@ -400,14 +430,17 @@ internal static class LogicalCompiledMemoryOracle
     private static int CompareRender(CanonicalMidiRenderEvent x, CanonicalMidiRenderEvent y)
     {
         int c = x.Tick.CompareTo(y.Tick); if (c != 0) return c;
-        // Independent priority for the pre-T context (12.11.5). This
-        // oracle is also compiled against frozen pre-GP3 assemblies.
-        if (x.Role != y.Role)
+        // This probe is also compiled against frozen assemblies. Use an independent
+        // integer ranking for the pre-cut context and prepared wheel (12.11.3/5).
+        static int WirePosition(CanonicalMidiRenderEvent e)
         {
-            if (x.Role == CanonicalEventRole.RangeRestore) return -1;
-            if (y.Role == CanonicalEventRole.RangeRestore) return 1;
-            return x.Role.CompareTo(y.Role);
+            if (e.Role == CanonicalEventRole.RangeRestore) return -1;
+            if (e.Message.MessageType == MidiMessageType.PitchWheelChange
+                && e.Role is CanonicalEventRole.InitialState or CanonicalEventRole.PitchBend or CanonicalEventRole.LogicalParameter)
+                return 90 + (int)e.Role;
+            return (int)e.Role * 10 - (e.Role == CanonicalEventRole.LogicalParameter ? 1 : 0);
         }
+        c = WirePosition(x).CompareTo(WirePosition(y)); if (c != 0) return c;
         c = x.ZeroBasedPort.CompareTo(y.ZeroBasedPort); if (c != 0) return c;
         c = x.Message.ChannelNumber.CompareTo(y.Message.ChannelNumber); if (c != 0) return c;
         c = x.SmfTrackOrder.CompareTo(y.SmfTrackOrder); if (c != 0) return c;
