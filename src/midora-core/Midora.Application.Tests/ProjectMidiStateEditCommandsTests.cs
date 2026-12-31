@@ -278,18 +278,27 @@ public sealed class ProjectMidiStateEditCommandsTests
             77));
 
         Assert.Same(resetDefaults, fixture.Project.GlobalResetDefaults);
-        CanonicalMidiEvent reset = Assert.Single(
-            compilation.LastAttempt.Events.ToArray(),
-            value => value.Role == CanonicalEventRole.Reset
-                && value.Message.MessageType == MidiMessageType.ControlChange
-                && value.Message.Byte1 == 11);
-        Assert.Equal((byte)77, reset.Message.Byte2);
+        AssertExpression(77);
         AssertCurrentCompilationMatchesFull(compilation);
 
         document.Undo();
         Assert.False(resetDefaults.Controllers.ContainsKey(11));
         Assert.False(document.IsModified);
+        AssertExpression(127);
         AssertCurrentCompilationMatchesFull(compilation);
+
+        void AssertExpression(byte baseline)
+        {
+            var writes = compilation.LastAttempt.Events.ToArray().Where(e =>
+                e.Message.MessageType == MidiMessageType.ControlChange && e.Message.Byte1 == 11).ToArray();
+            Assert.Equal(new byte[] { baseline, 100, baseline }, writes.Select(e => e.Message.Byte2));
+            Assert.Equal(CanonicalEventRole.Reset, writes[0].Role);
+            Assert.Equal(0, writes[0].Tick);
+            Assert.Equal(0, writes[1].Tick);
+            Assert.Equal(SourceOrigin.TemplateEvent, writes[1].Source.Origin);
+            Assert.Equal(CanonicalEventRole.Reset, writes[2].Role);
+            Assert.Equal(compilation.LastAttempt.EndTick, writes[2].Tick);
+        }
     }
 
     private static int? ReadValue(MidiInitialState state, MidiValueTarget target) =>
@@ -489,6 +498,64 @@ public sealed class ProjectMidiStateEditCommandsTests
         doc.Redo();
         Assert.True(compilation.LastAttempt.IsConsumable);
         AssertCurrentCompilationMatchesFull(compilation);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(32)]
+    public async Task BankConflictsAreRepairableWithoutLosingInstrumentChangeMembership(int cc)
+    {
+        var f = CreateFixture();
+        using var original = f.Project;
+        var control = MidiValueTarget.ControlChange(cc);
+        original.GlobalInitialState.BankMsb = 5;
+        original.GlobalInitialState.Controllers[0] = 5;
+        original.GlobalResetDefaults.BankLsb = 7;
+        original.GlobalResetDefaults.Controllers[32] = 7;
+        var bank = TemplateEvent.Bank(original, 12, 5, 7);
+        var pc = TemplateEvent.Program(original, 12, 12);
+        var competing = TemplateEvent.ControlChange(original, 12, cc, 9);
+        f.Voice.Events.AddRange([bank, pc, competing]);
+        var changes = InstrumentChangeSet.Empty.Add(new(original.AllocateStableId(), bank.Id, null, pc.Id), false);
+        f.Voice.InstrumentChanges = changes;
+        var dir = Directory.CreateTempSubdirectory("midora-bank-repair-");
+        try
+        {
+            var package = new Persistence.MidoraProjectPackageV1("1.0.0-dev");
+            string first = Path.Combine(dir.FullName, "source.midora");
+            await package.SaveCopyAsync(original, first);
+            using var project = (await package.OpenAsync(first)).Project;
+            using var compilation = new ProjectCompilationSession(project);
+            var doc = PersistedDocument(compilation);
+            Assert.Equal(original.NextStableId, project.NextStableId);
+            Assert.Equal(4, compilation.LastAttempt.Diagnostics.Count(d => d.Code == "MIDORA1278"));
+            Check(false);
+            doc.Execute(ProjectDomainEditCommands.UpdateProjectInitialStateValue(MidiValueTarget.BankMsb, null));
+            doc.Execute(ProjectDomainEditCommands.UpdateProjectResetDefaultValue(MidiValueTarget.ControlChange(32), null));
+            Check(false);
+            doc.Execute(ProjectDomainEditCommands.DeleteSubVoiceEventLane(f.Instrument.Id, f.Voice.Id, control, true));
+            Check(true);
+            while (doc.CanUndo) doc.Undo();
+            Assert.False(doc.IsModified);
+            Check(false);
+            Assert.Contains(project.EventInstruments[0].SubVoices[0].Events, e => e.Id == competing.Id);
+            while (doc.CanRedo) doc.Redo();
+            Check(true);
+            var fixedPath = Path.Combine(dir.FullName, "fixed.midora");
+            await package.SaveCopyAsync(project, fixedPath);
+            using var reopened = (await package.OpenAsync(fixedPath)).Project;
+            using var again = new ProjectCompilationSession(reopened);
+            Assert.Equal(compilation.LastAttempt.Events.ToArray(), again.LastAttempt.Events.ToArray());
+            Assert.Equal(changes.Values, reopened.EventInstruments[0].SubVoices[0].InstrumentChanges.Values);
+
+            void Check(bool valid)
+            {
+                Assert.Equal(changes.Values, project.EventInstruments[0].SubVoices[0].InstrumentChanges.Values);
+                Assert.Equal(valid, compilation.LastAttempt.IsConsumable);
+                AssertCurrentCompilationMatchesFull(compilation);
+            }
+        }
+        finally { dir.Delete(true); }
     }
 
     private static Fixture CreateFixture()

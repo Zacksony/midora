@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using Midora.Compiler;
 using Midora.Domain;
 using Midora.Midi;
@@ -18,16 +19,27 @@ public sealed class MidiExportTrackOwnershipTests
         CanonicalCompiledResult result = Result([], 100);
         CanonicalMidiEvent value = Event(0, MidoraId.FromSequence(7));
         List<MidiExportDiagnostic> diagnostics = [];
-        MidoraId resolved = default;
-        for (int i = 0; i < 1024; i++) resolved = ResolveOwner(result, value, diagnostics);
+        _ = ResolveMany(result, value, diagnostics, 1024);
         long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 10000; i++) resolved = ResolveOwner(result, value, diagnostics);
+        MidoraId resolved = ResolveMany(result, value, diagnostics, 10_000);
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         Assert.Equal(value.Source.TrackId, resolved);
         Assert.Empty(diagnostics);
         // Permit a small fixed runtime overhead, not the former multi-MB
         // growth proportional to the 10,000 event calls.
         Assert.InRange(allocated, 0, 4096);
+    }
+
+    // Warm and measure the same driver without a tier transition inside
+    // the measured loop. Only this harness is pre-optimized; ResolveTrackId
+    // still runs via the production delegate under normal runtime policy.
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+    private static MidoraId ResolveMany(CanonicalCompiledResult result, CanonicalMidiEvent value,
+        List<MidiExportDiagnostic> diagnostics, int count)
+    {
+        MidoraId resolved = default;
+        for (int i = 0; i < count; i++) resolved = ResolveOwner(result, value, diagnostics);
+        return resolved;
     }
 
     [Fact]

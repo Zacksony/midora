@@ -2696,6 +2696,32 @@ public sealed partial class TimelineRenderingTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void SparsePianoTilesSkipOnlyProvablyEmptyTimeOrPitchBandsIncludingTheGutter()
+    {
+        TimelineRenderSnapshot snapshot = new(1, "sparse-piano", [
+            Item(1, 256, 257, 32),
+            Item(2, 560, 1_300, 80),
+            Item(3, 640, 641, 80)
+        ]);
+        Assert.True(TimelinePianoTileRasterizer.MayContainNotes(snapshot, 1, 8, 0, 0));
+        Assert.True(TimelinePianoTileRasterizer.MayContainNotes(snapshot, 1, 8, 4, 2));
+        Assert.False(TimelinePianoTileRasterizer.MayContainNotes(snapshot, 1, 8, 4, 0));
+        Assert.False(TimelinePianoTileRasterizer.MayContainNotes(snapshot, 1, 8, 0, 2));
+        Assert.False(TimelinePianoTileRasterizer.MayContainNotes(snapshot, 1, 8, 4, 3));
+
+        foreach (double scale in new[] { 0.0625, 0.13, 1.0 })
+        for (int x = 0; x <= 5; x++)
+        for (int y = 0; y <= 3; y++)
+        {
+            if (TimelinePianoTileRasterizer.MayContainNotes(snapshot, scale, 8, x, y)) continue;
+            var raster = TimelinePianoTileRasterizer.Rasterize(
+                snapshot, scale, 8, x, y, Colors.SlateGray, Colors.Orange);
+            Assert.Equal(0, raster.CandidateCount);
+            Assert.False(raster.Pixels.AsSpan().ContainsAnyExcept((byte)0));
+        }
+    }
+
+    [Fact]
     public void PianoTileRasterizesOnlyItsTimeAndPitchBlock()
     {
         TimelineRenderItem[] notes = Enumerable.Range(1, 112)

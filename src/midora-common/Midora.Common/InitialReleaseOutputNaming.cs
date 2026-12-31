@@ -2,11 +2,6 @@ using System.Globalization;
 
 namespace Midora.OutputPlanning;
 
-public sealed record LogicalTrackOutputName(
-    string SourceKey,
-    int ProjectDisplayOrder,
-    string? TrackName);
-
 public static class InitialReleaseOutputNaming
 {
     private const string ReadmeStem = "README";
@@ -56,17 +51,6 @@ public static class InitialReleaseOutputNaming
                 ".wav")
         ]);
 
-    public static OutputFileNamePlan PlanLogicalTrackMidi(
-        IEnumerable<LogicalTrackOutputName> selectedTracks,
-        int totalProjectTrackCount,
-        bool includeReadme) =>
-        PlanLogicalTracks(selectedTracks, totalProjectTrackCount, ".mid", includeReadme);
-
-    public static OutputFileNamePlan PlanLogicalTrackAudio(
-        IEnumerable<LogicalTrackOutputName> selectedTracks,
-        int totalProjectTrackCount) =>
-        PlanLogicalTracks(selectedTracks, totalProjectTrackCount, ".wav", includeReadme: false);
-
     public static OutputFileNamePlan PlanPortMidi(
         IEnumerable<int> originalOneBasedPorts,
         bool includeReadme)
@@ -109,50 +93,6 @@ public static class InitialReleaseOutputNaming
         return string.Create(
             CultureInfo.InvariantCulture,
             $"Port {originalOneBasedPort} / Channel {oneBasedChannel}");
-    }
-
-    private static OutputFileNamePlan PlanLogicalTracks(
-        IEnumerable<LogicalTrackOutputName> selectedTracks,
-        int totalProjectTrackCount,
-        string extension,
-        bool includeReadme)
-    {
-        ArgumentNullException.ThrowIfNull(selectedTracks);
-        ArgumentOutOfRangeException.ThrowIfNegative(totalProjectTrackCount);
-
-        int orderWidth = Math.Max(
-            2,
-            totalProjectTrackCount.ToString(CultureInfo.InvariantCulture).Length);
-        List<OutputFileNameCandidate> candidates = [];
-        foreach (LogicalTrackOutputName track in selectedTracks)
-        {
-            ArgumentNullException.ThrowIfNull(track);
-            if (string.IsNullOrEmpty(track.SourceKey))
-            {
-                throw new ArgumentException(
-                    "Every logical track output name must have a non-empty stable source key.",
-                    nameof(selectedTracks));
-            }
-            ValidateProjectDisplayOrder(track.ProjectDisplayOrder);
-            if (track.ProjectDisplayOrder > totalProjectTrackCount)
-            {
-                throw new ArgumentOutOfRangeException(
-                    nameof(selectedTracks),
-                    "A logical track display order cannot exceed the total Project track count.");
-            }
-
-            string label = GetLogicalTrackDisplayName(track.TrackName, track.ProjectDisplayOrder);
-            string stem = string.Create(
-                CultureInfo.InvariantCulture,
-                $"{track.ProjectDisplayOrder.ToString($"D{orderWidth}", CultureInfo.InvariantCulture)} - {label}");
-            candidates.Add(new(
-                "logical-track:" + track.SourceKey,
-                track.ProjectDisplayOrder,
-                stem,
-                extension));
-        }
-        AddReadmeIfRequested(candidates, includeReadme);
-        return WindowsOutputFileNamePlanner.PlanSingleDirectory(candidates);
     }
 
     private static string SelectWholeProjectStem(

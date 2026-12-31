@@ -37,13 +37,15 @@ public sealed class LogicalRawBoundedStorageTests
         Assert.Equal(events.Cast<object>(), ((IEnumerable)sequence).Cast<object>());
     }
 
-    [Fact]
-    public void RawBufferCanReadPrefixBeforeContinuingAndSealing()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RawBufferCanReadPrefixBeforeContinuingAndSealing(bool checkBank)
     {
         CompilerStorageBudget budget = new(maximumResidentBytes: 0);
         object pool = Pool(budget);
         SourceReference context = new(Tick: 0);
-        object buffer = CreateBuffer(pool, context);
+        object buffer = CreateBuffer(pool, context, checkBank);
         MethodInfo add = buffer.GetType().GetMethod("Add")!;
         List<object> expected = [];
         using ((IDisposable)buffer)
@@ -61,11 +63,14 @@ public sealed class LogicalRawBoundedStorageTests
             object frozen = buffer.GetType().GetMethod("Freeze")!.Invoke(buffer, null)!;
             pool.GetType().GetMethod("Seal")!.Invoke(pool, null);
             Assert.Equal(expected, ((IEnumerable)frozen).Cast<object>());
+            Assert.Null(PoolType.GetProperty("BankWrites")!.GetValue(pool));
         }
     }
 
-    [Fact]
-    public void RepeatedLargePatternsStillShareOneBoundedResidentPattern()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RepeatedLargePatternsStillShareOneBoundedResidentPattern(bool checkBank)
     {
         CompilerStorageBudget budget = new();
         object pool = Pool(budget);
@@ -73,7 +78,7 @@ public sealed class LogicalRawBoundedStorageTests
         object? first = null;
         for (int repeat = 0; repeat < 3; repeat++)
         {
-            object buffer = CreateBuffer(pool, context);
+            object buffer = CreateBuffer(pool, context, checkBank);
             using ((IDisposable)buffer)
             {
                 MethodInfo add = buffer.GetType().GetMethod("Add")!;
@@ -136,8 +141,8 @@ public sealed class LogicalRawBoundedStorageTests
     private static readonly Type PoolType = typeof(MidoraCompiler).GetNestedType("RawEventPatternPool", BindingFlags.NonPublic)!;
     private static readonly Type RawEventType = typeof(MidoraCompiler).GetNestedType("RawMidiEvent", BindingFlags.NonPublic)!;
     private static object Pool(CompilerStorageBudget budget) => Activator.CreateInstance(PoolType, [budget])!;
-    private static object CreateBuffer(object pool, SourceReference context) => PoolType.GetMethod("CreateBuffer")!
-        .Invoke(pool, [context, 0L, CancellationToken.None])!;
+    private static object CreateBuffer(object pool, SourceReference context, bool checkBank) => PoolType.GetMethod("CreateBuffer")!
+        .Invoke(pool, [context, 0L, CancellationToken.None, checkBank])!;
     private static object Event(long tick, long sequence, long group, int controller, int value, SourceReference source)
     {
         return RawEventType.GetMethod("Control", BindingFlags.Static | BindingFlags.Public)!

@@ -2,7 +2,7 @@
 
 [阶段和问题总表](README.md) · [人工清单](10-Acceptance.md) · [仓库验证门](../rules/verification.md) · [验证包索引](../verification.md) · [静默分组](../../eng/Testing/README.md)
 
-**本页规定验法，实际结果分阶段记载。** [GP1](01-Monitoring-Commands.md#gp1-evidence)、[GP2](02-Scope-and-Boundaries.md#gp2-evidence)、[GP3](03-Channel-State.md#gp3-evidence)、[GP4](04-Mapping-and-Parameters.md#gp4-evidence) 已有工程记录，人工结论另列。[GAP 实测](../maintenance/srs-consistency.md#实现差异)和 [PM 探针](../audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#method) 是旧版本的观察；有些仅到计划、首遍或离线合成。小样本、断言与交付材料随负责阶段补进仓库既有测试项目，不假定已经有一键执行的 GP 包。
+**本页规定验法，实际结果分阶段记载。** [GP1](01-Monitoring-Commands.md#gp1-evidence)、[GP2](02-Scope-and-Boundaries.md#gp2-evidence)、[GP3](03-Channel-State.md#gp3-evidence)、[GP4](04-Mapping-and-Parameters.md#gp4-evidence)、[GP5](05-Program-and-Projection.md#gp5-evidence) 已有工程记录，人工结论另列。[GAP 实测](../maintenance/srs-consistency.md#实现差异)和 [PM 探针](../audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#method) 是旧版本的观察；有些仅到计划、首遍或离线合成。小样本、断言与交付材料随负责阶段补进仓库既有测试项目，不假定已经有一键执行的 GP 包。
 
 ## 各步共用的最小流程
 
@@ -19,7 +19,7 @@
 | [GP2](02-Scope-and-Boundaries.md) | 独立算成员、交集、峰值和清理点；非法包同时测打开和直接编译 | 只选一轨 / 全选、历史和定义、相接与断开、空请求、硬终点、保存重开 |
 | [GP3](03-Channel-State.md) | 独立按时间施加输入，比较截入前、执行原事件后、续写后；不能只比 Start 和 Seek | 跨轨、跨页、同 Tick、交换顺序、重置、命令、压力和未知残余；再跑 GP1 |
 | [GP4](04-Mapping-and-Parameters.md) | 逐层数值手算、小范围逐 Tick 枚举和最终消息组；命令成败后完整对比 | 旧值可修、合法值不变、越界写入原子拒绝；[编辑与选区](../../eng/Testing/EditCorrectness.md)重点复核批量、粘贴、Undo/Redo |
-| [GP5](05-Program-and-Projection.md) | 分别检查有效值、采用时点、每条消息来源和承载、实际预载引用 | 原控制和派生恢复分开；后续 PC、实际 SMF、音频计划、离线结果，合验 PM-01 |
+| [GP5](05-Program-and-Projection.md#gp5-evidence) | 分别检查有效值、采用时点、每条消息来源和承载、实际预载引用 | 原控制和派生恢复分开；后续 PC、实际 SMF、音频计划、离线结果，合验 PM-01 |
 | [GP6](06-Live-Monitoring.md) | 控制器报告位置、命令消费、设备生效帧、实际状态与波形分层对照 | 未切换的长音、共享控制、静音来源明确清音、快速反向切换和失败。未证明连续性不交付 |
 | [GP7](07-Routing-and-Import.md) | 用独立构造的合法文件字节，同时跑完整内存与流式入口；比较正式工程和报告 | 单一归属、标记回退、EOT、源变化和取消；成功再保存重开，重复往返留每轮对照 |
 | [GP8](08-File-Fidelity-and-Review.md) | 预期清单与实际文件逐轨解析、读回；小样本枚举保序交错求风险位置 | 按文件归档后计数，严格门、取消和原子发布；回跑 GP2/5/7，不因文件风险改变声音 |

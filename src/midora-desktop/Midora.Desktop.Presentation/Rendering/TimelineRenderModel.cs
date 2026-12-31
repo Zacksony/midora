@@ -682,6 +682,15 @@ public enum TimelineRasterAggregateKind
     EventPoints
 }
 
+internal static class TimelineRasterProjectionExtensions
+{
+    // The aggregate kind defines the time footprint, even for stand-alone
+    // paged sources: a velocity sample has no duration.
+    internal static TimelineRasterColumnProjection ForAggregate(
+        this TimelineRasterColumnProjection projection, TimelineRasterAggregateKind kind) =>
+        projection with { OnsetsOnly = kind == TimelineRasterAggregateKind.Velocity };
+}
+
 /// <summary>
 /// Optional raster-only projection whose work is bounded by the fixed output
 /// column count rather than by the number of source objects. Aggregate output
@@ -2204,6 +2213,7 @@ public sealed partial class TimelineRenderSnapshot
             return true;
         if (_itemSource is not null and not ITimelineRasterAggregateSource)
             return false;
+        projection = projection.ForAggregate(kind);
 
         List<TimelineRenderItem> materialized = [];
         Index.VisitInto(projection.StartTick, projection.EndTick, firstLane, lastLaneExclusive,

@@ -83,7 +83,7 @@ public sealed class DamagedPlaceholderCompilationTests
             fixture.Project,
             new CompilationRequest
             {
-                Purpose = CompilationPurpose.LogicalTrackAudioRender,
+                Purpose = CompilationPurpose.AudioRender,
                 EndTick = 480,
                 IncludedTrackIds = [fixture.Track.Id]
             });
@@ -91,7 +91,7 @@ public sealed class DamagedPlaceholderCompilationTests
             fixture.Project,
             new CompilationRequest
             {
-                Purpose = CompilationPurpose.LogicalTrackAudioRender,
+                Purpose = CompilationPurpose.AudioRender,
                 EndTick = 480,
                 IncludedTrackIds = [damagedTrack.Id]
             });
@@ -239,7 +239,7 @@ public sealed class DamagedPlaceholderCompilationTests
             fixture.Project,
             new CompilationRequest
             {
-                Purpose = CompilationPurpose.LogicalTrackAudioRender,
+                Purpose = CompilationPurpose.AudioRender,
                 EndTick = 480,
                 IncludedTrackIds = [fixture.Track.Id]
             });

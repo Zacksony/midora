@@ -2,9 +2,9 @@
 
 [文档入口](README.md) · [按需求查证](workstreams.md) · [规格衔接](alignment.md)
 
-核对至 **2026-12-30，`fe7ab4e` 基线上的 GP4 已完成工程复验**。这里只写影响接续的变化。实际开工范围、实窗、实时音频、外部样本及发布仍需当次明确授权。
+核对至 **2026-12-31，GP5 及两项桌面修复均已验收**。这里只写影响接续的变化。实际开工范围、实窗、实时音频、外部样本及发布仍需当次明确授权。
 
-## GP 正确性修复 · GP1～3 已验收，GP4 待合验，下一步 GP5
+## GP 正确性修复 · GP1～5 已验收，后续为 GP6
 
 [GP1 工程复验](Midora-Correctness-2026-12-30/01-Monitoring-Commands.md#gp1-evidence)：统一合法 CC91/93 的音频投影，补强批次及代次交接。Cyber Night 解除 Mute、Solo 失败分别从 49/235、4/5 降至 0；此数据取自离线命令复测。[UAT-GP-01.a～b](Midora-Correctness-2026-12-30/10-Acceptance.md#uat-gp-01-result) 已由用户确认全部通过。
 
@@ -12,11 +12,15 @@
 
 [GP3 工程复验](Midora-Correctness-2026-12-30/03-Channel-State.md#gp3-evidence)：修复参数、压力、命令、重置和共享声部新激活时的切点恢复。SRS 无需更新。[UAT-GP-02.a～c](Midora-Correctness-2026-12-30/10-Acceptance.md#uat-gp-02-result) 及 eek、Cyber Night 补听均已通过。
 
-[GP4 工程复验](Midora-Correctness-2026-12-30/04-Mapping-and-Parameters.md#gp4-evidence)：修复逐层求值、持续覆盖、弯音范围及高级 RPN/NRPN 的值域、发送与旧数据修正。SRS 无需更新。[03.a/b](Midora-Correctness-2026-12-30/10-Acceptance.md#uat-gp-03) 测试工程已准备，待 GP5 补足 03.c 后合验。两组合法 Bank 消息在同 Tick 被导出校验误拒的复现已交 [GP5b](Midora-Correctness-2026-12-30/05-Program-and-Projection.md#gp5b)。[GP6a](Midora-Correctness-2026-12-30/06-Live-Monitoring.md#gp6a) 实施时先同步已确认的监听规则，无需重复申请修订许可。
+[GP4 工程复验](Midora-Correctness-2026-12-30/04-Mapping-and-Parameters.md#gp4-evidence)：修复逐层求值、持续覆盖、弯音范围及高级 RPN/NRPN 的值域、发送与旧数据修正。SRS 无需更新。同 Tick 合法的两组 Bank 消息被拒问题已由 GP5b 修复。
 
-## PM 播放正确性 · PM-02 已关闭，01 部分完成，03、04 未实施
+[GP5 工程复验](Midora-Correctness-2026-12-30/05-Program-and-Projection.md#gp5-evidence)：修复 Bank 双入口、分组发送、已采用与待用音色、恢复消息文件承载与预载。[03.a～c 人工验收](Midora-Correctness-2026-12-30/10-Acceptance.md#uat-gp-03-result)全部通过；另报的[单音符渲染与力度显示、诊断来源导航](Midora-Correctness-2026-12-30/10-Acceptance.md#gp03-desktop)均已修复，用户实窗复验通过。[Q-GP05](Midora-Correctness-2026-12-30/05-Program-and-Projection.md#q-gp05) 已实施并同步规格：不再按逻辑轨拆文件。MIDI 仍支持整曲及按 Port，音频固定 Whole Mix；两者均可只勾选一轨。
 
-[PM-01～04](audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md)：原先两份实曲都复现弯音范围恢复错误。GP3 修后 31 个位置的 Start、Seek 分别与从头离线解码比较，7,429 项读数各 0 差异。补听通过不覆盖全部映射、音色与预载组合，PM-01 到 GP5e 合验。解除过滤时报错定位到合法 Pure MIDI CC91/93 绕过音频投影；另发现监听切换可重置未操作轨的长音。用户已要求静音轨继续提供非音符消息，旧 §13.10 仍待衔接。[Q-PM01](audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#q-pm01) 不适用，不改音符事件；[Q-PM02](audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#q-pm02) 已选 A，显式 CC120/123 按原 Tick 执行，不补发历史清音命令。[实施建议](audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#plan) 不改变 VI 延期安排。
+[GP6a](Midora-Correctness-2026-12-30/06-Live-Monitoring.md#gp6a) 实施时先同步已确认的监听规则，无需重复申请修订许可。
+
+## PM 播放正确性 · PM-02 已关闭，01 已验收，03、04 未实施
+
+[PM-01～04](audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md)：原先两份实曲都复现弯音范围恢复错误。GP3 和 GP5 修后 31 个位置的 Start、Seek 分别与从头离线解码比较，7,429 项读数各 0 差异。GP3 的实曲补听已通过，GP4 / GP5 的映射和音色已通过离线对照，PM-01 人工 03 已通过。解除过滤时报错定位到合法 Pure MIDI CC91/93 绕过音频投影；另发现监听切换可重置未操作轨的长音。用户已要求静音轨继续提供非音符消息，旧 §13.10 仍待衔接。[Q-PM01](audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#q-pm01) 不适用，不改音符事件；[Q-PM02](audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#q-pm02) 已选 A，显式 CC120/123 按原 Tick 执行，不补发历史清音命令。[实施建议](audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#plan) 不改变 VI 延期安排。
 
 ## SRS 一致性修订 · 28 题已确认，暂无待答项
 

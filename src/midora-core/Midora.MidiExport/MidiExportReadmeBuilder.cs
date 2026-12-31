@@ -357,7 +357,6 @@ public static class MidiExportReadmeBuilder
     private static string ModeName(MidiExportMode value) => value switch
     {
         MidiExportMode.WholeProject => "Whole Project",
-        MidiExportMode.PerLogicalTrack => "Per Logical Track",
         MidiExportMode.PerPort => "Per Port",
         _ => throw new ArgumentOutOfRangeException(nameof(value))
     };

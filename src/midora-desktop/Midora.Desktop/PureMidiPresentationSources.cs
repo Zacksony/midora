@@ -324,7 +324,7 @@ internal sealed class PagedDirectMidiTimelineItemSource :
             : 127;
         if (maximumKey < minimumKey) return true;
         if (!_noteSnapshot!.TryAccumulateRasterColumns(
-                projection,
+                projection.ForAggregate(kind),
                 minimumKey,
                 maximumKey,
                 raw,

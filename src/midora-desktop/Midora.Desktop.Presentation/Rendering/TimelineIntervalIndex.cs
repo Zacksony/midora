@@ -16,6 +16,18 @@ public sealed class TimelineIntervalIndex
 
     public int LaneCount => _lanes.Count;
 
+    // Conservative time bounds per populated pitch. A gap within a lane can
+    // give a false positive; a sustained note crossing the tile never gets lost.
+    internal bool MayIntersect(long startTick, long endTick, int firstLane, int lastLaneExclusive)
+    {
+        for (int lane = firstLane; lane < lastLaneExclusive; lane++)
+        {
+            if (_lanes.TryGetValue(lane, out LaneBucket? bucket) && bucket.MayIntersect(startTick, endTick))
+                return true;
+        }
+        return false;
+    }
+
     public void QueryInto(
         long startTick,
         long endTick,
@@ -124,6 +136,9 @@ public sealed class TimelineIntervalIndex
                     _maximumEndTree[(node << 1) | 1]);
             }
         }
+
+        public bool MayIntersect(long startTick, long endTick) =>
+            _items[0].StartTick < endTick && _maximumEndTree[1] > startTick;
 
         public void QueryInto(long startTick, long endTick, List<TimelineRenderItem> destination)
         {

@@ -19,7 +19,6 @@ public sealed class AudioRenderTaskRunnerTests
     public async Task WholeMixPublishesValidatedFloatWaveAtEveryRequiredSampleRate(int sampleRate)
     {
         await using TestContext context = await TestContext.CreateAsync(
-            AudioRenderMode.WholeMix,
             sampleRate,
             ("Track", 192, 60));
         FakeAudioFileRenderWorker worker = new();
@@ -27,7 +26,7 @@ public sealed class AudioRenderTaskRunnerTests
         AudioRenderTaskResult result = await new AudioRenderTaskRunner(worker).ExecuteAsync(
             context.CreateRequest());
 
-        AudioRenderOutputResult output = Assert.Single(result.Outputs);
+        AudioRenderOutputResult output = Assert.IsType<AudioRenderOutputResult>(result.Output);
         Assert.Equal(AudioRenderTaskStatus.Completed, result.Status);
         Assert.Equal(AudioRenderOutputStatus.Succeeded, output.Status);
         Assert.True(File.Exists(output.Target.FullPath));
@@ -43,17 +42,34 @@ public sealed class AudioRenderTaskRunnerTests
         Assert.Equal(-0.1f, worker.LastPreparation.MasterVolumeDecibels);
     }
 
+    [Fact]
+    public async Task SeveralTracksUseOneWorkerRenderAndPublishOnlyTheRequestedMix()
+    {
+        await using TestContext context = await TestContext.CreateAsync(
+            48_000, ("One", 192, 60), ("Two", 192, 62), ("Three", 192, 64));
+        FakeAudioFileRenderWorker worker = new();
+
+        var result = await new AudioRenderTaskRunner(worker).ExecuteAsync(context.CreateRequest());
+
+        Assert.Equal(AudioRenderTaskStatus.Completed, result.Status);
+        var output = Assert.IsType<AudioRenderOutputResult>(result.Output);
+        Assert.Equal(AudioRenderOutputStatus.Succeeded, output.Status);
+        Assert.Equal(1, worker.PrepareCount);
+        Assert.Equal(1, worker.RenderCount);
+        Assert.Equal(Path.Combine(context.OutputDirectory, "mix.wav"),
+            Assert.Single(Directory.EnumerateFileSystemEntries(context.OutputDirectory)));
+        WaveFileValidation.ValidateInitialReleaseFile(output.Target.FullPath, 48_000, output.FrameCount);
+    }
+
     [Theory]
-    [InlineData(AudioRenderMode.WholeMix, true)]
-    [InlineData(AudioRenderMode.WholeMix, false)]
-    [InlineData(AudioRenderMode.PerLogicalTrack, true)]
-    [InlineData(AudioRenderMode.PerLogicalTrack, false)]
-    public async Task ZeroFramesRefuseTheWholeTaskBeforeOutputAndPreserveAuthorizedTargets(AudioRenderMode mode, bool manual)
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ZeroFramesRefuseTheWholeTaskBeforeOutputAndPreserveAuthorizedTargets(bool manual)
     {
         using var project = AudioRenderTestProject.CreateAt(32767, ("Left", 1, 60), ("Right", 1, 62));
         project.Conductor.Tempos[0] = project.Conductor.Tempos[0] with { BeatsPerMinute = 300 };
-        await using TestContext context = await TestContext.CreateAsync(project, mode, 48000, manual ? 1 : null);
-        string existing = context.OutputPlan.Targets[0].FullPath;
+        await using TestContext context = await TestContext.CreateAsync(project, 48000, manual ? 1 : null);
+        string existing = context.OutputPlan.Target!.FullPath;
         byte[] original = [1, 4, 7, 8];
         await File.WriteAllBytesAsync(existing, original);
         context.Replan();
@@ -61,7 +77,7 @@ public sealed class AudioRenderTaskRunnerTests
         AudioRenderTaskRunner runner = new(worker);
         var result = await runner.ExecuteAsync(context.CreateRequest(overwriteAuthorized: true));
         Assert.Equal(AudioRenderTaskStatus.Failed, result.Status);
-        Assert.All(result.Outputs, x => Assert.Equal(AudioRenderOutputStatus.NotStarted, x.Status));
+        Assert.Equal(AudioRenderOutputStatus.NotStarted, result.Output!.Status);
         Assert.Equal("MIDORA-AUDIO-RENDER-NO-FRAMES", Assert.Single(result.Diagnostics,
             d => d.Severity == AudioRenderDiagnosticSeverity.Error).Code);
         Assert.Equal(0, worker.PrepareCount);
@@ -71,29 +87,28 @@ public sealed class AudioRenderTaskRunnerTests
         context.SampleRate = 96000;
         result = await runner.ExecuteAsync(context.CreateRequest(overwriteAuthorized: true));
         Assert.Equal(AudioRenderTaskStatus.Completed, result.Status);
-        Assert.All(result.Outputs, x => Assert.Equal(WaveFileSize.Calculate(1).FileByteCount, new FileInfo(x.Target.FullPath).Length));
+        Assert.Equal(WaveFileSize.Calculate(1).FileByteCount, new FileInfo(result.Output!.Target.FullPath).Length);
     }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task FirstBadTrackIsNotTheClockAndCannotHideARealCompileError(bool allBad)
+    public async Task InvalidSelectionCannotBeHiddenByASubFrameRange(bool allBad)
     {
         using var p = AudioRenderTestProject.CreateAt(32767, ("Bad", 1, 60), ("Next", 1, 62));
         p.Conductor.Tempos[0] = p.Conductor.Tempos[0] with { BeatsPerMinute = 300 };
         p.Tracks[0].Segments[0].Notes[0].Velocity = 200;
         if (allBad) p.Tracks[1].Segments[0].Notes[0].Velocity = 200;
-        await using TestContext context = await TestContext.CreateAsync(p, AudioRenderMode.PerLogicalTrack, 48000, 1);
-        Assert.False(context.Compilation.Items[0].Succeeded);
-        Assert.Equal(!allBad, context.Compilation.Items[1].Succeeded);
+        await using TestContext context = await TestContext.CreateAsync(p, 48000, 1);
+        Assert.False(context.Compilation.HasRenderableOutput);
         FakeAudioFileRenderWorker worker = new();
         AudioRenderTaskRunner runner = new(worker);
         var result = await runner.ExecuteAsync(context.CreateRequest());
         Assert.Equal(AudioRenderTaskStatus.Failed, result.Status);
-        Assert.Contains(result.Outputs[0].CompilerDiagnostics, d => d.Severity == DiagnosticSeverity.Error);
-        Assert.All(result.Outputs, x => Assert.Equal(AudioRenderOutputStatus.NotStarted, x.Status));
-        Assert.Equal(allBad, result.Diagnostics.Any(d => d.Code == "MIDORA-AUDIO-RENDER-NO-COMPILABLE-OUTPUT"));
-        Assert.Equal(allBad ? 0 : 1, result.Diagnostics.Count(d => d.Code == "MIDORA-AUDIO-RENDER-NO-FRAMES"));
+        Assert.Contains(result.Output!.CompilerDiagnostics, d => d.Severity == DiagnosticSeverity.Error);
+        Assert.Equal(AudioRenderOutputStatus.NotStarted, result.Output!.Status);
+        Assert.Contains(result.Diagnostics, d => d.Severity == AudioRenderDiagnosticSeverity.Error);
+        Assert.DoesNotContain(result.Diagnostics, d => d.Code == "MIDORA-AUDIO-RENDER-NO-FRAMES");
         Assert.DoesNotContain(result.Diagnostics, d => d.Code == "MIDORA-AUDIO-RENDER-RIFF-LIMIT");
         Assert.Empty(Directory.GetFileSystemEntries(context.OutputDirectory));
         Assert.Equal(0, worker.PrepareCount);
@@ -105,8 +120,8 @@ public sealed class AudioRenderTaskRunnerTests
     {
         using var p = AudioRenderTestProject.CreateAt(32767, ("Silent", 1, 60));
         p.Conductor.Tempos[0] = p.Conductor.Tempos[0] with { BeatsPerMinute = 300 };
-        await using TestContext context = await TestContext.CreateAsync(p, AudioRenderMode.WholeMix, 48000, 1);
-        string target = Assert.Single(context.OutputPlan.Targets).FullPath;
+        await using TestContext context = await TestContext.CreateAsync(p, 48000, 1);
+        string target = context.OutputPlan.Target!.FullPath;
         byte[] original = [3, 1, 4, 1, 5];
         await File.WriteAllBytesAsync(target, original);
         context.Replan();
@@ -129,7 +144,6 @@ public sealed class AudioRenderTaskRunnerTests
     public async Task FormalRunnerForwardsProjectSessionUnitCacheToOfflineWorker()
     {
         await using TestContext context = await TestContext.CreateAsync(
-            AudioRenderMode.WholeMix,
             48_000,
             ("Track", 192, 60));
         FakeAudioFileRenderWorker worker = new();
@@ -147,7 +161,6 @@ public sealed class AudioRenderTaskRunnerTests
     public async Task ProgressReportsPreparingRenderingAndFinalizingWithMonotonicElapsedTime()
     {
         await using TestContext context = await TestContext.CreateAsync(
-            AudioRenderMode.WholeMix,
             48_000,
             ("Track", 192, 60));
         List<AudioRenderTaskProgress> updates = [];
@@ -167,39 +180,27 @@ public sealed class AudioRenderTaskRunnerTests
     }
 
     [Fact]
-    public async Task PerTrackKeepsSuccessfulFilesAndContinuesAfterOneRenderFailure()
+    public async Task MultipleTracksHaveOnlyOneRenderAttemptAndCannotPartiallySucceed()
     {
         await using TestContext context = await TestContext.CreateAsync(
-            AudioRenderMode.PerLogicalTrack,
             48_000,
             ("One", 192, 60),
             ("Two", 192, 62),
             ("Three", 192, 64));
-        FakeAudioFileRenderWorker worker = new() { FailRenderCalls = { 2 } };
+        FakeAudioFileRenderWorker worker = new() { FailRenderCalls = { 1 } };
 
         AudioRenderTaskResult result = await new AudioRenderTaskRunner(worker).ExecuteAsync(
             context.CreateRequest());
 
-        Assert.True(
-            result.Status == AudioRenderTaskStatus.CompletedWithErrors,
-            string.Join(" | ", result.Diagnostics.Select(value => $"{value.Code}:{value.Message}"))
-                + " outputs="
-                + string.Join(",", result.Outputs.Select(value => value.Status)));
-        Assert.Equal(2, result.SuccessCount);
-        Assert.Equal(1, result.FailureCount);
-        Assert.Equal(3, worker.RenderCount);
-        Assert.Collection(
-            result.Outputs,
-            value => Assert.Equal(AudioRenderOutputStatus.Succeeded, value.Status),
-            value => Assert.Equal(AudioRenderOutputStatus.Failed, value.Status),
-            value => Assert.Equal(AudioRenderOutputStatus.Succeeded, value.Status));
-        Assert.True(File.Exists(result.Outputs[0].Target.FullPath));
-        Assert.False(File.Exists(result.Outputs[1].Target.FullPath));
-        Assert.True(File.Exists(result.Outputs[2].Target.FullPath));
+        Assert.Equal(AudioRenderTaskStatus.Failed, result.Status);
+        Assert.Equal(1, worker.RenderCount);
+        Assert.Equal(AudioRenderOutputStatus.Failed, result.Output!.Status);
+        Assert.Contains(result.Output.Diagnostics, d => d.Message.Contains("Injected render failure"));
+        Assert.Empty(Directory.EnumerateFiles(context.OutputDirectory));
     }
 
     [Fact]
-    public async Task PerTrackCompileFailureDoesNotPreventOtherTrackOutput()
+    public async Task OneInvalidSelectedTrackBlocksTheEntireMixBeforeAnyOutput()
     {
         MidoraProject project = AudioRenderTestProject.Create(
             ("Good", 192, 60),
@@ -207,7 +208,6 @@ public sealed class AudioRenderTaskRunnerTests
         project.Tracks[1].Segments[0].Notes[0].Velocity = 200;
         await using TestContext context = await TestContext.CreateAsync(
             project,
-            AudioRenderMode.PerLogicalTrack,
             48_000,
             endTick: 192);
         FakeAudioFileRenderWorker worker = new();
@@ -215,26 +215,22 @@ public sealed class AudioRenderTaskRunnerTests
         AudioRenderTaskResult result = await new AudioRenderTaskRunner(worker).ExecuteAsync(
             context.CreateRequest());
 
-        Assert.True(
-            result.Status == AudioRenderTaskStatus.CompletedWithErrors,
-            string.Join(" | ", result.Diagnostics.Select(value => $"{value.Code}:{value.Message}"))
-                + " outputs="
-                + string.Join(",", result.Outputs.Select(value => value.Status)));
-        Assert.Equal(1, result.SuccessCount);
-        Assert.Equal(1, result.FailureCount);
-        Assert.Equal(1, worker.RenderCount);
-        Assert.Contains(result.Outputs.Single(value => value.Status == AudioRenderOutputStatus.Failed)
-            .CompilerDiagnostics, value => value.Severity == DiagnosticSeverity.Error);
+        Assert.Equal(AudioRenderTaskStatus.Failed, result.Status);
+        Assert.Equal(0, worker.PrepareCount);
+        Assert.Equal(0, worker.RenderCount);
+        Assert.Equal(AudioRenderOutputStatus.NotStarted, result.Output!.Status);
+        Assert.Contains(result.Output.CompilerDiagnostics, value => value.Severity == DiagnosticSeverity.Error
+            && value.Source.TrackId == project.Tracks[1].Id);
+        Assert.Empty(Directory.EnumerateFiles(context.OutputDirectory));
     }
 
     [Fact]
     public async Task ExistingTargetBlocksBeforeWorkerWithoutOverwriteAuthorization()
     {
         await using TestContext context = await TestContext.CreateAsync(
-            AudioRenderMode.WholeMix,
             48_000,
             ("Track", 192, 60));
-        File.WriteAllText(Assert.Single(context.OutputPlan.Targets).FullPath, "old");
+        File.WriteAllText(context.OutputPlan.Target!.FullPath, "old");
         context.Replan();
         FakeAudioFileRenderWorker worker = new();
 
@@ -243,17 +239,16 @@ public sealed class AudioRenderTaskRunnerTests
 
         Assert.Equal(AudioRenderTaskStatus.Failed, result.Status);
         Assert.Equal(0, worker.PrepareCount);
-        Assert.Equal("old", File.ReadAllText(Assert.Single(context.OutputPlan.Targets).FullPath));
+        Assert.Equal("old", File.ReadAllText(context.OutputPlan.Target!.FullPath));
     }
 
     [Fact]
     public async Task AuthorizedOverwriteAtomicallyReplacesExistingTarget()
     {
         await using TestContext context = await TestContext.CreateAsync(
-            AudioRenderMode.WholeMix,
             48_000,
             ("Track", 192, 60));
-        string target = Assert.Single(context.OutputPlan.Targets).FullPath;
+        string target = context.OutputPlan.Target!.FullPath;
         File.WriteAllText(target, "old");
         context.Replan();
         FakeAudioFileRenderWorker worker = new();
@@ -270,10 +265,9 @@ public sealed class AudioRenderTaskRunnerTests
     public async Task TargetAppearingAfterFreezeIsNeverSilentlyOverwritten()
     {
         await using TestContext context = await TestContext.CreateAsync(
-            AudioRenderMode.WholeMix,
             48_000,
             ("Track", 192, 60));
-        string target = Assert.Single(context.OutputPlan.Targets).FullPath;
+        string target = context.OutputPlan.Target!.FullPath;
         File.WriteAllText(target, "appeared");
         FakeAudioFileRenderWorker worker = new();
 
@@ -287,43 +281,37 @@ public sealed class AudioRenderTaskRunnerTests
     }
 
     [Fact]
-    public async Task CancellationRetainsCompletedOutputDeletesCurrentAndDoesNotStartLaterTracks()
+    public async Task CancellationCleansTemporaryMixAndLeavesExistingWavUntouched()
     {
         using CancellationTokenSource cancellation = new();
         await using TestContext context = await TestContext.CreateAsync(
-            AudioRenderMode.PerLogicalTrack,
             48_000,
             ("One", 192, 60),
             ("Two", 192, 62),
             ("Three", 192, 64));
         FakeAudioFileRenderWorker worker = new()
         {
-            CancelOnRenderCall = 2,
+            CancelOnRenderCall = 1,
             CancellationSource = cancellation
         };
-
+        string existing = context.OutputPlan.Target!.FullPath;
+        await File.WriteAllTextAsync(existing, "original");
+        context.Replan();
         AudioRenderTaskResult result = await new AudioRenderTaskRunner(worker).ExecuteAsync(
-            context.CreateRequest(),
+            context.CreateRequest(overwriteAuthorized: true),
             cancellationToken: cancellation.Token);
 
         Assert.Equal(AudioRenderTaskStatus.Cancelled, result.Status);
-        Assert.True(result.HasCompletedOutputs);
-        Assert.Equal(2, worker.RenderCount);
-        Assert.Collection(
-            result.Outputs,
-            value => Assert.Equal(AudioRenderOutputStatus.Succeeded, value.Status),
-            value => Assert.Equal(AudioRenderOutputStatus.Cancelled, value.Status),
-            value => Assert.Equal(AudioRenderOutputStatus.NotStarted, value.Status));
-        Assert.True(File.Exists(result.Outputs[0].Target.FullPath));
-        Assert.False(File.Exists(result.Outputs[1].Target.FullPath));
-        Assert.False(File.Exists(result.Outputs[2].Target.FullPath));
+        Assert.Equal(1, worker.RenderCount);
+        Assert.Equal(AudioRenderOutputStatus.Cancelled, result.Output!.Status);
+        Assert.Equal(existing, Assert.Single(Directory.GetFiles(context.OutputDirectory)));
+        Assert.Equal("original", await File.ReadAllTextAsync(existing));
     }
 
     [Fact]
     public async Task CorruptWorkerWaveFailsValidationAndIsNotPublished()
     {
         await using TestContext context = await TestContext.CreateAsync(
-            AudioRenderMode.WholeMix,
             48_000,
             ("Track", 192, 60));
         FakeAudioFileRenderWorker worker = new() { WriteCorruptWave = true };
@@ -331,7 +319,7 @@ public sealed class AudioRenderTaskRunnerTests
         AudioRenderTaskResult result = await new AudioRenderTaskRunner(worker).ExecuteAsync(
             context.CreateRequest());
 
-        AudioRenderOutputResult output = Assert.Single(result.Outputs);
+        AudioRenderOutputResult output = Assert.IsType<AudioRenderOutputResult>(result.Output);
         Assert.Equal(AudioRenderTaskStatus.Failed, result.Status);
         Assert.Equal(AudioRenderOutputStatus.Failed, output.Status);
         Assert.False(File.Exists(output.Target.FullPath));
@@ -339,38 +327,32 @@ public sealed class AudioRenderTaskRunnerTests
     }
 
     [Fact]
-    public async Task PerTrackPublicationFailureIsIndependentAndLaterTrackStillRuns()
+    public async Task FailedMixPublicationRemovesTemporaryOutputForAllSelectedTracks()
     {
         await using TestContext context = await TestContext.CreateAsync(
-            AudioRenderMode.PerLogicalTrack,
             48_000,
             ("One", 192, 60),
             ("Two", 192, 62),
             ("Three", 192, 64));
         FakeAudioFileRenderWorker worker = new();
-        FaultingFileOperations files = new() { FailMoveCall = 2 };
+        FaultingFileOperations files = new() { FailMoveCall = 1 };
 
         AudioRenderTaskResult result = await new AudioRenderTaskRunner(worker, files).ExecuteAsync(
             context.CreateRequest());
 
-        Assert.Equal(AudioRenderTaskStatus.CompletedWithErrors, result.Status);
-        Assert.Equal(3, worker.RenderCount);
-        Assert.Collection(
-            result.Outputs,
-            value => Assert.Equal(AudioRenderOutputStatus.Succeeded, value.Status),
-            value => Assert.Equal(AudioRenderOutputStatus.Failed, value.Status),
-            value => Assert.Equal(AudioRenderOutputStatus.Succeeded, value.Status));
-        Assert.False(File.Exists(result.Outputs[1].Target.FullPath));
+        Assert.Equal(AudioRenderTaskStatus.Failed, result.Status);
+        Assert.Equal(1, worker.RenderCount);
+        Assert.Equal(AudioRenderOutputStatus.Failed, result.Output!.Status);
+        Assert.Empty(Directory.EnumerateFiles(context.OutputDirectory));
     }
 
     [Fact]
     public async Task FailedReplacementPreservesOriginalTargetAndCleansNewTemporaryFile()
     {
         await using TestContext context = await TestContext.CreateAsync(
-            AudioRenderMode.WholeMix,
             48_000,
             ("Track", 192, 60));
-        string target = Assert.Single(context.OutputPlan.Targets).FullPath;
+        string target = context.OutputPlan.Target!.FullPath;
         File.WriteAllText(target, "original");
         context.Replan();
         FaultingFileOperations files = new() { FailReplace = true };
@@ -385,10 +367,29 @@ public sealed class AudioRenderTaskRunnerTests
     }
 
     [Fact]
+    public async Task FailedReplacementReportsTheRecoveryCopyIfTheFileSystemLeftOne()
+    {
+        await using TestContext context = await TestContext.CreateAsync(48_000, ("Track", 192, 60));
+        string target = context.OutputPlan.Target!.FullPath;
+        File.WriteAllText(target, "original");
+        context.Replan();
+        FaultingFileOperations files = new() { FailReplace = true, LeaveBackup = true };
+
+        var result = await new AudioRenderTaskRunner(new FakeAudioFileRenderWorker(), files)
+            .ExecuteAsync(context.CreateRequest(overwriteAuthorized: true));
+
+        Assert.Equal(AudioRenderTaskStatus.Failed, result.Status);
+        var retained = Assert.Single(result.Output!.Diagnostics,
+            d => d.Code == "MIDORA-AUDIO-RENDER-BACKUP-RETAINED");
+        Assert.Equal("original", File.ReadAllText(retained.TemporaryPath!));
+        Assert.Equal("original", File.ReadAllText(target));
+        Assert.Equal(2, Directory.EnumerateFiles(context.OutputDirectory).Count());
+    }
+
+    [Fact]
     public async Task CleanupFailureReportsResidualAsInvalidWhileOutputRemainsFailed()
     {
         await using TestContext context = await TestContext.CreateAsync(
-            AudioRenderMode.WholeMix,
             48_000,
             ("Track", 192, 60));
         FaultingFileOperations files = new()
@@ -400,7 +401,7 @@ public sealed class AudioRenderTaskRunnerTests
             new FakeAudioFileRenderWorker { WriteCorruptWave = true },
             files).ExecuteAsync(context.CreateRequest());
 
-        AudioRenderOutputResult output = Assert.Single(result.Outputs);
+        AudioRenderOutputResult output = Assert.IsType<AudioRenderOutputResult>(result.Output);
         Assert.Equal(AudioRenderTaskStatus.Failed, result.Status);
         AudioRenderDiagnostic cleanup = Assert.Single(
             output.Diagnostics,
@@ -414,10 +415,9 @@ public sealed class AudioRenderTaskRunnerTests
     public async Task BackupCleanupFailureIsWarningAfterSuccessfulAtomicReplacement()
     {
         await using TestContext context = await TestContext.CreateAsync(
-            AudioRenderMode.WholeMix,
             48_000,
             ("Track", 192, 60));
-        string target = Assert.Single(context.OutputPlan.Targets).FullPath;
+        string target = context.OutputPlan.Target!.FullPath;
         File.WriteAllText(target, "original");
         context.Replan();
         FaultingFileOperations files = new()
@@ -429,7 +429,7 @@ public sealed class AudioRenderTaskRunnerTests
             new FakeAudioFileRenderWorker(),
             files).ExecuteAsync(context.CreateRequest(overwriteAuthorized: true));
 
-        AudioRenderOutputResult output = Assert.Single(result.Outputs);
+        AudioRenderOutputResult output = Assert.IsType<AudioRenderOutputResult>(result.Output);
         Assert.Equal(AudioRenderTaskStatus.Completed, result.Status);
         AudioRenderDiagnostic warning = Assert.Single(
             output.Diagnostics,
@@ -449,7 +449,6 @@ public sealed class AudioRenderTaskRunnerTests
         AudioRenderCompilationResult compilation = new AudioRenderCompilationCoordinator(compiler).Compile(new()
         {
             Project = project,
-            Mode = AudioRenderMode.WholeMix,
             EndTick = 10_000_000
         });
         AudioRenderFrozenOutputPlan outputPlan = AudioRenderOutputPlanner.PlanWholeMix(
@@ -490,13 +489,11 @@ public sealed class AudioRenderTaskRunnerTests
     private sealed class TestContext : IAsyncDisposable
     {
         private readonly string _projectPath;
-        private readonly AudioRenderMode _mode;
 
         private TestContext(
             string rootDirectory,
             string projectPath,
             MidoraProject project,
-            AudioRenderMode mode,
             int sampleRate,
             AudioRenderCompilationResult compilation,
             AudioRenderFrozenOutputPlan outputPlan,
@@ -505,7 +502,6 @@ public sealed class AudioRenderTaskRunnerTests
             RootDirectory = rootDirectory;
             _projectPath = projectPath;
             Project = project;
-            _mode = mode;
             SampleRate = sampleRate;
             Compilation = compilation;
             OutputPlan = outputPlan;
@@ -521,18 +517,15 @@ public sealed class AudioRenderTaskRunnerTests
         public AudioRenderSoundFontSnapshot SoundFont { get; }
 
         public static Task<TestContext> CreateAsync(
-            AudioRenderMode mode,
             int sampleRate,
             params (string Name, long LengthTicks, byte Note)[] tracks) =>
             CreateAsync(
                 AudioRenderTestProject.Create(tracks),
-                mode,
                 sampleRate,
                 endTick: tracks.Max(value => value.LengthTicks));
 
         public static async Task<TestContext> CreateAsync(
             MidoraProject project,
-            AudioRenderMode mode,
             int sampleRate,
             long? endTick)
         {
@@ -543,22 +536,16 @@ public sealed class AudioRenderTaskRunnerTests
             AudioRenderCompilationResult compilation = new AudioRenderCompilationCoordinator(compiler).Compile(new()
             {
                 Project = project,
-                Mode = mode,
                 EndTick = endTick
             });
             string outputDirectory = Path.Combine(root, "output");
             Directory.CreateDirectory(outputDirectory);
-            AudioRenderFrozenOutputPlan outputPlan = mode == AudioRenderMode.WholeMix
-                ? AudioRenderOutputPlanner.PlanWholeMix(Path.Combine(outputDirectory, "mix.wav"))
-                : AudioRenderOutputPlanner.PlanLogicalTracks(
-                    outputDirectory,
-                    compilation.Tracks,
-                    project.Tracks.Count);
+            AudioRenderFrozenOutputPlan outputPlan =
+                AudioRenderOutputPlanner.PlanWholeMix(Path.Combine(outputDirectory, "mix.wav"));
             return new(
                 root,
                 projectPath,
                 project,
-                mode,
                 sampleRate,
                 compilation,
                 outputPlan,
@@ -567,12 +554,7 @@ public sealed class AudioRenderTaskRunnerTests
 
         public void Replan()
         {
-            OutputPlan = _mode == AudioRenderMode.WholeMix
-                ? AudioRenderOutputPlanner.PlanWholeMix(Assert.Single(OutputPlan.Targets).FullPath)
-                : AudioRenderOutputPlanner.PlanLogicalTracks(
-                    OutputDirectory,
-                    Compilation.Tracks,
-                    Project.Tracks.Count);
+            OutputPlan = AudioRenderOutputPlanner.PlanWholeMix(OutputPlan.Target!.FullPath);
         }
 
         public AudioRenderTaskRequest CreateRequest(bool overwriteAuthorized = false) => new()
@@ -624,6 +606,7 @@ public sealed class AudioRenderTaskRunnerTests
             LastRequest = request;
             if (RenderCount == CancelOnRenderCall)
             {
+                File.WriteAllBytes(request.TemporaryOutputPath, "incomplete"u8.ToArray());
                 CancellationSource!.Cancel();
                 throw new AudioFileRenderCancelledException(CancellationSource.Token);
             }
@@ -697,6 +680,7 @@ public sealed class AudioRenderTaskRunnerTests
 
         public int FailMoveCall { get; init; }
         public bool FailReplace { get; init; }
+        public bool LeaveBackup { get; init; }
         public Func<string, bool>? FailDelete { get; init; }
 
         public bool FileExists(string path) => _inner.FileExists(path);
@@ -719,6 +703,7 @@ public sealed class AudioRenderTaskRunnerTests
         {
             if (FailReplace)
             {
+                if (LeaveBackup) File.Copy(destinationPath, backupPath);
                 throw new IOException("Injected atomic replacement failure.");
             }
             _inner.ReplaceFile(sourcePath, destinationPath, backupPath);

@@ -31,7 +31,7 @@
 - Preparing 拒绝无效/缺失 SoundFont、非法 Port/Channel/mode、负 frame、越界或乱序事件、Event Instrument 路径非法 CC91/CC93、非法采样率、非法总长度和不可由 RIFF 表示的目标。合法 Pure MIDI CC91/CC93 不失败，正式 NOFX synth 路径忽略其效果。
 - Rendering 将 BASS/BASSMIDI/BASSWASAPI 原生失败、短读、非有限样本、设备丢失、IPC 故障和文件写入失败记录为结构化故障码；活动音频线程只写入预分配状态，不构造异常、字符串或集合。
 - Finalizing 在非音频线程把故障码转换为用户诊断，包含阶段、原生函数、原生错误码，以及可用时的 Port、frame 和目标路径。
-- 整曲单输出失败使任务失败；分轨任务按 SRS 15.13 允许各文件独立成功或失败。失败输出的临时文件不得发布为最终结果。
+- Whole Mix 只有一个目标，失败则任务失败（SRS §15.13，2026-12-31 Q-GP05）。失败输出的临时文件不得发布为最终结果。
 
 ### 1.5 所有权
 

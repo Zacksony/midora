@@ -1385,7 +1385,7 @@
               <ItemsControl ItemTemplate="{StaticResource ProjectSettingFieldTemplate}" ItemsSource="{Binding GeneralFields}"/>
             </StackPanel></Border>
             <Border Style="{StaticResource Card}"><StackPanel>
-              <TextBlock Margin="0,0,0,10" Style="{StaticResource Text.Overline}" Text="PROJECT INITIAL MIDI STATE"/>
+              <TextBlock Tag="ProjectInitialStateHeader" Margin="0,0,0,10" Style="{StaticResource Text.Overline}" Text="PROJECT INITIAL MIDI STATE"/>
               <ItemsControl ItemTemplate="{StaticResource ProjectSettingFieldTemplate}" ItemsSource="{Binding InitialStateFields}"/>
               <Button Margin="0,3,0,7" HorizontalAlignment="Left" Content="Add CC / RPN / NRPN…" Tag="initial" Click="OnAddProjectStateClick"/>
               <TextBlock Style="{StaticResource Text.Caption}" Text="Blank means absent. Initial State has no tick." TextWrapping="Wrap"/>
@@ -1393,7 +1393,7 @@
           </StackPanel>
           <StackPanel Grid.Column="2">
             <Border Style="{StaticResource Card}"><StackPanel>
-              <TextBlock Margin="0,0,0,10" Style="{StaticResource Text.Overline}" Text="PROJECT RESET DEFAULTS"/>
+              <TextBlock Tag="ProjectResetDefaultsHeader" Margin="0,0,0,10" Style="{StaticResource Text.Overline}" Text="PROJECT RESET DEFAULTS"/>
               <ItemsControl ItemTemplate="{StaticResource ProjectSettingFieldTemplate}" ItemsSource="{Binding ResetDefaultFields}"/>
               <Button Margin="0,3,0,7" HorizontalAlignment="Left" Content="Add CC / RPN / NRPN…" Tag="reset" Click="OnAddProjectStateClick"/>
               <TextBlock Style="{StaticResource Text.Caption}" Text="Applied when a used target is reset after an instance or hard boundary. These values do not provide an Event Instrument's Initial State." TextWrapping="Wrap"/>

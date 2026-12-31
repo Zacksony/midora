@@ -1,5 +1,7 @@
 # 音频渲染损坏 Event Instrument 绑定需求追踪
 
+> 2026-12-31 [Q-GP05](../Midora-Correctness-2026-12-30/05-Program-and-Projection.md#q-gp05)：下文按逻辑轨分文件的说明及测试仅作历史记录。音频仅保留 Whole Mix，任一入选轨编译失败均不交付 WAV。
+
 状态：已实现  
 日期：2026-08-06
 

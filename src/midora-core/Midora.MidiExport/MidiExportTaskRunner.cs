@@ -148,17 +148,6 @@ public sealed class MidiExportTaskRunner
                     LogicalTracks = compilation.Layouts
                 },
                 request.Readme, cancellationToken),
-            MidiExportMode.PerLogicalTrack => MidiExportArtifactBuilder.BuildLogicalTracks(
-                request.OutputPlan,
-                compilation.Layouts.Select(layout => new LogicalTrackMidiArtifactRequest(
-                    compilation.Tracks.Single(track => track.TrackId == layout.TrackId).StableSourceKey,
-                    new LogicalTrackMidiEncodingRequest
-                    {
-                        CompiledResult = compiled,
-                        ConductorTrackName = conductorTrackName,
-                        LogicalTrack = layout
-                    })),
-                request.Readme, cancellationToken),
             MidiExportMode.PerPort => MidiExportArtifactBuilder.BuildPorts(
                 request.OutputPlan,
                 compilation.UsedZeroBasedPorts.Select(port => new PortMidiArtifactRequest(

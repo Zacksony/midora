@@ -1,7 +1,6 @@
 using Midora.Compiler;
 using Midora.Domain;
 using Midora.Midi;
-using Midora.OutputPlanning;
 using System.Reflection;
 
 namespace Midora.MidiExport.Tests;
@@ -9,7 +8,7 @@ namespace Midora.MidiExport.Tests;
 public sealed class MidiExportArtifactBuilderTests
 {
     [Fact]
-    public void BuildsExactlyTheFrozenArtifactsForAllThreeModes()
+    public void BuildsExactlyTheFrozenArtifactsForBothModes()
     {
         (MidoraProject project, LogicalTrack track) = CreateProject();
         using MidoraCompiler compiler = new();
@@ -41,20 +40,6 @@ public sealed class MidiExportArtifactBuilderTests
                 LogicalTracks = [layout]
             });
 
-        MidiExportFrozenOutputPlan trackPlan = MidiExportOutputPlanner.PlanLogicalTracks(
-            output,
-            [new LogicalTrackOutputName(track.Id.ToString(), 1, track.Name)],
-            1,
-            includeReadme: false);
-        MidiExportArtifactBuildResult perTrack = MidiExportArtifactBuilder.BuildLogicalTracks(
-            trackPlan,
-            [new(track.Id.ToString(), new()
-            {
-                CompiledResult = compiled,
-                ConductorTrackName = "Conductor",
-                LogicalTrack = layout
-            })]);
-
         MidiExportFrozenOutputPlan portPlan = MidiExportOutputPlanner.PlanPorts(
             output,
             [1],
@@ -70,7 +55,6 @@ public sealed class MidiExportArtifactBuilderTests
             })]);
 
         AssertArtifactSet(whole, "whole-project-midi");
-        AssertArtifactSet(perTrack, "logical-track:" + track.Id);
         AssertArtifactSet(perPort, "port:01");
     }
 

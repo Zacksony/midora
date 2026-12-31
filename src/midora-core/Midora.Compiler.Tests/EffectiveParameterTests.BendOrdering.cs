@@ -11,7 +11,8 @@ public sealed partial class EffectiveParameterTests
         var wheel = MidiMessage.PitchWheelChange(0, 8192);
         var control = MidiMessage.ControlChange(0, 6, 7);
         var rows = (from role in Enum.GetValues<CanonicalEventRole>()
-                    from message in new[] { wheel, control }
+                    from message in new[] { wheel, control, MidiMessage.ControlChange(0, 0, 5),
+                        MidiMessage.ControlChange(0, 32, 3), MidiMessage.ControlChange(0, 7, 60), MidiMessage.ProgramChange(0, 2) }
                     select (role, message)).ToArray();
         static int Compare((CanonicalEventRole role, MidiMessage message) a,
             (CanonicalEventRole role, MidiMessage message) b) =>

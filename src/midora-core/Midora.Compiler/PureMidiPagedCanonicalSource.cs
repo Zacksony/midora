@@ -23,7 +23,8 @@ public sealed partial class MidoraCompiler
         private readonly long _compiledEndTick;
         private readonly Dictionary<(MidoraId RootId, MidoraId GroupId), RootIntervalAnalysis> _analysis = [];
         private readonly Dictionary<MidoraId, SegmentChannelAnalysis> _channelAnalysis = [];
-        private readonly Dictionary<MidoraId, long[]> _terminalNotes = [];
+        private readonly record struct TerminalNotes(long[] Counts, long EarliestCandidateTick);
+        private readonly Dictionary<MidoraId, TerminalNotes> _terminalNotes = [];
 
         public PureMidiPagedCanonicalSource(
             PureMidiPlan plan,
@@ -41,10 +42,10 @@ public sealed partial class MidoraCompiler
             _compiledEndTick = compiledEndTick;
             channelCache.Build(this, cancellationToken);
             BuildTerminalNoteCounts(prefixCache, cancellationToken);
-            (EventCount, NoteOnEventCount) = CountEvents(cancellationToken, diagnostics, channelCache.Statistics);
+            (EventCount, NoteOnEventCount, PureMidiPresetReferences) =
+                CountEvents(cancellationToken, diagnostics, channelCache.Statistics);
             PureMidiAudioFragments = BuildAudioFragments(cancellationToken);
             ContentFingerprint = CreateContentFingerprint(cancellationToken);
-            PureMidiPresetReferences = BuildPresetReferences(cancellationToken);
         }
 
         public long EventCount { get; }
@@ -86,40 +87,6 @@ public sealed partial class MidoraCompiler
                 }
             }
             return result.ToArray();
-        }
-
-        private CanonicalMidiPresetReference[] BuildPresetReferences(
-            CancellationToken cancellationToken)
-        {
-            HashSet<CanonicalMidiPresetReference> result = [];
-            foreach (PureMidiRootPlan rootPlan in _plan.Roots)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (!_unitByRoot.TryGetValue(rootPlan.Root.Id, out int unit)) continue;
-                HashSet<byte> banks = [0];
-                HashSet<byte> programs = [0];
-                foreach (PureMidiTrackPlan trackPlan in rootPlan.Tracks)
-                {
-                    foreach (MidiSegment segment in trackPlan.Track.Segments.Where(segment =>
-                        _channelAnalysis.ContainsKey(segment.Id)))
-                    {
-                        SegmentChannelAnalysis analysis = _channelAnalysis[segment.Id];
-                        banks.UnionWith(analysis.ReferencedBanks);
-                        programs.UnionWith(analysis.ReferencedPrograms);
-                    }
-                }
-                byte port = checked((byte)(unit >> 4));
-                byte channel = checked((byte)(unit & 15));
-                foreach (byte bank in banks)
-                    foreach (byte program in programs)
-                        result.Add(new(port, channel, bank, program));
-            }
-            return result
-                .OrderBy(value => value.ZeroBasedPort)
-                .ThenBy(value => value.ZeroBasedChannel)
-                .ThenBy(value => value.Bank)
-                .ThenBy(value => value.Program)
-                .ToArray();
         }
 
         private string CreateAudioFragmentFingerprint(
@@ -561,8 +528,8 @@ public sealed partial class MidoraCompiler
                         cancellationToken);
                 }
                 FilteringSink lifecycle = new(sink, value => value.ExportTrackId == exportTrackId);
-                AppendRootRangeState(rootPlan, port, channel, startTick,
-                    startTick == _compiledStartTick, null, lifecycle, cancellationToken);
+                if (startTick == _compiledStartTick && rootPlan.RestoreTrackId == exportTrackId)
+                    AppendRootRangeState(rootPlan, port, channel, startTick, true, null, sink, cancellationToken);
                 AppendLifecycleRange(
                     rootPlan,
                     port,
@@ -938,9 +905,7 @@ public sealed partial class MidoraCompiler
             long[] UsedTargets,
             long[] RawBoundaryNoteKeys,
             bool HasRawNotes,
-            long FirstRawNoteTick,
-            byte[] ReferencedBanks,
-            byte[] ReferencedPrograms);
+            long FirstRawNoteTick);
 
         private sealed class CanonicalSmfSortSink(BoundedCanonicalSmfEventSorter sorter) :
             ICollection<CanonicalMidiEvent>
@@ -956,7 +921,7 @@ public sealed partial class MidoraCompiler
                 item.Message,
                 item.Role,
                 item.SmfEventOrder,
-                item.Source.DirectMidiObjectId));
+                item.Source.DirectMidiObjectId) { IsPendingBankRestore = item.IsPendingBankRestore });
 
             public void Clear() => throw new NotSupportedException();
             public bool Contains(CanonicalMidiEvent item) => throw new NotSupportedException();

@@ -1329,7 +1329,6 @@ Succeeded with Warnings
 Blocked
 Failed
 Cancelled
-Completed With Errors
 ```
 两者严格分离。
 例如 Warning 因策略阻止编译时：

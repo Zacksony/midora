@@ -71,7 +71,8 @@ public sealed class StateAndEditingTests
         CanonicalMidiEvent[] expressionAtStart = result.Events.ToArray().Where(value => value.Tick == 0
             && value.Message.MessageType == MidiMessageType.ControlChange && value.Message.Byte1 == 11).ToArray();
 
-        CanonicalMidiEvent value = Assert.Single(expressionAtStart);
+        Assert.Equal([CanonicalEventRole.Reset, CanonicalEventRole.ControlChange], expressionAtStart.Select(e => e.Role));
+        CanonicalMidiEvent value = expressionAtStart[1];
         Assert.Equal((byte)100, value.Message.Byte2);
         Assert.Equal(CanonicalEventRole.ControlChange, value.Role);
     }
@@ -302,8 +303,10 @@ public sealed class StateAndEditingTests
         CompilerTestProject.AddNote(fixture.Segment, fixture.Instrument, 0, 240);
 
         CanonicalCompiledResult result = new MidoraCompiler().CompileFull(fixture.Project);
-        CanonicalMidiEvent controller = Assert.Single(result.Events.ToArray(), value => value.Tick == 0
-            && value.Message.MessageType == MidiMessageType.ControlChange && value.Message.Byte1 == 1);
+        var writes = result.Events.ToArray().Where( value => value.Tick == 0
+            && value.Message.MessageType == MidiMessageType.ControlChange && value.Message.Byte1 == 1).ToArray();
+        Assert.Equal([CanonicalEventRole.Reset, CanonicalEventRole.ControlChange], writes.Select(e => e.Role));
+        CanonicalMidiEvent controller = writes[1];
 
         Assert.Equal((byte)80, controller.Message.Byte2);
     }

@@ -305,6 +305,63 @@ public sealed class PagedLogicalPresentationTests
         }
     }
 
+    [Theory]
+    [InlineData("logical")]
+    [InlineData("direct")]
+    [InlineData("subvoice")]
+    public void PagedVelocityMatchesOnsetsAcrossZoomAndTileSeams(string kind)
+    {
+        using MidoraProject project = new(480);
+        var logical = new Segment(project) { LengthTicks = 16_384 };
+        var midi = new MidiSegment(project) { LengthTicks = 16_384 };
+        var voice = new SubVoice(project);
+        foreach (var (tick, key, vel) in new[] { (0, 60, 80), (4_095, 62, 44), (4_096, 64, 106) })
+        {
+            logical.Notes.Add(new LogicalNote(project)
+                { StartTick = tick, LengthTicks = 7_680, Note = key, Velocity = vel });
+            midi.Notes.Add(new DirectMidiNote(project)
+                { StartTick = tick, LengthTicks = 7_680, Key = key, NoteOnVelocity = vel });
+            voice.Events.Add(new TemplateEvent(project)
+                { Kind = TemplateEventKind.Note, Tick = tick, LengthTicks = 7_680, Number = key, Value = vel });
+        }
+        ITimelineRenderItemSource source = kind switch
+        {
+            "logical" => new PagedLogicalNoteTimelineItemSource(logical, LogicalNoteTimelineProjection.Velocities),
+            "direct" => new PagedDirectMidiTimelineItemSource(midi, DirectMidiTimelineProjection.Velocities),
+            _ => new PagedTemplateNoteTimelineItemSource(voice, TemplateNoteTimelineProjection.Velocities)
+        };
+        TimelineRenderSnapshot paged = new(1, "paged", [], itemSource: source);
+        TimelineRenderSnapshot reference = new(1, "materialized", source.EnumerateAll());
+        Assert.Equal(3, reference.Items.Count);
+        var first = reference.Items[0].Id;
+        foreach (double scale in new[] { 0.0625, 0.125, 0.25 })
+        foreach (TimelineSelectionSnapshot? selection in new TimelineSelectionSnapshot?[] { null, new(1, [first], first) })
+        foreach (int tile in new[] { 0, 1, 2 })
+        {
+            byte[] expected = Raster(reference);
+            byte[] actual = Raster(paged);
+            Assert.True(expected.AsSpan().SequenceEqual(actual),
+                $"{kind}: scale={scale}, tile={tile}, selection={selection?.Count}");
+            byte[] Raster(TimelineRenderSnapshot snapshot) => TimelineVelocityTileRasterizer.Rasterize(
+                snapshot, selection, TimelineRasterLod.Quantize(scale), tile,
+                Colors.SlateGray, Colors.Red, Colors.DarkGray).Pixels;
+        }
+        List<TimelineRenderItem> visible = [];
+        source.QueryInto(4_096, 4_097, 0, 1, visible);
+        Assert.Equal(4_096, Assert.Single(visible).StartTick);
+
+        // Stand-alone aggregate sources must respect the velocity projection
+        // even when there is no enclosing TimelineRenderSnapshot.
+        var aggregate = Assert.IsAssignableFrom<ITimelineRasterAggregateSource>(source);
+        var columns = new TimelineRasterColumnSummary[16];
+        Assert.True(aggregate.TryAccumulateRasterColumns(TimelineRasterAggregateKind.Velocity,
+            new(4_096, 4_352, 4_096, 0, 0.0625, columns.Length), 0, 1, columns, out _));
+        Assert.True(columns[0].HasContent);
+        Assert.Equal(106 / 127d, columns[0].MinimumValue);
+        Assert.Equal(106 / 127d, columns[0].MaximumValue);
+        Assert.All(columns.Skip(1), column => Assert.False(column.HasContent));
+    }
+
     [Fact]
     public void ImportedPureMidiPianoSummaryPreservesDisplayLaneStartsAtATileSeam()
     {

@@ -150,12 +150,10 @@ public sealed partial class MidiRenderPlan
     {
         bool[] referenced = new bool[128 * 128];
         referenced[0] = true;
-        Span<byte> banks = stackalloc byte[16];
-        Span<byte> programs = stackalloc byte[16];
+        Span<MidiPresetLatch> presets = stackalloc MidiPresetLatch[16];
         foreach (MidiPortRenderPlan port in ports)
         {
-            banks.Clear();
-            programs.Clear();
+            presets.Clear();
             foreach (ScheduledMidiMessage scheduled in port.Events)
             {
                 // The ordinary MIDI message is only the channel-routing carrier for
@@ -165,12 +163,8 @@ public sealed partial class MidiRenderPlan
 
                 MidiMessage message = scheduled.Message;
                 int channel = message.ChannelNumber;
-                if (message.MessageType == MidiMessageType.ControlChange && message.Byte1 == 0)
-                    banks[channel] = message.Byte2;
-                else if (message.MessageType == MidiMessageType.ProgramChange)
-                    programs[channel] = message.Byte1;
-                else if (message.MessageType == MidiMessageType.NoteOn && message.Byte2 != 0)
-                    referenced[(banks[channel] << 7) | programs[channel]] = true;
+                if (presets[channel].Observe(message))
+                    referenced[presets[channel].PresetKey] = true;
             }
         }
         return Enumerable.Range(0, referenced.Length).Where(index => referenced[index]).ToArray();

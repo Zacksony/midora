@@ -20,6 +20,10 @@ public sealed partial class MidoraCompiler
         public int MaxSuffix { get; internal set; }
         public int MaxStride { get; internal set; }
         public long SuffixRecords { get; internal set; }
+        public long PresetFallbackRecords { get; internal set; }
+        public long PresetEndpointQueries { get; internal set; }
+        public long PresetCandidateVisits { get; internal set; }
+        public long PresetIndexBytes { get; internal set; }
         public long RetainedBytes { get; internal set; }
     }
 
@@ -37,7 +41,6 @@ public sealed partial class MidoraCompiler
         private sealed class ChannelSummary
         {
             private readonly HashSet<long> _targets = [];
-            private readonly HashSet<byte> _banks = [0], _programs = [0];
             private long[]? _notes;
             private long _firstRaw = long.MaxValue;
 
@@ -45,11 +48,7 @@ public sealed partial class MidoraCompiler
             {
                 long target = SemanticTargetForMessage(message);
                 if (target != long.MinValue && target != ControlTargetKey(AllSoundOffController)) _targets.Add(target);
-                if (message.MessageType == MidiMessageType.ControlChange && message.Byte1 == 0)
-                    _banks.Add(message.Byte2);
-                else if (message.MessageType == MidiMessageType.ProgramChange)
-                    _programs.Add(message.Byte1);
-                else if (message.MessageType is MidiMessageType.NoteOn or MidiMessageType.NoteOff)
+                if (message.MessageType is MidiMessageType.NoteOn or MidiMessageType.NoteOff)
                 {
                     _notes ??= new long[128];
                     _firstRaw = Math.Min(_firstRaw, value.Tick);
@@ -59,8 +58,7 @@ public sealed partial class MidoraCompiler
             }
 
             public SegmentChannelAnalysis Finish() =>
-                new(_targets.Order().ToArray(), _notes ?? [], _notes is not null, _firstRaw,
-                    _banks.Order().ToArray(), _programs.Order().ToArray());
+                new(_targets.Order().ToArray(), _notes ?? [], _notes is not null, _firstRaw);
         }
 
         public sealed class ChannelCache
@@ -116,14 +114,22 @@ public sealed partial class MidoraCompiler
             public void Build(PureMidiPagedCanonicalSource owner, CancellationToken ct)
             {
                 uint selectors = Selectors(owner);
+                var defaults = owner._resetDefaults;
+                bool msb = BankComponents.Read(defaults, 0).HasValue;
+                bool lsb = BankComponents.Read(defaults, 32).HasValue;
                 foreach (var root in owner._plan.Roots)
                 {
                     ct.ThrowIfCancellationRequested();
                     if (root.Intervals.Length == 0) continue;
                     List<ChannelMember>?[] groups = new List<ChannelMember>?[root.Intervals.Length];
+                    var onsets = msb || lsb || defaults.Program.HasValue ? new bool[groups.Length] : null;
                     foreach (var (track, segment, index) in owner.EnumerateIntervalMembers(root))
                     {
                         ct.ThrowIfCancellationRequested();
+                        if (onsets is not null && !onsets[index] && segment.Notes.Count != 0)
+                            onsets[index] = segment.Notes.CreateQuerySnapshot().HasStart(
+                                new(segment.ContentOffsetTick),
+                                new(ContentBoundary(segment, root.Intervals[index].EndTick)), ct);
                         if (segment.ChannelEvents.Count == 0)
                             owner._channelAnalysis.Add(segment.Id, EmptySummary);
                         else
@@ -133,21 +139,34 @@ public sealed partial class MidoraCompiler
                     {
                         ct.ThrowIfCancellationRequested();
                         var interval = root.Intervals[i];
+                        var members = groups[i]?.ToArray() ?? [];
+                        var result = Resolve(root.Root.Id, interval, members, selectors, ct);
+                        for (int j = 0; j < members.Length; j++)
+                            owner._channelAnalysis.Add(members[j].Segment.Id, result.Segments[j]);
+                        var targets = result.Targets;
+                        // A fresh stream cannot rely on the previous interval's cleanup.
+                        // Only the wire history is reusable across note/default edits.
+                        if (onsets is not null && (onsets[i] || result.Index.HasRawOnset
+                            || Array.BinarySearch(targets, ProgramTargetKey) >= 0))
+                            targets = TimbreResetTargets(targets, msb, lsb);
                         owner._analysis.Add((root.Root.Id, interval.GroupId),
-                            Analyze(root.Root.Id, interval, groups[i]?.ToArray() ?? [], owner._channelAnalysis, selectors, ct));
+                            new(result.Targets, targets, members, result.Index.ForPresetBudget(Statistics)));
                     }
                 }
             }
 
-            private static readonly SegmentChannelAnalysis EmptySummary = new([], [], false, long.MaxValue, [0], [0]);
+            private static readonly SegmentChannelAnalysis EmptySummary = new([], [], false, long.MaxValue);
 
-            private RootIntervalAnalysis Analyze(MidoraId root, PureMidiRootInterval interval,
-                ChannelMember[] members, Dictionary<MidoraId, SegmentChannelAnalysis> segments, uint selectors, CancellationToken ct)
+            private static long[] TimbreResetTargets(long[] used, bool msb, bool lsb)
             {
-                var result = Resolve(root, interval, members, selectors, ct);
-                for (int i = 0; i < members.Length; i++)
-                    segments.Add(members[i].Segment.Id, result.Segments[i]);
-                return new(result.Targets, members, result.Index);
+                if (Array.BinarySearch(used, ProgramTargetKey) >= 0
+                    && (!msb || Array.BinarySearch(used, BankMsbTargetKey) >= 0)
+                    && (!lsb || Array.BinarySearch(used, BankLsbTargetKey) >= 0))
+                    return used;
+                var targets = new HashSet<long>(used) { ProgramTargetKey };
+                if (msb) targets.Add(BankMsbTargetKey);
+                if (lsb) targets.Add(BankLsbTargetKey);
+                return targets.Order().ToArray();
             }
 
             private Analysis Resolve(MidoraId root, PureMidiRootInterval interval,

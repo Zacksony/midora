@@ -110,6 +110,22 @@ internal sealed class DirectMidiNoteOverlayIndex
         return result;
     }
 
+    // The tree orders equal ticks by key, not endpoint order. Prune on
+    // ticks but compare individual onsets against the full boundary.
+    internal bool HasStart(NoteStartCut start, NoteStartCut end, CancellationToken token)
+    {
+        return Visit(_tickRoot);
+
+        bool Visit(SpatialNode? node)
+        {
+            if (node is null || node.MaximumStartTick < start.Tick || node.MinimumStartTick >= end.ExclusiveTick)
+                return false;
+            token.ThrowIfCancellationRequested();
+            return start.PrecedesOrEquals(node.Value) && !end.PrecedesOrEquals(node.Value)
+                || Visit(node.Left) || Visit(node.Right);
+        }
+    }
+
     // An endpoint query isn't a sounding-note (intersection) query. In
     // particular End == startTick must survive, but a million earlier
     // releases must never be collected just to discard them afterwards.
@@ -422,8 +438,7 @@ internal sealed class DirectMidiNoteOverlayIndex
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (node is null
-            || node.MaximumEndTick <= projection.StartTick
-            || node.MinimumStartTick >= projection.EndTick
+            || !projection.Intersects(node.MinimumStartTick, node.MaximumStartTick, node.MaximumEndTick)
             || node.MaximumKey < minimumKey
             || node.MinimumKey > maximumKey)
         {

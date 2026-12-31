@@ -1,7 +1,6 @@
 using Midora.Compiler;
 using Midora.Domain;
 using Midora.Midi;
-using Midora.OutputPlanning;
 using System.Text;
 
 namespace Midora.MidiExport.Tests;
@@ -9,16 +8,14 @@ namespace Midora.MidiExport.Tests;
 public sealed class MidiExportTaskRunnerTests
 {
     [Theory]
-    [InlineData((int)MidiExportMode.WholeProject, "Project.mid")]
-    [InlineData((int)MidiExportMode.PerLogicalTrack, "01 - Track.mid")]
-    [InlineData((int)MidiExportMode.PerPort, "Port 01.mid")]
+    [InlineData(MidiExportMode.WholeProject, "Project.mid")]
+    [InlineData(MidiExportMode.PerPort, "Port 01.mid")]
     public async Task RunsFrozenCompilationEncodingAndPublicationForEveryMode(
-        int modeValue,
+        MidiExportMode mode,
         string expectedFileName)
     {
         using TemporaryDirectory temporary = new();
-        MidiExportMode mode = (MidiExportMode)modeValue;
-        (MidoraProject project, LogicalTrack track) = CreateProject();
+        (MidoraProject project, _) = CreateProject();
         using MidoraCompiler compiler = new();
         MidiExportCompilationResult compilation = new MidiExportCompilationCoordinator(compiler).Compile(new()
         {
@@ -34,11 +31,6 @@ public sealed class MidiExportTaskRunnerTests
                 outputDirectory,
                 "Project",
                 null,
-                includeReadme: false),
-            MidiExportMode.PerLogicalTrack => MidiExportOutputPlanner.PlanLogicalTracks(
-                outputDirectory,
-                [new LogicalTrackOutputName(track.Id.ToString(), 1, track.Name)],
-                1,
                 includeReadme: false),
             MidiExportMode.PerPort => MidiExportOutputPlanner.PlanPorts(
                 outputDirectory,

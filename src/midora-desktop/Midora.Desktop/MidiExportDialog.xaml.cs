@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Collections.ObjectModel;
 using System.IO;
 using System.Windows;
 using System.Windows.Input;
@@ -11,8 +10,6 @@ namespace Midora.Desktop;
 
 public partial class MidiExportDialog : Window
 {
-    private readonly List<(TrackSelectionRow Row, bool IsPureMidi)> _allTrackRows = [];
-
     public MidiExportDialog(
         MidoraProject project,
         string? initialDirectory)
@@ -28,31 +25,13 @@ public partial class MidiExportDialog : Window
         ReadmeCheck.IsChecked = true;
         WarningsCheck.IsChecked = false;
         SelectedTracksCheck.IsChecked = false;
-        LogicalTrack[] logicalTracks = project.LogicalTracksInArrangementOrder().ToArray();
-        for (int index = 0; index < logicalTracks.Length; index++)
-        {
-            LogicalTrack track = logicalTracks[index];
-            _allTrackRows.Add((new(
-                track.Id,
-                $"Logical · {(string.IsNullOrWhiteSpace(track.Name) ? $"Logical Track {index + 1}" : track.Name)}",
-                isSelected: true), false));
-        }
-        PureMidiTrack[] pureMidiTracks = project.PureMidiTracksInArrangementOrder().ToArray();
-        for (int index = 0; index < pureMidiTracks.Length; index++)
-        {
-            PureMidiTrack track = pureMidiTracks[index];
-            _allTrackRows.Add((new(
-                track.Id,
-                $"MIDI · {(string.IsNullOrWhiteSpace(track.Name) ? $"MIDI Track {index + 1}" : track.Name)}",
-                isSelected: true), true));
-        }
-        RefreshTrackRows();
+        TrackRows = TrackSelectionRow.ForExport(project);
         OutputDirectoryBox.Text = initialDirectory ?? string.Empty;
         DataContext = this;
     }
 
     public DesktopMidiExportOptions? Options { get; private set; }
-    public ObservableCollection<TrackSelectionRow> TrackRows { get; } = [];
+    public IReadOnlyList<TrackSelectionRow> TrackRows { get; }
 
     private void OnTitleMouseDown(object sender, MouseButtonEventArgs e)
     {
@@ -77,27 +56,6 @@ public partial class MidiExportDialog : Window
         if (RoutingBox is not null)
         {
             RoutingBox.IsEnabled = ModeBox.SelectedItem is not MidiExportMode.PerPort;
-        }
-        RefreshTrackRows();
-    }
-
-    private void RefreshTrackRows()
-    {
-        if (ModeBox is null || SelectedTracksCheck is null)
-        {
-            return;
-        }
-        bool logicalOnly = ModeBox.SelectedItem is MidiExportMode.PerLogicalTrack;
-        SelectedTracksCheck.Content = logicalOnly
-            ? "Use only the checked Logical Tracks"
-            : "Use only the checked Tracks";
-        TrackRows.Clear();
-        foreach ((TrackSelectionRow row, bool isPureMidi) in _allTrackRows)
-        {
-            if (!logicalOnly || !isPureMidi)
-            {
-                TrackRows.Add(row);
-            }
         }
     }
 
@@ -131,9 +89,7 @@ public partial class MidiExportDialog : Window
             : null;
         if (selectedTrackIds is { Count: 0 })
         {
-            ValidationText.Text = ModeBox.SelectedItem is MidiExportMode.PerLogicalTrack
-                ? "Check at least one Logical Track, or disable explicit Track selection."
-                : "Check at least one Track, or disable explicit Track selection.";
+            ValidationText.Text = "Check at least one Track, or disable explicit Track selection.";
             return;
         }
         Options = new(

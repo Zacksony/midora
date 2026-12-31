@@ -359,18 +359,13 @@ public static class MidiRenderPlanAdapter
     {
         bool[] referenced = new bool[128 * 128];
         referenced[0] = true;
-        Span<byte> banks = stackalloc byte[256];
-        Span<byte> programs = stackalloc byte[256];
+        Span<MidiPresetLatch> presets = stackalloc MidiPresetLatch[256];
+        presets.Clear();
         foreach (CanonicalMidiEvent value in inMemoryEvents)
         {
-            MidiMessage message = value.Message;
             int unit = value.ZeroBasedPort * 16 + value.ZeroBasedChannel;
-            if (message.MessageType == MidiMessageType.ControlChange && message.Byte1 == 0)
-                banks[unit] = message.Byte2;
-            else if (message.MessageType == MidiMessageType.ProgramChange)
-                programs[unit] = message.Byte1;
-            else if (message.MessageType == MidiMessageType.NoteOn && message.Byte2 != 0)
-                referenced[(banks[unit] << 7) | programs[unit]] = true;
+            if (presets[unit].Observe(value.Message))
+                referenced[presets[unit].PresetKey] = true;
         }
         foreach (CanonicalMidiPresetReference value in pagedReferences)
             referenced[(value.Bank << 7) | value.Program] = true;

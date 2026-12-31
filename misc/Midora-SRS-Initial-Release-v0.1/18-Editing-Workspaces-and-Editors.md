@@ -756,15 +756,8 @@ Ignore errors and continue compiling
 ```
 ### 18.10.8 聚合
 同一来源、同一问题、同一上下文可以聚合次数；不同来源且需要独立修复时必须保留可导航的具体项。
-### 18.10.9 音频分轨结果
-Per Logical Track Audio Render 诊断必须按 Track 显示独立结果，并区分：
-```text
-Completed
-Completed With Errors
-Failed
-Cancelled
-Cancelled With Completed Outputs
-```
+### 18.10.9 音频渲染结果
+一次 Audio Render 只输出一个 WAV。按 §15.13.1、§19.8 显示 Completed、Failed 或 Cancelled；源对象的诊断仍须可定位，不按来源 Track 拆分任务结果。
 
 ## 18.11 只读洋葱皮与 All Tracks
 

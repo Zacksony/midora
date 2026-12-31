@@ -9,7 +9,6 @@ using Midora.Persistence;
 namespace Midora.Desktop;
 
 public sealed record DesktopAudioRenderOptions(
-    AudioRenderMode Mode,
     string OutputPath,
     long StartTick,
     long? EndTick,
@@ -60,7 +59,6 @@ public static class DesktopAudioRenderService
             AudioRenderCompilationResult compilation = new AudioRenderCompilationCoordinator(compiler).Compile(new()
             {
                 Project = project,
-                Mode = options.Mode,
                 StartTick = options.StartTick,
                 EndTick = options.EndTick,
                 SelectedTrackIds = options.SelectedTrackIds,
@@ -71,18 +69,7 @@ public static class DesktopAudioRenderService
                 .Where(path => !string.IsNullOrWhiteSpace(path))
                 .Select(path => Path.GetFullPath(path!))
                 .ToArray();
-            AudioRenderFrozenOutputPlan plan = options.Mode switch
-            {
-                AudioRenderMode.WholeMix => AudioRenderOutputPlanner.PlanWholeMix(
-                    options.OutputPath,
-                    forbidden),
-                AudioRenderMode.PerLogicalTrack => AudioRenderOutputPlanner.PlanLogicalTracks(
-                    options.OutputPath,
-                    compilation.Tracks,
-                    project.Tracks.Count,
-                    forbidden),
-                _ => throw new ArgumentOutOfRangeException(nameof(options))
-            };
+            AudioRenderFrozenOutputPlan plan = AudioRenderOutputPlanner.PlanWholeMix(options.OutputPath, forbidden);
             PreparedDesktopAudioRender prepared = new()
             {
                 Compilation = compilation,

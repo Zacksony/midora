@@ -380,23 +380,19 @@ public sealed class PureMidiCompilationTests
             && value.Source.DirectMidiObjectId != default);
         Assert.Equal((byte)51, volume.Message.Byte2);
         Assert.Equal(firstState.Id, volume.Source.TrackId);
-        CanonicalMidiEvent[] orderedState = result.Events.ToArray()
-            .Where(value => value.Tick == 150
-                && value.Role == CanonicalEventRole.RangeRestore
-                && value.Source.DirectMidiObjectId != default)
+        CanonicalMidiEvent[] restoredGroup = result.Events.ToArray()
+            .Where(value => value.Tick == 150 && value.Role == CanonicalEventRole.RangeRestore)
             .ToArray();
-        Assert.Equal(
-            [
-                MidiMessageType.ControlChange,
-                MidiMessageType.ControlChange,
-                MidiMessageType.ProgramChange,
-                MidiMessageType.ControlChange,
-                MidiMessageType.ControlChange
-            ],
-            orderedState.Select(value => value.Message.MessageType));
-        Assert.Equal((byte)0, orderedState[0].Message.Byte1);
-        Assert.Equal((byte)32, orderedState[1].Message.Byte1);
-        Assert.Equal((byte)42, orderedState[2].Message.Byte1);
+        Assert.All(restoredGroup, value => Assert.Equal(notes.Id, value.ExportTrackId));
+        var timbre = restoredGroup.Where(value => value.Message.MessageType == MidiMessageType.ProgramChange
+            || value.Message.MessageType == MidiMessageType.ControlChange && value.Message.Byte1 is 0 or 32).ToArray();
+        Assert.Equal([0, 32, 42, 0, 32], timbre.Select(value => (int)value.Message.Byte1));
+        Assert.Equal(MidiMessageType.ProgramChange, timbre[2].Message.MessageType);
+        Assert.Equal([0, 0, 3, 4], timbre.Where(value => value.Message.MessageType == MidiMessageType.ControlChange)
+            .Select(value => (int)value.Message.Byte2));
+        Assert.Equal([false, false, false, true, true], timbre.Select(value => value.IsPendingBankRestore));
+        Assert.Equal(firstState.Id, timbre[2].Source.TrackId);
+        Assert.All(timbre[3..], value => Assert.Equal(secondState.Id, value.Source.TrackId));
     }
 
     [Fact]

@@ -6,7 +6,7 @@ namespace Midora.Compiler;
 public sealed partial class MidoraCompiler
 {
     internal const string PureMidiAudioFragmentFingerprintAbi =
-        "MIDORA_PURE_MIDI_AUDIO_FRAGMENT_V7_CHANNEL_HISTORY";
+        "MIDORA_PURE_MIDI_AUDIO_FRAGMENT_V8_ADOPTED_BANK";
 
     private sealed record PureMidiPlan(
         PureMidiRootPlan[] Roots,
@@ -22,7 +22,8 @@ public sealed partial class MidoraCompiler
         MidiChannelRoot Root,
         PureMidiTrackPlan[] Tracks,
         PureMidiRootInterval[] Intervals,
-        bool ParticipatesInRequest)
+        bool ParticipatesInRequest,
+        MidoraId RestoreTrackId)
     {
         public bool HasParticipatingSegments => Intervals.Length != 0;
     }
@@ -152,8 +153,19 @@ public sealed partial class MidoraCompiler
             PureMidiRootInterval[] intervals = rangeTracks.Any(t => t.Segments.Length != 0)
                 ? BuildRootIntervals(rangeTracks, startTick, endTick, cancellationToken)
                 : [];
+            // Segments here are already clipped by participation and sorted.
+            // Save the first selected track actually present at the inclusive
+            // cut once; ended siblings contribute state, but cannot carry it.
+            MidoraId carrier = default;
+            if (intervals.Length > 0 && intervals[0].StartTick < startTick)
+                foreach (var track in rangeTracks)
+                    if (track.Segments.Length > 0 && track.Segments[0].ProjectStartTick <= startTick)
+                    {
+                        carrier = track.Track.Id;
+                        break;
+                    }
             roots.Add(new(owner is null ? root : ProjectCompilationSnapshot.CloneMidiChannelRoot(owner, root),
-                rangeTracks, intervals, participatesInRequest));
+                rangeTracks, intervals, participatesInRequest, carrier));
             rootOrder++;
             request.Progress?.Report(CompilationPhase.MidiRoots, rootOrder, project.MidiChannelRoots.Count);
         }

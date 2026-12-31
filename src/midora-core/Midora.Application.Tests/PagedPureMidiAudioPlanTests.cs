@@ -50,8 +50,11 @@ public sealed class PagedPureMidiAudioPlanTests
             writer.AddChannelEvent(segment.Id, new(
                 project.AllocateStableId(), 0,
                 DirectMidiChannelEventKind.ProgramChange, 5, 0, 2));
+            writer.AddChannelEvent(segment.Id, new(
+                project.AllocateStableId(), 0,
+                DirectMidiChannelEventKind.ControlChange, 0, 9, 3));
             writer.AddNote(segment.Id, new(
-                project.AllocateStableId(), 0, 192, 60, 100, 0, 3, 4));
+                project.AllocateStableId(), 0, 192, 60, 100, 0, 4, 5));
             using PureMidiContentPack pack = writer.Complete();
             segment.AttachPagedContent(pack.GetSegmentSource(segment.Id));
 
@@ -71,7 +74,7 @@ public sealed class PagedPureMidiAudioPlanTests
             Assert.Contains(
                 new MidiRenderCacheSourceBinding(trackSourceIndex, rootSourceIndex),
                 plan.CacheSourceBindings.ToArray());
-            Assert.Contains((2 * 128) + 5, plan.ReferencedPresetKeys.ToArray());
+            Assert.Equal([0, (2 * 128) + 5], plan.ReferencedPresetKeys.ToArray());
 
             string planPath = Path.Combine(directory, "plan.mdap");
             MidiRenderPlanFile.Write(

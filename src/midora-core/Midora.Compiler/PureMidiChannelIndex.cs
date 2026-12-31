@@ -32,15 +32,18 @@ public sealed partial class MidoraCompiler
                 + (State.Parameters is { } p ? 736 + p.TreeBytes(Rebased) : 0);
         }
 
-        private sealed class ChannelIndex(ChannelCheckpoint[] checkpoints, Totals totals, RootChannelState.Snapshot? seed = null)
+        private sealed partial class ChannelIndex(ChannelCheckpoint[] checkpoints, Totals totals,
+            RootChannelState.Snapshot? seed = null, PresetPoint[]? presetPoints = null)
         {
             internal const int Stride = 16_384;
             public static readonly ChannelIndex Empty = new([], default);
             public readonly ChannelCheckpoint[] Checkpoints = checkpoints;
             public readonly RootChannelState.Snapshot? Seed = seed;
             private readonly Totals _total = totals;
+            public bool HasRawOnset => _total.NoteOns != 0;
 
-            public long EstimatedBytes { get; } = 128 + (seed is null ? 0 : 1280) + checkpoints.Sum(c => c.Bytes);
+            public long EstimatedBytes { get; } = 160 + (seed is null ? 0 : 1280)
+                + PresetBytes(presetPoints) + checkpoints.Sum(c => c.Bytes);
 
             private int Before(long tick)
             {
@@ -121,17 +124,33 @@ public sealed partial class MidoraCompiler
                 RootChannelState state = new(checkpoint?.State ?? seed);
                 Totals counts = checkpoint?.Prefix ?? default;
                 long lastCut = counts.Records;
+                // In-place repairs are admitted only for non-bank CC data
+                // changes. All preset points and their ordering remain intact.
+                List<PresetPoint>? points = null;
+                // Monitoring-only subsets have no need for a second preset index.
+                bool collect = previous is null && stats is not null;
                 long from = checkpoint is null ? start : checkpoint.ThroughTick + 1;
                 foreach (var row in Merge(members, from, end, token, summaries))
                 {
-                    if (counts.LastTick != row.Tick && CompleteTick()) return new(result.ToArray(), previous!._total, seed);
+                    if (counts.LastTick != row.Tick && CompleteTick())
+                        return new(result.ToArray(), previous!._total, seed, previous._presetPoints);
+                    if (collect && IsPresetPoint(row.Value))
+                    {
+                        if ((points ??= []).Count == PresetLimit)
+                        {
+                            collect = false;
+                            points = null;
+                        }
+                        else points.Add(new(row));
+                    }
                     state.Apply(row);
                     counts = counts.Count(row);
                     if (stats is not null) stats.BuiltRecords++;
                     if (counts.Records - lastCut == Stride) Cut();
                 }
                 CompleteTick();
-                return new(result.ToArray(), counts, seed);
+                return new(result.ToArray(), counts, seed, previous is not null
+                    ? previous._presetPoints : collect ? points?.ToArray() ?? [] : null);
 
                 bool CompleteTick()
                 {
@@ -177,6 +196,7 @@ public sealed partial class MidoraCompiler
             {
                 if (!collector.Add(this, 96)) return;
                 collector.Add(Seed, 1280);
+                if (_presetPoints is not null) collector.Array(_presetPoints);
                 collector.Array(Checkpoints);
                 foreach (var cp in Checkpoints) collector.Add(cp, cp.Bytes);
             }
@@ -249,10 +269,11 @@ public sealed partial class MidoraCompiler
             }
         }
 
-        private sealed class RootIntervalAnalysis(long[] usedTargets, ChannelMember[] members,
-            ChannelIndex index)
+        private sealed class RootIntervalAnalysis(long[] usedTargets, long[] resetTargets,
+            ChannelMember[] members, ChannelIndex index)
         {
             public readonly long[] UsedTargets = usedTargets;
+            public readonly long[] ResetTargets = resetTargets;
             public readonly ChannelMember[] Members = members;
             public readonly ChannelIndex Index = index;
 
@@ -281,6 +302,7 @@ public sealed partial class MidoraCompiler
             {
                 if (!collector.Add(this, 56)) return;
                 collector.Array(UsedTargets);
+                collector.Array(ResetTargets);
                 collector.Array(Members);
                 Index.Collect(collector);
                 if (Volatile.Read(ref _filtered) is { } extra)

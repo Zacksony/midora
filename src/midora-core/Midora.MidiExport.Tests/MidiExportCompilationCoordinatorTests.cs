@@ -6,8 +6,10 @@ namespace Midora.MidiExport.Tests;
 
 public sealed class MidiExportCompilationCoordinatorTests
 {
-    [Fact]
-    public void FreezesSelectedTracksLayoutsAndActuallyUsedPortsFromOneExportCompilation()
+    [Theory]
+    [InlineData(MidiExportMode.WholeProject)]
+    [InlineData(MidiExportMode.PerPort)]
+    public void FreezesSelectedTracksLayoutsAndActuallyUsedPortsFromOneExportCompilation(MidiExportMode mode)
     {
         MidoraProject project = new(192);
         EventInstrument instrument = CreateInstrument(project);
@@ -22,7 +24,7 @@ public sealed class MidiExportCompilationCoordinatorTests
         MidiExportCompilationResult result = coordinator.Compile(new()
         {
             Project = project,
-            Mode = MidiExportMode.PerLogicalTrack,
+            Mode = mode,
             Routing = MidiExportRoutingStrategy.Compact,
             StartTick = 0,
             EndTick = 192,
@@ -148,9 +150,10 @@ public sealed class MidiExportCompilationCoordinatorTests
     }
 
     [Fact]
-    public void PerLogicalTrackModeRejectsPureMidiTrackSelection()
+    public void OnlyWholeAndPortExportsAreOfferedAndRetiredValueCannotAliasAPortExport()
     {
-        MidoraProject project = new(192);
+        Assert.Equal([MidiExportMode.WholeProject, MidiExportMode.PerPort], Enum.GetValues<MidiExportMode>());
+        using MidoraProject project = new(192);
         MidiChannelRoot root = new(project) { Name = "Root" };
         PureMidiTrack track = new(project)
         {
@@ -162,16 +165,16 @@ public sealed class MidiExportCompilationCoordinatorTests
         project.ArrangementTracks.Add(new(ArrangementTrackKind.PureMidiTrack, track.Id));
         using MidoraCompiler compiler = new();
 
-        ArgumentException error = Assert.Throws<ArgumentException>(() =>
+        var error = Assert.Throws<ArgumentOutOfRangeException>(() =>
             new MidiExportCompilationCoordinator(compiler).Compile(new()
             {
                 Project = project,
-                Mode = MidiExportMode.PerLogicalTrack,
+                Mode = (MidiExportMode)1,
                 Routing = MidiExportRoutingStrategy.Compact,
                 SelectedTrackIds = new HashSet<MidoraId> { track.Id }
             }));
 
-        Assert.Contains("Pure MIDI Track", error.Message, StringComparison.Ordinal);
+        Assert.Equal(nameof(MidiExportCompilationRequest.Mode), error.ParamName);
     }
 
     private static EventInstrument CreateInstrument(MidoraProject project)

@@ -6,7 +6,7 @@ using Midora.Midi;
 
 namespace Midora.MidiExport.Tests;
 
-public sealed class CanonicalMidiFileExporterTests
+public sealed partial class CanonicalMidiFileExporterTests
 {
     [Theory]
     [InlineData(0)]
@@ -62,8 +62,10 @@ public sealed class CanonicalMidiFileExporterTests
         }
     }
 
-    [Fact]
-    public void RangeExportDoesNotRestoreThePreviousExpressionOverANewActivation()
+    [Theory]
+    [InlineData(95)]
+    [InlineData(96)]
+    public void RangeExportDoesNotRestoreThePreviousExpressionOverANewActivation(long cut)
     {
         var f = CreateProject();
         using var project = f.Project;
@@ -75,22 +77,19 @@ public sealed class CanonicalMidiFileExporterTests
         segment.Notes[0].LengthTicks = 96;
         segment.Notes.Add(new(project) { StartTick = 96, LengthTicks = 96, Note = 67, Velocity = 100 });
         using MidoraCompiler compiler = new();
-        // At 96 there are two legal Bank/Program groups. Check the exact
-        // input to the writer even while its multi-group validation awaits
-        // GP5b. At 95 the two groups fall on distinct Ticks: read the SMF too.
         var atStart = compiler.CompileFull(project, new()
-            { Purpose = CompilationPurpose.MidiExport, StartTick = 96, EndTick = 192 });
+            { Purpose = CompilationPurpose.MidiExport, StartTick = cut, EndTick = 192 });
         Assert.True(atStart.IsConsumable);
         Assert.Equal(new byte[] { 40, 77, 100 }, atStart.EnumerateResidentAndLogicalUnitEvents(0, 0)
-            .TakeWhile(e => e.Tick == 96)
+            .TakeWhile(e => e.Tick <= 96)
             .Where(e => e.Message.MessageType == MidiMessageType.ControlChange && e.Message.Byte1 == 11
                      || e.Message.MessageType == MidiMessageType.NoteOn && e.Message.Byte2 != 0)
             .Select(e => e.Message.Byte2));
-        var compiled = compiler.CompileFull(project, new()
-            { Purpose = CompilationPurpose.MidiExport, StartTick = 95, EndTick = 192 });
+        // At 96 the restored and reactivated groups share a Tick. Both
+        // must survive validation, with the original CC before the new one.
         var result = CanonicalMidiFileExporter.EncodeWholeProject(new()
         {
-            CompiledResult = compiled, ConductorTrackName = "State",
+            CompiledResult = atStart, ConductorTrackName = "State",
             LogicalTracks = [Layout(f.Track.Id, 0, "State")]
         });
         Assert.True(result.Succeeded, string.Join("\n", result.Diagnostics));
@@ -99,7 +98,7 @@ public sealed class CanonicalMidiFileExporterTests
             .TakeWhile(e => e.Tick <= 1)
             .Where(e => (e.Data[0] & 0xf0) == 0xb0 && e.Data[1] == 11
                      || (e.Data[0] & 0xf0) == 0x90 && e.Data[2] != 0).ToArray();
-        Assert.Equal(new long[] { 0, 1, 1 }, first.Select(e => e.Tick));
+        Assert.Equal(new long[] { 0, 96 - cut, 96 - cut }, first.Select(e => e.Tick));
         Assert.Equal(new byte[] { 40, 77, 100 }, first.Select(e => e.Data[2]));
     }
 
@@ -562,15 +561,13 @@ public sealed class CanonicalMidiFileExporterTests
     }
 
     [Fact]
-    public void PerLogicalTrackKeepsAllUsedPortsAndCanEncodeAnEmptyMusicFile()
+    public void WholeProjectKeepsAllPortsOfOneSelectedTrackAndCanEncodeAnEmptyMusicFile()
     {
         MidoraId trackId = MidoraId.FromSequence(1);
-        MidoraId excludedTrackId = MidoraId.FromSequence(2);
         CanonicalCompiledResult compiled = CreateSyntheticCompiled(
         [
             SyntheticEvent(trackId, 0, MidiMessage.NoteOn(0, 60, 100), 0),
-            SyntheticEvent(trackId, 2, MidiMessage.NoteOn(1, 64, 100), 1, zeroBasedChannel: 1),
-            SyntheticEvent(excludedTrackId, 0, MidiMessage.NoteOn(0, 72, 100), 2)
+            SyntheticEvent(trackId, 2, MidiMessage.NoteOn(1, 64, 100), 1, zeroBasedChannel: 1)
         ]);
         MidiExportLogicalTrackLayout layout = new(
             trackId,
@@ -580,17 +577,17 @@ public sealed class CanonicalMidiFileExporterTests
                 [new(2, 1)] = "Port 3 / Channel 2"
             });
 
-        MidiExportEncodingResult encoded = CanonicalMidiFileExporter.EncodeLogicalTrack(new()
+        MidiExportEncodingResult encoded = CanonicalMidiFileExporter.EncodeWholeProject(new()
         {
             CompiledResult = compiled,
             ConductorTrackName = "Conductor",
-            LogicalTrack = layout
+            LogicalTracks = [layout]
         });
-        MidiExportEncodingResult empty = CanonicalMidiFileExporter.EncodeLogicalTrack(new()
+        MidiExportEncodingResult empty = CanonicalMidiFileExporter.EncodeWholeProject(new()
         {
             CompiledResult = CreateSyntheticCompiled([]),
             ConductorTrackName = "Conductor",
-            LogicalTrack = new(trackId, new Dictionary<MidiExportChannelUnit, string>())
+            LogicalTracks = [new(trackId, new Dictionary<MidiExportChannelUnit, string>())]
         });
 
         Assert.True(encoded.Succeeded);
@@ -603,9 +600,7 @@ public sealed class CanonicalMidiFileExporterTests
         Assert.All(tracks.Skip(1), track => AssertEffectsDisabledAtTrackStart(
             track,
             (byte)(track.ChannelEvents[0].Data[0] & 0x0f)));
-        Assert.DoesNotContain(
-            tracks.SelectMany(track => track.ChannelEvents),
-            value => value.Data.Length > 1 && value.Data[1] == 72);
+        Assert.Equal(2, tracks.Sum(track => track.ChannelEvents.Count(value => (value.Data[0] & 0xf0) == 0x90)));
         Assert.True(empty.Succeeded);
         Assert.Single(ParseTracks(empty.FileBytes));
     }

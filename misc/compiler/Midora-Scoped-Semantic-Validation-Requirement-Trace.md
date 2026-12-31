@@ -25,7 +25,7 @@
 
 - 本变更只修正编译诊断作用域；诊断仍保留原代码、严重度与 Stable ID 来源。
 - `.midora` 格式、JSON/protobuf schema、Project Stable ID 分配、Undo/Redo 与 Modified 状态均不改变。
-- 播放、MIDI 导出、音频渲染和分 Track 渲染只消费其冻结 CompileContext 的结果，不允许额外重新验证未选 Track 并污染任务结果。
+- 播放、MIDI 导出和音频渲染只消费其冻结 CompileContext 的结果，不允许额外重新验证未选 Track 并污染任务结果。
 
 ## 4. 明确非目标
 

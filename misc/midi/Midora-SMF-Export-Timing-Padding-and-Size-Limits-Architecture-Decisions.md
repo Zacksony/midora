@@ -122,7 +122,7 @@ Compiler 不计算或预测 MTrk 字节数，不把合法 canonical 标成失败
 | VLQ 与精确字节 | D=0、M−1、M、M+1、2M、2M+1；检查完整输出字节、精确占位数、所有实际 delta 合法 |
 | 时间/EOT | 首个事件、事件间隔、尾部空白/EOT、空 Track、长 Gate 跨越多个 M、非零范围重基、同 tick 原事件顺序不变；不能把尚未枚举的后续事件区间误算成 EOT 空白 |
 | 消费隔离 | 导出前后 canonical 事件/来源/顺序/fingerprint/诊断/统计不变；Full/Incremental 等价；不向音频投影传入占位 |
-| Track 拓扑 | Conductor/Pure MIDI/Logical、同 Fixed/Auto Root 多 Track、Whole/Per Port/Per Logical Track；无按大小分裂/合并，名称/Port/各 EOT 保留 |
+| Track 拓扑 | Conductor/Pure MIDI/Logical、同 Fixed/Auto Root 多 Track、Whole Project/Per Port；无按大小分裂/合并，名称/Port/各 EOT 保留 |
 | 大小边界 | 当前 MTrk 数据区 B−1/B/B+1，B=`0xFFFFFFFF`；包含结构/初始化/占位/EOT，排除 8 字节头；多个合法 Track 的文件合计可超过 B |
 | 其他硬限制 | TPQ=32767/32768、ntrks=65535/65536、Tempo 最终舍入边界、非法值/Meta 长度、单条 payload M/M+1；payload 不能误走填充分支 |
 | SysEx/Meta | 来源空 Text 不丢失、未知合法 opaque 保留、F0/F7 记录顺序与时间；重新导入不复制、删除或识别错普通空文本 |

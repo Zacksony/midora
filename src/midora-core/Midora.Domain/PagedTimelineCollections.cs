@@ -153,6 +153,13 @@ public readonly record struct TimelineRasterColumnProjection
     public bool NoteMasksOnly { get; init; }
     public TimelineNoteVelocityColumns? NoteVelocities { get; init; }
 
+    /// <summary>Velocity samples occupy only the rounded attack column.
+    /// A note held across the left edge does not start again there.</summary>
+    public bool OnsetsOnly { get; init; }
+
+    internal bool Intersects(long firstStart, long lastStart, long maximumEnd) =>
+        firstStart < EndTick && (OnsetsOnly ? lastStart >= StartTick : maximumEnd > StartTick);
+
     internal bool MasksAlreadyCovered(
         ReadOnlySpan<TimelineRasterColumnSummary> columns,
         long firstStart, long lastStart, long maximumEnd, ulong low, ulong high, double maximumVelocity)
@@ -188,6 +195,15 @@ public readonly record struct TimelineRasterColumnProjection
         first = 0;
         lastExclusive = 0;
         if (contentEndTick <= StartTick || contentStartTick >= EndTick) return false;
+        if (OnsetsOnly)
+        {
+            if (contentStartTick < StartTick) return false;
+            int column = Boundary(contentStartTick);
+            if ((uint)column >= (uint)ColumnCount) return false;
+            first = column;
+            lastExclusive = column + 1;
+            return true;
+        }
         long clippedStart = Math.Max(StartTick, contentStartTick);
         long clippedEnd = Math.Min(EndTick, contentEndTick);
         int rawFirst = Boundary(clippedStart);
@@ -199,14 +215,14 @@ public readonly record struct TimelineRasterColumnProjection
 
     // A one-pixel *clipped bounding box* is not enough: a later onset may
     // round to the next column, where it is still at least one pixel wide.
-    // Only a fully visible group with identical rounded onsets and a short
-    // enough maximum end can inherit all masks and extrema without decoding.
+    // An onset-only group ignores duration. Interval masks additionally need
+    // the whole group to end inside this column.
     private bool TryGetSingleColumn(long firstStart, long lastStart, long maximumEnd, out int column)
     {
         column = Boundary(firstStart);
-        return firstStart >= StartTick && lastStart < EndTick && maximumEnd <= EndTick
-            && column >= 0 && column < ColumnCount
-            && Boundary(lastStart) == column && Boundary(maximumEnd) <= column + 1;
+        return firstStart >= StartTick && lastStart < EndTick
+            && column >= 0 && column < ColumnCount && Boundary(lastStart) == column
+            && (OnsetsOnly || maximumEnd <= EndTick && Boundary(maximumEnd) <= column + 1);
     }
 
     internal bool TryIncludeSingleColumn(
@@ -3721,6 +3737,7 @@ internal sealed partial class PagedTimelineValueSnapshot<TValue>
                 requiredCategoryMask,
                 cancellationToken))
             {
+                if (projection.OnsetsOnly && candidate.Block.MaximumStartTick < projection.StartTick) continue;
                 work += candidate.Page.AccumulateSpatialBlockRasterColumnsExcluding(
                     candidate.Block,
                     projection,
@@ -4075,8 +4092,7 @@ internal sealed partial class PagedTimelineSpatialBlockIndex<TValue>
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (node is null
-            || node.MaximumEndTick <= projection.StartTick
-            || node.MinimumStartTick >= projection.EndTick
+            || !projection.Intersects(node.MinimumStartTick, node.MaximumStartTick, node.MaximumEndTick)
             || node.MaximumLane < minimumLane
             || node.MinimumLane > maximumLane
             || (node.CategoryMask & requiredCategoryMask) == 0)
@@ -4103,8 +4119,7 @@ internal sealed partial class PagedTimelineSpatialBlockIndex<TValue>
             cancellationToken);
 
         PagedTimelineSpatialBlockMetadata block = node.Entry.Block;
-        if (block.MaximumEndTick > projection.StartTick
-            && block.MinimumStartTick < projection.EndTick
+        if (projection.Intersects(block.MinimumStartTick, block.MaximumStartTick, block.MaximumEndTick)
             && block.MaximumLane >= minimumLane
             && block.MinimumLane <= maximumLane
             && (block.CategoryMask & requiredCategoryMask) != 0)

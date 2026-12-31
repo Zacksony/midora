@@ -84,6 +84,7 @@ public sealed partial class MidoraCompiler
                 // Preserve the original transaction's selector/Null ownership
                 // when the two data bytes still belong to the same write.
                 var origin = written == BendParts.Both && high.SemanticGroup == low.SemanticGroup
+                    && high.SmfTrackOrder == low.SmfTrackOrder
                     ? high : carrier;
                 long order = origin.SemanticGroup;
                 var start = origin with { SemanticTargetKey = key };

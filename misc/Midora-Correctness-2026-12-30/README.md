@@ -2,9 +2,9 @@
 
 [当前交接](../STATUS.md) · [25 组差异原件](../maintenance/srs-consistency.md#实现差异) · [播放调查原件](../audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md) · [逐项去向](#coverage) · [工程验证](09-Verification.md) · [人工验收](10-Acceptance.md)
 
-2026-12-30 · 初始调查基线 `435fbfe`，当时的产品变更 `a68110a`。**GP1a/b、GP2a～e、GP3a～e、GP4a～d 已完成工程复验（16/33 步），[人工 01.a～b](10-Acceptance.md#uat-gp-01-result)、[人工 02.a～c 及两首实曲补听](10-Acceptance.md#uat-gp-02-result) 均已通过。** GP5～8 未启动，03～05 尚未交付。
+2026-12-31 · 初始调查基线 `435fbfe`，当时的产品变更 `a68110a`。**GP1a/b、GP2a～e、GP3a～e、GP4a～d、GP5a～e 已完成工程复验（21/33 步），[人工 01.a～b](10-Acceptance.md#uat-gp-01-result)、[人工 02.a～c 及两首实曲补听](10-Acceptance.md#uat-gp-02-result) 均已通过。** [人工 03](10-Acceptance.md#uat-gp-03-result) 已通过；GP6～8 未启动。
 
-**最近验收：[GP2 范围与硬边界](02-Scope-and-Boundaries.md#gp2-evidence) + [GP3 通道恢复](03-Channel-State.md#gp3-evidence)**。11 个实曲切点及相邻位置的 19 项通道读数已离线核对，eek 和 Cyber Night 补听均通过；PM-01 部分完成。[GP4](04-Mapping-and-Parameters.md#gp4-evidence) 已校正映射和高级参数。下一步 GP5 复核音色、承载与预载（含[同 Tick 多组被拒](05-Program-and-Projection.md#gp5b)），再合验。解除静音报错见 [GP1](01-Monitoring-Commands.md#gp1-evidence)；静音时仍传控制和误停其他轨的声音由 GP6 处理。
+**最近验收：[GP4、GP5 联合人工验收通过](10-Acceptance.md#uat-gp-03-result)。此前：[GP2 范围与硬边界](02-Scope-and-Boundaries.md#gp2-evidence) + [GP3 通道恢复](03-Channel-State.md#gp3-evidence)**。11 个实曲切点及相邻位置的 19 项通道读数已离线核对，eek 和 Cyber Night 补听均通过；PM-01 工程合验见 GP5。[GP4](04-Mapping-and-Parameters.md#gp4-evidence) 已校正映射和高级参数。[GP5](05-Program-and-Projection.md#gp5-evidence) 已处理音色、承载与预载（含同 Tick 多组被拒），与 GP4 合验。[Q-GP05](05-Program-and-Projection.md#q-gp05) 已撤销 MIDI / WAV 按逻辑轨拆文件。解除静音报错见 [GP1](01-Monitoring-Commands.md#gp1-evidence)；静音时仍传控制和误停其他轨的声音由 GP6 处理。
 
 <a id="order"></a>
 
@@ -14,9 +14,9 @@
 |---|---|---|---|
 | [GP1](01-Monitoring-Commands.md) | 解除 Mute/Solo 不再误拒绝合法 MIDI，真正无效的批次仍原子拒绝 | 独立；另验队列边界和代次隔离 | [01 已通过](10-Acceptance.md#uat-gp-01-result) |
 | [GP2](02-Scope-and-Boundaries.md#gp2-evidence) | 工程引用、显式选轨、空范围、诊断、Root 终点 | 已完成工程复验；GP3 的参与范围基线 | [02 已通过](10-Acceptance.md#uat-gp-02-result) |
-| [GP3](03-Channel-State.md#gp3-evidence) | 普通控制、参数、重置、压力的恢复；从头 / 起播 / 跳转对照 | 已完成工程复验；PM-01 留 GP5e 合验 | [02 已通过](10-Acceptance.md#uat-gp-02-result) |
-| [GP4](04-Mapping-and-Parameters.md) | 逻辑映射、弯音范围、高级参数合法性及存量数据修正 | GP2；用 GP3 复核手写控制 | [工程复验完成](04-Mapping-and-Parameters.md#gp4-evidence)，与 GP5 合验 |
-| [GP5](05-Program-and-Projection.md) | 音色组、采用与待用状态、恢复承载轨和预载 | GP3、GP4；同步收尾 PM-01 | [03](10-Acceptance.md#uat-gp-03) |
+| [GP3](03-Channel-State.md#gp3-evidence) | 普通控制、参数、重置、压力的恢复；从头 / 起播 / 跳转对照 | 已完成工程复验；PM-01 已与 GP5e 工程合验 | [02 已通过](10-Acceptance.md#uat-gp-02-result) |
+| [GP4](04-Mapping-and-Parameters.md) | 逻辑映射、弯音范围、高级参数合法性及存量数据修正 | GP2；用 GP3 复核手写控制 | [工程复验完成](04-Mapping-and-Parameters.md#gp4-evidence)，[03 已通过](10-Acceptance.md#uat-gp-03-result) |
+| [GP5](05-Program-and-Projection.md) | 音色组、采用与待用状态、恢复承载轨和预载 | GP3、GP4；PM-01 工程合验完成 | [工程复验完成](05-Program-and-Projection.md#gp5-evidence)，[03 已通过](10-Acceptance.md#uat-gp-03-result) |
 | [GP6](06-Live-Monitoring.md) | 静音轨仍传控制；切换不误停其他来源 | GP1～5；先过规格、方案两道检查，风险最高 | [04](10-Acceptance.md#uat-gp-04) |
 | [GP7](07-Routing-and-Import.md) | 两个导入入口的目标、分组、固定开头、尾点及报告一致 | 可独立开始；往返复核用 GP2 的终点 | 与 GP8 合验 |
 | [GP8](08-File-Fidelity-and-Review.md) | 无通道 Auto 归档和回读、分文件、风险预检与最终联测 | GP2、GP5、GP7；不依赖 GP6 的实时切换 | [05](10-Acceptance.md#uat-gp-05) |
@@ -58,7 +58,7 @@
 | [GAP-SRS23](../maintenance/srs-consistency.md#gap-srs23自动初始化与用户同值消息混淆) | [GP7c](07-Routing-and-Import.md#gp7c) | 只消费一次可核实固定开头，保留用户同值消息 |
 | [GAP-SRS24](../maintenance/srs-consistency.md#gap-srs24文本先于模式消息时两种导入的归属不同) | [GP7a](07-Routing-and-Import.md#gp7a) | 先查全实际地址，再归属无定向文本 |
 | [GAP-SRS25](../maintenance/srs-consistency.md#gap-srs25同一-root-结束时的-cc120-随请求终点变化) | [GP2e](02-Scope-and-Boundaries.md#gp2e) | 真实 Root 硬终点只做一次规定清理 |
-| [PM-01](../audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#pm-01) | [GP3e](03-Channel-State.md#gp3e) | 全开播放控制状态的等价性；GP4、GP5 合回归后才完整签收 |
+| [PM-01](../audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#pm-01) | [GP3e](03-Channel-State.md#gp3e) | 全开播放控制状态的等价性；[GP4、GP5 合回归](05-Program-and-Projection.md#gp5-evidence)完成，[人工 03 已通过](10-Acceptance.md#uat-gp-03-result) |
 | [PM-02](../audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#pm-02) | [GP1a](01-Monitoring-Commands.md#gp1a) | 常规与监听恢复共用 NOFX 音频准入，GP1b 验提交 |
 | [PM-03](../audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#pm-03) | [GP6b](06-Live-Monitoring.md#gp6b) | 所有参与来源的可播放非音符照传；动态切换也成立 |
 | [PM-04](../audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#pm-04) | [GP6c](06-Live-Monitoring.md#gp6c) | 切换按真实边界交接，未操作来源不因全局重置断音或丢状态 |
@@ -70,4 +70,4 @@
 - [Q-SRS01～28 原答](../maintenance/srs-consistency.md#决策进度)及 [SRS 正文和 INV](../Midora-SRS-Initial-Release-v0.1/22-Requirement-Locator-and-Cross-System-Invariants.md) 已确定。按各题**确认状态**执行，尤其 14 B、20 补充答复、23 B、26 A、27 A、28 B。旧对照中已正常的行为是保护项，不把 28 题全部重做。
 - [Q-PM01 不适用，Q-PM02 A](../audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#questions)。监听不改音符事件过滤、配对与关音规则。GP2 的既有硬边界和 GP7 的文件保真仍要验，但不借此重设 Note 语义。**PM-03 是唯一明确要变更旧监听要求的项目**；[已确认但未同步](../alignment.md#srs-pending)。实施 [GP6a](06-Live-Monitoring.md#gp6a) 时按[长期授权](../../AGENTS.md#1-事实来源与语言)与 [§21.4 范围变更规则](../Midora-SRS-Initial-Release-v0.1/21-Initial-Release-Scope-Boundaries-and-Change-Control.md#214-范围变更规则)先同步已确认部分，无需重复询问。计划本身不是现行规格。其余按既定要求纠错。
 - 不改 `.midora` 格式，不恢复 [VI-f～i](../Midora-Editing-and-Playback-2026-12-21/17-Batch-VI-Implementation-Plan.md#deferred) 的加速、无缝循环或交接计划，不重开既有 UAT、逻辑参数点模型、阶段 D 等。音频正确性仍须保护已交付的冷/热播放、停止、缓存和资源上限。
-- **当前没有需重答的产品题。** 新证据若迫使改变听感、兼容或工作流，在对应任务页新增稳定编号、实例、选项、建议和代价、用户原答及状态，未确认前停止该分支。技术细节（如无通道标记二进制布局）由实施前的设计记录和测试约束，不在此预批协议。
+- **分文件决定已确认：[Q-GP05](05-Program-and-Projection.md#q-gp05)，不需要重答旧题。** 新证据若迫使改变听感、兼容或工作流，在对应任务页新增稳定编号、实例、选项、建议和代价、用户原答及状态，未确认前停止该分支。技术细节（如无通道标记二进制布局）由实施前的设计记录和测试约束，不在此预批协议。

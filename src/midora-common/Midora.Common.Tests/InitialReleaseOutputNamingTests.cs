@@ -74,44 +74,14 @@ public sealed class InitialReleaseOutputNamingTests
     }
 
     [Fact]
-    public void LogicalTrackMidiAndAudioUseTheWholeProjectDisplayOrder()
+    public void TheOnlyNumberedFilesAreTheSelectedMidiPorts()
     {
-        LogicalTrackOutputName[] selected =
-        [
-            new("track-2", 2, "Piano"),
-            new("track-8", 8, "Strings")
-        ];
-
-        OutputFileNamePlan midi = InitialReleaseOutputNaming.PlanLogicalTrackMidi(
-            selected,
-            totalProjectTrackCount: 8,
-            includeReadme: true);
-        OutputFileNamePlan audio = InitialReleaseOutputNaming.PlanLogicalTrackAudio(
-            selected,
-            totalProjectTrackCount: 8);
-
-        Assert.Equal(
-            new[] { "02 - Piano.mid", "08 - Strings.mid", "README.md" },
-            FileNames(midi));
-        Assert.Equal(
-            new[] { "02 - Piano.wav", "08 - Strings.wav" },
-            FileNames(audio));
-    }
-
-    [Theory]
-    [InlineData(8, 7, "07 - Track.wav")]
-    [InlineData(120, 7, "007 - Track.wav")]
-    [InlineData(1000, 7, "0007 - Track.wav")]
-    public void LogicalTrackOrderWidthIsAtLeastTwoAndGrowsWithProjectTrackCount(
-        int totalTrackCount,
-        int displayOrder,
-        string expected)
-    {
-        OutputFileNamePlan plan = InitialReleaseOutputNaming.PlanLogicalTrackAudio(
-            [new("track", displayOrder, "Track")],
-            totalTrackCount);
-
-        Assert.Equal(expected, Assert.Single(plan.Targets).FileName);
+        Assert.Equal(new[] { "Port 02.mid", "Port 08.mid", "README.md" },
+            FileNames(InitialReleaseOutputNaming.PlanPortMidi([8, 2], includeReadme: true)));
+        Assert.Equal(new[] { "Piano.mid", "README.md" },
+            FileNames(InitialReleaseOutputNaming.PlanWholeProjectMidi("Piano", null, includeReadme: true)));
+        Assert.Equal(new[] { "Piano.wav" },
+            FileNames(InitialReleaseOutputNaming.PlanWholeProjectAudio("Piano", null)));
     }
 
     [Theory]
@@ -121,11 +91,7 @@ public sealed class InitialReleaseOutputNamingTests
     [InlineData("...")]
     public void MissingTrackNameUsesTheLogicalTrackFallback(string? trackName)
     {
-        OutputFileNamePlan plan = InitialReleaseOutputNaming.PlanLogicalTrackAudio(
-            [new("track", 4, trackName)],
-            totalProjectTrackCount: 10);
-
-        Assert.Equal("04 - Logical Track 4.wav", Assert.Single(plan.Targets).FileName);
+        Assert.Equal("Logical Track 4", InitialReleaseOutputNaming.GetLogicalTrackDisplayName(trackName, 4));
     }
 
     [Fact]
@@ -134,13 +100,10 @@ public sealed class InitialReleaseOutputNamingTests
         const string rawName = "Cafe\u0301: Lead";
 
         string trackName = InitialReleaseOutputNaming.GetEventTrackName(16, 10);
-        OutputFileNamePlan filePlan = InitialReleaseOutputNaming.PlanLogicalTrackMidi(
-            [new("track", 1, rawName)],
-            totalProjectTrackCount: 1,
-            includeReadme: false);
+        OutputFileNamePlan filePlan = InitialReleaseOutputNaming.PlanWholeProjectMidi(rawName, null, false);
 
         Assert.Equal("Port 16 / Channel 10", trackName);
-        Assert.Equal("01 - Café_ Lead.mid", Assert.Single(filePlan.Targets).FileName);
+        Assert.Equal("Café_ Lead.mid", Assert.Single(filePlan.Targets).FileName);
     }
 
     [Fact]
@@ -184,12 +147,9 @@ public sealed class InitialReleaseOutputNamingTests
     }
 
     [Fact]
-    public void DuplicateStableTrackKeysFailThroughTheAtomicCommonPlanner()
+    public void DuplicatePortKeysFailThroughTheAtomicCommonPlanner()
     {
-        OutputFileNamePlan plan = InitialReleaseOutputNaming.PlanLogicalTrackMidi(
-            [new("same", 1, "One"), new("same", 2, "Two")],
-            totalProjectTrackCount: 2,
-            includeReadme: false);
+        OutputFileNamePlan plan = InitialReleaseOutputNaming.PlanPortMidi([2, 2], includeReadme: false);
 
         Assert.False(plan.Succeeded);
         Assert.Empty(plan.Targets);
@@ -199,12 +159,10 @@ public sealed class InitialReleaseOutputNamingTests
     }
 
     [Fact]
-    public void RejectsASelectedTrackOrderOutsideTheWholeProject()
+    public void LogicalDisplayNamesStillRequirePositiveProjectOrder()
     {
         Assert.Throws<ArgumentOutOfRangeException>(
-            () => InitialReleaseOutputNaming.PlanLogicalTrackAudio(
-                [new("track", 3, "Track")],
-                totalProjectTrackCount: 2));
+            () => InitialReleaseOutputNaming.GetLogicalTrackDisplayName("Track", 0));
     }
 
     private static string[] FileNames(OutputFileNamePlan plan)

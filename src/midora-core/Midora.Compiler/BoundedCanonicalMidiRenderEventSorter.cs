@@ -78,7 +78,7 @@ internal sealed class BoundedCanonicalMidiRenderEventSorter : IDisposable
             monitoringSourceId,
             value.Source.MidiChannelRootId,
             value.Source.Tick,
-            value.Source.Origin));
+            value.Source.Origin, value.IsPendingBankRestore));
         if (_buffer.Count == _sortRunRecordCount) FlushRun();
     }
 
@@ -308,6 +308,7 @@ internal sealed class BoundedCanonicalMidiRenderEventSorter : IDisposable
         destination[89] = value.ZeroBasedChannel;
         destination[90] = (byte)value.Role;
         destination[91] = (byte)value.Origin;
+        destination[92] = value.IsPendingBankRestore ? (byte)1 : (byte)0;
         WriteId(destination[96..], value.RootId);
         BinaryPrimitives.WriteInt64LittleEndian(destination[104..], value.SourceTick);
     }
@@ -330,7 +331,7 @@ internal sealed class BoundedCanonicalMidiRenderEventSorter : IDisposable
         ReadId(source[72..]),
         ReadId(source[96..]),
         BinaryPrimitives.ReadInt64LittleEndian(source[104..]),
-        (SourceOrigin)source[91]);
+        (SourceOrigin)source[91], source[92] != 0);
 
     private static void WriteId(Span<byte> destination, MidoraId value) =>
         BinaryPrimitives.WriteInt64LittleEndian(destination, value.Value);
@@ -359,7 +360,7 @@ internal sealed class BoundedCanonicalMidiRenderEventSorter : IDisposable
         MidoraId MonitoringSourceId,
         MidoraId RootId,
         long SourceTick,
-        SourceOrigin Origin)
+        SourceOrigin Origin, bool IsPendingBankRestore)
     {
         public CanonicalMidiEvent ToCanonicalEvent() => new(
             Tick, ZeroBasedPort, ZeroBasedChannel, Message, Role, StableOrder,
@@ -368,7 +369,7 @@ internal sealed class BoundedCanonicalMidiRenderEventSorter : IDisposable
                 Tick: SourceTick, Origin: Origin, MidiChannelRootId: RootId,
                 PureMidiTrackId: TrackId, MidiSegmentId: SegmentId,
                 DirectMidiObjectId: DirectMidiObjectId, ExportTrackId: ExportTrackId),
-            ExportTrackId, SmfTrackOrder, SmfEventOrder);
+            ExportTrackId, SmfTrackOrder, SmfEventOrder) { IsPendingBankRestore = IsPendingBankRestore };
 
         public CanonicalMidiRenderEvent ToRenderEvent() => new(
             Tick,

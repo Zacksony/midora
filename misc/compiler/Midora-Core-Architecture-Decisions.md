@@ -232,7 +232,7 @@ Requirement trace：输入是源名称、导出模式、扩展名、父目录和
 
 同一目录的冲突键是 NFC + `OrdinalIgnoreCase`。分配顺序由稳定源顺序和稳定源 key 固定，第一个无后缀，后续使用 ` (2)`、` (3)`……并重新预算；已有文件不参加后缀分配。公共实现 `Midora.OutputPlanning.WindowsOutputFileNamePlanner` 是纯 Preparing 组件，不读取文件系统；无合法 UTF-16、合法化后为空、扩展名契约错误、预算容不下一个完整文本元素或稳定 key 重复均原子失败。
 
-23.2A 固定模板：整曲 MIDI / 音频分别为 `<ProjectStem>.mid` 与 `<ProjectStem>.wav`，ProjectStem 依 Project 名称、当前 `.midora` stem、模式固定 fallback 选择；分 Track 为 `<NN> - <LogicalTrackDisplayName>.mid/.wav`，NN 使用整个 Project 的一基手动顺序且至少两位；逐 Port MIDI 为 `Port <PP>.mid`；Readme 为 `README.md`。MIDI Conductor Track Name 固定 `Conductor`，事件 Track Name 固定为一基 `Port <P> / Channel <C>`，描述原始 Channel Unit；不经过文件名合法化。多文件模式让用户选择完整输出目录，不自动增加嵌套目录。公共实现 `Midora.OutputPlanning.InitialReleaseOutputNaming` 只生成并合法化候选，不读取文件系统或推断覆盖权限。
+23.2A 固定模板：整曲 MIDI / 音频分别为 `<ProjectStem>.mid` 与 `<ProjectStem>.wav`，ProjectStem 依 Project 名称、当前 `.midora` stem、模式固定 fallback 选择；逐 Port MIDI 为 `Port <PP>.mid`；Readme 为 `README.md`。MIDI Conductor Track Name 固定 `Conductor`，事件 Track Name 固定为一基 `Port <P> / Channel <C>`，描述原始 Channel Unit；不经过文件名合法化。多文件模式让用户选择完整输出目录，不自动增加嵌套目录。公共实现 `Midora.OutputPlanning.InitialReleaseOutputNaming` 只生成并合法化候选，不读取文件系统或推断覆盖权限。
 
 > **模板适用范围。** 当前以 §14.8.2、§14.17.1 和 INV-036 为准：Conductor 见 ADR-CORE-041，`Port <P> / Channel <C>` 只命名 Logical Unit，Pure MIDI 用用户轨名。按 Port 导出且只含无通道轨时使用 `Unassigned.mid`，正常经过同一命名和覆盖授权流程（Q-SRS26）。
 
@@ -299,7 +299,9 @@ Requirement trace：输入为现有目标、冻结保存快照、manifest 最小
 
 ## 18. ADR-CORE-016（已接受，Q-NUI-003 局部暂停）：MIDI Export 冻结任务与多文件事务
 
-决定：正式任务先以专用 `CompilationPurpose.MidiExport` 和显式 Track 集合生成单一 canonical 快照；Whole Project、Per Logical Track 与 Per Port 只在该 canonical 之上组织文件。对 Logical/Event Instrument 输出，每个文件内部严格按原始 Channel Unit 分组：一个实际有事件的 Unit 对应一个且仅一个 MIDI 事件 Track，每个 Track 只包含一个 Channel，按 Port→Channel 排序。Unit 被不同 Logical Track / Instance 在不重叠时段先后复用时仍合并进同一 Track。Per Logical Track 先按 Track owner 过滤再按 Unit 分组；无音乐输出的有效 Logical Track 仍生成 Conductor-only SMF。对于此 Logical 路径，Per Port 只为有 canonical 事件的 Port 生成文件，文件内 MIDI Port Meta 固定归一化为 Port 1，Track Name/文件名/Readme 保留原始一基 Port。Pure MIDI Track 的 Whole Project 和 Per Port 拓扑后来由 ADR-CORE-044 / ADR-PMIDI-007 扩展为一用户 Track 一 MTrk；该路径应计入有正式路由的所选空轨描述，不能套用 Logical 的非空和一 Unit 一 MTrk 约束（§14.3.3）。
+决定：正式任务先以专用 `CompilationPurpose.MidiExport` 和显式 Track 集合生成单一 canonical 快照；Whole Project 与 Per Port 只在该 canonical 之上组织文件。对 Logical/Event Instrument 输出，每个文件内部严格按原始 Channel Unit 分组：一个实际有事件的 Unit 对应一个且仅一个 MIDI 事件 Track，每个 Track 只包含一个 Channel，按 Port→Channel 排序。Unit 被不同 Logical Track / Instance 在不重叠时段先后复用时仍合并进同一 Track。Whole Project 只勾一个有效 Logical Track 且无音乐输出时仍生成 Conductor-only SMF。对于此 Logical 路径，Per Port 只为有 canonical 事件的 Port 生成文件，文件内 MIDI Port Meta 固定归一化为 Port 1，Track Name/文件名/Readme 保留原始一基 Port。Pure MIDI Track 的 Whole Project 和 Per Port 拓扑后来由 ADR-CORE-044 / ADR-PMIDI-007 扩展为一用户 Track 一 MTrk；该路径应计入有正式路由的所选空轨描述，不能套用 Logical 的非空和一 Unit 一 MTrk 约束（§14.3.3）。
+
+> **2026-12-31 [Q-GP05](../Midora-Correctness-2026-12-30/05-Program-and-Projection.md#q-gp05)。** 本条和 ADR-CORE-017 中按逻辑轨批量拆出文件的决定撤销。只按编译前选轨限定输入，不在文件阶段猜测共享状态归属。旧选择值不重定向；不涉及项目数据迁移。
 
 > **Q-SRS26。** 先冻结实际 Port 文件，再按 §14.3.3 放置未分配的结构轨。只归档一次，不能为其推算路由。若使用 `Unassigned.mid`，它与普通输出同样参加逐文件容量检查、Review、Readme 和发布事务。
 
@@ -309,17 +311,17 @@ Requirement trace：输入为冻结 Project/Track/范围/Routing/Warning 参数�
 
 当前编译器的确定性 Channel Unit 分配本身从 Port 1/Channel 1 起使用最低空闲单元，因此 Compact 对当前 canonical 分配是同形映射；Preserve 保持该导出 CompileContext 的同一分配，二者均不由编码器重分配音乐事件。若未来 Project 引入可持久化显式路由，必须在编译上下文内实现并重新证明 Compact 等价，不能把语义分配下放给文件写入器。
 
-Q-NUI-003 只暂停 Project `ExportProjectSettings` 正式字段、schema v2 和 v1→v2 设置迁移；一次性任务参数、三模式编码、Readme、输出规划和事务不依赖该默认值决定。
+Q-NUI-003 只暂停 Project `ExportProjectSettings` 正式字段、schema v2 和 v1→v2 设置迁移；一次性任务参数、两模式编码、Readme、输出规划和事务不依赖该默认值决定。
 
-## 19. ADR-CORE-017（已接受）：Audio Render 冻结任务与逐文件事务
+## 19. ADR-CORE-017（已接受）：Audio Render 冻结任务与单文件事务
 
-决定：音频文件渲染必须从专用 canonical 编译上下文开始。Whole Mix 使用一个 `AudioRender` 上下文；Per Logical Track 按 Project 手动顺序为每条已选且有效 Track 建立独立 `LogicalTrackAudioRender` 上下文。未选 Track 的内容和诊断不进入该上下文。默认自然范围先按各独立上下文的实际 Event Instrument Instance 输出、NoteOff、Release/Tail 与 Reset 求得，再冻结所有成功分轨共同使用的最大 `endTick` 并重新编译；显式范围直接冻结。空 SubVoice 合法、仍计入实例 Channel Unit 并产生 Info，因此已绑定但无 Note 输出的 Track 可生成同范围静音 WAV。
+决定：所有已选有效 Logical Track 和 Pure MIDI Track 共用一个 `AudioRender` 编译上下文，固定 Whole Mix。按本次选择解析自然结束或采用显式范围，不逐轨编译或对合奏结果进行来源拆分。已绑定但无 Note 输出的 Track 可在有效范围内生成静音 WAV。
 
-正式任务在启动前冻结：canonical 结果、8,000～192,000 Hz 整数采样率、离线每 Stream sample voice 上限、Playback Master Volume、正式 Limiter 算法、已验证 SF2 内容快照、公共命名服务生成的最终绝对路径、目标存在状态和覆盖授权。Limiter 当前由 ADR-AUDIO-002 v2 定义。External SF2 被动 hash 变化不能修改 Project；只有调用方明确接受变化时本次快照可继续，并产生 Warning。Embedded SF2 通过当前有效资源租约建立任务私有快照。任务结束释放快照，不把它写回 `.midora`。
+正式任务在启动前冻结 canonical 结果、8,000～192,000 Hz 整数采样率、离线每 Stream sample voice 上限、Playback Master Volume、正式 Limiter 算法、已启用的程序级 SF2/SFZ 有序配置、公共命名服务生成的唯一最终绝对路径、目标存在状态和覆盖授权。音色库按 §15.18 原地读取。
 
-每个输出先在目标目录写唯一临时 WAV，完整渲染后严格校验 RIFF/WAVE、float32 stereo、采样率、frame 数和文件长度，再以移动或带备份替换原子发布。冻结时不存在而发布前新出现的路径不得覆盖。Whole Mix 任一失败使任务失败；Per Track 的编译、渲染、校验和发布彼此独立，失败后继续，已成功文件保留。取消清理当前临时文件、不开始后续 Track并保留已发布文件；清理失败必须报告残留路径，不能把残留物视为有效输出。
+在目标目录写唯一临时 WAV，完整渲染后严格校验 RIFF/WAVE、float32 stereo、采样率、frame 数和文件长度，再以移动或带备份替换原子发布。冻结时不存在而发布前新出现的路径不得覆盖。编译、渲染、校验或发布失败使任务失败。取消清理临时文件并保留已发布文件；清理失败必须报告残留路径，不能把残留物视为有效输出。
 
-Requirement trace：输入是 Project 源数据、专用 CompileContext、有效 SF2 运行时身份、Project 音量/渲染设置和冻结路径授权；正式输出是 canonical 唯一派生的普通 RIFF/WAVE 及逐输出任务报告。边界是 `[startTick,endTick)`、同一分轨最终 sample 长度、Mute/Solo 不参与、公共输出命名和普通 RIFF 上限全任务预检。任务级失败包括无有效目标、零范围、无有效 SF2、公共 Worker 准备失败、路径规划失败或任一文件超过 RIFF 上限。绝对路径、canonical、sample-domain plan、进度、诊断、临时/备份文件和结果只属于运行时，不持久化、不进入 Undo/Redo。明确非目标是 UI、并发多渲染任务、按 Port 音频、RF64、编码格式/位深/声道选择、tail、断点续渲和任务历史；应用级“同一时间单个音频任务及开始渲染前自动 Stop”由 NUI-10 任务协调器统一实现。
+Requirement trace：输入是 Project 源数据、专用 CompileContext、有效音色库配置、程序音量/渲染设置和冻结路径授权；正式输出是 canonical 唯一派生的普通 RIFF/WAVE 及单文件任务报告。边界是 `[startTick,endTick)`、Mute/Solo 不参与、公共输出命名和普通 RIFF 上限全任务预检。任务级失败包括无有效目标、零范围、无有效音色库、公共 Worker 准备失败、路径规划失败或目标文件超过 RIFF 上限。绝对路径、canonical、sample-domain plan、进度、诊断、临时/备份文件和结果只属于运行时，不持久化、不进入 Undo/Redo。明确非目标是 UI、并发多渲染任务、按 Port 音频、RF64、编码格式/位深/声道选择、tail、断点续渲和任务历史；应用级“同一时间单个音频任务及开始渲染前自动 Stop”由 NUI-10 任务协调器统一实现。
 
 ## 20. ADR-CORE-018（已接受，Q-NUI-004 待确认）：单一应用任务与本机偏好边界
 

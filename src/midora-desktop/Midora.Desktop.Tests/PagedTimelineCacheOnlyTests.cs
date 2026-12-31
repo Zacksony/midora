@@ -70,6 +70,10 @@ public sealed class PagedTimelineCacheOnlyTests
         Assert.True(prepared.TryQueryIntoCached(16, 48, 0, 128, result));
         Assert.Equal(ids.Skip(2).Take(4), result.Skip(1).Select(v => v.Id));
         Assert.Equal(before, reads());
+        var partial = TimelinePresentationPaging.Adapt(source);
+        Assert.Same(source, partial.Source);
+        Assert.Empty(partial.Items);
+        Assert.Equal(before, reads());
 
         // A partially satisfied multi-page/ID query must not publish a partial
         // selection as though the missing cold page were empty.
@@ -93,6 +97,14 @@ public sealed class PagedTimelineCacheOnlyTests
         Assert.Equal(before, reads());
         if (source is INonBlockingTimelineFingerprintSource metadata)
             Assert.False(metadata.CanComputeRangeFingerprintWithoutBlocking);
+
+        prepared.PrefetchRange(0, 10_000, 0, 128, default);
+        before = reads();
+        var ready = TimelinePresentationPaging.Adapt(source);
+        Assert.Null(ready.Source);
+        Assert.Equal(ids, ready.Items.Select(item => item.Id));
+        Assert.Equal(before, reads());
+        Assert.False(TimelineValueReadScope.IsCacheOnly);
     }
 
     private sealed class ColdSource<T>(T[] values, Func<T, MidoraId> getId) : IIndexedImmutableTimelineValueSource<T>

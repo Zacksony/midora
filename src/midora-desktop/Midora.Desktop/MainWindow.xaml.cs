@@ -8531,6 +8531,27 @@ public partial class MainWindow : Window
     {
         if (!RunSynchronous("Navigate to Diagnostic", () => _session.NavigateToDiagnostic(diagnostic))) return;
         SourceReference source = diagnostic.SourceReference;
+        if (diagnostic.IsProjectState && _session.ActiveWorkspace is SettingsWorkspaceViewModel settings)
+        {
+            // The settings DataTemplate is created when the tab is activated.
+            // Do not transfer focus if another workspace has already taken over.
+            _ = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+            {
+                if (!ReferenceEquals(_session.ActiveWorkspace, settings) || settings.IsDisposed) return;
+                var field = settings.FindDiagnosticField(diagnostic);
+                if (field is not null && FindDescendant<StackPanel>(WorkspaceTabs,
+                    element => element.IsVisible && ReferenceEquals(element.DataContext, field)) is { } row)
+                {
+                    row.BringIntoView();
+                    if (IsActive && FindDescendant<TextBox>(row, box => box.IsVisible) is { } box && box.Focus())
+                        box.SelectAll();
+                    return;
+                }
+                FindWorkspaceElement<TextBlock>(source.Origin == SourceOrigin.ProjectResetDefaults
+                    ? "ProjectResetDefaultsHeader" : "ProjectInitialStateHeader")?.BringIntoView();
+            });
+            return;
+        }
         if (source.EventInstrumentId != default && source.MappingFunctionId != default)
         {
             ShowMappingFunctionDialog(source.EventInstrumentId, source.MappingFunctionId);
@@ -8761,18 +8782,13 @@ public partial class MainWindow : Window
                 return;
             }
 
-            string preview = string.Join("\n", prepared.OutputPlan.Targets.Take(16).Select(target =>
-                $"• {target.FullPath}{(target.ExistedAtFreeze ? "  [EXISTS]" : string.Empty)}"));
-            if (prepared.OutputPlan.Targets.Count > 16)
-            {
-                preview += $"\n… and {prepared.OutputPlan.Targets.Count - 16} more target(s)";
-            }
+            string targetPath = prepared.OutputPlan.Target!.FullPath;
             bool overwrite = prepared.OutputPlan.RequiresOverwriteAuthorization;
             MessageBoxResult confirmation = MessageDialog.Show(
                 this,
-                $"Frozen audio render paths:\n\n{preview}\n\n" +
+                $"Whole Mix WAV:\n\n{targetPath}\n\n" +
                 (overwrite
-                    ? "One or more targets already exist. Choose Yes to authorize overwriting exactly these frozen paths."
+                    ? "This file already exists. Choose Yes to overwrite it."
                     : "Choose OK to start rendering."),
                 "Confirm Audio Render",
                 overwrite ? MessageBoxButton.YesNo : MessageBoxButton.OKCancel,
@@ -8785,13 +8801,12 @@ public partial class MainWindow : Window
                 TimeSpan.FromMilliseconds(100),
                 value =>
                 {
-                    string detail = $"{value.Status}: output {Math.Max(0, value.CurrentOutputIndex + 1)}/{value.OutputCount}, {value.ProcessedFrameCount:N0}/{value.TotalFrameCount:N0} frames";
+                    string detail = $"{value.Status}: {value.ProcessedFrameCount:N0}/{value.TotalFrameCount:N0} frames";
                     DesktopTaskViewModel? active = _session.ActiveForegroundTask;
                     if (active is not null)
                     {
                         active.SetCancellationAvailable(value.Status is not AudioRenderTaskStatus.Finalizing
                             and not AudioRenderTaskStatus.Completed
-                            and not AudioRenderTaskStatus.CompletedWithErrors
                             and not AudioRenderTaskStatus.Failed
                             and not AudioRenderTaskStatus.Cancelled);
                         double? fraction = value.TotalFrameCount > 0
@@ -8811,7 +8826,7 @@ public partial class MainWindow : Window
                 lockLevel: DesktopTaskLockLevel.FullApplication);
             if (!completed || result is null) return;
             string message = AudioRenderResultFormatter.Format(result);
-            if (result.Status is AudioRenderTaskStatus.Failed or AudioRenderTaskStatus.CompletedWithErrors)
+            if (result.Status == AudioRenderTaskStatus.Failed)
                 ShowError("Audio Render", message);
             else if (result.Status == AudioRenderTaskStatus.Cancelled)
                 _session.SetStatusMessage(message);

@@ -27,7 +27,7 @@ Track structure Meta
 → frozen canonical/opaque events
 ```
 
-- Whole Project, Per Logical Track, Per Port, paged and non-paged encoders use the same rule.
+- Whole Project and Per Port use the same rule in paged and non-paged encoders.
 - A Pure MIDI user CC91/CC93 at relative tick 0 remains present after the exporter initialization and therefore takes precedence.
 - The exporter does not add the events to the Canonical Compiled Result or change compiler validation.
 

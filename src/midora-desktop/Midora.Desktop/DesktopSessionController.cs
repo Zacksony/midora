@@ -2026,6 +2026,11 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         ArgumentNullException.ThrowIfNull(diagnostic);
         if (Project is null) return;
         SourceReference source = diagnostic.SourceReference;
+        if (diagnostic.IsProjectState)
+        {
+            OpenWorkspace(ProjectTree.First(item => item.Kind == ProjectTreeNodeKind.ProjectSettings));
+            return;
+        }
         if (source.SegmentId != default)
         {
             (LogicalTrack Track, Segment Segment)? located = TimelineWorkspaceViewModel.FindSegment(Project, source.SegmentId);

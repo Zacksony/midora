@@ -98,8 +98,10 @@ public sealed class MappingAndLifecycleTests
 
         CanonicalCompiledResult result = new MidoraCompiler().CompileFull(fixture.Project);
 
-        CanonicalMidiEvent value = Assert.Single(result.Events.ToArray(), item => item.Tick == 0
-            && item.Message.MessageType == MidiMessageType.ControlChange && item.Message.Byte1 == 1);
+        var writes = result.Events.ToArray().Where(item => item.Tick == 0
+            && item.Message.MessageType == MidiMessageType.ControlChange && item.Message.Byte1 == 1).ToArray();
+        Assert.Equal([CanonicalEventRole.Reset, CanonicalEventRole.ControlChange], writes.Select(e => e.Role));
+        CanonicalMidiEvent value = writes[1];
         Assert.Equal((byte)62, value.Message.Byte2);
     }
 
@@ -831,7 +833,8 @@ public sealed class MappingAndLifecycleTests
         CanonicalMidiEvent[] atStart = result.Events.ToArray().Where(value => value.Tick == 0
             && value.Message.MessageType == MidiMessageType.ControlChange && value.Message.Byte1 == 1).ToArray();
 
-        CanonicalMidiEvent final = Assert.Single(atStart);
+        Assert.Equal([CanonicalEventRole.Reset, CanonicalEventRole.LogicalParameter], atStart.Select(e => e.Role));
+        CanonicalMidiEvent final = atStart[1];
         Assert.Equal((byte)50, final.Message.Byte2);
         Assert.Equal(CanonicalEventRole.LogicalParameter, final.Role);
     }

@@ -12,10 +12,21 @@ internal static class TimelinePresentationPaging
         ITimelineRenderItemSource? source)
     {
         if (source is null) return ([], null);
-        if (source is IPreparedPagedTimelineItemSource { HasExternalValueStorage: true }) return ([], source);
-        return source.Count <= MaterializedItemThreshold
-            ? (source.EnumerateAll().ToArray(), null)
-            : ([], source);
+        if (source.Count > MaterializedItemThreshold) return ([], source);
+        if (source is not IPreparedPagedTimelineItemSource { HasExternalValueStorage: true })
+            return (source.EnumerateAll().ToArray(), null);
+
+        // A sealed project page can be entirely resident, just like an edited
+        // leaf. Never fault a spill page into memory or publish a partial prefix.
+        using var scope = TimelineValueReadScope.EnterCacheOnly();
+        try
+        {
+            return (source.EnumerateAll().ToArray(), null);
+        }
+        catch (TimelineValueReadPendingException)
+        {
+            return ([], source);
+        }
     }
 }
 
@@ -133,7 +144,7 @@ internal sealed class PagedLogicalNoteTimelineItemSource :
 
         if (firstLane > 0 || lastLaneExclusive <= 0) return;
         foreach (LogicalNoteSnapshotValue value in _snapshot.QueryValues(startTick, endTick))
-            visitor(ToVelocityItem(value));
+            if (value.StartTick >= startTick) visitor(ToVelocityItem(value));
     }
 
     public bool TryGetById(MidoraId id, out TimelineRenderItem item)
@@ -217,7 +228,7 @@ internal sealed class PagedLogicalNoteTimelineItemSource :
             : 127;
         if (maximumNote < minimumNote) return true;
         sourceWorkCount = _snapshot.AccumulateRasterColumns(
-            projection,
+            projection.ForAggregate(kind),
             minimumNote,
             maximumNote,
             raw,
@@ -870,7 +881,7 @@ internal sealed class PagedTemplateNoteTimelineItemSource :
 
         if (firstLane > 0 || lastLaneExclusive <= 0) return;
         foreach (TemplateEventSnapshotValue value in _snapshot.QueryNotes(startTick, endTick))
-            visitor(ToVelocityItem(value));
+            if (value.Tick >= startTick) visitor(ToVelocityItem(value));
     }
 
     public bool TryGetById(MidoraId id, out TimelineRenderItem item)
@@ -959,7 +970,7 @@ internal sealed class PagedTemplateNoteTimelineItemSource :
             : 127;
         if (maximumNote < minimumNote) return true;
         sourceWorkCount = _snapshot.AccumulateNoteRasterColumns(
-            projection,
+            projection.ForAggregate(kind),
             minimumNote,
             maximumNote,
             raw,

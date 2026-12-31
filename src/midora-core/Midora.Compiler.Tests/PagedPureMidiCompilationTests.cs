@@ -77,15 +77,16 @@ public sealed class PagedPureMidiCompilationTests
             CanonicalMidiEvent[] pagedDirect = DirectEvents(paged);
             Assert.Equal(materializedDirect, pagedDirect);
             Assert.Equal(
-                "MIDORA_PURE_MIDI_AUDIO_FRAGMENT_V7_CHANNEL_HISTORY",
+                "MIDORA_PURE_MIDI_AUDIO_FRAGMENT_V8_ADOPTED_BANK",
                 MidoraCompiler.PureMidiAudioFragmentFingerprintAbi);
             string audioFragmentFingerprint = Assert.Single(
                 paged.PureMidiAudioFragments).SemanticFingerprint;
-            // V7 also invalidates pre-ordered-history PCM, even for identical source rows.
+            // V8 cannot reuse V7's last-bank-wins PCM even for identical source rows.
+            Assert.NotEqual("510566b227f030a27f1c339d75ea01c6a47d600b0a544536c09ce8c8ea583208", audioFragmentFingerprint);
             Assert.NotEqual("8943293cadd9db42ae1e483bffe96873e0934cae0ebaf391e0312cf0e4a82efa", audioFragmentFingerprint);
             Assert.NotEqual("6973d0b1b6e05c9466922f3866b07aeb6a80d927bcdeddf85536587b3cd9e9e5", audioFragmentFingerprint);
             Assert.Equal(
-                "510566b227f030a27f1c339d75ea01c6a47d600b0a544536c09ce8c8ea583208",
+                "246a78c06791de3ec6222f8de9efac77f64944cf0ca01f94ea9cf68fa970cfd5",
                 audioFragmentFingerprint);
 
             CanonicalMidiEvent[] boundary = materializedDirect

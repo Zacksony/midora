@@ -167,12 +167,6 @@ public sealed class GlobalEventScopeDefaults
     public static bool IsChannelWide(TemplateEventKind kind) => kind != TemplateEventKind.Note;
 }
 
-public enum AudioRenderMode
-{
-    WholeMix,
-    PerLogicalTrack
-}
-
 public static class AudioRenderSettingsPolicy
 {
     public const int MinimumSampleRate = 8_000;

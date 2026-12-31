@@ -28,7 +28,7 @@
 
 **命名范围。** 下面的 Port/Channel 名用于 Logical Unit。全部 Pure MIDI 轨使用冻结用户轨名及 §14.8.2 回退；不要把文件名合法化应用到 Track Name（INV-036/045）。逐 Port 模板仅用于真实 Port。未分配 Auto 轨按 §14.3.3 仅归档一次；没有实际 Port 文件时才生成 `Unassigned.mid`。不得为这些结构轨发送 Port、通道或模式初始化。
 
-> 原约束（按上面的适用范围读取）：初版输出模板固定：整曲 MIDI / 音频为 `<ProjectStem>.mid/.wav`，ProjectStem 依 Project 名称、当前 `.midora` stem、模式 fallback 选择；分 Track 为 `<NN> - <LogicalTrackDisplayName>.mid/.wav`，NN 使用整个 Project 的一基手动顺序且至少两位；逐 Port MIDI 为 `Port <PP>.mid`；Readme 为 `README.md`。MIDI Conductor Track Name 使用任务准备时冻结的 Project Name，空白时回退 `Conductor`；事件 Track Name 为一基 `Port <P> / Channel <C>`，不经过文件名合法化。多文件模式选择完整输出目录，不自动增加嵌套目录。
+> 按 2026-12-31 Q-GP05 修订：初版输出模板固定：整曲 MIDI / 音频为 `<ProjectStem>.mid/.wav`，ProjectStem 依 Project 名称、当前 `.midora` stem、模式 fallback 选择；音频仅输出一个混音 WAV；逐 Port MIDI 为 `Port <PP>.mid`；Readme 为 `README.md`。MIDI Conductor Track Name 使用任务准备时冻结的 Project Name，空白时回退 `Conductor`；事件 Track Name 为一基 `Port <P> / Channel <C>`，不经过文件名合法化。按 Port 模式选择完整输出目录，不自动增加嵌套目录。
 
 <a id="r7-20"></a>
 

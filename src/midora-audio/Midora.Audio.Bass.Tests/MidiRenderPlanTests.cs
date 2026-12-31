@@ -5,6 +5,35 @@ namespace Midora.Audio.Bass.Tests;
 public sealed class MidiRenderPlanTests
 {
     [Fact]
+    public void PresetsUseTheLastProgramBankForEachPortAndChannelEvenWithinOneFrame()
+    {
+        MidiRenderPlan plan = new(48000, 100,
+        [
+            new MidiPortRenderPlan(0,
+            [
+                new(0, MidiMessage.ControlChange(0, 0, 5)),
+                new(0, MidiMessage.ProgramChange(0, 12)),
+                new(0, MidiMessage.ControlChange(0, 0, 9)),
+                new(0, MidiMessage.ProgramChange(1, 4)),
+                new(0, MidiMessage.NoteOn(0, 60, 100)),
+                new(0, MidiMessage.NoteOn(1, 60, 100)),
+                new(0, MidiMessage.ProgramChange(0, 12)),
+                new(0, MidiMessage.NoteOn(0, 61, 100)),
+                new(0, MidiMessage.ControlChange(0, 0, 4)),
+                new(1, MidiMessage.ProgramChange(0, 12)),
+                new(1, MidiMessage.NoteOn(0, 60, 0))
+            ]),
+            new MidiPortRenderPlan(1,
+            [
+                new(0, MidiMessage.ProgramChange(0, 7)),
+                new(0, MidiMessage.ControlChange(0, 0, 10)),
+                new(1, MidiMessage.NoteOn(0, 60, 100))
+            ])
+        ]);
+        Assert.Equal([0, 4, 7, 5 * 128 + 12, 9 * 128 + 12], plan.ReferencedPresetKeys.ToArray());
+    }
+
+    [Fact]
     public void RejectsForbiddenEffectsControllers()
     {
         ScheduledMidiMessage[] cc91 = [new(0, MidiMessage.ControlChange(0, 91, 1))];

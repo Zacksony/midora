@@ -68,6 +68,8 @@ public sealed class MidiExportCompilationCoordinator
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(request.Project);
+        if (!Enum.IsDefined(request.Mode))
+            throw new ArgumentOutOfRangeException(nameof(request.Mode));
         if (request.StartTick < 0 || request.EndTick < request.StartTick)
         {
             throw new ArgumentOutOfRangeException(nameof(request), "The MIDI export range is invalid.");
@@ -75,17 +77,6 @@ public sealed class MidiExportCompilationCoordinator
 
         HashSet<MidoraId>? selected = request.SelectedTrackIds?.ToHashSet();
         LogicalTrack[] logicalTracks = request.Project.LogicalTracksInArrangementOrder().ToArray();
-        if (request.Mode == MidiExportMode.PerLogicalTrack
-            && selected is not null
-            && request.Project.PureMidiTracks.Any(track => selected.Contains(track.Id)))
-        {
-            throw new ArgumentException(
-                "Per Logical Track export cannot include Pure MIDI Track IDs.",
-                nameof(request));
-        }
-        HashSet<MidoraId>? selectedForCompilation = request.Mode == MidiExportMode.PerLogicalTrack
-            ? selected ?? logicalTracks.Select(track => track.Id).ToHashSet()
-            : selected;
         CanonicalCompiledResult compiled = _compiler.CompileFull(
             request.Project,
             new CompilationRequest
@@ -93,7 +84,7 @@ public sealed class MidiExportCompilationCoordinator
                 Purpose = CompilationPurpose.MidiExport,
                 StartTick = request.StartTick,
                 EndTick = request.EndTick,
-                IncludedTrackIds = selectedForCompilation,
+                IncludedTrackIds = selected,
                 TreatWarningsAsErrors = request.TreatWarningsAsErrors
             });
 
@@ -158,21 +149,18 @@ public sealed class MidiExportCompilationCoordinator
             layouts.Add(new(track.Id, names));
         }
 
-        if (request.Mode != MidiExportMode.PerLogicalTrack)
+        PureMidiTrack[] pureTracks = request.Project.PureMidiTracksInArrangementOrder().ToArray();
+        for (int index = 0; index < pureTracks.Length; index++)
         {
-            PureMidiTrack[] pureTracks = request.Project.PureMidiTracksInArrangementOrder().ToArray();
-            for (int index = 0; index < pureTracks.Length; index++)
-            {
-                PureMidiTrack track = pureTracks[index];
-                bool participates = selected is null || selected.Contains(track.Id);
-                trackSnapshots.Add(new(
-                    track.Id,
-                    track.Id.ToString(),
-                    logicalTracks.Length + index + 1,
-                    string.IsNullOrWhiteSpace(track.Name) ? $"MIDI Track {index + 1}" : track.Name,
-                    participates,
-                    participates ? null : "Not selected"));
-            }
+            PureMidiTrack track = pureTracks[index];
+            bool participates = selected is null || selected.Contains(track.Id);
+            trackSnapshots.Add(new(
+                track.Id,
+                track.Id.ToString(),
+                logicalTracks.Length + index + 1,
+                string.IsNullOrWhiteSpace(track.Name) ? $"MIDI Track {index + 1}" : track.Name,
+                participates,
+                participates ? null : "Not selected"));
         }
 
         foreach (CanonicalSmfTrackDescriptor value in compiled.SmfTracks)

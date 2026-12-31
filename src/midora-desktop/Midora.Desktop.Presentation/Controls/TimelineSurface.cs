@@ -4744,6 +4744,11 @@ public sealed partial class TimelineSurface : Control
                     {
                         continue;
                     }
+                    // A proven empty tile is complete. Use the same gutter-inclusive
+                    // bounds as the rasterizer, including for speculative neighbors.
+                    if (!TimelinePianoTileRasterizer.MayContainNotes(
+                            snapshot, actualPixelsPerTickDevice, actualPixelsPerLaneDevice, tileX, tileY))
+                        continue;
                     TimelinePianoTileRasterRequest request = new(
                         snapshot,
                         actualPixelsPerTickDevice,

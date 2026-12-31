@@ -17,7 +17,7 @@ public sealed partial class MidoraCompiler
 
     private sealed record RawVoiceState(MidiInitialState InitialState,
         HashSet<MidiValueTarget> TickZeroTargets,
-        MidiValueTarget[] RetainedTargets, ScalarPlan? Scalars, BendPlan? Bend);
+        MidiValueTarget[] RetainedTargets, ScalarPlan? Scalars, BendPlan? Bend, bool CheckBank);
 
     private sealed class RawEventPatternPool
     {
@@ -28,6 +28,9 @@ public sealed partial class MidoraCompiler
         private readonly Dictionary<int, List<CompactRawEvent[]>> _patterns = [];
         private readonly Dictionary<MidoraId, RawVoiceState> _voiceStates = [];
         private readonly Dictionary<MidoraId, CompilerValueStore<TemplateEventSnapshotValue>> _orderedTemplates = [];
+        public CompilerValueStore<BankWrite>? BankWrites { get; private set; }
+        public void CaptureBank(BankWrite value, CancellationToken token) =>
+            (BankWrites ??= new(Storage, token)).Add(value);
         private CompilerValueStore<CompactRawEvent>? _overflowPatterns;
         internal readonly CompilerStorageBudget Storage;
         private long _internedBytes;
@@ -38,13 +41,15 @@ public sealed partial class MidoraCompiler
         public RawEventPatternPool(CompilerStorageBudget storage) => Storage = storage;
 
         public RawEventBuffer CreateBuffer(SourceReference context, long sequence,
-            CancellationToken cancellationToken) => new(this, context, sequence, cancellationToken);
+            CancellationToken cancellationToken, bool checkBank = false) =>
+            checkBank ? new BankCheckedBuffer(this, context, sequence, cancellationToken)
+                : new RawEventBuffer(this, context, sequence, cancellationToken);
 
         public RawVoiceState GetVoiceState(MidoraProject project, EventInstrument instrument, SubVoice voice)
         {
             if (_voiceStates.TryGetValue(voice.Id, out RawVoiceState? prepared)) return prepared;
             MidiInitialState state = MergeState(project.GlobalInitialState, instrument.InitialState, voice.InitialState);
-            HashSet<MidiValueTarget> targets = CollectUsedTargets(instrument, voice, state, out bool hasBendEdits);
+            HashSet<MidiValueTarget> targets = CollectUsedTargets(instrument, voice, state, out bool hasBendEdits, out bool checkBank);
             HashSet<MidiValueTarget> tickZero = GetTickZeroTargets(voice);
             if (hasBendEdits)
             {
@@ -57,7 +62,7 @@ public sealed partial class MidoraCompiler
                 .Where(static target => target.Kind != MidiValueKind.ControlChange || target.Number != AllSoundOffController))
                 .ToArray(),
                 scalars is { Groups.Length: > 0 } ? scalars : null,
-                hasBendEdits ? new(instrument, voice) : null);
+                hasBendEdits ? new(instrument, voice) : null, checkBank);
             _voiceStates.Add(voice.Id, prepared);
             return prepared;
         }
@@ -175,6 +180,7 @@ public sealed partial class MidoraCompiler
         public void Seal()
         {
             _overflowPatterns?.Seal();
+            BankWrites?.Seal();
             foreach (CompilerValueStore<TemplateEventSnapshotValue> ordered in _orderedTemplates.Values)
                 ordered.Dispose();
             _orderedTemplates.Clear();
@@ -245,7 +251,7 @@ public sealed partial class MidoraCompiler
         }
     }
 
-    private sealed class RawEventSequence : IReadOnlyList<RawMidiEvent>
+    private class RawEventSequence : IReadOnlyList<RawMidiEvent>
     {
         private readonly RawEventPatternPool _pool;
         private readonly IReadOnlyList<CompactRawEvent> _events;

@@ -4,7 +4,7 @@ using Xunit.Abstractions;
 
 namespace Midora.Compiler.Tests;
 
-public sealed class ChannelStateRecoveryTests(ITestOutputHelper output)
+public sealed partial class ChannelStateRecoveryTests(ITestOutputHelper output)
 {
     // Independent receiver for the generated examples. Feed it the ORIGINAL track
     // rows in wire order, not the compiler's idea of which controls are persistent.
@@ -115,6 +115,7 @@ public sealed class ChannelStateRecoveryTests(ITestOutputHelper output)
             MidiMessage message = kind switch
             {
                 DirectMidiChannelEventKind.ChannelPressure => MidiMessage.ChannelPressure(0, (byte)a),
+                DirectMidiChannelEventKind.ProgramChange => MidiMessage.ProgramChange(0, (byte)a),
                 DirectMidiChannelEventKind.PolyphonicKeyPressure => MidiMessage.PolyphonicKeyPressure(0, (byte)a, (byte)b),
                 DirectMidiChannelEventKind.PitchBend => MidiMessage.PitchWheelChange(0, (ushort)(a + b * 128)),
                 _ => MidiMessage.ControlChange(0, (byte)a, (byte)b)

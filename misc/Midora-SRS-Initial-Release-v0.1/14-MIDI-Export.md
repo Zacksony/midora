@@ -101,11 +101,10 @@ Project TPQ
 ---
 
 ## 14.3 导出模式
-初版至少支持以下 MIDI 导出模式：
+初版只支持以下两种 MIDI 导出模式：
 ```text
-整曲单 MIDI 导出
-按 Logical Track 导出
-按 Port 导出
+Whole Project / 整曲单 MIDI 导出
+Per Port / 按 Port 导出
 ```
 ### 14.3.1 整曲单 MIDI 导出
 整曲导出生成一个 `.mid` 文件。
@@ -129,27 +128,10 @@ Conductor
 若本次 Auto Root 的所有入选成员都没有参与段，每个入选成员仍有一条**无通道结构轨**，只写轨名、明确标记“未分配”的 Midora 结构信息和本轨 EOT（§23.12.3～4）。不发任何通道或模式初始化，不因没有地址而拒绝或丢轨。分配看选轨与范围内的段，不看事件数（§23.8.1）。
 
 Conductor Track 必须存在。
-### 14.3.2 按 Logical Track 导出
-按 Logical Track 导出时：
-```text
-每个被选择且有效参与导出的 Logical Track 生成一个 .mid 文件。
-每个 .mid 文件都包含 Track 0 Conductor / Meta Track。
-该文件内部可包含一个或多个事件 Track。
-如果该 Logical Track 使用多个 Port，仍然是一个 .mid 文件，而不是每个 Port 一个文件。
-该文件内部按实际使用的 Channel Unit 拆分事件 Track，每个 Unit 一个 Track。
-```
-该单 Track 文件内部事件 Track 排序：
-```text
-Track 0 = Conductor / Meta Track
-后续事件 Track 按原始 Port、再按原始 Channel 编号排序
-```
-如果某个有效 Track 没有产生任何音乐输出：
-```text
-仍生成结构有效的空音乐内容 MIDI。
-Readme / 诊断中说明该 Track 无音乐输出。
-```
+### 14.3.2 只导出指定 Track
+使用 Whole Project 并显式只选择一条有效 Logical Track 或 Pure MIDI Track。先按 §14.6 冻结选择，再编译，仍按 §14.3.1 生成一个文件。所选逻辑轨使用多个 Port 时保留全部相关 Unit；无音乐输出时仍可生成仅含 Conductor 的文件。
 
-`Per Logical Track` 是既有 Logical/Event Instrument 专用模式：Pure MIDI Track 不在该模式中生成文件，也不得被复制进每个 Logical Track 文件。需要单独导出某条 Pure MIDI Track 时，使用 `Whole Project` 并显式只选择所需 Pure MIDI Track；该单文件仍保持标准的 Conductor + 独立 Pure MIDI MTrk 结构。
+不提供按 Logical Track 分文件；多选时不得在合奏结果上按来源拆出独立文件或复制共享的通道状态。
 ### 14.3.3 按 Port 导出
 先按本次选轨、范围及 Routing 结果，列出文件内归一化**之前**的实际输出 Port。每个含实际 Logical Unit 事件或有路由的入选 Pure MIDI Track 的 Port 生成一个 `Port <PP>.mid`。已预留或已获配 Unit 的空成员也计入。无通道结构轨不能产生 Port，不能读取 Auto 的停用 Fixed 字段，也不按固定 16 个 Port 补文件。
 
@@ -171,7 +153,7 @@ Track 0 = Conductor / Meta Track
 
 一个 Logical Unit 无论被几个 Logical Track 使用，仍只生成一个事件 Track；无事件的 Logical Unit 不建轨。真实 Port 文件内，仅有路由的轨按 §14.10.2 归一化到 Port 1。结构轨的归档不改变路由、通道分配或编译结果。按最终文件检查 §14.12.8～9 的限制、§14.17 的命名及 §19.5.6 的 Review。
 ### 14.3.4 多文件导出输出组织
-按 Logical Track / 按 Port 导出时：
+按 Port 导出时：
 ```text
 用户选择完整输出目录；该选择不是“父目录 + 系统自动生成的嵌套文件夹名”。
 所选目录不存在时，由任务按该精确路径创建；不得再自动增加一层目录。
@@ -317,10 +299,9 @@ Key Signature 是全局状态型 Meta Event，因此范围起点应恢复当前�
 所有有效 Logical Track
 所有有效 Pure MIDI Track
 ```
-`Per Logical Track` 默认且只能选择所有有效 Logical Track；Pure MIDI Track 不属于该模式的候选集合。
 Damaged Definition/Usage/Track/Root Placeholder 不参与导出并阻止正式任务。无内容且无 Usage 的 Logical Track 是合法空壳但不是有效导出目标；有内容却无有效 Usage/Definition 是结构 Error。
 ### 14.6.2 显式选择 Track
-`Whole Project` 与 `Per Port` 允许用户勾选要导出的 Logical Track 与 Pure MIDI Track；`Per Logical Track` 只允许勾选 Logical Track。切换模式时可以保留不适用于当前模式的临时勾选状态以便切回，但当前任务的冻结 Track 集合不得包含该模式不支持的类型。
+两种模式均允许选择 Logical Track 与 Pure MIDI Track。切换模式不改变本次勾选。
 用户取消勾选某个 Track 后：
 ```text
 该 Track 不参与本次导出编译。
@@ -348,7 +329,7 @@ Preserve Routing
 ```
 默认：
 ```text
-按 Logical Track 导出默认使用 Compact Routing。
+初始任务（Whole Project）使用 Compact Routing，见 §14.16.2。
 用户可切换 Preserve Routing。
 ```
 按 Port 导出也支持两种 Routing 选项。先确定本次实际使用的 Port，再按 §14.3.3 归档和归一化。两种选项均不得给未分配 Auto 轨补地址。
@@ -457,7 +438,7 @@ Conductor Track 使用 MIDI 导出任务准备时冻结的 Project Name；Projec
 上述 Unit Track 名称中的 P 是原始 Midora 一基 Port 编号 1–16，C 是一基 Channel 编号 1–16，均不补零；按 Port 导出内部 Port Meta 归一化为 Port 1 时仍写原始 P/C。
 ```
 
-Project Name、Pure MIDI Track Name 和 Unit Track Name 都按严格 UTF-8 写入，不经过文件名合法化，也不回写 Project/Track 名称。任务准备后即使活动 Project Name 改变，本任务仍使用冻结值。Per Logical Track 输出文件名和 Readme 仍使用 `LogicalTrackDisplayName`；一个 Logical Unit 在 Whole Project / Per Port 中可能先后承载不同 Logical Track，因此该 Unit Track Name 不得冒充单一 Logical Track owner。`Conductor / Meta Track` 是 Track 0 的结构角色名称，不再是正常项目固定写入的用户可见曲名。
+Project Name、Pure MIDI Track Name 和 Unit Track Name 都按严格 UTF-8 写入，不经过文件名合法化，也不回写 Project/Track 名称。任务准备后即使活动 Project Name 改变，本任务仍使用冻结值。一个 Logical Unit 在 Whole Project / Per Port 中可能先后承载不同 Logical Track，因此该 Unit Track Name 不得冒充单一 Logical Track owner。`Conductor / Meta Track` 是 Track 0 的结构角色名称，不再是正常项目固定写入的用户可见曲名。
 ### 14.8.3 Project 名称、版权和软件标识
 MIDI 文件内部可以写入：
 ```text
@@ -546,7 +527,7 @@ Project End Marker：
 ---
 
 ## 14.10 Port / Device 信息
-### 14.10.1 整曲导出与按 Track 导出
+### 14.10.1 整曲导出
 必要的 Port 信息只针对有路由的 Track；初版兼容档固定为：
 ```text
 每个 Track 写 Track Name Meta Event
@@ -690,7 +671,7 @@ CC93 Chorus Send = 0
 ```text
 顺序固定为 CC91 后 CC93
 Logical Unit Track 与有路由的 Pure MIDI Track 都写入，包括已分配组中的空成员
-Whole Project、Per Logical Track、Per Port 以及分页/非分页编码路径完全一致
+Whole Project、Per Port 以及分页/非分页编码路径完全一致
 Conductor Track 和无通道结构轨都没有 Channel，永远不写入
 该初始化只属于本次 MIDI 导出编码结果，不回写源 Project 或 Canonical Compiled Result
 ```
@@ -758,7 +739,7 @@ SMF 不提供可移植的跨 MIDI Track 严格音乐总顺序。Midora canonical
 导出器不负责把所有同 tick 跨 Track 事件全局线性化为单一顺序。
 Logical/Event Instrument 同一 Unit 的事件不会被拆到不同 MIDI Track。Pure MIDI Root 可以有多个共享 Unit 的 MTrk；导出预检查必须按第 23.12.7 节检测跨 MTrk 同 tick 的顺序敏感组合，并按 Root 汇总有风险的不同工程 Tick 数、首个位置并产生 Warning，不得移动 tick、合并 Track 或静默改序。同一 Root 新生成的全部通道恢复消息按 §23.7.5 集中到一条参与轨道；这只保证组内顺序，不保证它与其他 MTrk 上同 Tick 原始事件的相对顺序。
 
-预检使用与编码相同的选轨、路由、分文件和初始化条件。把 §14.11、§14.12.7 产生的可识别次序风险与已有风险合并后再计数、报告和执行严格门；不能仅依赖导出编译阶段的诊断，也不能另报一遍。不同文件互不比较；按 Logical Track 导出不带入 Pure MIDI。仅为这项预检不得更改输出字节或 canonical。
+预检使用与编码相同的选轨、路由、分文件和初始化条件。把 §14.11、§14.12.7 产生的可识别次序风险与已有风险合并后再计数、报告和执行严格门；不能仅依赖导出编译阶段的诊断，也不能另报一遍。不同文件互不比较。仅为这项预检不得更改输出字节或 canonical。
 ### 14.13.4 Running status
 初版兼容档不使用 running status。每个 Channel Event 都必须显式写入 status byte。
 该规则不得改变：
@@ -929,22 +910,16 @@ Treat Warnings as Errors = false
 初版固定命名模板：
 ```text
 整曲导出：<ProjectStem>.mid
-按 Logical Track 导出：<NN> - <LogicalTrackDisplayName>.mid
 按 Port 导出：Port <PP>.mid；仅当没有实际 Port 文件且选中了无通道结构轨时，用 Unassigned.mid
 ```
 
 `ProjectStem` 按 Project 名称、当前 `.midora` 文件名 stem、固定 `Midora MIDI Export` 的顺序选择第一个非空、非仅空白且按第 14.17.4 节合法化后非空的候选。Windows 保留字符等可合法化内容不是跳过候选的理由；非法 UTF-16 仍使规划失败，不静默改用后续候选。
 
-`NN` 使用该 Track 在整个 Project 当前手动排序中的一基显示序号；不按本次选择重编号，未选 Track 仍占序号，允许跳号。宽度至少两位，并按整个 Project Logical Track 总数的十进制位数增长。`LogicalTrackDisplayName` 优先使用原始 Logical Track 名称；名称为空、仅空白或按第 14.17.4 节合法化后为空时，固定使用 `Logical Track <Project 当前一基显示序号>`。`PP` 是原始一基 Port 编号，固定两位 `01`–`16`。`Unassigned.mid` 是 §14.3.3 的独立文件名，不给 `PP` 增加特殊编号，不绕过路径预算、冲突和覆盖检查。
+`PP` 是原始一基 Port 编号，固定两位 `01`–`16`。`Unassigned.mid` 是 §14.3.3 的独立文件名，不给 `PP` 增加特殊编号，不绕过路径预算、冲突和覆盖检查。
 
 以上是进入第 14.17.4 节公共合法化器之前的候选 stem 模板；扩展名为固定系统输入。模板不修改 Project 源名称。
 ### 14.17.2 名称重复
-如果 Logical Track 名称重复，按 Track 导出时：
-```text
-系统自动生成唯一文件名，必要时追加序号。
-不要求 Track 名称唯一。
-不自动重命名 Project 中的 Track。
-```
+不要求 Track 名称唯一。Track 名称不参与输出路径生成；不得自动重命名 Project 中的 Track。
 ### 14.17.3 文件名冲突
 MIDI 导出必须与音频文件渲染共用同一套确定性安全文件名合法化与冲突检测规则。Review 必须在任务开始前显示合法化后的完整最终目标列表；不得只显示 Project / Track 原始名称或尚未展开的模板。
 

@@ -3,10 +3,6 @@ using System.Globalization;
 
 namespace Midora.MidiExport;
 
-public sealed record LogicalTrackMidiArtifactRequest(
-    string StableSourceKey,
-    LogicalTrackMidiEncodingRequest EncodingRequest);
-
 public sealed record PortMidiArtifactRequest(PortMidiEncodingRequest EncodingRequest);
 
 public sealed record MidiExportArtifactDiagnostic(
@@ -35,7 +31,6 @@ public sealed class MidiExportArtifactBuildResult
 public static class MidiExportArtifactBuilder
 {
     private const string WholeProjectSourceKey = "whole-project-midi";
-    private const string LogicalTrackSourceKeyPrefix = "logical-track:";
     private const string PortSourceKeyPrefix = "port:";
     private const string ReadmeSourceKey = "readme";
 
@@ -51,35 +46,6 @@ public static class MidiExportArtifactBuilder
             plan,
             [(WholeProjectSourceKey, encoded)],
             readmeRequest);
-    }
-
-    public static MidiExportArtifactBuildResult BuildLogicalTracks(
-        MidiExportFrozenOutputPlan plan,
-        IEnumerable<LogicalTrackMidiArtifactRequest> requests,
-        MidiExportReadmeRequest? readmeRequest = null,
-        CancellationToken cancellationToken = default)
-    {
-        RequireMode(plan, MidiExportMode.PerLogicalTrack);
-        ArgumentNullException.ThrowIfNull(requests);
-        List<(string SourceKey, MidiExportEncodingResult Result)> encoded = [];
-        HashSet<string> sourceKeys = new(StringComparer.Ordinal);
-        foreach (LogicalTrackMidiArtifactRequest request in requests)
-        {
-            ArgumentNullException.ThrowIfNull(request);
-            ArgumentException.ThrowIfNullOrEmpty(request.StableSourceKey);
-            ArgumentNullException.ThrowIfNull(request.EncodingRequest);
-            string sourceKey = LogicalTrackSourceKeyPrefix + request.StableSourceKey;
-            if (!sourceKeys.Add(sourceKey))
-            {
-                throw new ArgumentException(
-                    $"Duplicate Logical Track MIDI artifact source key '{sourceKey}'.",
-                    nameof(requests));
-            }
-            encoded.Add((
-                sourceKey,
-                CanonicalMidiFileExporter.EncodeLogicalTrack(request.EncodingRequest, cancellationToken)));
-        }
-        return Complete(plan, encoded, readmeRequest);
     }
 
     public static MidiExportArtifactBuildResult BuildPorts(

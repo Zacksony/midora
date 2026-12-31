@@ -27,32 +27,8 @@ public static class CanonicalMidiFileExporter
             request.CompiledResult,
             request.ConductorTrackName,
             request.LogicalTracks,
-            includedTrackId: null,
             includedPort: null,
-            static port => port,
-            requireIncludedEvent: false,
-            includePureMidiTracks: true, cancellationToken);
-    }
-
-    public static MidiExportEncodingResult EncodeLogicalTrack(LogicalTrackMidiEncodingRequest request,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(request);
-        cancellationToken.ThrowIfCancellationRequested();
-        ArgumentNullException.ThrowIfNull(request.CompiledResult);
-        ArgumentNullException.ThrowIfNull(request.ConductorTrackName);
-        ArgumentNullException.ThrowIfNull(request.LogicalTrack);
-
-        MidoraId trackId = request.LogicalTrack.TrackId;
-        return EncodeCore(
-            request.CompiledResult,
-            request.ConductorTrackName,
-            [request.LogicalTrack],
-            trackId,
-            includedPort: null,
-            static port => port,
-            requireIncludedEvent: false,
-            includePureMidiTracks: false, cancellationToken);
+            cancellationToken);
     }
 
     public static MidiExportEncodingResult EncodePort(PortMidiEncodingRequest request,
@@ -68,27 +44,19 @@ public static class CanonicalMidiFileExporter
             throw new ArgumentOutOfRangeException(nameof(request.ZeroBasedOriginalPort));
         }
 
-        byte selectedPort = request.ZeroBasedOriginalPort;
         return EncodeCore(
             request.CompiledResult,
             request.ConductorTrackName,
             request.LogicalTracks,
-            includedTrackId: null,
-            includedPort: selectedPort,
-            static _ => 0,
-            requireIncludedEvent: true,
-            includePureMidiTracks: true, cancellationToken);
+            request.ZeroBasedOriginalPort,
+            cancellationToken);
     }
 
     private static MidiExportEncodingResult EncodeCore(
         CanonicalCompiledResult compiledResult,
         string conductorTrackName,
         IReadOnlyList<MidiExportLogicalTrackLayout> logicalTracks,
-        MidoraId? includedTrackId,
         byte? includedPort,
-        Func<byte, byte> mapOutputPort,
-        bool requireIncludedEvent,
-        bool includePureMidiTracks,
         CancellationToken cancellationToken)
     {
         List<MidiExportDiagnostic> diagnostics = [];
@@ -115,7 +83,6 @@ public static class CanonicalMidiFileExporter
 
             CanonicalSmfTrackDescriptor[] pureDescriptors = compiledResult.SmfTracks.ToArray()
                 .Where(value => value.Kind == CanonicalSmfTrackKind.PureMidiTrack
-                    && includePureMidiTracks
                     && (!includedPort.HasValue || value.ZeroBasedPort == includedPort.Value))
                 .OrderBy(value => value.SourceTrackOrder)
                 .ToArray();
@@ -125,7 +92,8 @@ public static class CanonicalMidiFileExporter
 
             HashSet<MidiExportChannelUnit> usedUnits = [];
             Dictionary<MidiExportChannelUnit, SourceReference> unitSources = [];
-            Dictionary<MidiExportChannelUnit, (long Tick, int Phase)> bankState = [];
+            Dictionary<MidiExportChannelUnit, BankSequence> bankState = [];
+            Dictionary<MidiExportChannelUnit, TerminalUnit>? terminal = null;
             foreach (CanonicalMidiEvent value in compiledResult.EnumerateResidentAndLogicalEvents(cancellationToken))
             {
                 bool isPure = value.Source.PureMidiTrackId != default
@@ -133,39 +101,66 @@ public static class CanonicalMidiFileExporter
                     || value.ExportTrackId != default && pureTrackIds.Contains(value.ExportTrackId);
                 ValidateCanonicalEvent(compiledResult, value, diagnostics, isPure);
                 if (isPure) continue;
-                MidoraId ownerTrackId = ResolveTrackId(compiledResult, value, diagnostics);
-                if (ownerTrackId == default
-                    || includedTrackId.HasValue && ownerTrackId != includedTrackId.Value
-                    || includedPort.HasValue && value.ZeroBasedPort != includedPort.Value)
-                {
-                    continue;
-                }
-                if (!layouts.TryGetValue(ownerTrackId, out MidiExportLogicalTrackLayout? ownerLayout))
-                {
-                    diagnostics.Add(new(
-                        "MIDORA-MIDI-EXPORT-TRACK-LAYOUT",
-                        MidiExportDiagnosticCategory.CanonicalConsistency,
-                        $"Canonical event references Track {ownerTrackId}, but the export layout does not contain it.",
-                        value.Source));
-                    continue;
-                }
                 MidiExportChannelUnit unit = new(value.ZeroBasedPort, value.ZeroBasedChannel);
-                if (!ownerLayout.EventTrackNamesByUnit.ContainsKey(unit)
-                    || !unitTrackNames.ContainsKey(unit))
+                if (includedPort.HasValue && value.ZeroBasedPort != includedPort.Value) continue;
+                if (value.Source.TrackId == default && value.Tick == compiledResult.EndTick
+                    && value.IsAllocationCleanup
+                    && value.Source.Origin is SourceOrigin.ProjectResetDefaults or SourceOrigin.CompilerBoundaryCleanup)
                 {
-                    diagnostics.Add(new(
-                        "MIDORA-MIDI-EXPORT-UNIT-LAYOUT",
-                        MidiExportDiagnosticCategory.Encoding,
-                        $"The frozen layout does not contain Port {unit.ZeroBasedPort + 1}, Channel {unit.ZeroBasedChannel + 1}.",
-                        value.Source));
-                    continue;
+                    // Whole Project / Per Port have one output track per Unit,
+                    // even when several logical tracks share its allocation.
+                    terminal ??= TerminalUnits(compiledResult, layouts, cancellationToken);
+                    if (!terminal.TryGetValue(unit, out var owner) || !owner.Consistent)
+                    {
+                        diagnostics.Add(new("MIDORA-MIDI-EXPORT-OWNER", MidiExportDiagnosticCategory.CanonicalConsistency,
+                            "A final Reset must belong to one active Logical Unit allocation.", value.Source));
+                        continue;
+                    }
+                    if (!owner.InLayout || !unitTrackNames.ContainsKey(unit))
+                    {
+                        diagnostics.Add(new("MIDORA-MIDI-EXPORT-UNIT-LAYOUT", MidiExportDiagnosticCategory.Encoding,
+                            "The frozen layout does not cover all owners of the final Reset.", value.Source));
+                        continue;
+                    }
+                    unitSources.TryAdd(unit, value.Source);
+                }
+                else
+                {
+                    MidoraId ownerTrackId = ResolveTrackId(compiledResult, value, diagnostics);
+                    if (ownerTrackId == default)
+                        continue;
+                    if (!layouts.TryGetValue(ownerTrackId, out MidiExportLogicalTrackLayout? ownerLayout))
+                    {
+                        diagnostics.Add(new(
+                            "MIDORA-MIDI-EXPORT-TRACK-LAYOUT",
+                            MidiExportDiagnosticCategory.CanonicalConsistency,
+                            $"Canonical event references Track {ownerTrackId}, but the export layout does not contain it.",
+                            value.Source));
+                        continue;
+                    }
+                    if (!ownerLayout.EventTrackNamesByUnit.ContainsKey(unit) || !unitTrackNames.ContainsKey(unit))
+                    {
+                        diagnostics.Add(new(
+                            "MIDORA-MIDI-EXPORT-UNIT-LAYOUT",
+                            MidiExportDiagnosticCategory.Encoding,
+                            $"The frozen layout does not contain Port {unit.ZeroBasedPort + 1}, Channel {unit.ZeroBasedChannel + 1}.",
+                            value.Source));
+                        continue;
+                    }
+                    unitSources.TryAdd(unit, new SourceReference(TrackId: ownerTrackId));
                 }
                 usedUnits.Add(unit);
-                unitSources.TryAdd(unit, new SourceReference(TrackId: ownerTrackId));
-                ValidateBankProgramEvent(value, unit, bankState, diagnostics);
+                if (BankSequence.IsTimbre(value.Message) || value.IsPendingBankRestore)
+                {
+                    var sequence = bankState.GetValueOrDefault(unit);
+                    if (!sequence.Accept(value.Tick, value.Message, value.Role,
+                        value.IsPendingBankRestore, value.IsAllocationCleanup))
+                        diagnostics.Add(BankOrderFailure(value.Source));
+                    bankState[unit] = sequence;
+                }
             }
             if (diagnostics.Count != 0) return Failure(diagnostics);
-            if (requireIncludedEvent && usedUnits.Count == 0 && pureDescriptors.Length == 0)
+            if (includedPort.HasValue && usedUnits.Count == 0 && pureDescriptors.Length == 0)
             {
                 diagnostics.Add(new(
                     "MIDORA-MIDI-EXPORT-UNUSED-PORT",
@@ -182,7 +177,7 @@ public static class CanonicalMidiFileExporter
                 tracks.Add(BuildPureMidiTrackSource(
                     compiledResult,
                     descriptor,
-                    mapOutputPort(descriptor.ZeroBasedPort), cancellationToken));
+                    includedPort.HasValue ? (byte)0 : descriptor.ZeroBasedPort, cancellationToken));
                 sources.Add(new(PureMidiTrackId: descriptor.SourceTrackId,
                     MidiChannelRootId: descriptor.MidiChannelRootId, ExportTrackId: descriptor.ExportTrackId));
             }
@@ -192,8 +187,8 @@ public static class CanonicalMidiFileExporter
             {
                 tracks.Add(new StandardMidiFileTrackSource(
                     duration,
-                    EnumerateLogicalTrackEvents(compiledResult, unit, mapOutputPort(unit.ZeroBasedPort),
-                        unitTrackNames[unit], includedTrackId, cancellationToken), unitTrackNames[unit]));
+                    EnumerateLogicalUnitEvents(compiledResult, unit, includedPort.HasValue ? (byte)0 : unit.ZeroBasedPort,
+                        unitTrackNames[unit], cancellationToken), unitTrackNames[unit]));
                 sources.Add(unitSources[unit]);
             }
             if (diagnostics.Count != 0) return Failure(diagnostics);
@@ -258,6 +253,7 @@ public static class CanonicalMidiFileExporter
         using IEnumerator<CanonicalOpaqueMidiEvent> opaque = opaqueSource.GetEnumerator();
         bool hasChannel = channel.MoveNext();
         bool hasOpaque = opaque.MoveNext();
+        BankSequence sequence = default;
         while (hasChannel || hasOpaque)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -266,6 +262,16 @@ public static class CanonicalMidiFileExporter
             {
                 CanonicalSmfTrackChannelEvent value = channel.Current;
                 ValidatePagedPureMidiEvent(compiled, descriptor, value);
+                // Raw events can intentionally use any order. Only validate
+                // compiler-generated groups, in the existing streaming pass.
+                if (value.Role != CanonicalEventRole.DirectMidi &&
+                    !sequence.Accept(value.Tick, value.Message, value.Role, value.IsPendingBankRestore, false))
+                {
+                    var failure = BankOrderFailure(new(PureMidiTrackId: descriptor.SourceTrackId,
+                        MidiChannelRootId: descriptor.MidiChannelRootId, ExportTrackId: value.ExportTrackId,
+                        Tick: value.Tick, DirectMidiObjectId: value.SourceObjectId));
+                    throw new MidiExportEncodingException(failure, new MidoraMidiException(failure.Message));
+                }
                 long tick = checked(value.Tick - compiled.StartTick);
                 yield return StandardMidiFileEvent.ChannelVoice(tick, value.Message);
                 hasChannel = channel.MoveNext();
@@ -514,9 +520,9 @@ public static class CanonicalMidiFileExporter
         return new(duration, events);
     }
 
-    private static IEnumerable<StandardMidiFileEvent> EnumerateLogicalTrackEvents(
+    private static IEnumerable<StandardMidiFileEvent> EnumerateLogicalUnitEvents(
         CanonicalCompiledResult compiled, MidiExportChannelUnit unit, byte port, string trackName,
-        MidoraId? includedTrackId, CancellationToken cancellationToken)
+        CancellationToken cancellationToken)
     {
         yield return StandardMidiFileEvent.Text(0, StandardMidiFile.TrackNameMetaType, trackName);
         yield return StandardMidiFileEvent.Meta(0, StandardMidiFile.MidiPortMetaType, [port]);
@@ -532,31 +538,46 @@ public static class CanonicalMidiFileExporter
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (value.Source.PureMidiTrackId != default || value.Source.MidiChannelRootId != default) continue;
-            if (includedTrackId.HasValue && value.Source.TrackId != includedTrackId.Value)
-            {
-                if (value.Source.TrackId != default) continue;
-                List<MidiExportDiagnostic> diagnostics = [];
-                if (ResolveTrackId(compiled, value, diagnostics) != includedTrackId.Value) continue;
-            }
             yield return StandardMidiFileEvent.ChannelVoice(checked(value.Tick - compiled.StartTick), value.Message);
         }
     }
 
-    private static void ValidateBankProgramEvent(CanonicalMidiEvent value, MidiExportChannelUnit unit,
-        Dictionary<MidiExportChannelUnit, (long Tick, int Phase)> state, List<MidiExportDiagnostic> diagnostics)
+    private static MidiExportDiagnostic BankOrderFailure(SourceReference source) => new(
+        "MIDORA-MIDI-EXPORT-BANK-ORDER", MidiExportDiagnosticCategory.CanonicalConsistency,
+        "Each prepared timbre must follow CC0, CC32, Program Change order. Only pending Bank may follow a restored Program.", source);
+
+    private enum BankGroup : byte { Restore, Pending, Cleanup, Baseline, Activation, Terminal }
+
+    // A CC0 in a fresh activation is legal after a restored Program. A CC0
+    // simply belonging to another source role in that activation is not.
+    private struct BankSequence
     {
-        int phase = state.TryGetValue(unit, out var previous) && previous.Tick == value.Tick ? previous.Phase : 0;
-        MidiMessage message = value.Message;
-        bool invalid = false;
-        if (message.MessageType == MidiMessageType.ControlChange && message.Byte1 == 0)
-            invalid = phase != 0;
-        else if (message.MessageType == MidiMessageType.ControlChange && message.Byte1 == 32)
-        { invalid = phase > 1; phase = 1; }
-        else if (message.MessageType == MidiMessageType.ProgramChange) phase = 2;
-        state[unit] = (value.Tick, phase);
-        if (invalid) diagnostics.Add(new("MIDORA-MIDI-EXPORT-BANK-ORDER",
-            MidiExportDiagnosticCategory.CanonicalConsistency,
-            "Bank/Program order must be CC0, then CC32, then Program Change at the same tick.", value.Source));
+        private long _tick;
+        private BankGroup _group;
+        private int _last;
+
+        public static bool IsTimbre(MidiMessage message) => message.MessageType == MidiMessageType.ProgramChange
+            || message.MessageType == MidiMessageType.ControlChange && message.Byte1 is 0 or 32;
+
+        public bool Accept(long tick, MidiMessage message, CanonicalEventRole role, bool pending, bool cleanup)
+        {
+            if (!IsTimbre(message)) return !pending;
+            int component = message.MessageType == MidiMessageType.ProgramChange ? 3 : message.Byte1 == 0 ? 1 : 2;
+            BankGroup group = role switch
+            {
+                CanonicalEventRole.RangeRestore => pending ? BankGroup.Pending : BankGroup.Restore,
+                CanonicalEventRole.Reset => cleanup ? BankGroup.Cleanup : BankGroup.Baseline,
+                CanonicalEventRole.RootBoundaryCleanup => BankGroup.Terminal,
+                _ => BankGroup.Activation
+            };
+            if (pending && (group != BankGroup.Pending || component == 3 || _tick != tick
+                || !(_group == BankGroup.Restore && _last == 3 || _group == BankGroup.Pending)))
+                return false;
+            if (tick == _tick && (group < _group || group == _group && component <= _last))
+                return false;
+            (_tick, _group, _last) = (tick, group, component);
+            return true;
+        }
     }
 
     private static StandardMidiFileEvent EffectsOffEvent(
@@ -638,6 +659,40 @@ public static class CanonicalMidiFileExporter
             MidiExportDiagnosticCategory.CanonicalConsistency,
             messageText,
             value.Source));
+    }
+
+    private readonly record struct TerminalUnit(
+        ChannelUnitAllocation First, bool Consistent, bool InLayout);
+
+    // O(allocations) once per file, not once per channel or per controller.
+    private static Dictionary<MidiExportChannelUnit, TerminalUnit> TerminalUnits(
+        CanonicalCompiledResult result, Dictionary<MidoraId, MidiExportLogicalTrackLayout> layouts,
+        CancellationToken cancellationToken)
+    {
+        Dictionary<MidiExportChannelUnit, TerminalUnit> units = [];
+        foreach (ref readonly var row in result.Allocations)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (row.MidiChannelRootId != default || row.StartTick >= result.EndTick || row.EndTick < result.EndTick)
+                continue;
+            MidiExportChannelUnit key = new(row.ZeroBasedPort, row.ZeroBasedChannel);
+            bool valid = row.TrackId != default;
+            bool covered = layouts.TryGetValue(row.TrackId, out var layout)
+                && layout.EventTrackNamesByUnit.ContainsKey(key);
+            if (!units.TryGetValue(key, out var previous))
+                units.Add(key, new(row, valid, covered));
+            else
+            {
+                var first = previous.First;
+                valid &= first.InstanceGroupId == row.InstanceGroupId && first.SubVoiceId == row.SubVoiceId
+                    && first.EventInstrumentId == row.EventInstrumentId && first.EventInstrumentUsageId == row.EventInstrumentUsageId
+                    && first.StartTick == row.StartTick && first.EndTick == row.EndTick
+                    && (first.TrackId == row.TrackId || row.InstanceGroupId != default && row.SubVoiceId != default
+                        && row.EventInstrumentUsageId != default && row.EventInstrumentId != default);
+                units[key] = new(first, valid && previous.Consistent, covered && previous.InLayout);
+            }
+        }
+        return units;
     }
 
     private static MidoraId ResolveTrackId(

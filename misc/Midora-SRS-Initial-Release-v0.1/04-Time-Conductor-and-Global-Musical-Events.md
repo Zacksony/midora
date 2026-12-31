@@ -545,7 +545,6 @@ MIDI 导出必须包含 Conductor Track 的全局音乐事件。
 已确定导出模式均应包含 Conductor Track 或其副本：
 ```text
 整曲 MIDI：包含 Conductor Track
-按 Logical Track 导出：每个文件包含 Conductor Track 副本
 按 Port 导出：每个文件包含 Conductor Track 副本
 ```
 Conductor Track 副本应保证分开导出后仍能保留一致的 Tempo、拍号、调号、Marker 等全局信息。

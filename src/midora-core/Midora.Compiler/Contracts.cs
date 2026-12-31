@@ -20,28 +20,39 @@ internal static class CanonicalMidiOrdering
         return (int)left - (int)right;
     }
 
-    // Pitch is interpreted in the range prepared by this group (SRS 8.56.3).
-    // Give only generated wheels a later wire position. Keep their actual roles
-    // for conflict resolution; raw MIDI and pre-cut state retain their own order.
-    // Pure MIDI sort runs contain no generated logical wheels. They can use
-    // CompareRoles directly; mixed and logical merges must use CompareMessages.
+    // Resolve a single target by source priority, but serialize different
+    // targets by dependency. The two comparisons must agree for the same
+    // target so the descending fold will pick the correct winner.
     public static int CompareMessages(CanonicalEventRole left, MidiMessage a,
-        CanonicalEventRole right, MidiMessage b)
+        CanonicalEventRole right, MidiMessage b, long leftOrder = 0, long rightOrder = 0)
     {
-        if (left == CanonicalEventRole.DirectMidi && right == left) return 0;
-        bool leftWheel = IsPreparedWheel(left, a);
-        bool rightWheel = IsPreparedWheel(right, b);
-        if (leftWheel != rightWheel)
+        if (left is >= CanonicalEventRole.InitialState and <= CanonicalEventRole.LogicalParameter
+            && right is >= CanonicalEventRole.InitialState and <= CanonicalEventRole.LogicalParameter)
         {
-            if (leftWheel) return right >= CanonicalEventRole.NoteOn ? -1 : 1;
-            return left >= CanonicalEventRole.NoteOn ? 1 : -1;
+            int target = PreparationOrder(a) - PreparationOrder(b);
+            if (target != 0) return target;
         }
+        else if (left == CanonicalEventRole.Reset && right == left)
+        {
+            // Old allocation cleanup uses the high order range. It must
+            // finish before reuse, regardless of arrangement track order.
+            return (rightOrder >= FirstCleanupOrder).CompareTo(leftOrder >= FirstCleanupOrder);
+        }
+        // In particular, never sort a raw MIDI stream or a frozen restore
+        // by message type. A restore may contain a Bank *after* its PC.
         return CompareRoles(left, right);
-
-        static bool IsPreparedWheel(CanonicalEventRole role, MidiMessage message) =>
-            role is CanonicalEventRole.InitialState or CanonicalEventRole.PitchBend or CanonicalEventRole.LogicalParameter
-            && message.MessageType == MidiMessageType.PitchWheelChange;
     }
+
+    private static int PreparationOrder(MidiMessage message) => message.MessageType switch
+    {
+        MidiMessageType.ControlChange when message.Byte1 == 0 => 0,
+        MidiMessageType.ControlChange when message.Byte1 == 32 => 1,
+        MidiMessageType.ProgramChange => 2,
+        // All bytes in a transaction must stay together in source order.
+        MidiMessageType.ControlChange when message.Byte1 is 6 or 38 or >= 96 and <= 101 => 3,
+        MidiMessageType.PitchWheelChange => 5,
+        _ => 4
+    };
 
     public static int DirectEndpointOrder(MidiMessage message) =>
         message.MessageType == MidiMessageType.NoteOff
@@ -100,7 +111,11 @@ public sealed record CompilerDiagnostic(
     string Code,
     DiagnosticSeverity Severity,
     string Message,
-    SourceReference Source);
+    SourceReference Source)
+{
+    /// <summary>Optional source field for an initial/reset state error, not a timed MIDI event.</summary>
+    public MidiValueTarget? StateTarget { get; init; }
+}
 
 public enum CompilationPurpose
 {
@@ -110,8 +125,7 @@ public enum CompilationPurpose
     SegmentPreview,
     EventInstrumentPreview,
     MidiExport,
-    AudioRender,
-    LogicalTrackAudioRender
+    AudioRender
 }
 
 public enum CompilationFailureStage
@@ -196,8 +210,7 @@ public sealed partial class CompilationContextSummary
     public bool IsPreview => Purpose is CompilationPurpose.SegmentPreview
         or CompilationPurpose.EventInstrumentPreview;
     public bool IsMidiExportPreparation => Purpose == CompilationPurpose.MidiExport;
-    public bool IsAudioRenderPreparation => Purpose is CompilationPurpose.AudioRender
-        or CompilationPurpose.LogicalTrackAudioRender;
+    public bool IsAudioRenderPreparation => Purpose == CompilationPurpose.AudioRender;
     public bool UsesProjectEndMarkerAsDefault => EndTickSource == CompilationEndTickSource.ProjectEndMarker;
     public ReadOnlySpan<MidoraId> IncludedTrackIds => _includedTrackIds;
     public ReadOnlySpan<MidoraId> IncludedSubVoiceIds => _includedSubVoiceIds;
@@ -232,7 +245,17 @@ public readonly record struct CanonicalMidiEvent(
     SourceReference Source,
     MidoraId ExportTrackId = default,
     int SmfTrackOrder = int.MaxValue,
-    long SmfEventOrder = long.MaxValue);
+    long SmfEventOrder = long.MaxValue)
+{
+    // Generated after the restored PC; it belongs to the next PC, not
+    // to the one at the cut. Keep the original role and provenance.
+    public bool IsPendingBankRestore { get; init; }
+    // Use the padding following SmfTrackOrder rather than extending every event.
+    public long SmfEventOrder { get; init; } = SmfEventOrder;
+
+    public bool IsAllocationCleanup => Role == CanonicalEventRole.Reset
+        && StableOrder >= CanonicalMidiOrdering.FirstCleanupOrder;
+}
 
 public sealed class CanonicalMidiEventPage
 {
@@ -370,7 +393,12 @@ public readonly record struct CanonicalSmfTrackChannelEvent(
     MidiMessage Message,
     CanonicalEventRole Role,
     long EventOrder,
-    MidoraId SourceObjectId);
+    MidoraId SourceObjectId)
+{
+    public bool IsPendingBankRestore { get; init; }
+    public long EventOrder { get; init; } = EventOrder;
+    public MidoraId SourceObjectId { get; init; } = SourceObjectId;
+}
 
 public sealed class CanonicalSmfTrackChannelEventPage
 {
@@ -809,7 +837,7 @@ public sealed partial class CanonicalCompiledResult
     {
         int value = x.Tick.CompareTo(y.Tick);
         if (value != 0) return value;
-        value = CanonicalMidiOrdering.CompareMessages(x.Role, x.Message, y.Role, y.Message);
+        value = CanonicalMidiOrdering.CompareMessages(x.Role, x.Message, y.Role, y.Message, x.StableOrder, y.StableOrder);
         if (value != 0) return value;
         value = x.ZeroBasedPort.CompareTo(y.ZeroBasedPort);
         if (value != 0) return value;
@@ -892,7 +920,7 @@ public sealed partial class CanonicalCompiledResult
         value.Message,
         value.Role,
         value.SmfEventOrder,
-        value.Source.DirectMidiObjectId);
+        value.Source.DirectMidiObjectId) { IsPendingBankRestore = value.IsPendingBankRestore };
 
     private static int CompareSmf(
         CanonicalSmfTrackChannelEvent x,

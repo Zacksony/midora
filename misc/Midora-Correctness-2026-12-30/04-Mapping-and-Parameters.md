@@ -2,7 +2,7 @@
 
 [总表](README.md#order) · [工程验证](09-Verification.md) · [人工 03](10-Acceptance.md#uat-gp-03) · [下一阶段](05-Program-and-Projection.md)
 
-**状态：[工程复验](#gp4-evidence)完成，人工 03 待 GP5 后合验。** 接 GP2，GP3 作为手写控制的比较基线。修的是**从头编译也会错**的有效值、发送与诊断。输入包括初值、模板、曲线/包络、独立 CC 和逻辑参数；输出是正式目标组，不能写回源对象或改变映射身份。
+**状态：[工程复验](#gp4-evidence)完成，与 [GP5](05-Program-and-Projection.md#gp5-evidence) 合测完成，[人工 03](10-Acceptance.md#uat-gp-03-result) 已通过。** 接 GP2，GP3 作为手写控制的比较基线。修的是**从头编译也会错**的有效值、发送与诊断。输入包括初值、模板、曲线/包络、独立 CC 和逻辑参数；输出是正式目标组，不能写回源对象或改变映射身份。
 
 [§8.55～57 高级 MIDI 目标](../Midora-SRS-Initial-Release-v0.1/08-SubVoice-and-MIDI-Event-Editing.md) · [§9.1、9.4、9.8.5 分层求值](../Midora-SRS-Initial-Release-v0.1/09-Curves-Logical-Parameters-and-Mapping.md) · [§11.16～18 实例与参数](../Midora-SRS-Initial-Release-v0.1/11-Logical-Tracks-Segments-and-Arrangement-Semantics.md) · [§12.6、12.8.7、12.11.5 校验与排序](../Midora-SRS-Initial-Release-v0.1/12-Compilation-and-Canonical-Compiled-Result.md) · [§16.9.2 旧记录](../Midora-SRS-Initial-Release-v0.1/16-Midora-File-Format-and-Persistence.md) · [§20.4.1、20.6.8 批量与粘贴](../Midora-SRS-Initial-Release-v0.1/20-Common-Interaction-Validation-and-UI-Acceptance.md) · [INV-046、047、100、102](../Midora-SRS-Initial-Release-v0.1/22-Requirement-Locator-and-Cross-System-Invariants.md)。
 

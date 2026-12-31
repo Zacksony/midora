@@ -4,7 +4,7 @@
 > 规格版本：**v0.1**  
 > 适用产品范围：**Midora 初版**
 
-本章定义整曲和按 Logical Track 离线渲染、普通 RIFF/WAVE 与用户可选采样率、采样映射、BASSMIDI 离线后端、文件专用 OutputDevice 抽象、主输出链、文件事务、取消、结果状态与任务参数。
+本章定义选轨混音离线渲染、普通 RIFF/WAVE 与用户可选采样率、采样映射、BASSMIDI 离线后端、文件专用 OutputDevice 抽象、主输出链、文件事务、取消、结果状态与任务参数。
 
 ## 15.1 核心语义与专用 CompileContext
 ### 15.1.1 只消费 canonical compiled result
@@ -35,15 +35,14 @@ Audio Render CompileContext
 ```
 它至少包含：
 ```text
-渲染模式
 渲染 tick 范围
 参与渲染的 Logical Track / Pure MIDI Track 稳定 ID 集合或全部有效 Track 策略
-整曲 / 单 Track 输出上下文
+Whole Mix 输出上下文
 Project End Marker 默认范围策略
 Warning 导致编译失败策略
 诊断收集策略
 ```
-渲染模式、范围和 Track 选择属于 CompileContext 输入。
+范围和 Track 选择属于 CompileContext 输入。
 以下内容不改变 canonical MIDI 语义：
 ```text
 RIFF/WAVE 容器
@@ -67,7 +66,7 @@ Playback Master Volume
 本次文件采样率
 本次 Offline Maximum Sample Voices per Unit Stream
 文件专用 OutputDevice 配置
-输出目标列表
+单个 WAV 输出路径
 覆盖授权
 ```
 系统级只要求语义固定，不强制通过完整 Project 深拷贝实现。
@@ -77,13 +76,7 @@ Playback Master Volume
 ---
 
 ## 15.2 初版渲染模式
-初版支持两种互斥模式：
-```text
-Whole Mix / 整曲混音渲染
-Per Logical Track / 按 Logical Track 分轨渲染
-```
-一次渲染任务只能选择其中一种，不允许在同一次任务中同时输出整曲和分轨。
-初版不支持按 Port 分轨。
+仅支持 Whole Mix（整曲混音），一次任务只生成一个 WAV。
 ### 15.2.1 整曲混音
 整曲模式把用户显式选择的全部有效 Logical Track 与 Pure MIDI Track 混合为一个 WAV。
 默认选择：
@@ -95,18 +88,8 @@ Per Logical Track / 按 Logical Track 分轨渲染
 不允许进入正式 Preparing / Rendering。
 提示至少选择一条有效 Track。
 ```
-### 15.2.2 按 Logical Track 分轨
-分轨模式中：
-```text
-每条被选择且有效的 Logical Track 生成一个独立 WAV。
-各 Track 按 global Arrangement Track Order 过滤得到的 Logical Track 顺序依次处理。
-每条 Track 使用独立 Audio Render CompileContext。
-每条 Track 独立编译、分配 Channel Unit、创建干净后端状态并执行完整输出链。
-不要求保留整曲编译中的 Port / Channel 编号。
-```
-所有分轨使用同一渲染范围和同一最终采样长度。
-
-Per Logical Track 模式仍只生成 Logical Track 文件；Pure MIDI Track 不产生独立 WAV，但其选择状态保持以便切回 Whole Mix。Pure MIDI 分轨音频不是本次 Pure MIDI/SMF 需求的一部分；Whole Mix、实时播放和正式 MIDI 导出必须完整包含被选择 Pure MIDI Track。
+### 15.2.2 单轨与多轨选择
+要单独渲染一条轨道，只勾选该轨即可。编译前确定参与集合，不包含未选兄弟轨的音乐内容。多选时用同一上下文编译，保留入选成员间的 Usage / Root 共享语义，不按来源隔离、拆分输出或分别求和。
 ### 15.2.3 Track 选择与 Usage / Root 状态
 Track Mute / Solo 不影响音频文件渲染。
 显式 Track 选择是唯一决定因素：
@@ -116,11 +99,7 @@ Track Mute / Solo 不影响音频文件渲染。
 Mute / Solo 不与 Track 选择取交集。
 ```
 无内容且无 Usage 的 Logical Track 不是有效渲染目标；有内容 Track 必须有唯一有效 Usage/Definition。引用结构错误或任何相关 Damaged Placeholder 使渲染准备失败；不得静默忽略为无输出 Track。
-已绑定但没有发声音频的 Track仍是有效目标：
-```text
-整曲模式中贡献静音。
-分轨模式中生成与范围等长的静音 WAV。
-```
+已绑定但没有发声音频的 Track 仍是有效目标，贡献静音。
 结构合法但内容为空的 Event Instrument 不视为错误。
 
 ---
@@ -290,7 +269,7 @@ tick 顺序
 处理，不人为错开采样、不丢弃事件、不限制 Tempo。
 ### 15.5.3 输出采样长度
 输出采样数必须完整覆盖 `[startTick, endTick)` 对应的时间范围。
-同一分轨任务中，所有成功 WAV 使用相同采样长度，包括静音区间。
+静音区间计入 WAV 长度。
 整次总帧数为 F(endTick)，F 按 §4.1.4 从 startTick 积分后取整一次。内部无帧片段和末端事件仍遵守 §13.19.10、§13.19.13 的状态与终结规则，不补帧。
 如果 tick、Tempo、秒数、采样数、进度计数或 RIFF/WAVE 数据长度超过实现可安全表示范围：
 ```text
@@ -392,9 +371,8 @@ Program / CC / Pitch Bend 历史
 播放设备状态
 ```
 渲染使用独立、干净的后端上下文。
-### 15.7.4 分轨隔离
-每条 Logical Track 必须从独立干净状态开始。
-不得继承上一条 Track 的：
+### 15.7.4 任务隔离
+每次文件渲染都必须从干净状态开始。不得继承上次任务的：
 ```text
 Program
 Bank
@@ -406,8 +384,7 @@ RPN / NRPN
 Limiter 状态
 其他合成器或输出链状态
 ```
-一条 Track 的失败后端状态不得被下一条 Track 复用。
-初版没有 DAW 式轨道发送或共享总线。每条分轨只包含该 Track 通过自身 Event Instrument、canonical Unit 投影和公共 Master 输出链产生的结果，不继承其他 Track 的非音符控制或效果状态。
+不复用失败任务遗留的后端状态。当前任务内依 §15.7.2 消费共享通道投影。
 
 ### 15.7.5 文件专用 OutputDevice 抽象
 
@@ -484,13 +461,8 @@ Playback Master Volume
 ```
 不得每个 Unit 或 Segment 先独立 Limiter 后再混合。
 整曲模式中，所有选中 Track 混合后共同进入 Master Limiter，因此一个 Track 可能影响整曲的最终限制处理。
-分轨模式中，每条 Track 独立进入完整输出链，因此不存在其他 Track 触发 Limiter 对当前分轨的影响。
-### 15.8.5 分轨不可重建整曲
-由于每条分轨独立经过非线性 Limiter：
-```text
-分轨文件相加不保证等于整曲混音。
-```
-渲染界面或结果说明必须明确提示该边界。
+### 15.8.5 单选和合奏
+分别只选一轨渲染再相加，不保证重建合奏的共享通道状态和非线性限制结果。
 ### 15.8.6 输出链延迟
 离线合成器或 DSP 内部延迟不得转化为 WAV 开头的额外静音。
 初版版本 2 Limiter 使用 5 ms look-ahead。该内部分析前瞻必须由渲染器预取并补偿：
@@ -549,28 +521,10 @@ Project 名称
 Midora Render
 ```
 候选为空、仅空白或按第 14.17.4 节合法化后为空时使用后续 fallback。Windows 保留字符等可合法化内容不是跳过候选的理由；非法 UTF-16 使规划失败。未保存 Project 且 Project 名称不可用时，最终 fallback 为 `Midora Render.wav`。
-### 15.10.2 分轨默认名称
-初版分轨固定候选模板为 `<NN> - <LogicalTrackDisplayName>.wav`，例如：
-```text
-01 - Piano.wav
-02 - Piano.wav
-```
-序号规则：
-```text
-使用整个 Project global Arrangement Track Order 中的当前显示序号。
-不只对本次选中的 Track 重新编号。
-未选中的 Track 仍占用 UI 显示序号。
-允许输出序号跳号。
-根据整个 Project Track 数动态增加补零宽度，至少两位。
-Track 排序变化后，下次渲染使用新序号。
-```
-默认不额外加入 Event Instrument 名称。
-### 15.10.3 空名称与重复名称
-Track 名称为空、仅空白或合法化后为空时，使用：
-```text
-Logical Track <显示序号>
-```
-重复名称或合法化后冲突时，系统追加稳定、可读的序号或冲突后缀，确保所有输出目标唯一。
+### 15.10.2 手动指定名称
+用户可修改目标文件名。Track 名称与排序不参与文件命名。
+### 15.10.3 空名称
+默认名按 §15.10.1 回退；手工填写的目标必须是合法文件路径。
 ### 15.10.4 Windows 文件名合法化
 音频渲染与 MIDI 导出必须调用同一套确定性安全文件名合法化与冲突检测规则。合法化只改变本次输出计划中的文件名，不得修改 Project 名称、Logical Track 名称或其他源数据。
 
@@ -594,46 +548,26 @@ Unicode 规范化别名
 `.WAV` 等大小写形式视为合法。
 用户输入 `.mp3`、`.flac` 等其他最终扩展名时，必须提示并修正或要求确认使用 `.wav`；不得把 RIFF/WAVE 内容写到误导性扩展名中。
 只要最终扩展名是 `.wav`，`song.mp3.wav` 之类名称可保留。
-分轨文件统一由系统追加 `.wav`。
 
 ---
 
-## 15.11 输出路径与目标列表
+## 15.11 输出路径与目标
 ### 15.11.1 目标选择
-整曲模式：
-```text
-用户选择完整 .wav 文件路径。
-```
-分轨模式：
-```text
-用户选择输出目录。
-系统生成每条 Track 的完整目标路径。
-```
+用户选择完整 `.wav` 文件路径。
 输出路径不保存进 Project。目录记忆见 §15.20.4。
-### 15.11.2 目标列表冻结
-分轨开始前，系统必须根据：
-```text
-Track 选择
-Project 当前 Track 排序
-命名规则
-合法化规则
-输出目录
-```
-生成并冻结完整目标列表，并在开始前向用户预览合法化后的全部最终路径和冲突状态。
-开始后不得因 Project、排序或命名设置变化而改变。
+### 15.11.2 目标冻结
+在开始前向用户预览合法化后的最终路径和冲突状态，冻结目标与覆盖授权。开始后不得因 Project、排序或命名设置变化而改变。
 ### 15.11.3 目标冲突
 任务开始前必须：
 ```text
 完成文件名合法化
 按 Windows 大小写与路径别名语义检测冲突
-确保两个输出不指向同一最终路径
 列出已有目标文件冲突
 让用户统一决定覆盖、修改目标或取消
 ```
 覆盖决定不写入 Project，每次冲突重新确认。
 不得：
 ```text
-让后一个分轨覆盖前一个分轨
 未授权时覆盖任务中途新出现的文件
 自动覆盖当前 .midora
 自动覆盖程序级 SoundFont 列表中的任何原文件
@@ -650,7 +584,7 @@ Project 当前 Track 排序
 允许创建缺失的最终输出目录。
 创建目录失败时，在渲染开始前报告权限或路径诊断。
 允许网络盘和可移动磁盘，按普通文件系统处理；断开、权限变化或写入失败正常报告，不自动切换目录。
-完整路径超过目标文件系统能力时，该输出失败并报告路径错误。整曲目标如果实际指向目录而不是文件路径，则为非法；分轨目标则必须是目录。
+完整路径超过目标文件系统能力时，输出失败并报告路径错误。目标如果实际指向目录而不是文件路径，则为非法。
 符号链接、重解析点和路径规范化的安全处理属于实现层，但不得写入用户未授权目标。
 
 ---
@@ -673,15 +607,7 @@ Project 当前 Track 排序
 ```
 具体命名格式由实现层决定。
 ### 15.12.2 创建时机
-整曲：
-```text
-编译、Enabled SoundFont 配置和后端关键前置检查成功后才创建临时输出。
-```
-分轨：
-```text
-每条 Track 的编译和该输出前置检查成功后才创建对应临时文件。
-```
-不得在任务开始时先创建所有空正式文件。
+编译、Enabled SoundFont 配置和后端关键前置检查成功后才创建临时输出。不得预先创建空正式文件。
 ### 15.12.3 成功判定
 只有满足全部条件才算输出成功：
 ```text
@@ -714,7 +640,6 @@ RIFF/WAVE 结构最终化
 stereo
 32-bit float
 渲染时长
-文件数量
 ```
 显示预计文件大小，但估算不构成成功保证。
 ### 15.12.6 临时文件清理
@@ -725,7 +650,6 @@ stereo
 产生文件系统 Warning 或取消清理诊断。
 不把临时文件当作成功 WAV。
 ```
-分轨中某个临时文件清理失败，不阻止其他独立输出继续。
 正式文件成功发布后仍残留额外临时文件：
 ```text
 正式输出仍可判定成功。
@@ -735,23 +659,15 @@ stereo
 
 ---
 
-## 15.13 多文件独立成功 / 失败
-按 Logical Track 分轨不采用整体原子性。
-规则：
-```text
-每个文件独立成功或失败。
-某条 Track 编译失败：记录失败，继续下一条。
-某条 Track 渲染或写入失败：清理当前后端和临时文件，继续下一条。
-Mapping Function 运行时异常：当前输出失败；分轨模式只影响实际调用到该异常映射的 Track，其他 Track 可继续。
-已经成功发布的文件不因其他文件失败而删除。
-```
+## 15.13 单文件成功 / 失败
+编译（含 Mapping Function 运行时异常）、渲染、校验或写入失败时，整个任务失败。按 §15.12 清理，不能跳过失败轨道后发布其余内容。
 公共前置条件失败时，整个任务失败，例如：
 ```text
 程序级列表没有启用项，或任一启用的 SF2/SFZ、SFZ 依赖或映射加载失败
 Limiter 强制链无法初始化
 无法建立公共渲染环境
 ```
-输出目录在任务中途被删除或权限变化时，当前及后续文件分别按实际操作结果失败，任务继续尝试其他文件。
+目标目录中途被删除或权限变化而导致无法发布时，任务失败，不自动更换位置。
 ### 15.13.1 任务最终状态
 初版状态至少包括：
 ```text
@@ -759,7 +675,6 @@ Preparing
 Rendering
 Cancelling
 Completed
-Completed With Errors
 Failed
 Cancelled
 ```
@@ -767,13 +682,12 @@ Cancelled
 
 | 状态 | 条件 |
 |---|---|
-| Completed | 整曲唯一输出成功；或分轨所有正式输出成功。 |
-| Completed With Errors | 多输出任务中至少一个正式输出成功、至少一个正式输出失败。 |
-| Failed | 整曲唯一输出失败；分轨全部正式输出失败；或任务级公共前置失败。 |
-| Cancelled | 用户确认取消，不论此前是否已有完整成功文件。 |
+| Completed | 唯一 WAV 已成功发布。 |
+| Failed | 输出失败或任务级前置检查失败。 |
+| Cancelled | 用户确认取消，已完成的原子发布不回滚（§15.15）。 |
 
 Track 缺少唯一合法 parent 属于 Project 结构 Error，并在任务级公共前置阶段阻止渲染；不得忽略后继续。
-Warning 本身不触发 `Completed With Errors`。
+Warning 本身不改变成功状态。
 
 ---
 
@@ -843,7 +757,6 @@ Cancelling
 ```text
 禁止重复取消。
 停止尚未完成的编译、资源加载、渲染、混音或写入。
-不再开始后续 Track。
 等待后端和文件事务安全停止。
 清理未完成临时文件。
 ```
@@ -858,7 +771,7 @@ Cancelling
 如果取消发生在：
 ```text
 音频已生成但尚未成功发布：该文件不算成功，清理临时文件。
-已经成功发布到目标路径：该文件保留，取消只影响后续或尚未成功的输出。
+已经成功发布到目标路径：保留完整 WAV，不再回滚。
 ```
 ### 15.15.4 清理错误
 取消清理中发生新错误：
@@ -870,12 +783,7 @@ Cancelling
 窗口必须等待安全停止和必要清理后才能关闭。
 如果清理失败，退出渲染窗口前显示残留路径。
 ### 15.15.5 取消结果提示
-分轨任务取消后，初版只显示：
-```text
-渲染已取消
-```
-不额外逐项汇总成功、失败、取消或未开始文件。
-已完整成功发布的文件仍保留。
+确认取消后提示渲染已取消。有清理错误时仍按 §15.15.4 报告。
 初版不支持断点续渲或自动恢复中断任务。
 
 ---
@@ -886,18 +794,10 @@ Cancelling
 ```text
 总体进度
 当前阶段
-分轨模式中的当前 Track / 文件
 已耗时
 可选的动态剩余时间估算
 ```
 进度主要按已处理音频采样或时间范围计算。
-分轨模式可按：
-```text
-各计划文件已处理采样数之和
-÷
-全部计划文件总采样数
-```
-计算总体进度。失败或跳过文件按其已完成处理状态计入。
 预计剩余时间不保证精确，也不保存进 Project。
 极端范围下进度计数必须避免整数溢出。
 ### 15.16.2 总耗时
@@ -917,29 +817,10 @@ Project 打开累计工程总耗时在渲染准备、执行和取消清理期间
 总耗时
 打开文件位置入口
 ```
-分轨全部成功时显示：
-```text
-成功文件数量
-输出目录
-范围
-总耗时
-打开文件位置入口
-```
-不要求逐条展开所有成功文件。
-### 15.16.4 Completed With Errors
-显示：
-```text
-成功数量
-失败数量
-输出目录
-总耗时
-可展开的失败文件和诊断
-```
-必须能够识别哪些文件成功、哪些文件失败。
-“打开文件位置”打开输出目录，不自动选中某个不确定文件。
+### 15.16.4 成功时的警告
+有警告时保持 Completed，并提供诊断详情。
 ### 15.16.5 Failed
 整曲失败显示当前输出及原因。
-分轨全部失败时列出每个失败输出及对应原因。
 进入最终 `Failed` 状态后，取消按钮不再可用，用户查看结果并关闭窗口。
 初版不要求在结果窗口直接修改参数或重试失败项。用户关闭后重新发起任务。
 ### 15.16.6 结果窗口关闭
@@ -993,7 +874,7 @@ Mapping Function 或源对象
 ```
 整曲模式中的源对象错误不得只显示“整曲渲染失败”。
 ### 15.17.4 排序与合并
-默认先按严重级别，再按输出文件 / Logical Track 顺序和源对象位置稳定排序。
+默认先按严重级别，再按Track 顺序和源对象位置稳定排序。
 相同诊断可以合并并显示影响次数或对象，但不得隐藏不同源对象的重要定位。
 ### 15.17.5 特定提示
 
@@ -1005,7 +886,7 @@ Mapping Function 或源对象
 | Track 缺少、重复或引用错误类型的 parent | Preparing Error，整个任务不开始 |
 | Enabled SoundFont 主路径缺失、SFZ 依赖失败或 BASSMIDI 加载/映射失败 | Preparing Error，整个任务不开始 |
 | 正式输出成功但临时文件残留 | 文件系统 Warning |
-| Warning 存在但所有正式输出成功 | 顶层仍为 Completed |
+| Warning 存在但正式输出成功 | 顶层仍为 Completed |
 
 Info 默认折叠展示，用户可以展开查看。
 初版不默认额外生成 `.log` 文件，也不把诊断写入 WAV 或 `.midora`。
@@ -1087,7 +968,7 @@ Time Signature / Key Signature / Marker：只有实际影响范围、CompileCont
 Project End Marker：默认范围模式下使范围和相关缓存失效；手动范围不因此改变。
 Track 选择：属于 CompileContext，不得误用其他 Track 集合的最终缓存。
 命名偏好、输出路径、覆盖决定：只影响目标列表和文件事务，不使音乐 / 音频内容缓存失效。
-Track 排序：不改变单 Track 音乐语义，但改变处理顺序、默认文件序号和结果顺序。
+Track 排序不改变文件名，不允许按显示序号重新匹配已选 Track。
 播放设备变化：不使音频渲染缓存失效。
 ```
 
@@ -1110,12 +991,12 @@ buffer / chunk 大小不得改变音乐时间、事件顺序或可感知输出�
 
 ## 15.20 Audio Render 任务参数
 ### 15.20.1 归属
-渲染模式、范围、Track 选择、文件采样率、Offline Maximum Sample Voices per Unit Stream、输出位置与覆盖授权只属于当前 Audio Render Dialog / Task Draft。它们不是 Project 顶层对象，不进入 `.midora`、Project Undo / Redo、canonical fingerprint 或 Application Preferences。
+范围、Track 选择、文件采样率、Offline Maximum Sample Voices per Unit Stream、输出位置与覆盖授权只属于当前 Audio Render Dialog / Task Draft。它们不是 Project 顶层对象，不进入 `.midora`、Project Undo / Redo、canonical fingerprint 或 Application Preferences。
 
 ### 15.20.2 固定初始值
 每次打开 Audio Render Dialog 时使用：
 ```text
-Mode = Whole Mix
+输出固定为 Whole Mix
 Range = Project Default Range
 Track Selection = All Valid Logical and Pure MIDI Tracks
 Format = RIFF/WAVE / Stereo / Interleaved IEEE float32 little-endian
@@ -1125,10 +1006,10 @@ Offline Maximum Sample Voices per Unit Stream = 500
 合法采样率仍为 8,000–192,000 Hz 整数；复音上限仍为 1–16,777,216。用户修改只在按 Start 后冻结给本次任务；Cancel 不产生持久状态。初版不提供 `Save as Project Defaults`。
 
 ### 15.20.3 范围与 Track 选择
-Project Default Range、Manual Range、Whole Mix 与 Per Logical Track 的正式语义保持本章前文定义。Track 删除、排序或编辑不得维护任何“默认渲染选择”集合，因为该集合不再存在。本次任务开始前必须对当前 Project 重新解析并冻结选择。
+Project Default Range、Manual Range与 Whole Mix 的正式语义保持本章前文定义。Track 删除、排序或编辑不得维护任何“默认渲染选择”集合，因为该集合不再存在。本次任务开始前必须对当前 Project 重新解析并冻结选择。
 
 ### 15.20.4 本机路径
-整曲与分轨共用 §20.14.4 的音频导出目录记忆；它不属于 Project，不进入 Undo / Redo，也不得参与音频内容 identity。
+WAV 文件选择器使用 §20.14.4 的音频导出目录记忆；它不属于 Project，不进入 Undo / Redo，也不得参与音频内容 identity。
 ## 15.22 RIFF/WAVE 写出系统级要求
 初版必须正确声明：
 ```text
@@ -1204,14 +1085,7 @@ Master Volume / Limiter
 
 固定 buffer 一次分配、后续复用。Preparing 和 Finalizing 可以产生托管分配。同进程其他非音频线程的托管分配或进程级 GC 不构成本条失败；但渲染线程分配计数、吞吐量、停顿和结果必须单独测量。
 
-分轨内部是否串行或有限并行属于实现层，但必须：
-```text
-结果确定
-资源受控
-任务状态和进度一致
-每条 Track 状态隔离
-```
-不要求并行所有 Track，也不提供用户线程数设置。
+并行策略属于实现层，必须保证结果确定、资源受控、任务状态和进度一致，不提供用户线程数设置。
 
 ---
 
@@ -1225,8 +1099,7 @@ RF64 / WAVE64 或其他大文件 WAV 容器
 位深选择
 Mono 输出
 多声道输出
-按 Port 分轨
-同一任务同时输出整曲与分轨
+按 Track 或 Port 输出多个独立文件
 音频渲染独立 Master Volume
 Master Volume bypass
 音频渲染专用 Limiter 开关

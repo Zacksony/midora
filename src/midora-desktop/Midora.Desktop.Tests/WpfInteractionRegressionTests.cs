@@ -1717,6 +1717,8 @@ public sealed partial class WpfInteractionRegressionTests(Xunit.Abstractions.ITe
                 "Midora.Desktop",
                 fileName);
             XDocument document = XDocument.Load(path);
+            Assert.Equal(fileName == "MidiExportDialog.xaml", document.Descendants(presentation + "ComboBox")
+                .Any(element => (string?)element.Attribute(x + "Name") == "ModeBox"));
             XElement trackList = document.Descendants(presentation + "ListBox").Single(element =>
                 string.Equals(
                     (string?)element.Attribute(x + "Name"),

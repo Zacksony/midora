@@ -18,7 +18,7 @@
 
 `ILogicalCanonicalEventSource` 提供准确计数、范围枚举与 retained-storage 去重统计。小结果保留 inline fast path；大结果不通过兼容 `Events` span 强制全量物化。
 
-消费者需覆盖：整曲/范围播放与预览、Mute/Solo 恢复、MIDI 整曲/分轨/分 Port、音频文件、All Tracks FIFO 展开、统计、同输入 Full/Incremental。重点验证相同 tick 排序、EndTick 精确清理、shared Usage Track 来源、缓存指纹、取消及旧结果继续可读。
+消费者需覆盖：整曲/范围播放与预览、Mute/Solo 恢复、MIDI 整曲/分 Port、音频文件、All Tracks FIFO 展开、统计、同输入 Full/Incremental。重点验证相同 tick 排序、EndTick 精确清理、shared Usage Track 来源、缓存指纹、取消及旧结果继续可读。
 
 ## 消费实现与所有权
 

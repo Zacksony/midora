@@ -14,6 +14,7 @@ internal readonly record struct CompactCanonicalEvent(
     int SmfTrackOrder, MidiMessage Message, byte ZeroBasedPort, byte ZeroBasedChannel,
     CanonicalEventRole Role)
 {
+    public bool IsPendingBankRestore { get; init; }
     public CompactCanonicalSource Source => new(SourceIndex, LogicalNoteId, SourceEventId, SourceTick);
 }
 
@@ -81,7 +82,7 @@ internal sealed class CanonicalSourceTable : IDisposable, IRetainedStorageSource
         return new(value.Tick, value.StableOrder, value.SemanticTargetKey, value.SemanticGroup,
             source.Tick, source.NoteId, source.EventId, value.ExportTrackId, value.SmfEventOrder,
             source.Index, value.SmfTrackOrder, value.Message, value.ZeroBasedPort,
-            value.ZeroBasedChannel, value.Role);
+            value.ZeroBasedChannel, value.Role) { IsPendingBankRestore = value.IsPendingBankRestore };
     }
     public void Seal()
     {
@@ -147,7 +148,7 @@ internal sealed class CanonicalSourceTable : IDisposable, IRetainedStorageSource
         public CanonicalMidiEvent Restore(in CompactCanonicalEvent value) => new(value.Tick,
             value.ZeroBasedPort, value.ZeroBasedChannel, value.Message, value.Role, value.StableOrder,
             value.SemanticTargetKey, value.SemanticGroup, Restore(value.Source), value.ExportTrackId,
-            value.SmfTrackOrder, value.SmfEventOrder);
+            value.SmfTrackOrder, value.SmfEventOrder) { IsPendingBankRestore = value.IsPendingBankRestore };
         public void Dispose()
         {
             try { _values.Dispose(); }
@@ -213,7 +214,7 @@ public sealed partial class MidoraCompiler
         {
             int value = x.Tick.CompareTo(y.Tick);
             if (value != 0) return value;
-            value = CanonicalMidiOrdering.CompareMessages(x.Role, x.Message, y.Role, y.Message);
+            value = CanonicalMidiOrdering.CompareMessages(x.Role, x.Message, y.Role, y.Message, x.StableOrder, y.StableOrder);
             if (value != 0) return value;
             value = x.ZeroBasedPort.CompareTo(y.ZeroBasedPort);
             if (value != 0) return value;
@@ -249,7 +250,10 @@ public sealed partial class MidoraCompiler
             Dictionary<long, (long Index, MidoraId Track)> remap = [];
             long lastSource = -1, currentTick = long.MinValue;
             (long Index, MidoraId Track) lastTarget = default;
-            Dictionary<(byte Port, byte Channel, long Target), long> groups = [];
+            // Sequence numbers are local to a track. All bytes of a
+            // composed transaction share its ordering track, even when a
+            // data byte keeps a different source for diagnostics.
+            Dictionary<(byte Port, byte Channel, long Target, byte Phase), (int Track, long Group)> groups = [];
             foreach (CompactCanonicalEvent value in descending)
             {
                 if (value.Tick != currentTick) { groups.Clear(); currentTick = value.Tick; }
@@ -258,14 +262,14 @@ public sealed partial class MidoraCompiler
                 if (value.SemanticTargetKey != long.MinValue
                     && value.Role is not (CanonicalEventRole.DirectMidi or CanonicalEventRole.RangeRestore))
                 {
-                    // An advanced Reset establishes the activation baseline,
-                    // not a competing value of the subsequent state group.
-                    long keyTarget = value.Role == CanonicalEventRole.Reset &&
-                        value.SemanticTargetKey is >= RpnTargetKeyBase and <= PitchBendRangeTargetKey
-                        ? ~value.SemanticTargetKey : value.SemanticTargetKey;
-                    var key = (value.ZeroBasedPort, value.ZeroBasedChannel, keyTarget);
-                    if (!groups.TryGetValue(key, out long selected)) groups.Add(key, value.SemanticGroup);
-                    else if (selected != value.SemanticGroup) continue;
+                    // Closing an allocation, establishing the next baseline and
+                    // activating it are different writes even at the same Tick.
+                    byte phase = value.Role != CanonicalEventRole.Reset ? (byte)0 :
+                        value.StableOrder >= CanonicalMidiOrdering.FirstCleanupOrder ? (byte)1 : (byte)2;
+                    var key = (value.ZeroBasedPort, value.ZeroBasedChannel, value.SemanticTargetKey, phase);
+                    var transaction = (value.SmfTrackOrder, value.SemanticGroup);
+                    if (!groups.TryGetValue(key, out var selected)) groups.Add(key, transaction);
+                    else if (selected != transaction) continue;
                 }
                 if (lastSource != value.SourceIndex)
                 {

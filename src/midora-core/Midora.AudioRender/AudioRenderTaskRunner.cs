@@ -16,7 +16,6 @@ public enum AudioRenderTaskStatus
     Cancelling,
     Finalizing,
     Completed,
-    CompletedWithErrors,
     Failed,
     Cancelled
 }
@@ -31,9 +30,6 @@ public enum AudioRenderOutputStatus
 
 public readonly record struct AudioRenderTaskProgress(
     AudioRenderTaskStatus Status,
-    int CurrentOutputIndex,
-    int OutputCount,
-    string? CurrentSourceKey,
     long ProcessedFrameCount,
     long TotalFrameCount,
     TimeSpan Elapsed);
@@ -80,24 +76,19 @@ public sealed class AudioRenderTaskResult
     internal AudioRenderTaskResult(
         AudioRenderTaskStatus status,
         TimeSpan elapsed,
-        AudioRenderOutputResult[] outputs,
+        AudioRenderOutputResult? output,
         AudioRenderDiagnostic[] diagnostics)
     {
         Status = status;
         Elapsed = elapsed;
-        Outputs = Array.AsReadOnly(outputs);
+        Output = output;
         Diagnostics = Array.AsReadOnly(diagnostics);
     }
 
     public AudioRenderTaskStatus Status { get; }
     public TimeSpan Elapsed { get; }
-    public ReadOnlyCollection<AudioRenderOutputResult> Outputs { get; }
+    public AudioRenderOutputResult? Output { get; }
     public ReadOnlyCollection<AudioRenderDiagnostic> Diagnostics { get; }
-    public int SuccessCount => Outputs.Count(value => value.Status == AudioRenderOutputStatus.Succeeded);
-    public int FailureCount => Outputs.Count(value => value.Status == AudioRenderOutputStatus.Failed);
-    public bool HasCompletedOutputs => SuccessCount != 0;
-    public bool CancelledWithCompletedOutputs =>
-        Status == AudioRenderTaskStatus.Cancelled && HasCompletedOutputs;
 }
 
 public sealed class AudioRenderTaskRunner
@@ -150,28 +141,19 @@ public sealed class AudioRenderTaskRunner
     {
         Stopwatch stopwatch = Stopwatch.StartNew();
         List<AudioRenderDiagnostic> taskDiagnostics = [];
+        List<AudioRenderDiagnostic> outputDiagnostics = [];
+        long frameCount = 0;
         try
         {
-            PreparedTask prepared = Prepare(request, taskDiagnostics, cancellationToken);
-            if (taskDiagnostics.Any(value => value.Severity == AudioRenderDiagnosticSeverity.Error))
-            {
-                return Result(
-                    AudioRenderTaskStatus.Failed,
-                    stopwatch,
-                    CreateUnstartedOutputs(request, prepared.FrameCount),
-                    taskDiagnostics);
-            }
+            MidiRenderPlan? plan = Prepare(request, taskDiagnostics, cancellationToken);
+            if (plan is null)
+                return Finish(AudioRenderTaskStatus.Failed);
 
-            progress?.Report(new(
-                AudioRenderTaskStatus.Preparing,
-                -1,
-                prepared.Outputs.Length,
-                null,
-                0,
-                prepared.TotalFrameCount,
-                stopwatch.Elapsed));
+            AudioRenderPlannedTarget target = request.OutputPlan.Target!;
+            frameCount = plan.TotalFrameCount;
+            progress?.Report(new(AudioRenderTaskStatus.Preparing, 0, frameCount, stopwatch.Elapsed));
             cancellationToken.ThrowIfCancellationRequested();
-            _files.CreateDirectory(request.OutputPlan.OutputDirectory);
+            _files.CreateDirectory(Path.GetDirectoryName(target.FullPath)!);
             await _worker.PrepareAsync(
                 new(
                     request.SoundFont.SoundFonts,
@@ -179,235 +161,130 @@ public sealed class AudioRenderTaskRunner
                     request.MaximumSampleVoicesPerUnitStream,
                     checked((float)request.MasterVolumeDecibels)),
                 cancellationToken).ConfigureAwait(false);
-
-            List<AudioRenderOutputResult> outputs = [];
-            long processedFrames = 0;
-            bool cancelled = false;
-            for (int index = 0; index < prepared.Outputs.Length; index++)
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!target.ExistedAtFreeze && (_files.FileExists(target.FullPath) || _files.DirectoryExists(target.FullPath)))
             {
-                PreparedOutput output = prepared.Outputs[index];
-                if (cancelled || cancellationToken.IsCancellationRequested)
-                {
-                    cancelled = true;
-                    outputs.Add(CreateOutputResult(
-                        output,
-                        AudioRenderOutputStatus.NotStarted,
-                        null,
-                        []));
-                    continue;
-                }
-
-                if (!output.Compilation.Succeeded || output.Plan is null)
-                {
-                    outputs.Add(CreateOutputResult(
-                        output,
-                        AudioRenderOutputStatus.Failed,
-                        null,
-                        [new(
-                            "MIDORA-AUDIO-RENDER-COMPILE-FAILED",
-                            AudioRenderDiagnosticSeverity.Error,
-                            "The canonical audio render compilation for this output failed.",
-                            output.Target.SourceKey,
-                            output.Target.TrackId,
-                            output.Target.FullPath)]));
-                    processedFrames = checked(processedFrames + prepared.FrameCount);
-                    Report(
-                        progress,
-                        prepared,
-                        index,
-                        output,
-                        processedFrames,
-                        AudioRenderTaskStatus.Rendering,
-                        stopwatch.Elapsed);
-                    continue;
-                }
-
-                if (!output.Target.ExistedAtFreeze
-                    && (_files.FileExists(output.Target.FullPath)
-                        || _files.DirectoryExists(output.Target.FullPath)))
-                {
-                    outputs.Add(CreateOutputResult(
-                        output,
-                        AudioRenderOutputStatus.Failed,
-                        null,
-                        [new(
-                            "MIDORA-AUDIO-RENDER-NEW-TARGET-CONFLICT",
-                            AudioRenderDiagnosticSeverity.Error,
-                            "The target did not exist when paths were frozen and appeared before publication; it was not overwritten.",
-                            output.Target.SourceKey,
-                            output.Target.TrackId,
-                            output.Target.FullPath)]));
-                    processedFrames = checked(processedFrames + prepared.FrameCount);
-                    continue;
-                }
-
-                string temporaryPath = _files.CreateTemporaryPath(output.Target.FullPath);
-                string? backupPath = null;
-                List<AudioRenderDiagnostic> outputDiagnostics = [];
-                try
-                {
-                    Report(
-                        progress,
-                        prepared,
-                        index,
-                        output,
-                        processedFrames,
-                        AudioRenderTaskStatus.Rendering,
-                        stopwatch.Elapsed);
-                    WorkerProgressBridge? bridge = progress is null
-                        ? null
-                        : new(
-                            progress,
-                            prepared,
-                            index,
-                            output,
-                            processedFrames,
-                            stopwatch);
-                    AudioFileRenderWorkerResult rendered = await _worker.RenderAsync(
-                        new(
-                            output.Plan,
-                            request.SoundFont.SoundFonts,
-                            request.SoundFont.CacheIdentity,
-                            temporaryPath,
-                            request.MaximumSampleVoicesPerUnitStream,
-                            checked((float)request.MasterVolumeDecibels),
-                            audioCache),
-                        bridge,
-                        cancellationToken).ConfigureAwait(false);
-                    WaveFileSize validated = WaveFileValidation.ValidateInitialReleaseFile(
-                        temporaryPath,
-                        request.SampleRate,
-                        prepared.FrameCount);
-                    if (rendered.FrameCount != prepared.FrameCount
-                        || rendered.FileByteCount != validated.FileByteCount)
-                    {
-                        throw new InvalidDataException(
-                            "The audio worker result does not match the validated frozen WAVE output.");
-                    }
-
-                    if (cancellationToken.IsCancellationRequested)
-                    {
-                        throw new OperationCanceledException(cancellationToken);
-                    }
-
-                    backupPath = Publish(output.Target, temporaryPath, request.OverwriteAuthorized);
-                    if (backupPath is not null)
-                    {
-                        try
-                        {
-                            _files.DeleteFile(backupPath);
-                            backupPath = null;
-                        }
-                        catch (Exception cleanupFailure) when (IsFileSystemFailure(cleanupFailure))
-                        {
-                            outputDiagnostics.Add(new(
-                                "MIDORA-AUDIO-RENDER-BACKUP-CLEANUP",
-                                AudioRenderDiagnosticSeverity.Warning,
-                                "The WAV was published, but its transaction backup could not be removed: "
-                                    + cleanupFailure.Message,
-                                output.Target.SourceKey,
-                                output.Target.TrackId,
-                                output.Target.FullPath,
-                                backupPath));
-                        }
-                    }
-                    outputs.Add(CreateOutputResult(
-                        output,
-                        AudioRenderOutputStatus.Succeeded,
-                        validated.FileByteCount,
-                        outputDiagnostics));
-                }
-                catch (OperationCanceledException cancellationFailure) when (cancellationToken.IsCancellationRequested)
-                {
-                    cancelled = true;
-                    if (cancellationFailure is AudioFileRenderCancelledException workerCancellation)
-                    {
-                        outputDiagnostics.AddRange(workerCancellation.ResidualPaths.Select(path => new AudioRenderDiagnostic(
-                            "MIDORA-AUDIO-RENDER-CANCEL-CLEANUP",
-                            AudioRenderDiagnosticSeverity.Warning,
-                            "The cancelled Worker left an incomplete file that is not a valid output.",
-                            output.Target.SourceKey,
-                            output.Target.TrackId,
-                            output.Target.FullPath,
-                            path)));
-                    }
-                    outputDiagnostics.AddRange(CleanupTemporary(output, temporaryPath));
-                    outputs.Add(CreateOutputResult(
-                        output,
-                        AudioRenderOutputStatus.Cancelled,
-                        null,
-                        outputDiagnostics));
-                    progress?.Report(new(
-                        AudioRenderTaskStatus.Cancelling,
-                        index,
-                        prepared.Outputs.Length,
-                        output.Target.SourceKey,
-                        processedFrames,
-                        prepared.TotalFrameCount,
-                        stopwatch.Elapsed));
-                }
-                catch (Exception failure) when (failure is IOException
-                    or UnauthorizedAccessException
-                    or InvalidDataException
-                    or MidoraAudioDeviceException
-                    or MidoraAudioException)
-                {
-                    outputDiagnostics.Add(new(
-                        "MIDORA-AUDIO-RENDER-OUTPUT-FAILED",
-                        AudioRenderDiagnosticSeverity.Error,
-                        failure.Message,
-                        output.Target.SourceKey,
-                        output.Target.TrackId,
-                        output.Target.FullPath,
-                        temporaryPath));
-                    if (failure is AudioFileRenderWorkerException workerFailure)
-                    {
-                        outputDiagnostics.AddRange(workerFailure.ResidualPaths.Select(path => new AudioRenderDiagnostic(
-                            "MIDORA-AUDIO-RENDER-WORKER-CLEANUP",
-                            AudioRenderDiagnosticSeverity.Warning,
-                            "The failed Worker left an incomplete file that is not a valid output.",
-                            output.Target.SourceKey,
-                            output.Target.TrackId,
-                            output.Target.FullPath,
-                            path)));
-                    }
-                    outputDiagnostics.AddRange(CleanupTemporary(output, temporaryPath));
-                    if (backupPath is not null && _files.FileExists(backupPath))
-                    {
-                        outputDiagnostics.Add(new(
-                            "MIDORA-AUDIO-RENDER-BACKUP-RETAINED",
-                            AudioRenderDiagnosticSeverity.Warning,
-                            "A transaction backup was retained for recovery after publication failed.",
-                            output.Target.SourceKey,
-                            output.Target.TrackId,
-                            output.Target.FullPath,
-                            backupPath));
-                    }
-                    outputs.Add(CreateOutputResult(
-                        output,
-                        AudioRenderOutputStatus.Failed,
-                        null,
-                        outputDiagnostics));
-                }
-                processedFrames = checked(processedFrames + prepared.FrameCount);
+                outputDiagnostics.Add(new(
+                    "MIDORA-AUDIO-RENDER-NEW-TARGET-CONFLICT",
+                    AudioRenderDiagnosticSeverity.Error,
+                    "The WAV target appeared after the plan was frozen; it was not overwritten.",
+                    AudioRenderCompilationCoordinator.WholeMixSourceKey, FinalPath: target.FullPath));
+                return Finish(AudioRenderTaskStatus.Failed, AudioRenderOutputStatus.Failed);
             }
 
-            AudioRenderTaskStatus status = cancelled
-                ? AudioRenderTaskStatus.Cancelled
-                : outputs.All(value => value.Status == AudioRenderOutputStatus.Succeeded)
-                    ? AudioRenderTaskStatus.Completed
-                    : outputs.Any(value => value.Status == AudioRenderOutputStatus.Succeeded)
-                        ? AudioRenderTaskStatus.CompletedWithErrors
-                        : AudioRenderTaskStatus.Failed;
-            return Result(status, stopwatch, outputs, taskDiagnostics);
+            string temporaryPath = _files.CreateTemporaryPath(target.FullPath);
+            string? backupPath = null;
+            try
+            {
+                progress?.Report(new(AudioRenderTaskStatus.Rendering, 0, frameCount, stopwatch.Elapsed));
+                WorkerProgressBridge? bridge = progress is null ? null : new(progress, frameCount, stopwatch);
+                AudioFileRenderWorkerResult rendered = await _worker.RenderAsync(
+                    new(
+                        plan,
+                        request.SoundFont.SoundFonts,
+                        request.SoundFont.CacheIdentity,
+                        temporaryPath,
+                        request.MaximumSampleVoicesPerUnitStream,
+                        checked((float)request.MasterVolumeDecibels),
+                        audioCache),
+                    bridge,
+                    cancellationToken).ConfigureAwait(false);
+                WaveFileSize validated = WaveFileValidation.ValidateInitialReleaseFile(
+                    temporaryPath,
+                    request.SampleRate,
+                    frameCount);
+                if (rendered.FrameCount != frameCount
+                    || rendered.FileByteCount != validated.FileByteCount)
+                {
+                    throw new InvalidDataException(
+                        "The audio worker result does not match the validated frozen WAVE output.");
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+
+                Publish(target, temporaryPath, request.OverwriteAuthorized, out backupPath);
+                if (backupPath is not null)
+                {
+                    try
+                    {
+                        _files.DeleteFile(backupPath);
+                        backupPath = null;
+                    }
+                    catch (Exception cleanupFailure) when (IsFileSystemFailure(cleanupFailure))
+                    {
+                        outputDiagnostics.Add(new(
+                            "MIDORA-AUDIO-RENDER-BACKUP-CLEANUP",
+                            AudioRenderDiagnosticSeverity.Warning,
+                            "The WAV was published, but its transaction backup could not be removed: "
+                                + cleanupFailure.Message,
+                            AudioRenderCompilationCoordinator.WholeMixSourceKey,
+                            default,
+                            target.FullPath,
+                            backupPath));
+                    }
+                }
+                return Finish(AudioRenderTaskStatus.Completed, AudioRenderOutputStatus.Succeeded, validated.FileByteCount);
+            }
+            catch (OperationCanceledException cancellationFailure) when (cancellationToken.IsCancellationRequested)
+            {
+                if (cancellationFailure is AudioFileRenderCancelledException workerCancellation)
+                {
+                    outputDiagnostics.AddRange(workerCancellation.ResidualPaths.Select(path => new AudioRenderDiagnostic(
+                        "MIDORA-AUDIO-RENDER-CANCEL-CLEANUP",
+                        AudioRenderDiagnosticSeverity.Warning,
+                        "The cancelled Worker left an incomplete file that is not a valid output.",
+                        AudioRenderCompilationCoordinator.WholeMixSourceKey,
+                        default,
+                        target.FullPath,
+                        path)));
+                }
+                outputDiagnostics.AddRange(CleanupTemporary(target, temporaryPath));
+                progress?.Report(new(AudioRenderTaskStatus.Cancelling, 0, frameCount, stopwatch.Elapsed));
+                return Finish(AudioRenderTaskStatus.Cancelled, AudioRenderOutputStatus.Cancelled);
+            }
+            catch (Exception failure) when (failure is IOException
+                or UnauthorizedAccessException
+                or InvalidDataException
+                or MidoraAudioDeviceException
+                or MidoraAudioException)
+            {
+                outputDiagnostics.Add(new(
+                    "MIDORA-AUDIO-RENDER-OUTPUT-FAILED",
+                    AudioRenderDiagnosticSeverity.Error,
+                    failure.Message,
+                    AudioRenderCompilationCoordinator.WholeMixSourceKey,
+                    default,
+                    target.FullPath,
+                    temporaryPath));
+                if (failure is AudioFileRenderWorkerException workerFailure)
+                {
+                    outputDiagnostics.AddRange(workerFailure.ResidualPaths.Select(path => new AudioRenderDiagnostic(
+                        "MIDORA-AUDIO-RENDER-WORKER-CLEANUP",
+                        AudioRenderDiagnosticSeverity.Warning,
+                        "The failed Worker left an incomplete file that is not a valid output.",
+                        AudioRenderCompilationCoordinator.WholeMixSourceKey,
+                        default,
+                        target.FullPath,
+                        path)));
+                }
+                outputDiagnostics.AddRange(CleanupTemporary(target, temporaryPath));
+                if (backupPath is not null && _files.FileExists(backupPath))
+                {
+                    outputDiagnostics.Add(new(
+                        "MIDORA-AUDIO-RENDER-BACKUP-RETAINED",
+                        AudioRenderDiagnosticSeverity.Warning,
+                        "A transaction backup was retained for recovery after publication failed.",
+                        AudioRenderCompilationCoordinator.WholeMixSourceKey,
+                        default,
+                        target.FullPath,
+                        backupPath));
+                }
+                return Finish(AudioRenderTaskStatus.Failed, AudioRenderOutputStatus.Failed);
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            return Result(
-                AudioRenderTaskStatus.Cancelled,
-                stopwatch,
-                CreateUnstartedOutputs(request, frameCount: 0),
-                taskDiagnostics);
+            return Finish(AudioRenderTaskStatus.Cancelled);
         }
         catch (Exception failure) when (failure is IOException
             or UnauthorizedAccessException
@@ -419,15 +296,25 @@ public sealed class AudioRenderTaskRunner
                 "MIDORA-AUDIO-RENDER-PREPARING-FAILED",
                 AudioRenderDiagnosticSeverity.Error,
                 failure.Message));
-            return Result(
-                AudioRenderTaskStatus.Failed,
-                stopwatch,
-                CreateUnstartedOutputs(request, frameCount: 0),
-                taskDiagnostics);
+            return Finish(AudioRenderTaskStatus.Failed);
+        }
+
+        AudioRenderTaskResult Finish(
+            AudioRenderTaskStatus status,
+            AudioRenderOutputStatus outputStatus = AudioRenderOutputStatus.NotStarted,
+            long? byteCount = null)
+        {
+            stopwatch.Stop();
+            AudioRenderOutputResult? output = request.OutputPlan.Target is { } target
+                ? new(target, outputStatus, frameCount, byteCount,
+                    request.Compilation.CompiledResult?.Diagnostics ?? CompilerDiagnosticList.Empty,
+                    StableDiagnostics(outputDiagnostics))
+                : null;
+            return new(status, stopwatch.Elapsed, output, StableDiagnostics(taskDiagnostics));
         }
     }
 
-    private static PreparedTask Prepare(
+    private static MidiRenderPlan? Prepare(
         AudioRenderTaskRequest request,
         List<AudioRenderDiagnostic> diagnostics,
         CancellationToken cancellationToken)
@@ -451,148 +338,83 @@ public sealed class AudioRenderTaskRunner
         {
             throw new ArgumentOutOfRangeException(nameof(request.MasterVolumeDecibels));
         }
-        if (request.Compilation.Mode != request.OutputPlan.Mode)
-        {
-            throw new ArgumentException("The frozen audio compilation and output plan modes differ.", nameof(request));
-        }
 
         diagnostics.AddRange(request.Compilation.Diagnostics);
         diagnostics.AddRange(request.OutputPlan.Diagnostics);
         diagnostics.AddRange(request.SoundFont.Diagnostics);
-        if (!request.Compilation.HasRenderableOutput)
-        {
-            diagnostics.Add(new(
-                "MIDORA-AUDIO-RENDER-NO-COMPILABLE-OUTPUT",
-                AudioRenderDiagnosticSeverity.Error,
-                "No selected output has a consumable canonical compiled result."));
-        }
-        if (!request.OutputPlan.Succeeded)
-        {
-            diagnostics.Add(new(
-                "MIDORA-AUDIO-RENDER-OUTPUT-PLAN-BLOCKED",
-                AudioRenderDiagnosticSeverity.Error,
-                "The frozen audio render output plan is blocked."));
-        }
         if (request.OutputPlan.RequiresOverwriteAuthorization && !request.OverwriteAuthorized)
         {
             diagnostics.Add(new(
                 "MIDORA-AUDIO-RENDER-OVERWRITE-REQUIRED",
                 AudioRenderDiagnosticSeverity.Error,
-                "One or more frozen targets already exist and require explicit overwrite authorization."));
+                "The WAV target already exists and requires explicit overwrite authorization."));
         }
 
-        Dictionary<string, AudioRenderCompilationItem> compilationBySource =
-            request.Compilation.Items.ToDictionary(value => value.SourceKey, StringComparer.Ordinal);
-        List<PreparedOutput> outputs = [];
-        long? frameCount = null;
-        // All selected files use one frozen conductor and one range. Decide
-        // the task before constructing even the first track's PCM fragments.
         cancellationToken.ThrowIfCancellationRequested();
-        if (!diagnostics.Any(d => d.Severity == AudioRenderDiagnosticSeverity.Error)
-            && request.Compilation.Items.FirstOrDefault(item => item.Succeeded) is { } first)
-        {
-            CanonicalCompiledResult result = first.CompiledResult;
-            try
-            {
-                frameCount = TempoSampleMap.ProjectFrameCount(result, request.SampleRate);
-            }
-            catch (Exception ex) when (ex is ArgumentException or OverflowException)
-            {
-                diagnostics.Add(new("MIDORA-AUDIO-RENDER-PROJECTION",
-                    AudioRenderDiagnosticSeverity.Error, "Cannot project the audio range: " + ex.Message));
-            }
-            if (frameCount == 0 && result.EndTick > result.StartTick)
-                diagnostics.Add(new("MIDORA-AUDIO-RENDER-NO-FRAMES",
-                    AudioRenderDiagnosticSeverity.Error,
-                    "The range is shorter than one frame. Extend the range or increase the file sample rate."));
-            if (frameCount is > 0)
-            {
-                try { _ = WaveFileSize.Calculate(frameCount.Value); }
-                catch (Exception ex) when (ex is ArgumentOutOfRangeException or OverflowException)
-                {
-                    diagnostics.Add(new("MIDORA-AUDIO-RENDER-RIFF-LIMIT",
-                        AudioRenderDiagnosticSeverity.Error,
-                        "The planned WAV cannot be represented by the initial-release RIFF format: " + ex.Message));
-                }
-            }
-        }
-        bool blocked = diagnostics.Any(d => d.Severity == AudioRenderDiagnosticSeverity.Error);
-        foreach (AudioRenderPlannedTarget target in request.OutputPlan.Targets)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (!compilationBySource.TryGetValue(target.SourceKey, out AudioRenderCompilationItem? compilation))
-            {
-                diagnostics.Add(new(
-                    "MIDORA-AUDIO-RENDER-FROZEN-INPUT-MISMATCH",
-                    AudioRenderDiagnosticSeverity.Error,
-                    "A frozen output target has no corresponding compilation item.",
-                    target.SourceKey,
-                    target.TrackId,
-                    target.FullPath));
-                continue;
-            }
-            MidiRenderPlan? plan = null;
-            if (!blocked && compilation.Succeeded)
-            {
-                try
-                {
-                    plan = MidiRenderPlanAdapter.Create(compilation.CompiledResult, request.SampleRate,
-                        cancellationToken: cancellationToken);
-                    if (frameCount.HasValue && frameCount.Value != plan.TotalFrameCount)
-                    {
-                        diagnostics.Add(new(
-                            "MIDORA-AUDIO-RENDER-FRAME-LENGTH-MISMATCH",
-                            AudioRenderDiagnosticSeverity.Error,
-                            "Per-track canonical results do not share one frozen final frame length.",
-                            target.SourceKey,
-                            target.TrackId,
-                            target.FullPath));
-                    }
-                }
-                catch (Exception exception) when (exception is ArgumentException or OverflowException or InvalidOperationException)
-                {
-                    diagnostics.Add(new(
-                        "MIDORA-AUDIO-RENDER-PROJECTION",
-                        AudioRenderDiagnosticSeverity.Error,
-                        "Cannot build the audio render plan: " + exception.Message,
-                        target.SourceKey,
-                        target.TrackId,
-                        target.FullPath));
-                }
-            }
-            outputs.Add(new(target, compilation, plan));
-        }
-        if (outputs.Count != request.OutputPlan.Targets.Count
-            || outputs.Count != request.Compilation.Items.Count)
-        {
-            diagnostics.Add(new(
-                "MIDORA-AUDIO-RENDER-FROZEN-INPUT-MISMATCH",
-                AudioRenderDiagnosticSeverity.Error,
-                "The frozen compilation and output target sets differ."));
-        }
+        if (diagnostics.Any(d => d.Severity == AudioRenderDiagnosticSeverity.Error)
+            || !request.OutputPlan.Succeeded || !request.Compilation.HasRenderableOutput)
+            return null;
 
-        long frozenFrameCount = frameCount ?? 0;
-        long totalFrames;
+        // Project the range and enforce the RIFF limit before allocating PCM
+        // fragments, creating directories, preparing the Worker or writing any file.
+        CanonicalCompiledResult compiled = request.Compilation.CompiledResult!;
+        long frameCount;
         try
         {
-            totalFrames = checked(frozenFrameCount * outputs.Count);
+            frameCount = TempoSampleMap.ProjectFrameCount(compiled, request.SampleRate);
         }
-        catch (OverflowException exception)
+        catch (Exception ex) when (ex is ArgumentException or OverflowException)
         {
-            diagnostics.Add(new(
-                "MIDORA-AUDIO-RENDER-PROGRESS-OVERFLOW",
-                AudioRenderDiagnosticSeverity.Error,
-                exception.Message));
-            totalFrames = 0;
+            diagnostics.Add(new("MIDORA-AUDIO-RENDER-PROJECTION",
+                AudioRenderDiagnosticSeverity.Error, "Cannot project the audio range: " + ex.Message));
+            return null;
         }
-        return new(outputs.ToArray(), frozenFrameCount, totalFrames);
+        if (frameCount == 0)
+        {
+            diagnostics.Add(new("MIDORA-AUDIO-RENDER-NO-FRAMES",
+                AudioRenderDiagnosticSeverity.Error,
+                "The range is shorter than one frame. Extend the range or increase the file sample rate."));
+            return null;
+        }
+        try
+        {
+            _ = WaveFileSize.Calculate(frameCount);
+        }
+        catch (Exception ex) when (ex is ArgumentOutOfRangeException or OverflowException)
+        {
+            diagnostics.Add(new("MIDORA-AUDIO-RENDER-RIFF-LIMIT",
+                AudioRenderDiagnosticSeverity.Error,
+                "The planned WAV cannot be represented by the initial-release RIFF format: " + ex.Message));
+            return null;
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            MidiRenderPlan plan = MidiRenderPlanAdapter.Create(compiled, request.SampleRate,
+                cancellationToken: cancellationToken);
+            if (plan.TotalFrameCount == frameCount) return plan;
+            diagnostics.Add(new("MIDORA-AUDIO-RENDER-FRAME-LENGTH-MISMATCH",
+                AudioRenderDiagnosticSeverity.Error,
+                "The audio render plan does not match the frozen frame count.",
+                AudioRenderCompilationCoordinator.WholeMixSourceKey, FinalPath: request.OutputPlan.Target!.FullPath));
+        }
+        catch (Exception ex) when (ex is ArgumentException or OverflowException or InvalidOperationException)
+        {
+            diagnostics.Add(new("MIDORA-AUDIO-RENDER-PROJECTION",
+                AudioRenderDiagnosticSeverity.Error, "Cannot build the audio render plan: " + ex.Message,
+                AudioRenderCompilationCoordinator.WholeMixSourceKey, FinalPath: request.OutputPlan.Target!.FullPath));
+        }
+        return null;
     }
 
-    private string? Publish(
+    private void Publish(
         AudioRenderPlannedTarget target,
         string temporaryPath,
-        bool overwriteAuthorized)
+        bool overwriteAuthorized,
+        out string? backupPath)
     {
+        backupPath = null;
         if (target.ExistedAtFreeze)
         {
             if (!overwriteAuthorized)
@@ -602,19 +424,18 @@ public sealed class AudioRenderTaskRunner
             if (!_files.FileExists(target.FullPath))
             {
                 _files.MoveFile(temporaryPath, target.FullPath, overwrite: false);
-                return null;
+                return;
             }
-            string backupPath = _files.CreateBackupPath(target.FullPath);
+            backupPath = _files.CreateBackupPath(target.FullPath);
             _files.ReplaceFile(temporaryPath, target.FullPath, backupPath);
-            return backupPath;
+            return;
         }
 
         _files.MoveFile(temporaryPath, target.FullPath, overwrite: false);
-        return null;
     }
 
     private IEnumerable<AudioRenderDiagnostic> CleanupTemporary(
-        PreparedOutput output,
+        AudioRenderPlannedTarget target,
         string temporaryPath)
     {
         if (!_files.FileExists(temporaryPath))
@@ -635,69 +456,13 @@ public sealed class AudioRenderTaskRunner
                     AudioRenderDiagnosticSeverity.Warning,
                     "The incomplete temporary output could not be removed and is not a valid finished WAV: "
                         + cleanupFailure.Message,
-                    output.Target.SourceKey,
-                    output.Target.TrackId,
-                    output.Target.FullPath,
+                    AudioRenderCompilationCoordinator.WholeMixSourceKey,
+                    default,
+                    target.FullPath,
                     temporaryPath)
             ];
         }
     }
-
-    private static AudioRenderOutputResult CreateOutputResult(
-        PreparedOutput output,
-        AudioRenderOutputStatus status,
-        long? fileByteCount,
-        IEnumerable<AudioRenderDiagnostic> diagnostics) =>
-        new(
-            output.Target,
-            status,
-            output.Plan?.TotalFrameCount ?? 0,
-            fileByteCount,
-            output.Compilation.Diagnostics,
-            StableDiagnostics(diagnostics));
-
-    private static List<AudioRenderOutputResult> CreateUnstartedOutputs(
-        AudioRenderTaskRequest request,
-        long frameCount) =>
-        request.OutputPlan.Targets.Select(target =>
-        {
-            AudioRenderCompilationItem? compilation = request.Compilation.Items
-                .FirstOrDefault(value => value.SourceKey == target.SourceKey);
-            return new AudioRenderOutputResult(
-                target,
-                AudioRenderOutputStatus.NotStarted,
-                frameCount,
-                null,
-                compilation?.Diagnostics ?? CompilerDiagnosticList.Empty,
-                []);
-        }).ToList();
-
-    private static AudioRenderTaskResult Result(
-        AudioRenderTaskStatus status,
-        Stopwatch stopwatch,
-        IEnumerable<AudioRenderOutputResult> outputs,
-        IEnumerable<AudioRenderDiagnostic> diagnostics)
-    {
-        stopwatch.Stop();
-        return new(status, stopwatch.Elapsed, outputs.ToArray(), StableDiagnostics(diagnostics));
-    }
-
-    private static void Report(
-        IProgress<AudioRenderTaskProgress>? progress,
-        PreparedTask prepared,
-        int outputIndex,
-        PreparedOutput output,
-        long processedFrames,
-        AudioRenderTaskStatus status,
-        TimeSpan elapsed = default) =>
-        progress?.Report(new(
-            status,
-            outputIndex,
-            prepared.Outputs.Length,
-            output.Target.SourceKey,
-            processedFrames,
-            prepared.TotalFrameCount,
-            elapsed));
 
     private static bool IsFileSystemFailure(Exception exception) =>
         exception is IOException or UnauthorizedAccessException;
@@ -717,27 +482,14 @@ public sealed class AudioRenderTaskRunner
             .ThenBy(value => value.Message, StringComparer.Ordinal)
             .ToArray();
 
-    private sealed record PreparedOutput(
-        AudioRenderPlannedTarget Target,
-        AudioRenderCompilationItem Compilation,
-        MidiRenderPlan? Plan);
-
-    private sealed record PreparedTask(
-        PreparedOutput[] Outputs,
-        long FrameCount,
-        long TotalFrameCount);
-
     private sealed class WorkerProgressBridge(
         IProgress<AudioRenderTaskProgress> progress,
-        PreparedTask prepared,
-        int outputIndex,
-        PreparedOutput output,
-        long completedBefore,
+        long frameCount,
         Stopwatch stopwatch) : IProgress<AudioFileRenderWorkerProgress>
     {
         public void Report(AudioFileRenderWorkerProgress value)
         {
-            long current = Math.Clamp(value.RenderedFrameCount, 0, prepared.FrameCount);
+            long current = Math.Clamp(value.RenderedFrameCount, 0, frameCount);
             progress.Report(new(
                 value.State switch
                 {
@@ -748,11 +500,8 @@ public sealed class AudioRenderTaskRunner
                     AudioWorkerState.Finalizing => AudioRenderTaskStatus.Finalizing,
                     _ => AudioRenderTaskStatus.Rendering
                 },
-                outputIndex,
-                prepared.Outputs.Length,
-                output.Target.SourceKey,
-                checked(completedBefore + current),
-                prepared.TotalFrameCount,
+                current,
+                frameCount,
                 stopwatch.Elapsed));
         }
     }

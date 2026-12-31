@@ -12,32 +12,27 @@ public static class AudioRenderResultFormatter
         ArgumentNullException.ThrowIfNull(result);
         StringBuilder message = new();
         _ = message.AppendLine($"Status: {result.Status}")
-            .AppendLine($"Succeeded: {result.SuccessCount}")
-            .AppendLine($"Failed: {result.FailureCount}")
             .Append($"Elapsed: {result.Elapsed:g}");
 
         bool addedDetails = false;
-        foreach (AudioRenderOutputResult output in result.Outputs.Where(value =>
-                     value.Status is AudioRenderOutputStatus.Failed or AudioRenderOutputStatus.Cancelled))
+        if (result.Output is { } output)
         {
-            _ = message.AppendLine().AppendLine()
-                .AppendLine($"Output [{output.Status}]: {output.Target.FullPath}");
-            int detailCount = 0;
-            foreach (var diagnostic in output.CompilerDiagnostics.Take(MaximumDiagnosticsPerScope))
+            _ = message.AppendLine().Append($"WAV: {output.Target.FullPath}");
+            if (result.Status == AudioRenderTaskStatus.Failed)
             {
-                _ = message.AppendLine($"Compiler {diagnostic.Severity} {diagnostic.Code}: {diagnostic.Message}");
-                detailCount++;
+                foreach (var diagnostic in output.CompilerDiagnostics.Take(MaximumDiagnosticsPerScope))
+                {
+                    _ = message.AppendLine().Append($"Compiler {diagnostic.Severity} {diagnostic.Code}: {diagnostic.Message}");
+                    addedDetails = true;
+                }
             }
             foreach (AudioRenderDiagnostic diagnostic in output.Diagnostics.Take(MaximumDiagnosticsPerScope))
             {
-                _ = message.AppendLine($"{diagnostic.Severity} {diagnostic.Code}: {diagnostic.Message}");
-                detailCount++;
+                _ = message.AppendLine().Append($"{diagnostic.Severity} {diagnostic.Code}: {diagnostic.Message}");
+                if (diagnostic.TemporaryPath is not null && diagnostic.Severity == AudioRenderDiagnosticSeverity.Warning)
+                    _ = message.AppendLine().Append(diagnostic.TemporaryPath);
+                addedDetails = true;
             }
-            if (detailCount == 0)
-            {
-                _ = message.AppendLine("No output diagnostic was returned.");
-            }
-            addedDetails = true;
         }
 
         if (result.Diagnostics.Count != 0)
@@ -50,7 +45,7 @@ public static class AudioRenderResultFormatter
             addedDetails = true;
         }
 
-        if (!addedDetails && result.Status is AudioRenderTaskStatus.Failed or AudioRenderTaskStatus.CompletedWithErrors)
+        if (!addedDetails && result.Status == AudioRenderTaskStatus.Failed)
         {
             _ = message.AppendLine().AppendLine()
                 .Append("No task or output diagnostic was returned.");

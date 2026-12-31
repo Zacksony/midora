@@ -314,6 +314,36 @@ public sealed class BoundedDirectMidiQueryRegressionTests
         }
     }
 
+    [Fact]
+    public void VelocitySummaryReadsNoHeldPagesAndExcludesSustainsFromSameColumnExtrema()
+    {
+        using var fixture = new Fixture(3, transform: (i, n) => n with
+        {
+            StartTick = i, LengthTicks = 8_192, Key = 60 + i, NoteOnVelocity = 10 + i * 50
+        });
+        long misses = fixture.Pack.PageCacheMissCount;
+        var columns = new TimelineRasterColumnSummary[256];
+        void Read(long left)
+        {
+            var projection = new TimelineRasterColumnProjection(left, left + 4_096, left, 0, 0.0625, columns.Length)
+                { OnsetsOnly = true };
+            Assert.True(fixture.Original.TryAccumulateRasterColumns(projection, 0, 127, columns, out _));
+        }
+
+        Read(0);
+        var all = Assert.Single(columns, c => c.HasContent);
+        Assert.Equal(10 / 127d, all.MinimumValue);
+        Assert.Equal(110 / 127d, all.MaximumValue);
+        Read(4_096);
+        Assert.DoesNotContain(columns, c => c.HasContent);
+        Assert.Equal(misses, fixture.Pack.PageCacheMissCount);
+
+        Read(1);
+        var clipped = Assert.Single(columns, c => c.HasContent);
+        Assert.Equal(60 / 127d, clipped.MinimumValue);
+        Assert.Equal(110 / 127d, clipped.MaximumValue);
+    }
+
     [Theory]
     [InlineData(0, 16, .125, 0, 127, false)]  // 7 rounds to column 1; Gate still has a 1px minimum.
     [InlineData(3, 16, .0125, 0, 127, false)] // Clip away the first note; its key must disappear.

@@ -1,5 +1,7 @@
 # Midora Pure MIDI Tracks and SMF Import Requirement Trace
 
+> 2026-12-31 [Q-GP05](../Midora-Correctness-2026-12-30/05-Program-and-Projection.md#q-gp05)：下文按逻辑轨分文件的说明及测试仅作历史记录。MIDI 保留 Whole Project、Per Port，均可在编译前选轨。
+
 状态：2026-08-20 已按平铺 Arrangement / 非空内部 Root 破坏性修订；WPF 实机交互与真实外部 MIDI 兼容矩阵待产品验收
 日期：2026-08-18（2026-08-20 更新当前结构）
 上位规范：`misc/Midora-SRS-Initial-Release-v0.1/23-Pure-MIDI-Tracks-and-SMF-Import.md`、`24-Arrangement-Hierarchy-and-Preview.md`

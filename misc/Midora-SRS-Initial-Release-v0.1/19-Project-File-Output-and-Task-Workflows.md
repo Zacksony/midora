@@ -348,7 +348,6 @@ Review
 ### 19.5.2 模式
 ```text
 Whole Project
-Per Logical Track
 Per Port
 ```
 固定：
@@ -368,7 +367,7 @@ MIDI Export 允许零长度范围。
 - 恢复必要非 Note 状态；
 - 不补发范围前已经发生的 Note On。
 ### 19.5.4 Tracks
-Whole Project 与 Per Port 默认选择所有有效 Logical Tracks 与 Pure MIDI Tracks；Per Logical Track 默认且只能选择 Logical Tracks。Pure MIDI Track 不得被复制进每个 Logical Track 输出文件；单独导出 Pure MIDI Track 使用 Whole Project + 显式选择。空的 Pure MIDI 成员仍可入选；选轨与导出范围共同决定是否有通道，见 §23.8.1。
+两种模式默认选择全部有效 Logical Tracks 与 Pure MIDI Tracks。仅导出一轨使用 Whole Project + 显式选择。空的 Pure MIDI 成员仍可入选；选轨与导出范围共同决定是否有通道，见 §23.8.1。
 Mute / Solo 被忽略。成品由显式 Track Selection 决定。
 Damaged Definition/Usage/Track/Root Placeholder 不产生正式输出并阻止任务。无内容且无 Usage 的 Logical Track 是合法空壳但不属于有效输出目标；有内容却无有效 Usage/Definition 是结构 Error。
 ### 19.5.5 Routing
@@ -379,7 +378,7 @@ Preserve
 Compact 无法保证等价时导出失败，不自动切换 Preserve。
 ### 19.5.6 Output
 输出路径是一次性参数，不保存进 Project。
-整曲模式选择完整 `.mid` 目标路径；多文件模式选择完整输出目录，不自动在其下再建立模式或 Project 命名的嵌套文件夹。目录不存在时按用户所选精确路径创建。
+整曲模式选择完整 `.mid` 目标路径；按 Port 模式选择完整输出目录，不自动在其下再建立模式或 Project 命名的嵌套文件夹。目录不存在时按用户所选精确路径创建。
 支持 Readme，默认开启。Readme 失败时整体导出失败。
 覆盖授权在任务开始前一次性完成，不逐文件循环询问。
 MIDI 导出与音频渲染共用同一确定性安全文件名合法化服务。Review 必须显示合法化后的全部最终路径、内部重复目标、现有文件冲突和所需覆盖授权；源名称不得被回写。
@@ -483,19 +482,13 @@ Close
 ```
 分区：
 ```text
-Mode
 Range
 Tracks
 Output
 Review
 ```
-### 19.7.2 模式
-```text
-Whole Mix
-Per Logical Track
-```
-一次任务只能选择一种模式。
-初版不支持按 Port 音频分轨。
+### 19.7.2 输出方式
+固定为 Whole Mix，不提供模式选择器。用户选择一个 WAV 文件而不是批量输出目录。
 ### 19.7.3 输出格式与采样率
 ```text
 RIFF/WAVE
@@ -530,15 +523,9 @@ endTick 是硬音频边界：
 - 必要 Note Off / Reset 不延长 WAV；
 - 范围外输出为零。
 ### 19.7.5 Tracks
-Whole Mix 默认选择全部有效 Logical Tracks 与 Pure MIDI Tracks；Per Logical Track 只输出被选择的 Logical Tracks，Pure MIDI 选择保持但不生成独立 WAV。
+默认选择全部有效 Logical Tracks 与 Pure MIDI Tracks；需要单轨时只勾选该轨。
 Mute / Solo 被忽略。
 Whole Mix 使用单一整体 CompileContext。
-Per Logical Track：
-- 每条 Track 独立 CompileContext；
-- 独立资源分配；
-- 独立后端状态；
-- 独立 WAV；
-- 不要求保留整曲编译 Port / Channel 编号。
 ### 19.7.6 输出链
 Output 页面必须明确显示：
 ```text
@@ -559,16 +546,13 @@ Automatic silence trimming
 支持：
 ```text
 Ready
-Partially Ready
 Blocked
 ```
 不做磁盘空间预检查。
-必须在 Start 前显示经公共文件名合法化和冲突检测后的全部最终 WAV 路径；不得只显示原始 Track 名称或模板。
-Whole Mix 与 Per Logical Track 分别使用第 15.10 节固定的 `<ProjectStem>.wav` 与 `<NN> - <LogicalTrackDisplayName>.wav` 模板。
-必须在创建任何临时输出前，按冻结的采样率、范围、最终 frame 数和 RIFF/WAVE 结构精确检查每个计划文件的 RIFF 大小上限。任一目标超过上限时，整个任务为 Blocked；不拆分、不回退 RF64、不自动降低采样率。
-Per Logical Track 模式可以在开始前显示哪些 Track 当前可准备、哪些存在已知问题，但正式任务仍按独立 Track 语义执行。
+必须在 Start 前显示经公共文件名合法化和冲突检测后的最终 WAV 路径，默认模板为 `<ProjectStem>.wav`（§15.10）。
+创建任何临时输出前，按冻结的采样率、范围、最终 frame 数和 RIFF/WAVE 结构精确预检 RIFF 大小上限。超过上限时，整个任务为 Blocked；不拆分、不回退 RF64、不自动降低采样率。
 ### 19.7.8 Task-only Parameters
-模式、范围、Track 选择、采样率、离线复音上限、输出位置与覆盖授权只属于本次任务 Draft。Dialog 每次使用第 15.20.2 节固定初始值；不提供 `Save as Project Defaults`，Cancel 不修改 Project 或 Application Preferences（最近目录除外）。
+范围、Track 选择、采样率、离线复音上限、输出位置与覆盖授权只属于本次任务 Draft。Dialog 每次使用第 15.20.2 节固定初始值；不提供 `Save as Project Defaults`，Cancel 不修改 Project 或 Application Preferences（最近目录除外）。
 ### 19.7.9 Start
 点击 Start Rendering 并通过全部预检查后：
 - 冻结全部输入；
@@ -584,7 +568,7 @@ Per Logical Track 模式可以在开始前显示哪些 Track 当前可准备、�
 | [A] Task Header                                                          |
 | [B] Overall Progress                                                     |
 | [C] Current Output and Stage                                             |
-| [D] Output Item List                                                     |
+| [D] Output File                                                          |
 | [E] Render Metrics and Task Log                                          |
 | [F] Frozen Task Summary                                                  |
 | [G] Cancel Rendering                                                     |
@@ -620,38 +604,15 @@ Alt+F4
 Escape
 ```
 确认必须说明：
-- 已完成 WAV 保留；
-- 当前输出临时文件删除；
-- 后续 Track 不再开始；
-- Cancel 不回滚已完成产物。
+- 删除未发布的临时输出；
+- 保留已完整发布的 WAV。
 最终文件发布或替换的短暂阶段可以暂时禁止取消，并显示 `Finalizing...`。
 ### 19.8.4 Whole Mix
 Whole Mix 失败则整体失败。
-### 19.8.5 Per Logical Track
-每条 Track 独立：
-- 一条失败后继续下一条；
-- 已完成 WAV 保留；
-- 允许 `Completed With Errors`。
-结果必须显示：
-```text
-Success count
-Failure count
-Successful outputs
-Failed outputs
-Per-track diagnostics
-```
+### 19.8.5 结果范围
+只报告本次混音文件的结果及诊断，不按来源 Track 拆分成功、失败数量。
 ### 19.8.6 用户取消
-取消后：
-```text
-Completed WAV files remain
-Current temporary output is deleted
-Later Tracks do not start
-```
-如果已经有完成产物，结果名称为：
-```text
-Cancelled With Completed Outputs
-```
-不得称为 Completed With Errors。
+确认取消后等待安全清理，显示 Cancelled。已完成的原子发布不回滚。
 ### 19.8.7 Cleanup Failure
 Cleanup Failed 必须列出残留路径，并明确说明残留文件不是有效成品。
 ### 19.8.8 Result
@@ -878,7 +839,7 @@ Whole Project Compile 使用非模态任务呈现，主窗口可查看和导航�
 ### 19.10.13 MIDI Export
 可安全取消；最终原子发布阶段短暂不可取消。
 ### 19.10.14 Audio Render
-从 Preparing 开始完全锁定。Cancel 保留已完成 WAV，删除当前临时输出，停止后续 Track。
+从 Preparing 开始完全锁定。Cancel 保留已完成 WAV，删除当前临时输出。
 ### 19.10.15 Playback Error
 不可恢复播放错误完成清理后：
 ```text

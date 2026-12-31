@@ -33,11 +33,13 @@ public sealed partial class MidoraCompiler
             foreach (var mapping in voice.EventMappings)
                 if (IsContinuous(mapping) && TemplateEventMidiTargets.TryFromMappingTarget(mapping.Target, out var target)
                     && !IsBendScalar(target))
-                    continuous.Add(target, mapping);
+                    continuous.Add(BankComponents.Effective(target), mapping);
 
             var logical = instrument.ParameterMappings
                 .Where(m => m.Steps.IsEnabled && m.SubVoiceId == voice.Id && !IsBendScalar(m.Target))
-                .ToLookup(m => m.Target);
+                // Cross-entry competition within a layer has already failed
+                // semantic validation. Share the held state, not source chains.
+                .ToLookup(m => BankComponents.Effective(m.Target));
             Groups = continuous.Keys.Union(logical.Select(g => g.Key))
                 .OrderBy(t => t.Kind).ThenBy(t => t.Number)
                 .Select(t => new ScalarGroup(t, continuous.GetValueOrDefault(t), logical[t].ToArray()))
@@ -50,7 +52,7 @@ public sealed partial class MidoraCompiler
         }
     }
 
-    private static bool IsContinuous(SubVoiceEventMapping? mapping) =>
+    internal static bool IsContinuous(SubVoiceEventMapping? mapping) =>
         mapping is { Steps.IsEnabled: true } && mapping.Steps.Any(static step =>
             step.IsEnabled && step.Source == MappingSource.Envelope);
 
@@ -73,7 +75,7 @@ public sealed partial class MidoraCompiler
 
         public bool Capture(MidiValueTarget target, long tick, int value, MidoraId id, bool curve)
         {
-            if (!plan.Index.TryGetValue(target, out int index)) return false;
+            if (!plan.Index.TryGetValue(BankComponents.Effective(target), out int index)) return false;
             // Curves are visited before explicit events. Equal-tick inputs are
             // consumed in that order so a discrete point wins (SRS 8.58.6).
             _sorter ??= new(storage, Order, token, runSize: 4096);

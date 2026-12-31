@@ -186,7 +186,11 @@ public sealed class MidiExportPagedSourceIdentityTests
             }
             Assert.Contains(parsed.Tracks[1].Events, e => e.Tick == 0 && IsControl(e, 121, 0));
             Assert.Contains(parsed.Tracks[1].Events, e => e.Tick == EndTick - startTick && IsControl(e, 120, 0));
-            Assert.Contains(parsed.Tracks[2].Events, e => e.Tick == (startTick == 0 ? 1 : 0) && IsControl(e, 11, 40));
+            // §23.7.5: the original stays on Controls; the generated
+            // restore belongs to the first active child, Notes.
+            int owner = startTick == 0 ? 2 : 1;
+            Assert.Single(parsed.Tracks[owner].Events, e => e.Tick == (startTick == 0 ? 1 : 0) && IsControl(e, 11, 40));
+            Assert.DoesNotContain(parsed.Tracks[3 - owner].Events, e => IsControl(e, 11, 40));
             Assert.Single(parsed.Tracks[2].Events, e => e.Tick == 32 - startTick
                 && e.Kind == StandardMidiFileEventKind.Meta && e.Type == StandardMidiFile.MarkerMetaType
                 && e.Data.Span.SequenceEqual("Marker"u8));

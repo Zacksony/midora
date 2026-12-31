@@ -249,7 +249,7 @@ internal sealed class BoundedCanonicalSmfEventSorter : IDisposable
         destination[36] = value.ZeroBasedPort;
         destination[37] = value.ZeroBasedChannel;
         destination[38] = (byte)value.Role;
-        destination[39] = 0;
+        destination[39] = value.IsPendingBankRestore ? (byte)1 : (byte)0;
     }
 
     private static CanonicalSmfTrackChannelEvent ReadRecord(ReadOnlySpan<byte> source) => new(
@@ -260,7 +260,7 @@ internal sealed class BoundedCanonicalSmfEventSorter : IDisposable
         MidiMessage.FromPackedValue(BinaryPrimitives.ReadUInt32LittleEndian(source[32..])),
         (CanonicalEventRole)source[38],
         BinaryPrimitives.ReadInt64LittleEndian(source[16..]),
-        ReadOptionalSourceId(source[24..]));
+        ReadOptionalSourceId(source[24..])) { IsPendingBankRestore = source[39] != 0 };
 
     private static MidoraId ReadOptionalSourceId(ReadOnlySpan<byte> source)
     {

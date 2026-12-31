@@ -435,11 +435,15 @@ public sealed class ProjectLogicalParameterEditCommandsTests
         long tick)
     {
         Assert.True(result.IsConsumable);
-        CanonicalMidiEvent match = Assert.Single(result.Events.ToArray(), item =>
+        CanonicalMidiEvent[] writes = result.Events.ToArray().Where(item =>
             item.Tick == tick
             && item.Message.MessageType == MidiMessageType.ControlChange
-            && item.Message.Byte1 == controller);
-        Assert.Equal(value, match.Message.Byte2);
+            && item.Message.Byte1 == controller).ToArray();
+        // CC1 is reset once at lane activation. The mapping must still
+        // produce exactly one winner after that, never an intermediate value.
+        Assert.Equal(new byte[] { 0, value }, writes.Select(item => item.Message.Byte2));
+        Assert.Equal(CanonicalEventRole.Reset, writes[0].Role);
+        Assert.Equal(SourceOrigin.LogicalParameterMapping, writes[1].Source.Origin);
     }
 
     private static Fixture CreateFixture()

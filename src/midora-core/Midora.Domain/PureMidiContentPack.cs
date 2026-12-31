@@ -2604,8 +2604,7 @@ public sealed partial class PureMidiContentPack : IDisposable
             foreach (PageDescriptor page in _noteOnEndpointPages)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (page.MaximumActiveEndTick <= projection.StartTick
-                    || page.MinimumTick >= projection.EndTick
+                if (!projection.Intersects(page.MinimumTick, page.MaximumTick, page.MaximumActiveEndTick)
                     || page.MaximumKey < minimumKey
                     || page.MinimumKey > maximumKey)
                 {
@@ -3022,6 +3021,29 @@ public sealed partial class PureMidiContentPack : IDisposable
                 startTick,
                 endTick,
                 noteOn: true);
+
+        public bool HasNoteStart(NoteStartCut start, NoteStartCut end, IReadOnlySet<MidoraId>? excluded,
+            CancellationToken cancellationToken)
+        {
+            foreach (var page in _noteOnRangeIndex.Query(start.Tick, end.ExclusiveTick,
+                int.MinValue, int.MaxValue, filterKeys: false))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (IsFullyExcluded(page, excluded)) continue;
+                if (excluded is null && page.MinimumTick > start.Tick && page.MaximumTick < end.Tick) return true;
+                PureMidiNotePage notes = new(_owner.GetDecodedPage(page.Index));
+                int low = 0, high = notes.Length;
+                while (low < high)
+                {
+                    int mid = low + ((high - low) >> 1);
+                    if (start.PrecedesOrEquals(notes[mid])) high = mid;
+                    else low = mid + 1;
+                }
+                for (; low < notes.Length && !end.PrecedesOrEquals(notes[low]); low++)
+                    if (excluded?.Contains(notes[low].Id) != true) return true;
+            }
+            return false;
+        }
 
         public long CountNoteStarts(long startTick, long endTick, CancellationToken cancellationToken = default)
         {

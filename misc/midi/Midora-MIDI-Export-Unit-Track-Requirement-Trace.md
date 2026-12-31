@@ -1,5 +1,7 @@
 # Midora Logical/Event Instrument MIDI 导出 Channel Unit / MIDI Track Requirement Trace
 
+> 2026-12-31 [Q-GP05](../Midora-Correctness-2026-12-30/05-Program-and-Projection.md#q-gp05)：下文按逻辑轨分文件的说明及测试仅作历史记录。MIDI 保留 Whole Project、Per Port，均可在编译前选轨。
+
 状态：历史增量已实现；**全局范围已由 2026-08-18 Pure MIDI 决定取代，现仅适用于 Logical/Event Instrument Unit MTrk**
 日期：2026-08-15
 

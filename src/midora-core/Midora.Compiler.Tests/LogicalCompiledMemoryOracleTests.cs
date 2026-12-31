@@ -17,11 +17,13 @@ public sealed class LogicalCompiledMemoryOracleTests
         CanonicalCompiledResult result = compiler.CompileFull(fixture.Project);
         Assert.True(result.IsConsumable);
         Assert.True(result.HasPagedLogicalEvents);
-        Assert.Equal(5766, result.TotalEventCount);
+        // GP5: each activation retains its Reset, including Bank / Program
+        // where a template writes the same target immediately afterwards.
+        Assert.Equal(6156, result.TotalEventCount);
         CheckBoundaryWheels(result);
-        Assert.Equal("66b128873dc57c82b055ad59d0185f0629c743097db8d602b0a08fcd99486bd7", LogicalCompiledMemoryOracle.Digest(result));
+        Assert.Equal("b0d08882521f09ac8408e9a694525bdd26404c9d944728c0bb4e3dbd1bc3cace", LogicalCompiledMemoryOracle.Digest(result));
         CanonicalMidiEvent[] all = result.QueryEventPages(result.StartTick, result.EndTick).SelectMany(page => page.Items).ToArray();
-        Assert.Equal(5766, all.Length);
+        Assert.Equal(6156, all.Length);
         Assert.Contains(all, item => item.Message.MessageType == MidiMessageType.ControlChange
             && item.Message.Byte1 == 11 && item.Message.Byte2 == 42);
         Assert.Contains(all, item => item.Message.MessageType == MidiMessageType.ControlChange
@@ -35,10 +37,10 @@ public sealed class LogicalCompiledMemoryOracleTests
         }
         CanonicalCompiledResult range = compiler.CompileFull(fixture.Project, LogicalCompiledMemoryOracle.Request(true));
         Assert.True(range.IsConsumable);
-        Assert.Equal(262, range.TotalEventCount);
+        Assert.Equal(268, range.TotalEventCount);
         CheckRangeBeforeBend(range);
         CheckBoundaryWheels(range);
-        Assert.Equal("54043e16ec1945080f573a8c07a0d488343f745228fe3825389e37895a06c511", LogicalCompiledMemoryOracle.Digest(range));
+        Assert.Equal("9d3cf09e4c5fa05fdb54d8e6ee7188124f5011c469144b7f7470d75afff6a999", LogicalCompiledMemoryOracle.Digest(range));
     }
 
     [Theory]
@@ -182,18 +184,18 @@ internal static class LogicalCompiledMemoryOracle
     public static string Expected(string scenario, bool range) => (scenario, range) switch
     {
         ("shared", false) => "fc629fc094f0769fba7d9fc3ae8125a47e10d47fb6d8fe73a820c0bdd40e6a62",
-        ("isolated", false) => "fb49a21af47ec72ad19020dc4c2b183b1dbdccce3ada6afdf93606dc1f93b3de",
-        ("complex", false) => "bf7ee5c652d5cbe05dbcb8a556c1e7cb70129f80d8a8baef557600ba1ed9f87d",
-        ("complex", true) => "3ae129e47042d97cffb4b878cd842afd66f80fbe6c6f3db265c957d5ca2b7403",
+        ("isolated", false) => "5b49d6b35f0bfd5e6e5912760f9efbfb4ae05dc080d8ec07ebd710b5dd1128a4",
+        ("complex", false) => "868e3ed830c537823e8656fae88428fe5ded27fce040813dd9fc18d1d8749394",
+        ("complex", true) => "e3622fb75d9616f51cbde8f6a897a24fe5fd36782058727cada6a3b49fb89284",
         ("invalid", false) => "56de5a4705156aeb30e378ada00f59e530305bb007dd5da4a9951a0df5c2fade",
-        ("mixed", false) => "d9a133e2bf0ad9f530b89131b84fdfb92f2400afadf854cb0c765b2bc7f1afa7",
-        ("mixed", true) => "ed6adc4e7f5e693458c300a9d0afc6f7f08fcd74d6141ef8013493e9d428f726",
+        ("mixed", false) => "d30cd0b7f4c799e698d52f11feb1f527fefd20c659f0c972e8a2d55b63a1a030",
+        ("mixed", true) => "8a736956d14114865088ba15f7aa91b0287ce340c262b34fd0f53bff79968f85",
         _ => throw new ArgumentOutOfRangeException(nameof(scenario))
     };
 
     public static string ExpectedConsumer(bool range) => range
-        ? "0a27bed49eab8369cb8813e000a25929ecafae3387ca3bb6156c50f6ac80d37f"
-        : "8451ac42654e9bee4d2dd8512afd74868616771afae6abd09f435b4169d6c9ad";
+        ? "9090c607d5e7a6d72d228f195396321bc7f4fc0cd8d7cab33875f6565c23007e"
+        : "0baf1bbfce0e19a60abb2b884140e35f2ad1342661dc42389d347691f636a62a";
 
     public sealed record Fixture(MidoraProject Project, LogicalTrack Track, Segment Segment) : IDisposable
     {
@@ -430,15 +432,21 @@ internal static class LogicalCompiledMemoryOracle
     private static int CompareRender(CanonicalMidiRenderEvent x, CanonicalMidiRenderEvent y)
     {
         int c = x.Tick.CompareTo(y.Tick); if (c != 0) return c;
-        // This probe is also compiled against frozen assemblies. Use an independent
-        // integer ranking for the pre-cut context and prepared wheel (12.11.3/5).
+        // This probe is also compiled against frozen assemblies. Independent
+        // dependency ranks: cut prefix, retirement, activation and writes.
         static int WirePosition(CanonicalMidiRenderEvent e)
         {
             if (e.Role == CanonicalEventRole.RangeRestore) return -1;
-            if (e.Message.MessageType == MidiMessageType.PitchWheelChange
-                && e.Role is CanonicalEventRole.InitialState or CanonicalEventRole.PitchBend or CanonicalEventRole.LogicalParameter)
-                return 90 + (int)e.Role;
-            return (int)e.Role * 10 - (e.Role == CanonicalEventRole.LogicalParameter ? 1 : 0);
+            if (e.Role == CanonicalEventRole.NoteOff) return 0;
+            if (e.Role == CanonicalEventRole.Reset) return e.StableOrder < long.MaxValue / 2 ? 2 : 1;
+            if (e.Role >= CanonicalEventRole.NoteOn) return 1000 + (int)e.Role;
+            var m = e.Message;
+            int rank = m.MessageType == MidiMessageType.ProgramChange ? 3
+                : m.MessageType == MidiMessageType.PitchWheelChange ? 6
+                : m.MessageType != MidiMessageType.ControlChange ? 5
+                : m.Byte1 == 0 ? 1 : m.Byte1 == 32 ? 2
+                : m.Byte1 is 6 or 38 or 96 or 97 or 98 or 99 or 100 or 101 ? 4 : 5;
+            return rank * 100 + (int)e.Role;
         }
         c = WirePosition(x).CompareTo(WirePosition(y)); if (c != 0) return c;
         c = x.ZeroBasedPort.CompareTo(y.ZeroBasedPort); if (c != 0) return c;

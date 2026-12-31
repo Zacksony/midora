@@ -1362,6 +1362,128 @@ public sealed class DesktopSessionControllerTests
     }
 
     [Fact]
+    public async Task ReopenedShortTimelineUsesResidentNotesAndVelocityBeforeAndAfterEdit()
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(
+            AppContext.BaseDirectory, ".tmp", $"midora-small-piano-{Guid.NewGuid():N}"));
+        try
+        {
+            string path = Path.Combine(folder.FullName, "test.midora");
+            await using (DesktopSessionController creator = new())
+            {
+                await creator.CreateProjectAsync(new NewProjectCreationRequest
+                {
+                    ProjectName = "Sustained note",
+                    PersistenceMode = NewProjectPersistenceMode.CreateUnsaved
+                });
+                CreateLogicalTrack(creator, "Track");
+                var track = Assert.Single(creator.Project!.Tracks);
+                creator.Execute(ProjectDomainEditCommands.CreateSegment(track.Id, 0, 8_192));
+                var id = Assert.Single(track.Segments).Id;
+                creator.Execute(ProjectDomainEditCommands.CreateLogicalNote(id, 0, 7_680, 60, 80));
+                await new MidoraProjectPackageV1("1.0.0-dev").SaveCopyAsync(creator.Project, path);
+            }
+            await using DesktopSessionController session = new();
+            await session.OpenProjectAsync(path);
+            var segment = Assert.Single(Assert.Single(session.Project!.Tracks).Segments);
+            var workspace = session.OpenSegment(segment.Id);
+            var noteId = segment.Notes[0].Id;
+            Check(0);
+            session.Execute(ProjectDomainEditCommands.SetLogicalNoteVelocities(
+                segment.Id, [noteId], 90, ProjectBatchValueEditMode.ExactSet));
+            Check(0, 90);
+            session.Undo();
+            Check(0);
+            session.Execute(ProjectDomainEditCommands.MoveLogicalNotes(segment.Id, [noteId], 24, 1));
+            Check(24);
+            session.Undo();
+            Check(0);
+            session.Execute(ProjectDomainEditCommands.CreateLogicalNote(segment.Id, 250, 20, 64, 110));
+            Assert.Equal(2, workspace.Snapshot!.Items.Count);
+            session.Undo();
+            Check(0);
+
+            void Check(long expected, int expectedVelocity = 80)
+            {
+                var note = Assert.Single(workspace.Snapshot!.Items);
+                var velocity = Assert.Single(workspace.VelocitySnapshot!.Items);
+                Assert.Equal(noteId, velocity.Id);
+                Assert.Equal(noteId, note.Id);
+                Assert.Equal(expected, note.StartTick);
+                Assert.Equal(expected + 7_680, note.EndTick);
+                Assert.Equal(expected, velocity.StartTick);
+                Assert.Equal(expected + 1, velocity.EndTick);
+                Assert.Equal(expectedVelocity / 127d, velocity.Value);
+                Assert.True(workspace.Snapshot.CanComputeTileFingerprintSynchronously);
+                Assert.True(workspace.VelocitySnapshot.CanComputeTileFingerprintSynchronously);
+            }
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ProjectStateDiagnosticsNavigateToSettingsWithoutStealingTickZeroFromConductor()
+    {
+        await using DesktopSessionController session = new();
+        await session.CreateProjectAsync(new NewProjectCreationRequest
+        {
+            ProjectName = "State diagnostics",
+            PersistenceMode = NewProjectPersistenceMode.CreateUnsaved
+        });
+        MidoraProject project = session.Project!;
+        project.GlobalInitialState.RegisteredParameters[16383] = 257;
+        project.GlobalInitialState.RegisteredParameters[0] = 1636;
+        project.GlobalResetDefaults.RegisteredParameters[0] = 1636;
+        var errors = new MidoraCompiler().CompileFull(project).Diagnostics
+            .Where(d => d.Code == "MIDORA1252").ToArray();
+        Assert.Equal(3, errors.Length);
+        long beforeNavigation = session.Document!.PublicationRevision;
+        SettingsWorkspaceViewModel? previous = null;
+        foreach (var error in errors)
+        {
+            bool reset = error.Source.Origin == SourceOrigin.ProjectResetDefaults;
+            var row = DiagnosticProjection.FromCompiler(error);
+            session.NavigateToDiagnostic(row);
+            var settings = Assert.IsType<SettingsWorkspaceViewModel>(session.ActiveWorkspace);
+            if (previous is not null) Assert.Same(previous, settings);
+            previous = settings;
+            Assert.Equal(-1, row.SourceReference.Tick);
+            Assert.Contains(reset ? "Project Reset Defaults" : "Project Initial MIDI State", row.Source);
+            var target = Assert.IsType<MidiValueTarget>(error.StateTarget);
+            Assert.Contains($"RPN {target.Number}", row.Source);
+            var field = Assert.IsType<PropertyField>(settings.FindDiagnosticField(row));
+            Assert.Equal($"settings.{(reset ? "reset" : "initial")}.rpn.{target.Number}", field.Key);
+            Assert.Equal(target.Number == 0 ? "1636" : "257", field.Value);
+        }
+
+        Assert.Equal([0, 16_383], errors.Where(d => d.Source.Origin == SourceOrigin.MergedInitialState)
+            .Select(d => d.StateTarget!.Value.Number).Order());
+        Assert.Equal(beforeNavigation, session.Document.PublicationRevision);
+
+        // A more specific stable identity takes precedence over the same
+        // source origin, even when Tick is still the legacy default (zero).
+        var initial = DiagnosticProjection.FromCompiler(errors[0]);
+        var legacy = initial with { SourceReference = initial.SourceReference with { Tick = 0 } };
+        session.NavigateToDiagnostic(legacy);
+        Assert.Same(previous, session.ActiveWorkspace);
+        Assert.Null(previous!.FindDiagnosticField(legacy with { StateTarget = MidiValueTarget.Nrpn(0) }));
+        Assert.False((legacy with
+        {
+            SourceReference = legacy.SourceReference with { EventInstrumentId = new MidoraId(42) }
+        }).IsProjectState);
+
+        var tickZero = new SourceReference(Tick: 0);
+        session.NavigateToDiagnostic(DiagnosticProjection.FromCompiler(
+            new("MIDORA1010", DiagnosticSeverity.Error, "Missing tempo", tickZero)));
+        var conductor = Assert.IsType<TimelineWorkspaceViewModel>(session.ActiveWorkspace);
+        Assert.Equal(WorkspaceKind.ConductorTrack, conductor.Key.Kind);
+        Assert.Equal(0L, conductor.EditCursorTick);
+    }
+
+    [Fact]
     public async Task InvalidPitchDiagnosticNavigationUsesSafeLaneAndDoesNotCrash()
     {
         await using DesktopSessionController session = new();

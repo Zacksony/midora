@@ -198,7 +198,7 @@ public sealed class CanonicalAudioUnitProjection : IRetainedStorageSource
         bool streaming = compiled.HasPagedLogicalEvents && eventSubset is null;
         HashSet<MidoraId> sourceIds = [];
         bool[] referencedPresets = new bool[128 * 128];
-        byte[] banks = new byte[256], programs = new byte[256];
+        var presets = new MidiPresetLatch[256];
         try
         {
             if (streaming)
@@ -211,12 +211,8 @@ public sealed class CanonicalAudioUnitProjection : IRetainedStorageSource
                     builder.EventCount = checked(builder.EventCount + 1);
                     if (value.Source.TrackId != default) sourceIds.Add(value.Source.TrackId);
                     int unit = value.ZeroBasedPort * 16 + value.ZeroBasedChannel;
-                    if (value.Message.MessageType == MidiMessageType.ControlChange && value.Message.Byte1 == 0)
-                        banks[unit] = value.Message.Byte2;
-                    else if (value.Message.MessageType == MidiMessageType.ProgramChange)
-                        programs[unit] = value.Message.Byte1;
-                    else if (value.Message.MessageType == MidiMessageType.NoteOn && value.Message.Byte2 != 0)
-                        referencedPresets[(banks[unit] << 7) | programs[unit]] = true;
+                    if (presets[unit].Observe(value.Message))
+                        referencedPresets[presets[unit].PresetKey] = true;
                 }
                 int hashBufferSize = Math.Min(32768, 8 * 1024 * 1024 / Math.Max(1, builders.Count));
                 if (hashBufferSize < 256) hashBufferSize = 0;

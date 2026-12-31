@@ -316,10 +316,13 @@ public sealed partial class MidoraCompiler : IDisposable
         bool allocationErrors = diagnostics
             .Skip(allocationDiagnosticStart)
             .Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+        CompilerDiagnosticList bankConflicts = CollectExpandedBankConflicts(
+            allocation.Groups, endTick, storageBudget, cancellationToken);
+        expansionErrors |= bankConflicts.Count != 0;
         bool warningsFail = request.TreatWarningsAsErrors
             && (overlapDiagnostics.CountSeverity(DiagnosticSeverity.Warning) != 0
                 || diagnostics.Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Warning));
-        bool errors = overlapErrors
+        bool errors = expansionErrors || overlapErrors
             || diagnostics.Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
         if (errors || warningsFail)
         {
@@ -338,6 +341,7 @@ public sealed partial class MidoraCompiler : IDisposable
                 0,
                 allocation,
                 pureMidiPlan);
+            int bankDiagnosticStart = diagnostics.Count;
             AppendDebugDiagnostics(
                 request,
                 endTick,
@@ -346,7 +350,8 @@ public sealed partial class MidoraCompiler : IDisposable
                 failureStage);
             return new CanonicalCompiledResult(
                 project.TicksPerQuarterNote, CreateContextSummary(project, request, endTick),
-                [], conductor, [], CompilerDiagnosticList.Insert(diagnostics, overlapDiagnosticStart, overlapDiagnostics),
+                [], conductor, [], CompilerDiagnosticList.Insert(diagnostics, overlapDiagnosticStart, overlapDiagnostics,
+                    bankDiagnosticStart, bankConflicts),
                 true, false, failureStage, 0,
                 failureStatistics);
         }
@@ -1337,9 +1342,9 @@ public sealed partial class MidoraCompiler : IDisposable
                 voice.Id,
                 Tick: instanceStart,
                 EventInstrumentUsageId: track.EventInstrumentUsageId ?? default);
-            using RawEventBuffer events = rawPatterns.CreateBuffer(
-                source, ((long)sourceOrder) << 32, cancellationToken);
             RawVoiceState preparedState = rawPatterns.GetVoiceState(project, instrument, voice);
+            using RawEventBuffer events = rawPatterns.CreateBuffer(
+                source, ((long)sourceOrder) << 32, cancellationToken, preparedState.CheckBank);
             using ScalarInputs? scalars = preparedState.Scalars == null
                 ? null : new(preparedState.Scalars, events.Storage, cancellationToken);
             MidiInitialState state = preparedState.InitialState;
@@ -1499,7 +1504,7 @@ public sealed partial class MidoraCompiler : IDisposable
     }
 
     private void EmitTemplateEvent(
-        ICollection<RawMidiEvent> output,
+        RawEventBuffer output,
         ScalarInputs? scalars,
         IReadOnlyDictionary<TemplateEventMappingTarget, SubVoiceEventMapping> eventMappings,
         TemplateEventSnapshotValue value,
@@ -1617,9 +1622,10 @@ public sealed partial class MidoraCompiler : IDisposable
         }
     }
 
-    private static void EmitOrHold(ICollection<RawMidiEvent> output, ScalarInputs? scalars,
+    private static void EmitOrHold(RawEventBuffer output, ScalarInputs? scalars,
         long tick, MidiValueTarget target, int value, SourceReference source, ref long sequence)
     {
+        output.RecordBank(tick, target, source.SourceEventId, curve: false);
         if (scalars?.Capture(target, tick, value, source.SourceEventId, curve: false) != true)
             EmitTarget(output, tick, target, value, source, ref sequence);
     }
@@ -1826,8 +1832,8 @@ public sealed partial class MidoraCompiler : IDisposable
         MidiInitialState result = new();
         foreach (MidiInitialState state in states)
         {
-            result.BankMsb = state.BankMsb ?? result.BankMsb;
-            result.BankLsb = state.BankLsb ?? result.BankLsb;
+            result.BankMsb = BankComponents.Read(state, 0) ?? result.BankMsb;
+            result.BankLsb = BankComponents.Read(state, 32) ?? result.BankLsb;
             result.Program = state.Program ?? result.Program;
             result.PitchBend = state.PitchBend ?? result.PitchBend;
             if (state.RegisteredParameters.TryGetValue(0, out int packed))
@@ -1839,7 +1845,7 @@ public sealed partial class MidoraCompiler : IDisposable
             result.PitchBendRangeCents = state.PitchBendRangeCents ?? result.PitchBendRangeCents;
             foreach ((int controller, int value) in state.Controllers)
             {
-                result.Controllers[controller] = value;
+                if (controller is not (0 or 32)) result.Controllers[controller] = value;
             }
             foreach ((int parameter, int value) in state.RegisteredParameters)
             {
@@ -1854,7 +1860,7 @@ public sealed partial class MidoraCompiler : IDisposable
     }
 
     private static void EmitVoiceCurves(
-        ICollection<RawMidiEvent> output,
+        RawEventBuffer output,
         BendInputs? bend,
         ScalarInputs? scalars,
         MappingTimelines timelines,
@@ -1910,6 +1916,7 @@ public sealed partial class MidoraCompiler : IDisposable
                     });
                     continue;
                 }
+                output.RecordBank(projectStart + localTick, curve.Target, curve.Id, curve: true);
                 if (scalars?.Capture(curve.Target, projectStart + localTick, normalized, curve.Id, curve: true) == true)
                     continue;
                 EmitTarget(output, projectStart + localTick, curve.Target, normalized,
@@ -2097,7 +2104,7 @@ public sealed partial class MidoraCompiler : IDisposable
         }
     }
 
-    private static int NormalizeTargetValue(
+    internal static int NormalizeTargetValue(
         MidiValueTarget target,
         double value,
         MidiIntegerTargetSettings settings)
@@ -2265,6 +2272,7 @@ public sealed partial class MidoraCompiler : IDisposable
                 result.Add(curve.Target);
             }
         }
+        BankComponents.Collapse(result);
         return result;
     }
 
@@ -2272,9 +2280,14 @@ public sealed partial class MidoraCompiler : IDisposable
         EventInstrument instrument,
         SubVoice voice,
         MidiInitialState explicitState,
-        out bool hasBendEdits)
+        out bool hasBendEdits, out bool checkBank)
     {
         HashSet<MidiValueTarget> result = [];
+        foreach (TemplateEventSnapshotValue value in voice.Events.CreateQuerySnapshot().EnumerateAll()) AddTemplateTargets(value, result);
+        foreach (ValueCurve curve in voice.Curves) result.Add(curve.Target);
+        checkBank = (!instrument.RequiresChannelIsolation || instrument.LoopStartTick.HasValue)
+            && (result.Contains(MidiValueTarget.BankMsb) && result.Contains(MidiValueTarget.ControlChange(0))
+                || result.Contains(MidiValueTarget.BankLsb) && result.Contains(MidiValueTarget.ControlChange(32)));
         if (explicitState.BankMsb.HasValue) result.Add(MidiValueTarget.BankMsb);
         if (explicitState.BankLsb.HasValue) result.Add(MidiValueTarget.BankLsb);
         if (explicitState.Program.HasValue) result.Add(MidiValueTarget.Program);
@@ -2282,8 +2295,6 @@ public sealed partial class MidoraCompiler : IDisposable
         foreach (int controller in explicitState.Controllers.Keys) result.Add(MidiValueTarget.ControlChange(controller));
         foreach (int parameter in explicitState.RegisteredParameters.Keys) result.Add(MidiValueTarget.Rpn(parameter));
         foreach (int parameter in explicitState.NonRegisteredParameters.Keys) result.Add(MidiValueTarget.Nrpn(parameter));
-        foreach (TemplateEventSnapshotValue value in voice.Events.CreateQuerySnapshot().EnumerateAll()) AddTemplateTargets(value, result);
-        foreach (ValueCurve curve in voice.Curves) result.Add(curve.Target);
         foreach (LogicalParameterMapping mapping in instrument.ParameterMappings
             .Where(value => value.Steps.IsEnabled && value.SubVoiceId == voice.Id))
         {
@@ -2292,6 +2303,7 @@ public sealed partial class MidoraCompiler : IDisposable
         foreach (SubVoiceEventMapping chain in voice.EventMappings)
             if (IsContinuous(chain) && TemplateEventMidiTargets.TryFromMappingTarget(chain.Target, out var target))
                 result.Add(target);
+        BankComponents.Collapse(result);
         // One advanced state participates in the Reset closure, regardless of
         // the scalar(s) that caused it to be used. Do not touch the source.
         hasBendEdits = result.Remove(MidiValueTarget.PitchBendRangeSemitones)
@@ -2361,11 +2373,11 @@ public sealed partial class MidoraCompiler : IDisposable
                         CanonicalEventRole.Reset, sequence++, source));
                     break;
                 case MidiValueKind.BankMsb:
-                    output.Add(RawMidiEvent.Control(tick, 0, resetDefaults.BankMsb ?? 0,
+                    output.Add(RawMidiEvent.Control(tick, 0, BankComponents.Read(resetDefaults, 0) ?? 0,
                         CanonicalEventRole.Reset, sequence++, source));
                     break;
                 case MidiValueKind.BankLsb:
-                    output.Add(RawMidiEvent.Control(tick, 32, resetDefaults.BankLsb ?? 0,
+                    output.Add(RawMidiEvent.Control(tick, 32, BankComponents.Read(resetDefaults, 32) ?? 0,
                         CanonicalEventRole.Reset, sequence++, source));
                     break;
                 case MidiValueKind.Program:
@@ -3003,6 +3015,9 @@ public sealed partial class MidoraCompiler : IDisposable
         ICollection<CanonicalMidiEvent> result = new AppendOnlyCollection<CanonicalMidiEvent>(
             value => sorter.Add(sources.Compact(value)));
         Dictionary<(byte Port, byte Channel, long Target), CanonicalStateGroup> state = [];
+        // Only two immutable scalar groups per occupied unit, never a prefix
+        // of its note or controller stream.
+        Dictionary<(byte Port, byte Channel), (CanonicalStateGroup? Msb, CanonicalStateGroup? Lsb)> adopted = [];
         Dictionary<(byte Port, byte Channel, byte Note), Queue<CompactCanonicalSource>> activeNotes = [];
         HashSet<(byte Port, byte Channel, long Target)> pollutedTargets = [];
         HashSet<(byte Port, byte Channel)> channelsNeedingSoundOff = [];
@@ -3063,6 +3078,11 @@ public sealed partial class MidoraCompiler : IDisposable
                 {
                     var unit = (value.ZeroBasedPort, value.ZeroBasedChannel);
                     if (!activeAtStart.TryGetValue(unit, out long activation) || value.Tick < activation) continue;
+                    if (value.Role == CanonicalEventRole.Reset &&
+                        value.StableOrder >= CanonicalMidiOrdering.FirstCleanupOrder) continue;
+                    if (value.SemanticTargetKey == ProgramTargetKey)
+                        adopted[unit] = (state.GetValueOrDefault((unit.ZeroBasedPort, unit.ZeroBasedChannel, BankMsbTargetKey)),
+                            state.GetValueOrDefault((unit.ZeroBasedPort, unit.ZeroBasedChannel, BankLsbTargetKey)));
                     bool parameter = message.MessageType == MidiMessageType.ControlChange
                         && IsParameterController(message.Byte1);
                     if (parameter && value.SemanticTargetKey == ControlTargetKey(message.Byte1))
@@ -3109,7 +3129,8 @@ public sealed partial class MidoraCompiler : IDisposable
                     (byte, byte, long) key = (
                         value.ZeroBasedPort, value.ZeroBasedChannel, value.SemanticTargetKey);
                     if (!state.TryGetValue(key, out CanonicalStateGroup? group)
-                        || group.SemanticGroup != value.SemanticGroup || group.Tick != value.Tick)
+                        || group.SemanticGroup != value.SemanticGroup || group.Tick != value.Tick
+                        || group.Role != value.Role || group.Events[0].SmfTrackOrder != value.SmfTrackOrder)
                     {
                         group = new CanonicalStateGroup(
                             value.Tick, value.Role, value.StableOrder, value.SemanticGroup);
@@ -3177,6 +3198,7 @@ public sealed partial class MidoraCompiler : IDisposable
         }
 
         long restoreOrder = long.MinValue;
+        (byte Port, byte Channel)? lastTimbre = null;
         foreach (((byte port, byte channel, long target), CanonicalStateGroup group) in state
             .OrderBy(value => value.Key.Port).ThenBy(value => value.Key.Channel)
             .ThenBy(value => RangeRestoreSortCategory(value.Key.Target, value.Value))
@@ -3185,6 +3207,20 @@ public sealed partial class MidoraCompiler : IDisposable
             .ThenBy(value => value.Value.StableOrder))
         {
             pollutedTargets.Add((port, channel, ResetTarget(target)));
+            if (IsTimbreTarget(target))
+            {
+                if (lastTimbre == (port, channel)) continue;
+                lastTimbre = (port, channel);
+                var atProgram = adopted.GetValueOrDefault((port, channel));
+                foreach (var item in RestoreTimbre(Last(ProgramTargetKey),
+                    Scalar(atProgram.Msb), Scalar(atProgram.Lsb), Last(BankMsbTargetKey), Last(BankLsbTargetKey)))
+                    RestoreMessage(item);
+                continue;
+
+                CanonicalMidiEvent? Last(long key) => Scalar(state.GetValueOrDefault((port, channel, key)));
+                CanonicalMidiEvent? Scalar(CanonicalStateGroup? g) =>
+                    g is null ? null : sourceReader.Restore(g.Events[^1]);
+            }
             if (protocol.Count != 0 && protocol.TryGetValue((port, channel), out var history))
             {
                 // One ordered stream contains both the advanced groups and
@@ -3203,9 +3239,10 @@ public sealed partial class MidoraCompiler : IDisposable
         foreach (var item in protocol.OrderBy(p => p.Key))
             foreach (var row in item.Value.Restore(cancellationToken)) Restore(row);
 
-        void Restore(CompactCanonicalEvent compactPrevious)
+        void Restore(CompactCanonicalEvent compactPrevious) => RestoreMessage(sourceReader.Restore(compactPrevious));
+
+        void RestoreMessage(CanonicalMidiEvent previous)
         {
-            CanonicalMidiEvent previous = sourceReader.Restore(compactPrevious);
             result.Add(previous with
             {
                 Tick = startTick,
@@ -3324,14 +3361,12 @@ public sealed partial class MidoraCompiler : IDisposable
     {
         // This cut has one preparation group. A retained bend depends on
         // the entire restored range, even when it came from activation.
+        if (IsTimbreTarget(target)) return -1;
         if (target == PitchBendTargetKey) return 9;
         if (group.Role == CanonicalEventRole.Reset)
         {
             return 0;
         }
-        if (target == ControlTargetKey(0)) return 1;
-        if (target == ControlTargetKey(32)) return 2;
-        if (target == ProgramTargetKey) return 3;
         if (target >= RpnTargetKeyBase && target < RpnTargetKeyBase + 16_384) return 4;
         if (target >= NrpnTargetKeyBase && target < NrpnTargetKeyBase + 16_384) return 5;
         if (target >= ControlTargetKeyBase && target < ControlTargetKeyBase + 128) return 6;
@@ -3355,8 +3390,7 @@ public sealed partial class MidoraCompiler : IDisposable
             if (!HasControllerReset(controller, defaults)) return;
             int value = controller switch
             {
-                0 => defaults.BankMsb ?? 0,
-                32 => defaults.BankLsb ?? 0,
+                0 or 32 => BankComponents.Read(defaults, controller) ?? 0,
                 _ => defaults.Controllers.GetValueOrDefault(controller, BuiltInControllerReset(controller))
             };
             Add(MidiMessage.ControlChange(channel, checked((byte)controller), checked((byte)value)));
@@ -3816,7 +3850,7 @@ public sealed partial class MidoraCompiler : IDisposable
         {
             int value = x.Tick.CompareTo(y.Tick);
             if (value != 0) return value;
-            value = CanonicalMidiOrdering.CompareMessages(x.Role, x.Message, y.Role, y.Message);
+            value = CanonicalMidiOrdering.CompareMessages(x.Role, x.Message, y.Role, y.Message, x.StableOrder, y.StableOrder);
             if (value != 0) return value;
             value = x.ZeroBasedPort.CompareTo(y.ZeroBasedPort);
             if (value != 0) return value;

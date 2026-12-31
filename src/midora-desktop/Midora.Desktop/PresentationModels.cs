@@ -78,6 +78,9 @@ public sealed record DiagnosticRow(
     bool IsCurrent,
     SourceReference SourceReference)
 {
+    public MidiValueTarget? StateTarget { get; init; }
+    internal bool IsProjectState => DiagnosticProjection.IsProjectState(SourceReference);
+
     public string Status => IsCurrent
         ? "Active"
         : string.Equals(Category, "Runtime", StringComparison.OrdinalIgnoreCase)
@@ -198,6 +201,7 @@ public sealed class PropertyField(
     private PropertyFieldValueState _valueState = valueState;
 
     public string Key { get; } = key;
+    internal MidiValueTarget? StateTarget { get; init; }
     public string Label { get; } = label;
     public bool IsEditable { get; } = isEditable;
     public string OriginalValue { get; } = value;
@@ -1053,14 +1057,32 @@ public readonly record struct DirectMidiEventLaneTarget(
 public sealed class TrackSelectionRow(
     MidoraId id,
     string name,
-    bool isSelected,
-    bool isPureMidi = false) : ObservableObject
+    bool isSelected) : ObservableObject
 {
     private bool _isSelected = isSelected;
     public MidoraId Id { get; } = id;
     public string Name { get; } = name;
-    public bool IsPureMidi { get; } = isPureMidi;
     public bool IsSelected { get => _isSelected; set => Set(ref _isSelected, value); }
+
+    public static IReadOnlyList<TrackSelectionRow> ForExport(MidoraProject project)
+    {
+        List<TrackSelectionRow> rows = [];
+        int logicalIndex = 0;
+        foreach (LogicalTrack track in project.LogicalTracksInArrangementOrder())
+        {
+            logicalIndex++;
+            string name = string.IsNullOrWhiteSpace(track.Name) ? $"Logical Track {logicalIndex}" : track.Name;
+            rows.Add(new(track.Id, $"Logical · {name}", isSelected: true));
+        }
+        int midiIndex = 0;
+        foreach (PureMidiTrack track in project.PureMidiTracksInArrangementOrder())
+        {
+            midiIndex++;
+            string name = string.IsNullOrWhiteSpace(track.Name) ? $"MIDI Track {midiIndex}" : track.Name;
+            rows.Add(new(track.Id, $"MIDI · {name}", isSelected: true));
+        }
+        return rows;
+    }
 }
 
 public sealed record EventInstrumentBrowserRow(
@@ -4353,6 +4375,14 @@ public sealed class SettingsWorkspaceViewModel()
     public ObservableCollection<PropertyField> InitialStateFields { get; } = [];
     public ObservableCollection<PropertyField> ResetDefaultFields { get; } = [];
 
+    internal PropertyField? FindDiagnosticField(DiagnosticRow diagnostic)
+    {
+        if (!diagnostic.IsProjectState || diagnostic.StateTarget is not { } target) return null;
+        bool reset = diagnostic.SourceReference.Origin == SourceOrigin.ProjectResetDefaults;
+        var fields = reset ? ResetDefaultFields : InitialStateFields;
+        return fields.FirstOrDefault(field => field.StateTarget == target);
+    }
+
     public override void Rebuild(MidoraProject project, long revision)
     {
         ProjectName = project.Metadata.ProjectName;
@@ -4415,22 +4445,31 @@ public sealed class SettingsWorkspaceViewModel()
     {
         List<PropertyField> fields =
         [
-            new($"{prefix}.bankMsb", "BANK MSB", state.BankMsb?.ToString() ?? string.Empty),
-            new($"{prefix}.bankLsb", "BANK LSB", state.BankLsb?.ToString() ?? string.Empty),
-            new($"{prefix}.program", "PROGRAM (0–127)", state.Program?.ToString() ?? string.Empty),
-            new($"{prefix}.pitchBend", "PITCH BEND", state.PitchBend?.ToString() ?? string.Empty),
-            new($"{prefix}.pitchRangeSemitones", "PITCH RANGE SEMITONES", state.PitchBendRangeSemitones?.ToString() ?? string.Empty),
+            new($"{prefix}.bankMsb", "BANK MSB", state.BankMsb?.ToString() ?? string.Empty)
+                { StateTarget = MidiValueTarget.BankMsb },
+            new($"{prefix}.bankLsb", "BANK LSB", state.BankLsb?.ToString() ?? string.Empty)
+                { StateTarget = MidiValueTarget.BankLsb },
+            new($"{prefix}.program", "PROGRAM (0–127)", state.Program?.ToString() ?? string.Empty)
+                { StateTarget = MidiValueTarget.Program },
+            new($"{prefix}.pitchBend", "PITCH BEND", state.PitchBend?.ToString() ?? string.Empty)
+                { StateTarget = MidiValueTarget.PitchBend },
+            new($"{prefix}.pitchRangeSemitones", "PITCH RANGE SEMITONES", state.PitchBendRangeSemitones?.ToString() ?? string.Empty)
+                { StateTarget = MidiValueTarget.PitchBendRangeSemitones },
             new($"{prefix}.pitchRangeCents", "PITCH RANGE CENTS", state.PitchBendRangeCents?.ToString() ?? string.Empty)
+                { StateTarget = MidiValueTarget.PitchBendRangeCents }
         ];
         fields.AddRange(state.Controllers.OrderBy(item => item.Key)
             .Select(item => new PropertyField(
                 $"{prefix}.cc.{item.Key}",
                 MidiControlChangeCatalog.Format(item.Key),
-                MidiEditingValueDomain.ControllerDisplay(item.Key, item.Value).ToString())));
+                MidiEditingValueDomain.ControllerDisplay(item.Key, item.Value).ToString())
+                { StateTarget = MidiValueTarget.ControlChange(item.Key) }));
         fields.AddRange(state.RegisteredParameters.OrderBy(item => item.Key)
-            .Select(item => new PropertyField($"{prefix}.rpn.{item.Key}", $"RPN {item.Key}", item.Value.ToString())));
+            .Select(item => new PropertyField($"{prefix}.rpn.{item.Key}", $"RPN {item.Key}", item.Value.ToString())
+                { StateTarget = MidiValueTarget.Rpn(item.Key) }));
         fields.AddRange(state.NonRegisteredParameters.OrderBy(item => item.Key)
-            .Select(item => new PropertyField($"{prefix}.nrpn.{item.Key}", $"NRPN {item.Key}", item.Value.ToString())));
+            .Select(item => new PropertyField($"{prefix}.nrpn.{item.Key}", $"NRPN {item.Key}", item.Value.ToString())
+                { StateTarget = MidiValueTarget.Nrpn(item.Key) }));
         return fields.ToArray();
     }
 
@@ -4786,12 +4825,25 @@ public static class DiagnosticProjection
         "Compile",
         diagnostic.Code,
         diagnostic.Message,
-        SourceText(diagnostic.Source),
+        SourceText(diagnostic.Source, diagnostic.StateTarget),
         isCurrent,
-        diagnostic.Source);
+        diagnostic.Source) { StateTarget = diagnostic.StateTarget };
 
-    private static string SourceText(SourceReference source)
+    // The same origins also occur on instrument and track-owned events.
+    // Only a reference with no more-specific identity belongs to Project Settings.
+    internal static bool IsProjectState(SourceReference source) =>
+        source.Origin is SourceOrigin.MergedInitialState or SourceOrigin.ProjectResetDefaults
+        && source == new SourceReference(Origin: source.Origin, Tick: source.Tick);
+
+    private static string SourceText(SourceReference source, MidiValueTarget? target)
     {
+        if (IsProjectState(source))
+        {
+            string section = source.Origin == SourceOrigin.ProjectResetDefaults
+                ? "Project Settings › Project Reset Defaults"
+                : "Project Settings › Project Initial MIDI State";
+            return target is { } field ? $"{section} › {TemplateEventMidiTargets.Format(field)}" : section;
+        }
         if (source.LogicalNoteId != default) return "Logical Note";
         if (source.SegmentId != default) return "Segment";
         if (source.TrackId != default) return "Logical Track";

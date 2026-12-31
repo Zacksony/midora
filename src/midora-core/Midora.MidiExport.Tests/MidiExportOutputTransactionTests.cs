@@ -1,5 +1,4 @@
 using Midora.Midi;
-using Midora.OutputPlanning;
 
 namespace Midora.MidiExport.Tests;
 
@@ -18,14 +17,6 @@ public sealed class MidiExportOutputTransactionTests
             "Song",
             null,
             includeReadme: true);
-        MidiExportFrozenOutputPlan tracks = MidiExportOutputPlanner.PlanLogicalTracks(
-            outputDirectory,
-            [
-                new LogicalTrackOutputName("b", 2, "Lead"),
-                new LogicalTrackOutputName("a", 1, "Lead")
-            ],
-            totalProjectTrackCount: 12,
-            includeReadme: true);
         MidiExportFrozenOutputPlan ports = MidiExportOutputPlanner.PlanPorts(
             outputDirectory,
             [3, 1],
@@ -35,8 +26,7 @@ public sealed class MidiExportOutputTransactionTests
         Assert.Equal(["Song.mid", "README.md"], whole.Targets.Select(target => target.FileName));
         Assert.True(whole.RequiresOverwriteAuthorization);
         Assert.True(whole.Targets[0].ExistedAtFreeze);
-        Assert.Equal(["01 - Lead.mid", "02 - Lead.mid", "README.md"],
-            tracks.Targets.Select(target => target.FileName));
+        Assert.False(ports.RequiresOverwriteAuthorization);
         Assert.Equal(["Port 01.mid", "Port 03.mid"], ports.Targets.Select(target => target.FileName));
         Assert.All(whole.Targets, target => Assert.True(Path.IsPathFullyQualified(target.FullPath)));
     }
@@ -60,10 +50,9 @@ public sealed class MidiExportOutputTransactionTests
             "Song",
             null,
             includeReadme: false);
-        MidiExportFrozenOutputPlan noMidiPlan = MidiExportOutputPlanner.PlanLogicalTracks(
+        MidiExportFrozenOutputPlan noMidiPlan = MidiExportOutputPlanner.PlanPorts(
             temporary.PathFor("no-midi"),
             [],
-            totalProjectTrackCount: 0,
             includeReadme: true);
         MidiExportFrozenOutputPlan invalidPathPlan = MidiExportOutputPlanner.PlanWholeProject(
             "\0",

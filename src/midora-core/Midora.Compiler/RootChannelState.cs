@@ -128,16 +128,29 @@ public sealed partial class MidoraCompiler
             IEnumerable<CanonicalMidiEvent> activation, CancellationToken token)
         {
             CanonicalMidiEvent? initialBend = null;
+            CanonicalMidiEvent? msb = null, lsb = null, pc = null;
             foreach (var e in activation)
             {
+                if (e.SemanticTargetKey == BankMsbTargetKey) { msb = e; continue; }
+                if (e.SemanticTargetKey == BankLsbTargetKey) { lsb = e; continue; }
+                if (e.SemanticTargetKey == ProgramTargetKey) { pc = e; continue; }
                 if (_held.ContainsKey(e.SemanticTargetKey)) continue;
                 if (e.SemanticTargetKey == PitchBendTargetKey && _parameters?.HasBendRange == true)
                     initialBend = e;
                 else yield return e;
             }
-            // Keep the existing ordering of independent values within each
-            // side of a reset. Never move a controller across the barrier.
-            var held = _held.Values.OrderBy(e => Category(e.Value)).ThenBy(e => SemanticTargetForMessage(Message(e))).ToArray();
+            // Reuse the same merged checkpoint as the other channels.
+            // The activation is authoritative for components not written
+            // before the PC, even when the latest bank has both components.
+            var program = Current(ProgramTargetKey) ?? pc;
+            var timbre = RestoreTimbre(program,
+                _atProgram.Msb?.Expand(root, port, channel) ?? msb,
+                _atProgram.Lsb?.Expand(root, port, channel) ?? lsb,
+                Current(BankMsbTargetKey) ?? msb, Current(BankLsbTargetKey) ?? lsb);
+            CanonicalMidiEvent? Current(long key) =>
+                _held.TryGetValue(key, out var r) ? r.Expand(root, port, channel) : null;
+            var held = _held.Where(e => !IsTimbreTarget(e.Key)).Select(e => e.Value)
+                .OrderBy(e => Category(e.Value)).ThenBy(e => SemanticTargetForMessage(Message(e))).ToArray();
             SortedSet<ChannelRow>? writes = null;
             if (_parameters is not null)
             {
@@ -146,10 +159,20 @@ public sealed partial class MidoraCompiler
             }
             if (_reset is { } reset)
             {
+                // A PC and the pending pair are separate dependency groups.
+                // Place each on its original side of CC121 without splitting
+                // a prepared pair in reverse byte order.
+                var rows = timbre.ToArray();
+                int cut = 0;
+                while (cut < rows.Length && BeforeBarrier(rows[cut], reset)) cut++;
+                foreach (var e in rows.Take(cut)) yield return e;
                 foreach (var row in Side(true)) yield return row.Expand(root, port, channel);
                 if (initialBend is { } earlier) yield return earlier;
                 yield return reset.Expand(root, port, channel);
+                foreach (var e in rows.Skip(cut)) yield return e;
             }
+            else
+                foreach (var e in timbre) yield return e;
             foreach (var row in Side(false)) yield return row.Expand(root, port, channel);
             if (_reset is null && initialBend is { } bend) yield return bend;
 
@@ -170,11 +193,13 @@ public sealed partial class MidoraCompiler
             }
 
             bool BeforeReset(ChannelRow row) => _reset is { } barrier && row.CompareTo(barrier) < 0;
+
+            static bool BeforeBarrier(CanonicalMidiEvent e, ChannelRow barrier) =>
+                e.Role == CanonicalEventRole.Reset || (e.Tick, e.SmfTrackOrder, e.SmfEventOrder, e.Source.DirectMidiObjectId)
+                    .CompareTo((barrier.Tick, barrier.TrackOrder, barrier.Value.Order, barrier.Value.Id)) < 0;
+
             static int Category(DirectMidiChannelEventValue value) => value.Kind switch
             {
-                DirectMidiChannelEventKind.ControlChange when value.Data1 == 0 => 1,
-                DirectMidiChannelEventKind.ControlChange when value.Data1 == 32 => 2,
-                DirectMidiChannelEventKind.ProgramChange => 3,
                 DirectMidiChannelEventKind.ControlChange => 6,
                 DirectMidiChannelEventKind.PitchBend => 7,
                 _ => 8

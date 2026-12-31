@@ -972,6 +972,14 @@ public static class TimelinePianoTileRasterizer
         }
     }
 
+    internal static bool MayContainNotes(
+        TimelineRenderSnapshot snapshot, double devicePixelsPerTick, double devicePixelsPerLane,
+        long tileX, long tileY) =>
+        snapshot.HasExternalItemSource ||
+        TryGetTileBounds(devicePixelsPerTick, devicePixelsPerLane, tileX, tileY,
+            out long start, out long end, out int first, out int last)
+        && snapshot.Index.MayIntersect(start, end, first, last);
+
     private static bool TryGetTileBounds(
         double devicePixelsPerTick,
         double devicePixelsPerLane,

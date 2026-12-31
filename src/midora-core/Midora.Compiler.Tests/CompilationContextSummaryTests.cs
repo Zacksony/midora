@@ -81,7 +81,6 @@ public sealed class CompilationContextSummaryTests
     [InlineData(CompilationPurpose.EventInstrumentPreview, true, false, false)]
     [InlineData(CompilationPurpose.MidiExport, false, true, false)]
     [InlineData(CompilationPurpose.AudioRender, false, false, true)]
-    [InlineData(CompilationPurpose.LogicalTrackAudioRender, false, false, true)]
     public void PurposeSummaryExposesConsumerCategory(
         CompilationPurpose purpose,
         bool preview,

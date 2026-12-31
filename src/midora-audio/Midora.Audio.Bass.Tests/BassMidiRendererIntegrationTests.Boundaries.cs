@@ -340,7 +340,7 @@ public sealed partial class BassMidiRendererIntegrationTests
     [InlineData(false, 2)]
     [InlineData(false, 60000)]
     [InlineData(true, 60000)]
-    public async Task FileWorkerPreservesProjectedFramesAndDecodedPcm(bool perTrack, long end)
+    public async Task FileWorkerPreservesProjectedFramesAndDecodedPcm(bool selectFirstOnly, long end)
     {
         EnsureEnvironment();
         string dir = Directory.CreateTempSubdirectory("midora-file-boundary-").FullName;
@@ -362,9 +362,9 @@ public sealed partial class BassMidiRendererIntegrationTests
             }
             var request = new CompilationRequest
             {
-                Purpose = perTrack ? CompilationPurpose.LogicalTrackAudioRender : CompilationPurpose.AudioRender,
+                Purpose = CompilationPurpose.AudioRender,
                 StartTick = 0, EndTick = end,
-                IncludedTrackIds = p.PureMidiTracks.Take(perTrack ? 1 : p.PureMidiTracks.Count).Select(t => t.Id).ToHashSet()
+                IncludedTrackIds = p.PureMidiTracks.Take(selectFirstOnly ? 1 : p.PureMidiTracks.Count).Select(t => t.Id).ToHashSet()
             };
             MidiRenderPlan FilePlan(MidoraCompiler compiler)
             {

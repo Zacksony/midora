@@ -4,7 +4,7 @@ using Midora.Midi;
 
 namespace Midora.MidiExport.Tests;
 
-public sealed class PureMidiRangeExportTests
+public sealed partial class PureMidiRangeExportTests
 {
     [Fact]
     public void CroppedSharedRootExportsIdenticalBytesAndRespectsEachTrackEndInBothLayouts()

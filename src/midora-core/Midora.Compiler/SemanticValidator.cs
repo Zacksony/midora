@@ -3,7 +3,7 @@ using Midora.Mapping.Contract.V2;
 
 namespace Midora.Compiler;
 
-public static class SemanticValidator
+public static partial class SemanticValidator
 {
     public static List<CompilerDiagnostic> Validate(
         MidoraProject project,
@@ -13,7 +13,8 @@ public static class SemanticValidator
         ArgumentNullException.ThrowIfNull(project);
         ArgumentNullException.ThrowIfNull(request);
         List<CompilerDiagnostic> diagnostics = [];
-        SourceReference projectSource = new();
+        // default(SourceReference) has Tick 0, a valid Conductor position.
+        SourceReference projectSource = new(Tick: -1);
 
         if (project.TicksPerQuarterNote is < MidoraProject.MinimumTicksPerQuarterNote
             or > MidoraProject.MaximumTicksPerQuarterNote)
@@ -62,7 +63,7 @@ public static class SemanticValidator
             int internalDiagnosticStart = diagnostics.Count;
             Dictionary<MidoraId, LogicalParameterDefinition> parameters = ValidateParameterDefinitions(
                 instrument.LogicalParameters, source, diagnostics);
-            ValidateInstrument(instrument, parameters, source, diagnostics);
+            ValidateInstrument(instrument, parameters, source, diagnostics, cancellationToken);
             if (!participates)
             {
                 for (int i = internalDiagnosticStart; i < diagnostics.Count; i++)
@@ -250,7 +251,8 @@ public static class SemanticValidator
         EventInstrument instrument,
         IReadOnlyDictionary<MidoraId, LogicalParameterDefinition> parameters,
         SourceReference source,
-        List<CompilerDiagnostic> diagnostics)
+        List<CompilerDiagnostic> diagnostics,
+        CancellationToken cancellationToken)
     {
         if (instrument.RootNote is < 0 or > 127 || instrument.TemplateLengthTicks <= 0)
         {
@@ -434,8 +436,11 @@ public static class SemanticValidator
                     subSource,
                     diagnostics);
             }
+            var bank = new BankInputs();
             foreach (TemplateEventSnapshotValue templateEvent in subVoice.Events.CreateQuerySnapshot().EnumerateAll())
             {
+                if (templateEvent.Kind is TemplateEventKind.Bank or TemplateEventKind.ControlChange)
+                    bank.Observe(templateEvent);
                 ValidateTemplateEvent(templateEvent, instrument.TemplateLengthTicks, subSource, diagnostics);
                 if (TemplateEventMappingTarget.Enumerate(templateEvent)
                     .Any(target => target.EventKind == TemplateEventKind.Note
@@ -455,6 +460,7 @@ public static class SemanticValidator
                     AddError("MIDORA1248", "A Note that starts inside a Loop must not extend its NoteOff beyond the Loop End.", subSource with { SourceEventId = templateEvent.Id }, diagnostics);
                 }
             }
+            bank.Validate(subVoice, subSource, diagnostics, cancellationToken);
         }
         foreach (LogicalParameterMapping mapping in instrument.ParameterMappings)
         {
@@ -488,6 +494,7 @@ public static class SemanticValidator
                     mappingSource, diagnostics);
             }
         }
+        ValidateBankMappings(instrument, source, diagnostics);
         foreach (IGrouping<(MidoraId SubVoiceId, MidiValueTarget Target), LogicalParameterMapping> group in
             instrument.ParameterMappings.Where(value => value.Steps.IsEnabled)
                 .GroupBy(value => (value.SubVoiceId, value.Target)))
@@ -1268,20 +1275,29 @@ public static class SemanticValidator
         {
             if (controller is < 0 or > 119 || controller is 91 or 93 || value is < 0 or > 127)
             {
-                AddError("MIDORA1251", "Initial State CC numbers must be in 0–119, values in 0–127, and CC91/CC93 are prohibited.", source, diagnostics);
+                AddError("MIDORA1251", "Initial State CC numbers must be in 0–119, values in 0–127, and CC91/CC93 are prohibited.",
+                    source, diagnostics, MidiValueTarget.ControlChange(controller));
             }
         }
         string context = source.Origin == SourceOrigin.ProjectResetDefaults ? "Reset Defaults" : "Initial State";
+        ValidateBankFields(state, source, context, diagnostics);
         if (state.RegisteredParameters.ContainsKey(MidiParameterRules.MaximumData))
-            AddError("MIDORA1252", $"{context}: {MidiParameterRules.ReservedNumberMessage}", source, diagnostics);
+            AddError("MIDORA1252", $"{context}: {MidiParameterRules.ReservedNumberMessage}",
+                source, diagnostics, MidiValueTarget.Rpn(MidiParameterRules.MaximumData));
         if (state.RegisteredParameters.TryGetValue(0, out int range) && range is >= 0 and <= 16383
             && !MidiParameterRules.IsValidBendRange(range))
-            AddError("MIDORA1252", $"{context}: {MidiParameterRules.InvalidBendRangeMessage}", source, diagnostics);
-        foreach ((int parameter, int value) in state.RegisteredParameters.Concat(state.NonRegisteredParameters))
+            AddError("MIDORA1252", $"{context}: {MidiParameterRules.InvalidBendRangeMessage}",
+                source, diagnostics, MidiValueTarget.Rpn(0));
+        ValidateParameters(state.RegisteredParameters, MidiValueKind.RegisteredParameter);
+        ValidateParameters(state.NonRegisteredParameters, MidiValueKind.NonRegisteredParameter);
+
+        void ValidateParameters(Dictionary<int, int> values, MidiValueKind kind)
         {
-            if (parameter is < 0 or > 16383 || value is < 0 or > 16383)
+            foreach ((int parameter, int value) in values)
             {
-                AddError("MIDORA1252", "Initial State RPN/NRPN parameter and data values must be 14-bit.", source, diagnostics);
+                if (parameter is < 0 or > 16383 || value is < 0 or > 16383)
+                    AddError("MIDORA1252", "Initial State RPN/NRPN parameter and data values must be 14-bit.",
+                        source, diagnostics, new MidiValueTarget(kind, parameter));
             }
         }
     }
@@ -1409,8 +1425,9 @@ public static class SemanticValidator
         }
     }
 
-    private static void AddError(string code, string message, SourceReference source, List<CompilerDiagnostic> diagnostics) =>
-        diagnostics.Add(new(code, DiagnosticSeverity.Error, message, source));
+    private static void AddError(string code, string message, SourceReference source,
+        List<CompilerDiagnostic> diagnostics, MidiValueTarget? stateTarget = null) =>
+        diagnostics.Add(new(code, DiagnosticSeverity.Error, message, source) { StateTarget = stateTarget });
 
     private static bool IsPerNoteStep(ValueMappingStep step) => step.Source is
         MappingSource.TriggerNote or MappingSource.TriggerVelocity or MappingSource.GateLength or MappingSource.PitchDelta;

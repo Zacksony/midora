@@ -3,7 +3,7 @@ using Midora.Midi;
 
 namespace Midora.Compiler.Tests;
 
-public sealed class PureMidiBoundaryProjectionTests
+public sealed partial class PureMidiBoundaryProjectionTests
 {
     [Theory]
     [InlineData(MidiChannelRootRoutingMode.Fixed, true)]
@@ -299,6 +299,58 @@ public sealed class PureMidiBoundaryProjectionTests
             }
         }
         finally { Directory.Delete(folder, true); }
+    }
+
+    [Theory]
+    [InlineData(false, false, 16)]
+    [InlineData(true, false, 16)]
+    [InlineData(false, true, 16)]
+    [InlineData(true, true, 16)]
+    [InlineData(true, false, 1000002)]
+    public void TerminalLookupStillUsesFifoOwnershipAcrossCropsAndRawPrefixes(
+        bool paged, bool raw, long lookback)
+    {
+        using MidoraProject project = new(480);
+        MidiChannelRoot root = new(project) { Name = "Root" };
+        project.MidiChannelRoots.Add(root);
+        const long end = 1_100_000;
+        var first = AddMember(project, root, 20, end);
+        var second = AddMember(project, root, 30, end);
+        first.ContentOffsetTick = 80;
+        second.ContentOffsetTick = 10;
+        // A crosses the end but B's release consumes it. The survivor is B.
+        var a = new DirectMidiNote(project)
+        {
+            StartTick = end - lookback + 60, LengthTicks = lookback + 1, Key = 66,
+            NoteOnVelocity = 80, NoteOnOrder = 1, NoteOffOrder = 3
+        };
+        var b = new DirectMidiNote(project)
+        {
+            StartTick = end - 24, LengthTicks = 1, Key = 66,
+            NoteOnVelocity = 90, NoteOnOrder = 2, NoteOffOrder = 4
+        };
+        first.Notes.Add(a);
+        second.Notes.Add(b);
+        var early = new DirectMidiChannelEvent(project)
+            { Tick = 82, Kind = DirectMidiChannelEventKind.NoteOn, Data1 = 67, Data2 = 85, Order = 0 };
+        if (raw) first.ChannelEvents.Add(early);
+        var dir = Directory.CreateTempSubdirectory("midora-terminal-");
+        try
+        {
+            using var data = paged ? Page(project, Path.Combine(dir.FullName, "test.mpk")) : null;
+            using var compiler = new MidoraCompiler();
+            foreach (long start in new long[] { 0, end - 1 })
+            {
+                var compiled = compiler.CompileIncremental(project, new(), new() { StartTick = start, EndTick = end });
+                Assert.True(compiled.IsConsumable, string.Join(";", compiled.Diagnostics));
+                var terminal = compiled.QueryEventPages(end - 1, end, false).SelectMany(page => page.Items)
+                    .Where(e => e.Tick == end && e.Message.MessageType == MidiMessageType.NoteOff).ToArray();
+                Assert.Equal(raw ? [b.Id, early.Id] : new[] { b.Id }, terminal.Select(e => e.Source.DirectMidiObjectId));
+                Assert.Equal(second.Id, terminal[0].Source.MidiSegmentId);
+                if (raw) Assert.Equal(first.Id, terminal[1].Source.MidiSegmentId);
+            }
+        }
+        finally { dir.Delete(true); }
     }
 
     private static MidiSegment AddMember(MidoraProject p, MidiChannelRoot root, long start, long length)

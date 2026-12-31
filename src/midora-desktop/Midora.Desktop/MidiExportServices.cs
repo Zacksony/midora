@@ -2,7 +2,6 @@ using Midora.Compiler;
 using System.IO;
 using Midora.Domain;
 using Midora.MidiExport;
-using Midora.OutputPlanning;
 
 namespace Midora.Desktop;
 
@@ -56,16 +55,6 @@ public static class DesktopMidiExportService
                 options.OutputDirectory,
                 project.Metadata.ProjectName,
                 currentStem,
-                options.IncludeReadme),
-            MidiExportMode.PerLogicalTrack => MidiExportOutputPlanner.PlanLogicalTracks(
-                options.OutputDirectory,
-                compilation.Tracks
-                    .Where(track => track.Participates)
-                    .Select(track => new LogicalTrackOutputName(
-                        track.StableSourceKey,
-                        track.ProjectDisplayOrder,
-                        track.DisplayName)),
-                project.Tracks.Count,
                 options.IncludeReadme),
             MidiExportMode.PerPort => MidiExportOutputPlanner.PlanPorts(
                 options.OutputDirectory,

@@ -32,7 +32,7 @@ public sealed partial class MidoraCompiler
         }
     }
 
-    private sealed class OrderedPoints : IDisposable
+    internal sealed class OrderedPoints : IDisposable
     {
         private readonly record struct Entry(CurvePointSnapshotValue Point, int Ordinal);
         private static readonly IComparer<Entry> Order = Comparer<Entry>.Create((a, b) =>
@@ -44,6 +44,7 @@ public sealed partial class MidoraCompiler
         private readonly CompilerValueStore<CurvePointSnapshotValue>? _sorted;
         private readonly CompilerValueStore<CurvePointSnapshotValue>.RandomReader? _reader;
         private readonly long _firstTick;
+        public long FirstTick => _firstTick;
         private int _left = -1;
         private CurvePointSnapshotValue _current, _next;
 

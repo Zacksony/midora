@@ -122,6 +122,15 @@ internal sealed unsafe class PersistentBassMidiSoundFont : IDisposable
         }
     }
 
+    // Diagnostics only: BASS font sample-byte counts are not meaningful for mapped SF2s.
+    // Snapshot the successful FontLoad calls without exposing the mutable per-handle sets.
+    internal (bool AllPresetsLoaded, int[] PresetKeys) GetPreparedPresets(int fontIndex)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        FontState state = _fonts[fontIndex];
+        return (state.AllPresetsLoaded, state.LoadedPresetKeys.Order().ToArray());
+    }
+
     public void EnsureReferencedPresets(MidiRenderPlan plan)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);

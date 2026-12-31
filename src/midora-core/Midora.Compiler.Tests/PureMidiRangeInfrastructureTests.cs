@@ -67,6 +67,47 @@ public sealed class PureMidiRangeInfrastructureTests
         Assert.Equal(expected, sorter.ReadCanonicalPages(default).SelectMany(page => page.Items));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RestoreGroupsRetainTheirCarrierPendingMarkerAndSourceAcrossExternalRuns(bool descending)
+    {
+        using BoundedCanonicalMidiRenderEventSorter wire = new(2, 2, descending);
+        using BoundedCanonicalSmfEventSorter file = new(2, 2);
+        var root = MidoraId.FromSequence(2);
+        var author = MidoraId.FromSequence(3);
+        var carrier = MidoraId.FromSequence(4);
+        var segment = MidoraId.FromSequence(5);
+        MidiMessage[] messages =
+        [
+            MidiMessage.ControlChange(7, 0, 5), MidiMessage.ControlChange(7, 32, 7),
+            MidiMessage.ProgramChange(7, 12), MidiMessage.ControlChange(7, 0, 3),
+            MidiMessage.ControlChange(7, 32, 9)
+        ];
+        List<CanonicalMidiEvent> expected = [];
+        List<CanonicalSmfTrackChannelEvent> encoded = [];
+        for (int i = 0; i < messages.Length; ++i)
+        {
+            MidoraId id = i == 0 ? default : MidoraId.FromSequence(10 + i);
+            SourceReference source = new(TrackId: author, SegmentId: segment, SourceEventId: id,
+                Tick: i, Origin: SourceOrigin.RangeRestore, MidiChannelRootId: root, PureMidiTrackId: author,
+                MidiSegmentId: segment, DirectMidiObjectId: id, ExportTrackId: carrier);
+            long order = long.MinValue + i;
+            expected.Add(new(9, 3, 7, messages[i], CanonicalEventRole.RangeRestore, order, i, i,
+                source, carrier, int.MinValue + 1, order + 1) { IsPendingBankRestore = i >= 3 });
+            encoded.Add(new(carrier, 9, 3, 7, messages[i], CanonicalEventRole.RangeRestore,
+                order + 1, id) { IsPendingBankRestore = i >= 3 });
+        }
+        foreach (int index in new[] { 4, 0, 2, 3, 1 })
+        {
+            wire.Add(expected[index]);
+            file.Add(encoded[index]);
+        }
+        if (descending) expected.Reverse();
+        Assert.Equal(expected, wire.ReadCanonicalPages(default).SelectMany(p => p.Items));
+        Assert.Equal(encoded, file.ReadPages(default).SelectMany(p => p.Items));
+    }
+
     [Fact]
     public void RawPrefixReusesExactTickAndExtensionsAndDoesNotPublishCancelledBuilds()
     {

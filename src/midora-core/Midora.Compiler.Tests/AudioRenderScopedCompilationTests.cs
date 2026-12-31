@@ -5,7 +5,7 @@ namespace Midora.Compiler.Tests;
 public sealed class AudioRenderScopedCompilationTests
 {
     [Fact]
-    public void ExcludedTrackContentErrorDoesNotPoisonIndependentTrackRenderCompilation()
+    public void ExcludedTrackContentErrorDoesNotPoisonSelectedMixCompilation()
     {
         var fixture = CompilerTestProject.Create(segmentLength: 480);
         fixture.Voice.Events.Add(TemplateEvent.Note(fixture.Project, 0, 120, 60, 100));
@@ -27,7 +27,7 @@ public sealed class AudioRenderScopedCompilationTests
             fixture.Project,
             new CompilationRequest
             {
-                Purpose = CompilationPurpose.LogicalTrackAudioRender,
+                Purpose = CompilationPurpose.AudioRender,
                 EndTick = 480,
                 IncludedTrackIds = [fixture.Track.Id],
                 TreatWarningsAsErrors = true
@@ -36,7 +36,7 @@ public sealed class AudioRenderScopedCompilationTests
             fixture.Project,
             new CompilationRequest
             {
-                Purpose = CompilationPurpose.LogicalTrackAudioRender,
+                Purpose = CompilationPurpose.AudioRender,
                 EndTick = 480,
                 IncludedTrackIds = [invalidTrack.Id]
             });
@@ -71,7 +71,7 @@ public sealed class AudioRenderScopedCompilationTests
             fixture.Project,
             new CompilationRequest
             {
-                Purpose = CompilationPurpose.LogicalTrackAudioRender,
+                Purpose = CompilationPurpose.AudioRender,
                 IncludedTrackIds = [fixture.Track.Id]
             });
 
@@ -91,7 +91,7 @@ public sealed class AudioRenderScopedCompilationTests
             fixture.Project,
             new CompilationRequest
             {
-                Purpose = CompilationPurpose.LogicalTrackAudioRender,
+                Purpose = CompilationPurpose.AudioRender,
                 IncludedTrackIds = [fixture.Track.Id]
             });
 
@@ -128,7 +128,7 @@ public sealed class AudioRenderScopedCompilationTests
             fixture.Project,
             new CompilationRequest
             {
-                Purpose = CompilationPurpose.LogicalTrackAudioRender,
+                Purpose = CompilationPurpose.AudioRender,
                 EndTick = 480,
                 IncludedTrackIds = [fixture.Track.Id]
             });
@@ -166,7 +166,7 @@ public sealed class AudioRenderScopedCompilationTests
             fixture.Project,
             new CompilationRequest
             {
-                Purpose = CompilationPurpose.LogicalTrackAudioRender,
+                Purpose = CompilationPurpose.AudioRender,
                 EndTick = 480,
                 IncludedTrackIds = [fixture.Track.Id]
             });
@@ -209,7 +209,7 @@ public sealed class AudioRenderScopedCompilationTests
             fixture.Project,
             new CompilationRequest
             {
-                Purpose = CompilationPurpose.LogicalTrackAudioRender,
+                Purpose = CompilationPurpose.AudioRender,
                 EndTick = 480,
                 IncludedTrackIds = [fixture.Track.Id]
             });

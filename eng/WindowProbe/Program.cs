@@ -131,11 +131,11 @@ internal static partial class Participant
     {
         string path = Path.Combine(AppContext.BaseDirectory, "test mix.wav");
         await using var prepared = await session.PrepareAudioRenderAsync(new(
-            Midora.Domain.AudioRenderMode.WholeMix, path, 0, 3840, 48_000, 500, false));
+            path, 0, 3840, 48_000, 500, false));
         if (!prepared.Succeeded) throw new IOException("Failed to prepare the fixture.");
         var barrier = new RenderBarrier();
         var result = await session.ExecuteAudioRenderAsync(prepared, overwriteAuthorized: false, progress: barrier);
-        if (!barrier.Reached || result.Status != AudioRenderTaskStatus.Completed || result.SuccessCount != 1)
+        if (!barrier.Reached || result.Status != AudioRenderTaskStatus.Completed || result.Output?.Status != AudioRenderOutputStatus.Succeeded)
             throw new IOException($"Expected a completed mix, got {result.Status}.");
         // The fixture has TPQN=192 and one 120 BPM state: 3840 ticks = 10 s.
         WaveFileValidation.ValidateInitialReleaseFile(path, 48_000, 480_000);

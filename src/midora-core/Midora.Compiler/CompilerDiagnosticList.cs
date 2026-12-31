@@ -70,25 +70,43 @@ public sealed class CompilerDiagnosticList : ICompilerDiagnosticSequence, IRetai
         return new([new ArrayDiagnosticSource(values)], [new(0, 0, values.Length, values.Length)]);
     }
 
-    /// <summary>Freezes ordinary diagnostics around an already frozen insertion.</summary>
+    /// <summary>Freeze ordinary rows around overlap and optional post-allocation errors.</summary>
     internal static CompilerDiagnosticList Insert(
         IReadOnlyList<CompilerDiagnostic> ordinary,
         int insertionIndex,
-        CompilerDiagnosticList inserted)
+        CompilerDiagnosticList inserted,
+        int secondIndex = -1,
+        CompilerDiagnosticList? second = null)
     {
         if ((uint)insertionIndex > (uint)ordinary.Count)
             throw new ArgumentOutOfRangeException(nameof(insertionIndex));
-        if (inserted.Count == 0) return FromFrozen(ordinary);
-        if (ordinary.Count == 0) return inserted;
+        if (second is null || second.Count == 0)
+        {
+            if (inserted.Count == 0) return FromFrozen(ordinary);
+            if (ordinary.Count == 0) return inserted;
+            secondIndex = ordinary.Count;
+        }
+        else if (secondIndex < insertionIndex || secondIndex > ordinary.Count)
+            throw new ArgumentOutOfRangeException(nameof(secondIndex));
         Builder builder = new();
-        int ordinarySource = builder.AddSource(new ArrayDiagnosticSource(ordinary.ToArray()));
-        builder.AddRange(ordinarySource, 0, insertionIndex);
-        int sourceOffset = builder.SourceCount;
-        foreach (DiagnosticSource source in inserted._sources) builder.AddSource(source);
-        foreach (DiagnosticRange range in inserted._ranges)
-            builder.AddRange(sourceOffset + range.SourceIndex, range.Start, range.Count);
-        builder.AddRange(ordinarySource, insertionIndex, ordinary.Count - insertionIndex);
+        int source = builder.AddSource(new ArrayDiagnosticSource(ordinary.ToArray()));
+        builder.AddRange(source, 0, insertionIndex);
+        Append(inserted);
+        builder.AddRange(source, insertionIndex, secondIndex - insertionIndex);
+        if (second is not null)
+        {
+            Append(second);
+            builder.AddRange(source, secondIndex, ordinary.Count - secondIndex);
+        }
         return builder.Build();
+
+        void Append(CompilerDiagnosticList list)
+        {
+            int offset = builder.SourceCount;
+            foreach (var item in list._sources) builder.AddSource(item);
+            foreach (var range in list._ranges)
+                builder.AddRange(offset + range.SourceIndex, range.Start, range.Count);
+        }
     }
 
     /// <summary>

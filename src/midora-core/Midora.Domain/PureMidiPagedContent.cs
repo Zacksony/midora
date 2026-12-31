@@ -883,8 +883,22 @@ internal interface IPureMidiNoteSelectionSource
         Func<DirectMidiNoteValue, bool> receive, CancellationToken token);
 }
 
+// A half-open cut in the note-on endpoint order. ID 0 is the position
+// before all real IDs; no successor arithmetic on Order or ID is needed.
+internal readonly record struct NoteStartCut(long Tick, long Order = 0, long Id = 0)
+{
+    public long ExclusiveTick => Order == 0 && Id == 0 || Tick == long.MaxValue ? Tick : Tick + 1;
+
+    public bool PrecedesOrEquals(DirectMidiNoteValue note) =>
+        Tick < note.StartTick || Tick == note.StartTick && (Order < note.NoteOnOrder
+            || Order == note.NoteOnOrder && Id <= note.Id.Value);
+}
+
 internal interface IPureMidiNoteEndpointExclusionSource
 {
+    bool HasNoteStart(NoteStartCut start, NoteStartCut end, IReadOnlySet<MidoraId>? excluded,
+        CancellationToken cancellationToken);
+
     IEnumerable<DirectMidiNoteValue> QueryNoteEndpointsExcluding(
         long startTick, long endTick, bool noteOn, IReadOnlySet<MidoraId> excludedIds);
 }
@@ -1159,6 +1173,26 @@ public sealed class DirectMidiNoteQuerySnapshot
     public int Count { get; }
     public long Generation { get; }
     public long MaximumEndTick => Math.Max(_sourceMaximumEndTick, _overlayIndex.MaximumEndTick);
+
+    internal bool HasStart(NoteStartCut start, NoteStartCut end, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (Count == 0 || start.Tick >= end.ExclusiveTick) return false;
+        if (_overlayIndex.HasStart(start, end, token)) return true;
+        if (_source is null) return false;
+        if (_source is IPureMidiNoteEndpointExclusionSource indexed)
+            return indexed.HasNoteStart(start, end, _sourceExclusions, token);
+        var values = _source is IPureMidiPlaybackEndpointSource endpoints
+            ? endpoints.QueryNoteStarts(start.Tick, end.ExclusiveTick)
+            : _source.QueryNotes(start.Tick, end.ExclusiveTick);
+        foreach (var note in values)
+        {
+            token.ThrowIfCancellationRequested();
+            if (start.PrecedesOrEquals(note) && !end.PrecedesOrEquals(note)
+                && _sourceExclusions?.Contains(note.Id) != true) return true;
+        }
+        return false;
+    }
 
     public long CountStarts(long startTick, long endTick, CancellationToken cancellationToken = default)
     {

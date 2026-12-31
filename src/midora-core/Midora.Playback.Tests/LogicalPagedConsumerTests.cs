@@ -53,13 +53,16 @@ public sealed class LogicalPagedConsumerTests
         Assert.Equal(Encode(resident, layouts), Encode(paged, layouts));
         foreach (MidiExportLogicalTrackLayout layout in layouts)
         {
-            MidiExportEncodingResult original = CanonicalMidiFileExporter.EncodeLogicalTrack(new()
-                { CompiledResult = resident, ConductorTrackName = "Song", LogicalTrack = layout });
-            MidiExportEncodingResult streamed = CanonicalMidiFileExporter.EncodeLogicalTrack(new()
-                { CompiledResult = paged, ConductorTrackName = "Song", LogicalTrack = layout });
-            Assert.True(original.Succeeded, string.Join("; ", original.Diagnostics));
-            Assert.True(streamed.Succeeded, string.Join("; ", streamed.Diagnostics));
-            Assert.Equal(original.FileBytes, streamed.FileBytes);
+            var selected = new MidiExportCompilationCoordinator(compiler).Compile(new()
+            {
+                Project = project, Mode = MidiExportMode.WholeProject,
+                Routing = MidiExportRoutingStrategy.Preserve, StartTick = resident.StartTick,
+                EndTick = resident.EndTick, SelectedTrackIds = new HashSet<MidoraId> { layout.TrackId }
+            });
+            Assert.True(selected.Succeeded);
+            Assert.Equal(layout.TrackId, Assert.Single(selected.Layouts).TrackId);
+            var single = selected.CompiledResult;
+            Assert.Equal(Encode(single, selected.Layouts.ToArray()), Encode(PageLogical(single), selected.Layouts.ToArray()));
         }
     }
 

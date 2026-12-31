@@ -7,7 +7,16 @@ public sealed partial class MidoraCompiler
     // Compact on emission, rather than retaining the expanded SourceReference on
     // every event until the entire voice has finished. Tiny repeated voices keep
     // their interned arrays; larger voices use the shared bounded value store.
-    private sealed class RawEventBuffer : ICollection<RawMidiEvent>, IReadOnlyList<RawMidiEvent>, IDisposable
+    // A long offset on every ordinary voice changes the GC allocation
+    // stride even for projects with no Bank writes. Only mixed entrances
+    // need a slice of the extra store.
+    private sealed class BankCheckedBuffer(RawEventPatternPool pool, SourceReference source,
+        long sequence, CancellationToken token) : RawEventBuffer(pool, source, sequence, token)
+    {
+        public readonly long BankStart = pool.BankWrites?.Count ?? 0;
+    }
+
+    private class RawEventBuffer : ICollection<RawMidiEvent>, IReadOnlyList<RawMidiEvent>, IDisposable
     {
         private const int InlineRecordLimit = 4096;
         private readonly RawEventPatternPool _pool;
@@ -19,6 +28,11 @@ public sealed partial class MidoraCompiler
         private RawEventSequence? _frozen;
         private HashCode _hash;
         private bool _disposed;
+        public void RecordBank(long tick, Domain.MidiValueTarget target, Domain.MidoraId source, bool curve)
+        {
+            if (this is BankCheckedBuffer && BankWrite.TryCreate(tick, target, source, curve, out BankWrite write))
+                _pool.CaptureBank(write, _cancellationToken);
+        }
 
         public RawEventBuffer(RawEventPatternPool pool, SourceReference context,
             long sequence, CancellationToken cancellationToken)
@@ -86,7 +100,9 @@ public sealed partial class MidoraCompiler
                 records = _pool.Intern(_store, Count, _hash.ToHashCode(), _cancellationToken);
                 _store = null; // immutable sequence now owns the backing store
             }
-            return _frozen = new(_pool, records, _context, _sequence);
+            return _frozen = this is BankCheckedBuffer bank && _pool.BankWrites is { } writes && writes.Count != bank.BankStart
+                ? new BankCheckedSequence(_pool, records, _context, _sequence, writes, bank.BankStart, writes.Count - bank.BankStart)
+                : new RawEventSequence(_pool, records, _context, _sequence);
         }
 
         private RawMidiEvent Restore(CompactRawEvent value) => new(

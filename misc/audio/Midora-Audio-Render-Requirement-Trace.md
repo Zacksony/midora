@@ -1,5 +1,7 @@
 # Midora 初版音频文件渲染 Requirement Trace
 
+> 2026-12-31 [Q-GP05](../Midora-Correctness-2026-12-30/05-Program-and-Projection.md#q-gp05)：下文按逻辑轨分文件的说明及测试仅作历史记录。音频仅保留 Whole Mix，任一入选轨编译失败均不交付 WAV。
+
 状态：自动化实现与正式 Native AOT 文件链已通过；人工试听待统一验收
 需求基线：SRS 第 15 章、第 19.7～19.8 节、第 13.17.6 节、第 13.30 节及第 22 章跨系统不变量。
 

@@ -9,6 +9,46 @@ namespace Midora.Playback.Tests;
 
 public sealed class CanonicalAudioUnitProjectionTests
 {
+    [Theory]
+    [InlineData(false, -1, 5)]
+    [InlineData(true, -1, 5)]
+    [InlineData(true, 36, 5)]
+    [InlineData(true, 16, 9)]
+    public void OnlyThePresetAdoptedAtTheSoundingNoteIsPreloadedAcrossPlans(bool pending, int repeat, int expectedMsb)
+    {
+        using MidoraProject project = new(480);
+        var (instrument, track, _) = AddVoice(project, 60);
+        var voice = instrument.SubVoices[0];
+        voice.Events.Clear();
+        voice.InitialState.BankMsb = 5;
+        voice.InitialState.Program = 12;
+        if (pending) voice.Events.Add(TemplateEvent.ControlChange(project, 12, 0, 9));
+        if (repeat >= 0) voice.Events.Add(TemplateEvent.Program(project, repeat, 12));
+        voice.Events.Add(TemplateEvent.Note(project, 22, 5, 60, 100));
+        using MidoraCompiler compiler = new();
+        int[] expected = [0, expectedMsb * 128 + 12];
+        foreach (var purpose in new[] { CompilationPurpose.Playback, CompilationPurpose.AudioRender })
+        foreach (long start in new long[] { 0, 11, 12, 13, 16, 22, 23, 36, 37 })
+        {
+            var result = compiler.CompileFull(project, new() { Purpose = purpose, StartTick = start, EndTick = 480 });
+            Assert.True(result.IsConsumable, string.Join("; ", result.Diagnostics));
+            foreach (var compiled in new[] { result, LogicalPagedConsumerTests.PageLogical(result) })
+            {
+                Check(MidiRenderPlanAdapter.Create(compiled, 48000), start);
+                Check(MidiRenderPlanAdapter.CreateRealtime(compiled, 48000), start);
+            }
+        }
+        var preview = new PreviewCompiler().CompileEventInstrument(project, new(instrument.Id, Pitch: 60));
+        Check(MidiRenderPlanAdapter.CreateRealtime(preview, 48000), 0);
+        using ProjectCompilationSession session = new(project);
+        for (int pass = 0; pass < 2; pass++)
+            Check(session.GetOrCreateRealtimeRenderPlan(session.CompileForPlayback(13, null), 48000,
+                new HashSet<MidoraId> { track.Id }), 13);
+
+        void Check(MidiRenderPlan plan, long start) =>
+            Assert.Equal(start <= 22 ? expected : [0], plan.ReferencedPresetKeys.ToArray());
+    }
+
     [Fact]
     public void EffectiveParameterStateReachesCroppedAndLivePlansAndInvalidatesWarmAudio()
     {
@@ -35,15 +75,18 @@ public sealed class CanonicalAudioUnitProjectionTests
 
             var full = Get(0);
             var fragment = Assert.Single(full.UnitFragments.ToArray());
-            Check(fragment.Events.ToArray(), 600);
-            Check(Get(21).Ports[0].Events.ToArray(), 0);
+            Check(fragment.Events.ToArray(), 600, [127, expected]);
+            Check(Get(21).Ports[0].Events.ToArray(), 0, [expected]);
             return (full, MidiUnitPcmCacheKey.Create(fragment, 48000, new('a', 64), "native", 500));
 
-            void Check(ScheduledMidiMessage[] messages, long bendFrame)
+            // At activation we must apply Reset, then the mapping. Midway we restore only its held value.
+            void Check(ScheduledMidiMessage[] messages, long bendFrame, int[] expression)
             {
-                Assert.Equal(new[] { expected }, messages.Where(m => m.SampleFrame < 10000
+                Assert.Equal(expression, messages.Where(m => m.SampleFrame < 10000
                     && m.Message.MessageType == MidiMessageType.ControlChange && m.Message.Byte1 == 11)
                     .Select(m => (int)m.Message.Byte2));
+                Assert.All(messages.Where(m => m.SampleFrame < 10000 && m.Message.MessageType == MidiMessageType.ControlChange
+                    && m.Message.Byte1 == 11), m => Assert.Equal(0, m.SampleFrame));
                 var atBend = messages.Where(m => m.SampleFrame == bendFrame).Select(m => m.Message).ToArray();
                 int i = Array.FindIndex(atBend, m => m.Equals(MidiMessage.ControlChange(0, 101, 0)));
                 Assert.True(i >= 0);

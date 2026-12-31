@@ -76,7 +76,6 @@ MIDI 导出系统必须能够表达 Midora 的 Port 概念。
 已确定导出模式包括：
 ```text
 整曲 MIDI
-按 Logical Track 导出
 按 Port 导出
 ```
 其中按 Port 导出时，一个实际使用的 Port 对应一个 MIDI 文件。
@@ -561,7 +560,7 @@ Logical/Event Instrument 输出中，每个实际有事件的 Channel Unit 严�
 Program Change 等数据值按 MIDI 标准编码
 获配 Channel 10 的 Logical Unit 和路由到 Channel 10 的 Melodic Pure MIDI Root 写 Normal Part 初始化；Percussion Root 不写
 按 Port 导出时，每个实际使用 Port 输出为独立 MIDI 文件；无通道结构轨按 §14.3.3 归档一次，不增加实际 Port
-按 Logical Track 导出和整曲导出时，通过 Unit Track Name 与 Port Meta 保留 Port / Channel 语义
+整曲导出时，通过 Unit Track Name 与 Port Meta 保留 Port / Channel 语义
 ```
 如果目标播放器不支持或忽略 Port 相关 Meta Event，可能无法正确复现多 Port 语义。该问题由 第 14 章《MIDI 导出》 的导出警告和 Readme 规则细化。
 

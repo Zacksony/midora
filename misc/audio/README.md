@@ -31,7 +31,7 @@
 - [持久 Worker、Lane 与纯音高试听](Midora-Persistent-Audio-Worker-Event-Lanes-and-Pitch-Audition-Design.md) · [按键时长与可听因果边界](Midora-Held-Preview-Causal-Gate-Requirement-Trace.md) · [离开工作区只停止键盘预览](Midora-Event-Instrument-Preview-Workspace-Exit-Requirement-Trace.md)：早期反馈通道与按键边界，后续以 ADR-AUDIO-027/028、INV-039/082 为准。
 - [完整试听上下文与旧 Folder 限定](Midora-Preview-Instrument-Context-Requirement-Trace.md) · [预览范围的 Int64 边界](Midora-Preview-Int64-Range-Requirement-Trace.md) · [SubVoice 独立监听与可听集合](Midora-SubVoice-Preview-Listening-State-Requirement-Trace.md)：上下文、时间与监听；旧 Folder 范围不适用。
 - [Segment 试听绑定](Midora-Segment-Preview-Binding-Requirement-Trace.md) · [损坏绑定的试听边界](Midora-Segment-Preview-Damaged-Binding-Requirement-Trace.md)：Segment 正常及损坏绑定。
-- [整曲与分轨音频渲染](Midora-Audio-Render-Requirement-Trace.md) · [损坏绑定：文件渲染边界](Midora-Audio-Render-Damaged-Binding-Requirement-Trace.md)：整曲、分轨与损坏绑定。
+- [音频文件渲染](Midora-Audio-Render-Requirement-Trace.md) · [损坏绑定：文件渲染边界](Midora-Audio-Render-Damaged-Binding-Requirement-Trace.md)：[Q-GP05](../Midora-Correctness-2026-12-30/05-Program-and-Projection.md#q-gp05) 后只输出一个 Whole Mix WAV，支持勾选一条或多条轨道。
 - [Tempo 到采样帧的 Int64 映射](Midora-Tempo-Sample-Map-Int64-Requirement-Trace.md) · [BASS 分块结果确定性](Midora-BASS-Block-Size-Determinism-Requirement-Trace.md) · [原生互操作与 ABI](Midora-Native-Interop-Requirement-Trace.md)：时基、分块确定性和互操作，不替代实际设备测试。
 
 ## M-AUD 早期验收

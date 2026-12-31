@@ -249,7 +249,7 @@ Conductor
 
 > **[Q-SRS26](../maintenance/srs-consistency.md#q-srs26) 选 A。** 已获配组的空成员仍用上述方案。整组未分配时，为每个入选成员写一个只含标准轨名、必需的版本化未分配标记和自身 EOT 的 MTrk。没有真实通道，禁止发送 Port、模式或 CC 初始化；使用停用地址会改写其他组的状态，按地址回读还会误并组。标记保留 Root 身份和模式，不保证其他软件保存分组。无 `.midora` 格式变化，软件差异见 [GAP-SRS20](../maintenance/srs-consistency.md#gap-srs20没有分配-unit-的-auto-root-误用停用的-fixed-地址)。
 
-该 Pure MIDI 拓扑用于 Whole Project 与 Per Port；既有 Per Logical Track 模式继续只输出 Logical/Event Instrument，不能把 Pure MIDI Track 复制到每个 Logical Track 文件。单独导出 Pure MIDI Track 使用 Whole Project 的显式选择。Per Port 将无通道轨按全局相对顺序一次归入原始编号最小的实际文件；只有无通道轨时用 `Unassigned.mid`。归档不改变路由，按最终文件预检容量和路径（§14.3.3）。
+该 Pure MIDI 拓扑用于 Whole Project 与 Per Port；不再提供按逻辑轨分文件。单独导出 Pure MIDI Track 使用 Whole Project 的显式选择。Per Port 将无通道轨按全局相对顺序一次归入原始编号最小的实际文件；只有无通道轨时用 `Unassigned.mid`。归档不改变路由，按最终文件预检容量和路径（§14.3.3）。
 
 导出继续每个 Channel Event 显式写 status。Pure MIDI CC91/CC93、Channel Mode、Poly/Channel Pressure 与 opaque event 必须导出。Logical Channel 10 与 Melodic Root Channel 10 写 GS→XG Normal Part；Percussion Root 不写。本次导出只根据冻结结果确定 EOT，不预留回读用的额外 Tick。Q-SRS28 不扩展消息来源字段；Q-SRS26 的显式未分配结构不受影响。再次导入产生的是新工程，保留范围和代价见 ADR-PMIDI-006。
 

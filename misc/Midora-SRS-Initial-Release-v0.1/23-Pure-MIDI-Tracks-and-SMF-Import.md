@@ -617,7 +617,7 @@ then Logical/Event Instrument output as one MTrk per actual Channel Unit
 
 Pure MIDI MTrk 顺序固定为 global Arrangement order 筛出归入该文件的 Pure MIDI Track 的结果（含无通道结构轨，§14.3.3）。Logical Unit MTrk 继续按实际 Port→Channel 排序。一个 Pure MIDI MTrk 只承载归属该 `ExportTrackId` 的 canonical 事件，另加规定的文件结构与适用初始化；同 Root 的多个 MTrk 可以共享 Port.Channel。该规则保证 SMF 导入形成的 Track 顺序可在导出时保持。
 
-该拓扑适用于 Whole Project 与 Per Port。既有 `Per Logical Track` 模式保持为 Logical/Event Instrument 专用，不复制 Pure MIDI Track；单独导出某条 Pure MIDI Track 使用 Whole Project + 显式 Track 选择。
+该拓扑适用于 Whole Project 与 Per Port。只导出某条 Pure MIDI Track 时使用 Whole Project 并显式只选这一轨（§14.3.2）。
 
 按最终归档结果逐文件计算 `1 个 Conductor + 本文件全部 Pure MIDI MTrk（含无通道结构轨）+ 实际 Logical Unit MTrk`，不得超过 `65535`。若超过 MThd 的 unsigned 16-bit `ntrks` 上限，在创建 staging 文件前整批失败，不得合并、丢弃、拆分或把结构轨转移到别的文件规避上限。
 

@@ -18,7 +18,6 @@ public sealed class AudioRenderCompilationCoordinatorTests
         AudioRenderCompilationResult result = new AudioRenderCompilationCoordinator(compiler).Compile(new()
         {
             Project = project,
-            Mode = AudioRenderMode.WholeMix,
             StartTick = 24,
             EndTick = 480,
             SelectedTrackIds = new HashSet<MidoraId>
@@ -29,45 +28,35 @@ public sealed class AudioRenderCompilationCoordinatorTests
             }
         });
 
-        AudioRenderCompilationItem item = Assert.Single(result.Items);
-        Assert.True(item.Succeeded);
-        Assert.Equal(CompilationPurpose.AudioRender, item.CompiledResult.Purpose);
-        Assert.Equal(24, item.CompiledResult.StartTick);
-        Assert.Equal(480, item.CompiledResult.EndTick);
-        Assert.Equal(480, result.EndTick);
+        CanonicalCompiledResult mix = Assert.IsType<CanonicalCompiledResult>(result.CompiledResult);
+        Assert.True(result.HasRenderableOutput);
+        Assert.Equal(CompilationPurpose.AudioRender, mix.Purpose);
+        Assert.Equal(24, mix.StartTick);
+        Assert.Equal(480, mix.EndTick);
         Assert.Contains(result.Diagnostics, value =>
             value.Code == "MIDORA-AUDIO-RENDER-TRACK-UNBOUND"
             && value.Severity == AudioRenderDiagnosticSeverity.Info);
     }
 
     [Fact]
-    public void PerTrackCompilesIndependentlyAndFreezesOneNaturalRange()
+    public void NaturalRangeAndAllocationsFollowTheSelectionBeforeMixing()
     {
         MidoraProject project = AudioRenderTestProject.Create(
             ("Short", 192, 60),
             ("Long", 768, 64));
         using MidoraCompiler compiler = new();
 
-        AudioRenderCompilationResult result = new AudioRenderCompilationCoordinator(compiler).Compile(new()
+        var coordinator = new AudioRenderCompilationCoordinator(compiler);
+        foreach (int count in new[] { 2, 1, 2 })
         {
-            Project = project,
-            Mode = AudioRenderMode.PerLogicalTrack
-        });
-
-        Assert.True(result.HasRenderableOutput);
-        Assert.Equal(2, result.Items.Count);
-        Assert.All(result.Items, item =>
-        {
-            Assert.True(item.Succeeded);
-            Assert.Equal(CompilationPurpose.LogicalTrackAudioRender, item.CompiledResult.Purpose);
-            Assert.Equal(result.EndTick, item.CompiledResult.EndTick);
-            Assert.All(item.CompiledResult.Allocations.ToArray(), allocation =>
-            {
-                Assert.Equal(0, allocation.ZeroBasedPort);
-                Assert.Equal(0, allocation.ZeroBasedChannel);
-            });
-        });
-        Assert.True(result.EndTick >= 768);
+            var ids = project.Tracks.Take(count).Select(t => t.Id).ToHashSet();
+            var result = coordinator.Compile(new() { Project = project, SelectedTrackIds = ids });
+            Assert.True(result.HasRenderableOutput);
+            var mix = Assert.IsType<CanonicalCompiledResult>(result.CompiledResult);
+            Assert.Equal(CompilationPurpose.AudioRender, mix.Purpose);
+            Assert.Equal(count == 1 ? 192 : 768, mix.EndTick);
+            Assert.True(ids.SetEquals(mix.Allocations.ToArray().Select(a => a.TrackId)));
+        }
     }
 
     [Fact]
@@ -105,24 +94,24 @@ public sealed class AudioRenderCompilationCoordinatorTests
 
         AudioRenderCompilationResult result = new AudioRenderCompilationCoordinator(compiler).Compile(new()
         {
-            Project = project,
-            Mode = AudioRenderMode.WholeMix
+            Project = project
         });
 
-        AudioRenderCompilationItem item = Assert.Single(result.Items);
-        Assert.True(item.Succeeded, string.Join(Environment.NewLine, item.Diagnostics));
-        Assert.True(result.HasRenderableOutput);
-        Assert.Equal(1152, result.EndTick);
-        Assert.Contains(item.CompiledResult.Events.ToArray(), value =>
+        var mix = Assert.IsType<CanonicalCompiledResult>(result.CompiledResult);
+        Assert.True(result.HasRenderableOutput, string.Join(Environment.NewLine, mix.Diagnostics));
+        Assert.Equal(1152, mix.EndTick);
+        Assert.Contains(mix.Events.ToArray(), value =>
             value.Role == CanonicalEventRole.DirectMidi
             && value.Source.PureMidiTrackId == track.Id);
     }
 
-    [Fact]
-    public void WholeMixExplicitSelectionCanSelectOnlyPureMidiTrack()
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void WholeMixIncludesExactlyTheSelectedLogicalAndPureMidiTracks(bool logical, bool midi)
     {
-        MidoraProject project = AudioRenderTestProject.Create(("Logical", 192, 60));
-        EventInstrument instrument = Assert.Single(project.EventInstruments);
+        using MidoraProject project = AudioRenderTestProject.Create(("Logical", 192, 60));
         MidiChannelRoot root = new(project)
         {
             Name = "Root",
@@ -142,26 +131,27 @@ public sealed class AudioRenderCompilationCoordinatorTests
         project.PureMidiTracks.Add(track);
         project.ArrangementTracks.Add(new(ArrangementTrackKind.PureMidiTrack, track.Id));
         using MidoraCompiler compiler = new();
+        HashSet<MidoraId> selected = [];
+        if (logical) selected.Add(project.Tracks[0].Id);
+        if (midi) selected.Add(track.Id);
 
         AudioRenderCompilationResult result = new AudioRenderCompilationCoordinator(compiler).Compile(new()
         {
             Project = project,
-            Mode = AudioRenderMode.WholeMix,
-            SelectedTrackIds = new HashSet<MidoraId> { track.Id }
+            SelectedTrackIds = selected
         });
 
-        AudioRenderCompilationItem item = Assert.Single(result.Items);
-        Assert.True(item.Succeeded, string.Join(Environment.NewLine, item.Diagnostics));
-        Assert.Contains(item.CompiledResult.Events.ToArray(), value =>
-            value.Role == CanonicalEventRole.DirectMidi
-            && value.Source.PureMidiTrackId == track.Id);
-        Assert.DoesNotContain(item.CompiledResult.Events.ToArray(), value =>
-            value.Role == CanonicalEventRole.NoteOn
-            && value.Source.TrackId == project.Tracks[0].Id);
+        var mix = Assert.IsType<CanonicalCompiledResult>(result.CompiledResult);
+        Assert.True(result.HasRenderableOutput, string.Join(Environment.NewLine, mix.Diagnostics));
+        var events = mix.Events.ToArray();
+        Assert.Equal(midi, events.Any(value =>
+            value.Role == CanonicalEventRole.DirectMidi && value.Source.PureMidiTrackId == track.Id));
+        Assert.Equal(logical, events.Any(value =>
+            value.Role == CanonicalEventRole.NoteOn && value.Source.TrackId == project.Tracks[0].Id));
     }
 
     [Fact]
-    public void BoundEmptyInstrumentRemainsSilentTargetWithCommonRange()
+    public void ExplicitlySelectedBoundEmptyInstrumentRemainsASilentTarget()
     {
         MidoraProject project = AudioRenderTestProject.Create(("Audible", 192, 60));
         EventInstrument emptyInstrument = new(project)
@@ -190,21 +180,15 @@ public sealed class AudioRenderCompilationCoordinatorTests
         AudioRenderCompilationResult result = new AudioRenderCompilationCoordinator(compiler).Compile(new()
         {
             Project = project,
-            Mode = AudioRenderMode.PerLogicalTrack
+            SelectedTrackIds = new HashSet<MidoraId> { silentTrack.Id }
         });
 
         Assert.True(result.HasRenderableOutput);
-        Assert.Equal(2, result.Items.Count);
-        AudioRenderCompilationItem silent = Assert.Single(result.Items, value =>
-            value.Track?.TrackId == silentTrack.Id);
-        Assert.True(
-            silent.Succeeded,
-            string.Join(" | ", silent.Diagnostics.Select(value =>
-                $"{value.Code}:{value.Severity}:{value.Message}")));
-        Assert.Equal(result.EndTick, silent.CompiledResult.EndTick);
-        Assert.DoesNotContain(silent.CompiledResult.Events.ToArray(), value =>
+        var silent = Assert.IsType<CanonicalCompiledResult>(result.CompiledResult);
+        Assert.Equal(384, silent.EndTick);
+        Assert.DoesNotContain(silent.Events.ToArray(), value =>
             value.Role is CanonicalEventRole.NoteOn or CanonicalEventRole.NoteOff);
-        Assert.Single(silent.CompiledResult.Allocations.ToArray());
+        Assert.Equal(silentTrack.Id, Assert.Single(silent.Allocations.ToArray()).TrackId);
         Assert.Contains(silent.Diagnostics, value =>
             value.Code == "MIDORA1225"
             && value.Severity == DiagnosticSeverity.Info
@@ -222,12 +206,11 @@ public sealed class AudioRenderCompilationCoordinatorTests
         AudioRenderCompilationResult result = new AudioRenderCompilationCoordinator(compiler).Compile(new()
         {
             Project = project,
-            Mode = AudioRenderMode.PerLogicalTrack,
             SelectedTrackIds = new HashSet<MidoraId> { track.Id }
         });
 
         Assert.False(result.HasRenderableOutput);
-        Assert.Empty(result.Items);
+        Assert.Null(result.CompiledResult);
         Assert.Contains(result.Diagnostics, value => value.Code == "MIDORA-AUDIO-RENDER-NO-TARGETS");
     }
 
@@ -242,23 +225,20 @@ public sealed class AudioRenderCompilationCoordinatorTests
         foreach (var wrong in new[] { healthy.Id, project.AllocateStableId() })
         {
             usage.EventInstrumentId = wrong;
-            foreach (var mode in new[] { AudioRenderMode.WholeMix, AudioRenderMode.PerLogicalTrack })
+            var result = coordinator.Compile(new() { Project = project });
+            Assert.False(result.HasRenderableOutput);
+            Assert.True(result.HasGlobalError);
+            Assert.Contains(result.Diagnostics, d => d.Code == "MIDORA1303" && d.TrackId == broken.Id);
+            Assert.DoesNotContain(result.Diagnostics, d => d.Code is "MIDORA-AUDIO-RENDER-TRACK-UNBOUND"
+                or "MIDORA-AUDIO-RENDER-EMPTY-RANGE");
+            Assert.Contains(result.CompiledResult!.Diagnostics, d =>
+                d.Code == "MIDORA1303" && d.Source.EventInstrumentUsageId == usage.Id);
+            var selected = coordinator.Compile(new()
             {
-                var result = coordinator.Compile(new() { Project = project, Mode = mode });
-                Assert.False(result.HasRenderableOutput);
-                Assert.True(result.HasGlobalError);
-                Assert.Contains(result.Diagnostics, d => d.Code == "MIDORA1303" && d.TrackId == broken.Id);
-                Assert.DoesNotContain(result.Diagnostics, d => d.Code is "MIDORA-AUDIO-RENDER-TRACK-UNBOUND"
-                    or "MIDORA-AUDIO-RENDER-EMPTY-RANGE");
-                Assert.Contains(result.Items.SelectMany(i => i.Diagnostics), d =>
-                    d.Code == "MIDORA1303" && d.Source.EventInstrumentUsageId == usage.Id);
-                var selected = coordinator.Compile(new()
-                {
-                    Project = project, Mode = mode, SelectedTrackIds = new HashSet<MidoraId> { healthy.Id }
-                });
-                Assert.True(selected.HasRenderableOutput);
-                Assert.Single(selected.Items);
-            }
+                Project = project, SelectedTrackIds = new HashSet<MidoraId> { healthy.Id }
+            });
+            Assert.True(selected.HasRenderableOutput);
+            Assert.Single(selected.CompiledResult!.Context.IncludedTrackIds.ToArray());
         }
     }
 
@@ -275,21 +255,16 @@ public sealed class AudioRenderCompilationCoordinatorTests
 
         using var compiler = new MidoraCompiler();
         var coordinator = new AudioRenderCompilationCoordinator(compiler);
-        foreach (var mode in new[] { AudioRenderMode.WholeMix, AudioRenderMode.PerLogicalTrack })
-        {
-            var result = coordinator.Compile(new() { Project = project, Mode = mode });
-            Assert.True(result.HasGlobalError);
-            Assert.False(result.HasRenderableOutput);
-            Assert.Contains(result.Diagnostics, d => d.Code == code);
-            Assert.Contains(result.Items.SelectMany(item => item.Diagnostics), d =>
-                d.Code == code && d.Source.EventInstrumentUsageId == usage.Id);
-        }
+        var result = coordinator.Compile(new() { Project = project });
+        Assert.True(result.HasGlobalError);
+        Assert.False(result.HasRenderableOutput);
+        Assert.Contains(result.Diagnostics, d => d.Code == code);
+        Assert.Contains(result.CompiledResult!.Diagnostics, d =>
+            d.Code == code && d.Source.EventInstrumentUsageId == usage.Id);
     }
 
-    [Theory]
-    [InlineData(AudioRenderMode.WholeMix)]
-    [InlineData(AudioRenderMode.PerLogicalTrack)]
-    public void DamagedUsageBlocksItsOutputButIsNotAnUnboundShell(AudioRenderMode mode)
+    [Fact]
+    public void DamagedUsageBlocksTheMixButIsNotAnUnboundShell()
     {
         using MidoraProject project = AudioRenderTestProject.Create(("Healthy", 192, 60), ("Damaged", 192, 68));
         LogicalTrack damaged = project.Tracks[1];
@@ -298,16 +273,15 @@ public sealed class AudioRenderCompilationCoordinatorTests
         project.DamagedEventInstrumentUsages.Add(new(
             usage.Id, "Damaged", "usage.pb", "Invalid protobuf", 1, usage.EventInstrumentId));
         using MidoraCompiler compiler = new();
-        var result = new AudioRenderCompilationCoordinator(compiler).Compile(new() { Project = project, Mode = mode });
-        bool individual = mode == AudioRenderMode.PerLogicalTrack;
-        Assert.Equal(individual, result.HasRenderableOutput);
-        Assert.Equal(individual ? 2 : 1, result.Items.Count);
-        var item = Assert.Single(result.Items, i => !i.Succeeded);
+        var result = new AudioRenderCompilationCoordinator(compiler).Compile(new() { Project = project });
+        Assert.False(result.HasRenderableOutput);
+        var item = Assert.IsType<CanonicalCompiledResult>(result.CompiledResult);
+        Assert.False(item.IsConsumable);
         Assert.Contains(item.Diagnostics, d => d.Code == "MIDORA1305" && d.Source.TrackId == damaged.Id
             && d.Source.EventInstrumentUsageId == usage.Id);
         Assert.DoesNotContain(result.Diagnostics, d => d.Code is "MIDORA-AUDIO-RENDER-TRACK-UNBOUND"
             or "MIDORA-AUDIO-RENDER-EMPTY-RANGE");
-        if (!individual) Assert.Contains(result.Diagnostics, d => d.Code == "MIDORA1305" && d.TrackId == damaged.Id);
+        Assert.Contains(result.Diagnostics, d => d.Code == "MIDORA1305" && d.TrackId == damaged.Id);
     }
 
     [Fact]
@@ -329,7 +303,6 @@ public sealed class AudioRenderCompilationCoordinatorTests
         AudioRenderCompilationResult result = new AudioRenderCompilationCoordinator(compiler).Compile(new()
         {
             Project = project,
-            Mode = AudioRenderMode.WholeMix,
             SelectedTrackIds = new HashSet<MidoraId>
             {
                 project.Tracks[0].Id,
@@ -337,10 +310,10 @@ public sealed class AudioRenderCompilationCoordinatorTests
             }
         });
 
-        AudioRenderCompilationItem item = Assert.Single(result.Items);
-        Assert.False(item.Succeeded);
+        var item = Assert.IsType<CanonicalCompiledResult>(result.CompiledResult);
+        Assert.False(item.IsConsumable);
         Assert.False(result.HasRenderableOutput);
-        Assert.Contains(result.Tracks, value => value.TrackId == damagedTrack.Id && value.Participates);
+        Assert.Contains(damagedTrack.Id, item.Context.IncludedTrackIds.ToArray());
         Assert.Contains(item.Diagnostics, value =>
             value.Code == "MIDORA1305"
             && value.Severity == DiagnosticSeverity.Error
@@ -349,46 +322,14 @@ public sealed class AudioRenderCompilationCoordinatorTests
         Assert.DoesNotContain(result.Diagnostics, value =>
             value.Code == "MIDORA-AUDIO-RENDER-TRACK-UNBOUND"
             && value.TrackId == damagedTrack.Id);
-    }
 
-    [Fact]
-    public void PerTrackRecordsDamagedInstrumentBindingFailureAndKeepsHealthyOutput()
-    {
-        MidoraProject project = AudioRenderTestProject.Create(("Healthy", 192, 60));
-        MidoraId damagedInstrumentId = project.AllocateStableId();
-        project.DamagedEventInstruments.Add(new(
-            damagedInstrumentId,
-            "Damaged",
-            "event-instruments/damaged.pb",
-            "Invalid protobuf",
-            1));
-        LogicalTrack damagedTrack = CreateDamagedTrack(project, damagedInstrumentId);
-        project.Tracks.Add(damagedTrack);
-        project.ArrangementTracks.Add(new(ArrangementTrackKind.LogicalTrack, damagedTrack.Id));
-        using MidoraCompiler compiler = new();
-
-        AudioRenderCompilationResult result = new AudioRenderCompilationCoordinator(compiler).Compile(new()
+        var healthy = new AudioRenderCompilationCoordinator(compiler).Compile(new()
         {
             Project = project,
-            Mode = AudioRenderMode.PerLogicalTrack,
-            SelectedTrackIds = new HashSet<MidoraId>
-            {
-                project.Tracks[0].Id,
-                damagedTrack.Id
-            }
+            SelectedTrackIds = new HashSet<MidoraId> { project.Tracks[0].Id }
         });
-
-        Assert.True(result.HasRenderableOutput);
-        Assert.Equal(2, result.Items.Count);
-        Assert.True(Assert.Single(result.Items, value =>
-            value.Track?.TrackId == project.Tracks[0].Id).Succeeded);
-        AudioRenderCompilationItem damaged = Assert.Single(result.Items, value =>
-            value.Track?.TrackId == damagedTrack.Id);
-        Assert.False(damaged.Succeeded);
-        Assert.Contains(damaged.Diagnostics, value =>
-            value.Code == "MIDORA1305"
-            && value.Severity == DiagnosticSeverity.Error
-            && value.Source.TrackId == damagedTrack.Id);
+        Assert.True(healthy.HasRenderableOutput);
+        Assert.DoesNotContain(healthy.CompiledResult!.Diagnostics, value => value.Source.TrackId == damagedTrack.Id);
     }
 
     [Fact]
@@ -413,14 +354,14 @@ public sealed class AudioRenderCompilationCoordinatorTests
         AudioRenderCompilationCoordinator coordinator = new(compiler);
         foreach (bool both in new[] { true, false, true })
         {
-            var item = Assert.Single(coordinator.Compile(new()
+            var item = coordinator.Compile(new()
             {
-                Project = p, Mode = AudioRenderMode.WholeMix, StartTick = 96, EndTick = 150,
+                Project = p, StartTick = 96, EndTick = 150,
                 SelectedTrackIds = both ? new HashSet<MidoraId> { selectors.Id, data.Id }
                     : new HashSet<MidoraId> { data.Id }
-            }).Items);
-            Assert.True(item.Succeeded, string.Join("\n", item.Diagnostics));
-            var messages = item.CompiledResult.QueryEventPages(96, 97).SelectMany(p => p.Items)
+            });
+            Assert.True(item.HasRenderableOutput, string.Join("\n", item.Diagnostics));
+            var messages = item.CompiledResult!.QueryEventPages(96, 97).SelectMany(p => p.Items)
                 .Where(e => e.Message.MessageType == Midora.Midi.MidiMessageType.ControlChange
                     && e.Message.Byte1 is 101 or 100 or 6 or 38).ToArray();
             Assert.Equal(both ? new[] { "101:0", "100:0", "6:48", "38:21" } : ["38:21"],
@@ -440,7 +381,6 @@ public sealed class AudioRenderCompilationCoordinatorTests
         _ = Assert.Throws<ArgumentOutOfRangeException>(() => coordinator.Compile(new()
         {
             Project = project,
-            Mode = AudioRenderMode.WholeMix,
             StartTick = 100,
             EndTick = 100
         }));

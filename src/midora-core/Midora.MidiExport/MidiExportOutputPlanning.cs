@@ -5,9 +5,9 @@ namespace Midora.MidiExport;
 
 public enum MidiExportMode
 {
-    WholeProject,
-    PerLogicalTrack,
-    PerPort
+    WholeProject = 0,
+    // Do not reinterpret the retired value 1 as a port export.
+    PerPort = 2
 }
 
 public sealed record MidiExportPlannedTarget(
@@ -60,19 +60,6 @@ public static class MidiExportOutputPlanner
             InitialReleaseOutputNaming.PlanWholeProjectMidi(
                 projectName,
                 currentProjectFileStem,
-                includeReadme));
-
-    public static MidiExportFrozenOutputPlan PlanLogicalTracks(
-        string outputDirectory,
-        IEnumerable<LogicalTrackOutputName> selectedTracks,
-        int totalProjectTrackCount,
-        bool includeReadme) =>
-        Freeze(
-            MidiExportMode.PerLogicalTrack,
-            outputDirectory,
-            InitialReleaseOutputNaming.PlanLogicalTrackMidi(
-                selectedTracks,
-                totalProjectTrackCount,
                 includeReadme));
 
     public static MidiExportFrozenOutputPlan PlanPorts(

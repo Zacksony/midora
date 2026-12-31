@@ -2,7 +2,6 @@ using System.Text;
 using Midora.Compiler;
 using Midora.Domain;
 using Midora.Midi;
-using Midora.OutputPlanning;
 
 namespace Midora.MidiExport.Tests;
 
@@ -13,8 +12,6 @@ public sealed class MidiExportEncodingBoundaryTests
     [Theory]
     [InlineData(MidiExportMode.WholeProject, false)]
     [InlineData(MidiExportMode.WholeProject, true)]
-    [InlineData(MidiExportMode.PerLogicalTrack, false)]
-    [InlineData(MidiExportMode.PerLogicalTrack, true)]
     [InlineData(MidiExportMode.PerPort, false)]
     [InlineData(MidiExportMode.PerPort, true)]
     public async Task AllModesKeepNonzeroOriginAndPublishOneSeparatePaddingSummary(MidiExportMode mode, bool readme)
@@ -42,9 +39,8 @@ public sealed class MidiExportEncodingBoundaryTests
         var plan = mode switch
         {
             MidiExportMode.WholeProject => MidiExportOutputPlanner.PlanWholeProject(directory.Output, "Song", null, readme),
-            MidiExportMode.PerLogicalTrack => MidiExportOutputPlanner.PlanLogicalTracks(directory.Output,
-                [new LogicalTrackOutputName(track.Id.ToString(), 1, track.Name)], 1, readme),
-            _ => MidiExportOutputPlanner.PlanPorts(directory.Output, [1], readme)
+            MidiExportMode.PerPort => MidiExportOutputPlanner.PlanPorts(directory.Output, [1], readme),
+            _ => throw new ArgumentOutOfRangeException(nameof(mode))
         };
         var request = new MidiExportTaskRequest
         {

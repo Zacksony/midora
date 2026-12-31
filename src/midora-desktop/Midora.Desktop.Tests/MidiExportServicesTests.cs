@@ -78,6 +78,36 @@ public sealed class MidiExportServicesTests
         Assert.True(prepared.OutputPlan.Targets.Single().ExistedAtFreeze);
     }
 
+    [Theory]
+    [InlineData(MidiExportMode.WholeProject)]
+    [InlineData(MidiExportMode.PerPort)]
+    public void BothExportModesAcceptTheSameMixedAndSingleTrackSelections(MidiExportMode mode)
+    {
+        using TemporaryDirectory temporary = new();
+        using MidoraProject project = CreateProject();
+        MidiChannelRoot root = new(project) { Name = "Root", RoutingMode = MidiChannelRootRoutingMode.Auto };
+        PureMidiTrack midi = new(project) { Name = "MIDI", MidiChannelRootId = root.Id };
+        MidiSegment segment = new(project) { LengthTicks = 192 };
+        segment.Notes.Add(new(project) { LengthTicks = 96, Key = 70, NoteOnVelocity = 80 });
+        midi.Segments.Add(segment);
+        ProjectGraphConstruction.AddPureMidiTrack(project, root, midi, addRoot: true);
+
+        var rows = TrackSelectionRow.ForExport(project);
+        Assert.Equal([project.Tracks[0].Id, midi.Id], rows.Select(row => row.Id));
+        Assert.All(rows, row => Assert.True(row.IsSelected));
+        foreach (MidoraId? only in new MidoraId?[] { null, midi.Id, project.Tracks[0].Id })
+        {
+            foreach (var row in rows) row.IsSelected = only is null || row.Id == only;
+            var ids = rows.Where(row => row.IsSelected).Select(row => row.Id).ToHashSet();
+            var prepared = DesktopMidiExportService.Prepare(project, null, null, null, new(
+                mode, MidiExportRoutingStrategy.Preserve, temporary.Path, 0, null,
+                IncludeReadme: false, TreatWarningsAsErrors: false, SelectedTrackIds: ids));
+            Assert.True(prepared.Succeeded, string.Join("\n", prepared.Compilation.Diagnostics));
+            Assert.True(ids.SetEquals(prepared.Compilation.Tracks.Where(t => t.Participates).Select(t => t.TrackId)));
+            Assert.Single(prepared.OutputPlan.Targets);
+        }
+    }
+
     private static MidoraProject CreateProject()
     {
         MidoraProject project = new(192);

@@ -1,13 +1,9 @@
 using System.Collections.ObjectModel;
-using Midora.Domain;
 using Midora.OutputPlanning;
 
 namespace Midora.AudioRender;
 
 public sealed record AudioRenderPlannedTarget(
-    string SourceKey,
-    MidoraId TrackId,
-    long SourceOrder,
     string FileName,
     string FullPath,
     bool ExistedAtFreeze);
@@ -15,26 +11,17 @@ public sealed record AudioRenderPlannedTarget(
 public sealed class AudioRenderFrozenOutputPlan
 {
     internal AudioRenderFrozenOutputPlan(
-        AudioRenderMode mode,
-        string outputDirectory,
-        bool outputDirectoryExistedAtFreeze,
-        AudioRenderPlannedTarget[] targets,
+        AudioRenderPlannedTarget? target,
         AudioRenderDiagnostic[] diagnostics)
     {
-        Mode = mode;
-        OutputDirectory = outputDirectory;
-        OutputDirectoryExistedAtFreeze = outputDirectoryExistedAtFreeze;
-        Targets = Array.AsReadOnly(targets);
+        Target = target;
         Diagnostics = Array.AsReadOnly(diagnostics);
     }
 
-    public AudioRenderMode Mode { get; }
-    public string OutputDirectory { get; }
-    public bool OutputDirectoryExistedAtFreeze { get; }
-    public ReadOnlyCollection<AudioRenderPlannedTarget> Targets { get; }
+    public AudioRenderPlannedTarget? Target { get; }
     public ReadOnlyCollection<AudioRenderDiagnostic> Diagnostics { get; }
-    public bool Succeeded => Diagnostics.All(value => value.Severity != AudioRenderDiagnosticSeverity.Error);
-    public bool RequiresOverwriteAuthorization => Targets.Any(value => value.ExistedAtFreeze);
+    public bool Succeeded => Target is not null && Diagnostics.All(value => value.Severity != AudioRenderDiagnosticSeverity.Error);
+    public bool RequiresOverwriteAuthorization => Target is { ExistedAtFreeze: true };
 }
 
 public static class AudioRenderOutputPlanner
@@ -72,7 +59,7 @@ public static class AudioRenderOutputPlanner
             or PathTooLongException)
         {
             diagnostics.Add(Error(exception.Message));
-            return new(AudioRenderMode.WholeMix, targetFilePath, false, [], diagnostics.ToArray());
+            return new(null, diagnostics.ToArray());
         }
 
         string extension = Path.GetExtension(normalizedInput);
@@ -99,111 +86,16 @@ public static class AudioRenderOutputPlanner
             value.SourceKey)));
         if (!legalized.Succeeded)
         {
-            return new(
-                AudioRenderMode.WholeMix,
-                directory,
-                Directory.Exists(directory),
-                [],
-                diagnostics.ToArray());
+            return new(null, diagnostics.ToArray());
         }
 
         string finalPath = Path.Combine(directory, legalized.Targets[0].FileName);
         ValidateTarget(finalPath, forbiddenTargetPaths, diagnostics, AudioRenderCompilationCoordinator.WholeMixSourceKey);
         AudioRenderPlannedTarget target = new(
-            AudioRenderCompilationCoordinator.WholeMixSourceKey,
-            default,
-            0,
             legalized.Targets[0].FileName,
             finalPath,
             File.Exists(finalPath));
-        return new(
-            AudioRenderMode.WholeMix,
-            directory,
-            Directory.Exists(directory),
-            [target],
-            diagnostics.ToArray());
-    }
-
-    public static AudioRenderFrozenOutputPlan PlanLogicalTracks(
-        string outputDirectory,
-        IEnumerable<AudioRenderTrackSnapshot> tracks,
-        int totalProjectTrackCount,
-        IEnumerable<string>? forbiddenTargetPaths = null)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(outputDirectory);
-        ArgumentNullException.ThrowIfNull(tracks);
-        AudioRenderTrackSnapshot[] materialized = tracks
-            .Where(value => value.Participates)
-            .OrderBy(value => value.ProjectDisplayOrder)
-            .ToArray();
-        OutputFileNamePlan names = InitialReleaseOutputNaming.PlanLogicalTrackAudio(
-            materialized.Select(value => new LogicalTrackOutputName(
-                value.StableSourceKey,
-                value.ProjectDisplayOrder,
-                value.DisplayName)),
-            totalProjectTrackCount);
-        List<AudioRenderDiagnostic> diagnostics = names.Diagnostics
-            .Select(value => new AudioRenderDiagnostic(
-                value.Code,
-                AudioRenderDiagnosticSeverity.Error,
-                value.Message,
-                value.SourceKey))
-            .ToList();
-        string directory;
-        try
-        {
-            directory = Path.GetFullPath(outputDirectory);
-        }
-        catch (Exception exception) when (exception is ArgumentException
-            or NotSupportedException
-            or PathTooLongException)
-        {
-            diagnostics.Add(Error(exception.Message));
-            return new(AudioRenderMode.PerLogicalTrack, outputDirectory, false, [], diagnostics.ToArray());
-        }
-
-        if (File.Exists(directory))
-        {
-            diagnostics.Add(Error("The Per Logical Track output directory is an existing file."));
-        }
-        if (!names.Succeeded)
-        {
-            return new(
-                AudioRenderMode.PerLogicalTrack,
-                directory,
-                Directory.Exists(directory),
-                [],
-                diagnostics.ToArray());
-        }
-
-        Dictionary<string, AudioRenderTrackSnapshot> byPlannerKey = materialized.ToDictionary(
-            value => "logical-track:" + value.StableSourceKey,
-            StringComparer.Ordinal);
-        List<AudioRenderPlannedTarget> targets = [];
-        foreach (PlannedOutputFileName name in names.Targets)
-        {
-            AudioRenderTrackSnapshot track = byPlannerKey[name.SourceKey];
-            string finalPath = Path.Combine(directory, name.FileName);
-            ValidateTarget(finalPath, forbiddenTargetPaths, diagnostics, track.StableSourceKey);
-            targets.Add(new(
-                track.StableSourceKey,
-                track.TrackId,
-                name.SourceOrder,
-                name.FileName,
-                finalPath,
-                File.Exists(finalPath)));
-        }
-        if (targets.Count == 0)
-        {
-            diagnostics.Add(Error("The audio render output plan has no valid WAV target."));
-        }
-
-        return new(
-            AudioRenderMode.PerLogicalTrack,
-            directory,
-            Directory.Exists(directory),
-            targets.ToArray(),
-            diagnostics.ToArray());
+        return new(target, diagnostics.ToArray());
     }
 
     private static void ValidateTarget(
