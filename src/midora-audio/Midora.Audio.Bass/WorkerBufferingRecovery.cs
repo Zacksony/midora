@@ -39,7 +39,8 @@ internal sealed class WorkerBufferingRecovery
     }
 
     private bool IsSuperseded() => _control.HasPendingStopCommand()
-        || (_monitoringReplacesFuture && _control.HasPendingMonitoringCommand());
+        || (_monitoringReplacesFuture && _control.HasPendingMonitoringCommand(
+            _renderer is null ? default : _renderer.NoteFreeSources));
 
     // False leaves Stop / Monitoring in the command ring for the usual
     // cancellation path. A stale request cannot unlock a subsequent latch.

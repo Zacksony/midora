@@ -633,6 +633,7 @@ public static class Program
             segmentProducerConcurrency,
             cacheReadManifestPath,
             persistentSoundFont);
+        renderer.PrepareMonitoringContinuation(rollingPreparationEnabled, renderAheadMilliseconds);
         using PlaybackSpanRenderSource? playbackSpanSource =
             playbackSpanCacheStagingPath is null
                 ? null
@@ -778,10 +779,8 @@ public static class Program
         control.PublishPrepared(expectedSampleRate, checked((int)output.ActualBufferFrameCount));
         MidiMonitoringCommand[] monitoringCommandBatch =
             new MidiMonitoringCommand[SharedAudioWorkerControl.CommandCapacity];
-        bool requiresMonitoringColdStart = rollingSource is not null
-            || plan.EventStreamDescriptor is not null;
         WorkerBufferingRecovery recovery = new(
-            control, ring, renderWorker, recoverySource, recoveryStorageFailure, requiresMonitoringColdStart, renderer);
+            control, ring, renderWorker, recoverySource, recoveryStorageFailure, true, renderer);
         owner?.ThrowIfExited(force: true);
         if (CancelBeforeOutput()) return 0;
         output.Start();
@@ -893,6 +892,12 @@ public static class Program
                     throw new InvalidDataException("The shared audio command kind is invalid.");
                 }
 
+                // Do not interrupt WASAPI or invalidate hot PCM for a batch
+                // proven to affect only non-note sources. Keep the IPC batch
+                // and its capacity checks identical regardless of eligibility.
+                if (!renderer.RequiresMonitoringReplacement(
+                        monitoringCommandBatch.AsSpan(0, pendingMonitoringCommandCount)))
+                    continue;
                 if (!TryCollectMonitoringCommandsUntilQuiescent(
                         control,
                         monitoringCommandBatch,
@@ -903,165 +908,118 @@ public static class Program
                 {
                     break;
                 }
-                if (requiresMonitoringColdStart)
+                // Mute/Solo is an audible-timeline replacement, not merely a
+                // producer-future replacement. Stop and reset WASAPI first so
+                // PCM already submitted to the endpoint cannot leak after the
+                // monitoring command. Rebuild from the best observable audible
+                // frontier, then restart output only after the new generation is
+                // prepared.
+                long consumerFrontierFrame = output.StopAndResetBufferedOutput();
+                drain = default;
+                // Intentional replacement is not an underrun: expose the
+                // actual start, not the old prepared or private cursor.
+                control.PublishRuntimeStatus(
+                    AudioWorkerState.MonitoringRebuild, consumerFrontierFrame, consumerFrontierFrame,
+                    ring.UnderrunCount, output.CallbackAllocatedBytes,
+                    GetRenderingAllocatedBytes(renderWorker, rollingSource, renderer));
+                bool outerProducerPaused = false;
+                try
                 {
-                    // Mute/Solo is an audible-timeline replacement, not merely a
-                    // producer-future replacement. Stop and reset WASAPI first so
-                    // PCM already submitted to the endpoint cannot leak after the
-                    // monitoring command. Rebuild from the best observable audible
-                    // frontier, then restart output only after the new generation is
-                    // prepared.
-                    long consumerFrontierFrame = output.StopAndResetBufferedOutput();
-                    drain = default;
-                    bool outerProducerPaused = false;
-                    try
+                    if (!renderWorker.TryPauseAtProducerFrontier(
+                            TimeSpan.FromSeconds(5),
+                            stopCommandPending))
                     {
-                        if (!renderWorker.TryPauseAtProducerFrontier(
-                                TimeSpan.FromSeconds(5),
-                                stopCommandPending))
-                        {
-                            ConsumePrioritizedStop(
-                                control,
-                                ref stopRequested,
-                                ref flushOnStop);
-                            break;
-                        }
-                        outerProducerPaused = true;
+                        ConsumePrioritizedStop(
+                            control,
+                            ref stopRequested,
+                            ref flushOnStop);
+                        break;
+                    }
+                    outerProducerPaused = true;
 
-                        while (!stopRequested)
+                    while (!stopRequested)
+                    {
+                        try
                         {
-                            try
+                            ring.ResetAtFramePosition(consumerFrontierFrame);
+                            recoverySource?.DiscardPreparedRecoveryForMonitoring();
+                            ReadOnlySpan<MidiMonitoringCommand> pendingCommands =
+                                monitoringCommandBatch.AsSpan(
+                                    0,
+                                    pendingMonitoringCommandCount);
+                            bool resetCompleted;
+                            if (rollingSource is not null)
                             {
-                                ring.ResetAtFramePosition(consumerFrontierFrame);
-                                recoverySource?.DiscardPreparedRecoveryForMonitoring();
-                                ReadOnlySpan<MidiMonitoringCommand> pendingCommands =
-                                    monitoringCommandBatch.AsSpan(
-                                        0,
-                                        pendingMonitoringCommandCount);
-                                bool resetCompleted;
-                                if (rollingSource is not null)
+                                resetCompleted = rollingSource.TryResetForMonitoringColdStart(
+                                    consumerFrontierFrame,
+                                    TimeSpan.FromSeconds(5),
+                                    pendingCommands,
+                                    stopCommandPending);
+                            }
+                            else
+                            {
+                                if (stopCommandPending())
                                 {
-                                    resetCompleted = rollingSource.TryResetForMonitoringColdStart(
+                                    resetCompleted = false;
+                                }
+                                else if (unpreparedRenderSource is IMonitoringResettableRenderSource resettable)
+                                {
+                                    resettable.ResetForMonitoringColdStart(
                                         consumerFrontierFrame,
-                                        TimeSpan.FromSeconds(5),
-                                        pendingCommands,
-                                        stopCommandPending);
+                                        pendingCommands);
+                                    renderer.BeginDirectMonitoringTransition();
+                                    resetCompleted = true;
                                 }
                                 else
                                 {
-                                    if (stopCommandPending())
-                                    {
-                                        resetCompleted = false;
-                                    }
-                                    else if (unpreparedRenderSource is IMonitoringResettableRenderSource resettable)
-                                    {
-                                        resettable.ResetForMonitoringColdStart(
-                                            consumerFrontierFrame,
-                                            pendingCommands);
-                                        resetCompleted = true;
-                                    }
-                                    else
-                                    {
-                                        throw new InvalidOperationException(
-                                            "The streamed MIDI event renderer cannot perform a monitoring cold start.");
-                                    }
-                                }
-                                if (!resetCompleted)
-                                {
-                                    ConsumePrioritizedStop(
-                                        control,
-                                        ref stopRequested,
-                                        ref flushOnStop);
-                                    break;
-                                }
-                                renderWorker.RestartGenerationAtPausedFrontier();
-                            }
-                            finally
-                            {
-                                if (outerProducerPaused)
-                                {
-                                    renderWorker.ResumeFromProducerFrontier();
-                                    outerProducerPaused = false;
+                                    throw new InvalidOperationException(
+                                        "The streamed MIDI event renderer cannot perform a monitoring cold start.");
                                 }
                             }
-                            if (stopRequested)
+                            if (!resetCompleted)
                             {
-                                break;
-                            }
-
-                            // Mute/Solo may change again while this generation is
-                            // being prepared. Do not finish obsolete generations
-                            // serially: pause at the same audible frontier and fold
-                            // the newer ordered batch into the next replacement.
-                            bool superseded = false;
-                            long refillDeadline = Environment.TickCount64 + 30_000;
-                            while (ring.AvailableFrameCount < prefillThreshold
-                                && !ring.ProducerCompleted
-                                && !ring.ProducerFaulted)
-                            {
-                                if (control.TryDequeuePendingStop(out bool resetStopFlush))
-                                {
-                                    stopRequested = true;
-                                    flushOnStop = resetStopFlush;
-                                    break;
-                                }
-                                if (!renderer.HasPendingMonitoringCommands
-                                    && WorkerMonitoringBatch.TryCollect(
-                                        control, monitoringCommandBatch, ref pendingMonitoringCommandCount,
-                                        ring.UnderrunCount, applied: true, out _))
-                                {
-                                    if (!renderWorker.TryPauseAtProducerFrontier(
-                                            TimeSpan.FromSeconds(5),
-                                            stopCommandPending))
-                                    {
-                                        ConsumePrioritizedStop(
-                                            control,
-                                            ref stopRequested,
-                                            ref flushOnStop);
-                                        break;
-                                    }
-                                    outerProducerPaused = true;
-                                    superseded = true;
-                                    break;
-                                }
-                                if (Environment.TickCount64 >= refillDeadline)
-                                {
-                                    throw new TimeoutException(
-                                        "The monitoring replacement did not refill the render-ahead buffer within 30 seconds.");
-                                }
-                                Thread.Sleep(1);
-                            }
-                            if (stopRequested)
-                            {
-                                break;
-                            }
-                            if (ring.ProducerFaulted)
-                            {
-                                throw new MidoraAudioException(
-                                    "The render-ahead producer faulted while replacing a monitoring future; "
-                                    + DescribeRenderAheadFault(renderWorker, renderer));
-                            }
-                            if (superseded)
-                            {
-                                continue;
-                            }
-
-                            // Require a short quiet interval before restarting the
-                            // endpoint. Human rapid-toggle bursts then replace one
-                            // audible future instead of repeatedly cycling WASAPI.
-                            if (!TryCollectMonitoringCommandsUntilQuiescent(
+                                ConsumePrioritizedStop(
                                     control,
-                                    monitoringCommandBatch,
-                                    ref pendingMonitoringCommandCount,
                                     ref stopRequested,
-                                    ref flushOnStop,
-                                    out bool changed,
-                                    applied: !renderer.HasPendingMonitoringCommands,
-                                    discardRecoveriesThrough: ring.UnderrunCount))
-                            {
+                                    ref flushOnStop);
                                 break;
                             }
-                            if (changed)
+                            renderWorker.RestartGenerationAtPausedFrontier();
+                        }
+                        finally
+                        {
+                            if (outerProducerPaused)
+                            {
+                                renderWorker.ResumeFromProducerFrontier();
+                                outerProducerPaused = false;
+                            }
+                        }
+                        if (stopRequested)
+                        {
+                            break;
+                        }
+
+                        // Mute/Solo may change again while this generation is
+                        // being prepared. Do not finish obsolete generations
+                        // serially: pause at the same audible frontier and fold
+                        // the newer ordered batch into the next replacement.
+                        bool superseded = false;
+                        long refillDeadline = Environment.TickCount64 + 30_000;
+                        long lastProgress = renderer.RenderPositionFrames;
+                        while (ring.AvailableFrameCount < prefillThreshold
+                            && !ring.ProducerCompleted
+                            && !ring.ProducerFaulted)
+                        {
+                            if (control.TryDequeuePendingStop(out bool resetStopFlush))
+                            {
+                                stopRequested = true;
+                                flushOnStop = resetStopFlush;
+                                break;
+                            }
+                            if (!renderer.HasPendingMonitoringCommands
+                                && WorkerMonitoringBatch.TryCollect(
+                                    control, monitoringCommandBatch, ref pendingMonitoringCommandCount,
+                                    ring.UnderrunCount, applied: true, out _))
                             {
                                 if (!renderWorker.TryPauseAtProducerFrontier(
                                         TimeSpan.FromSeconds(5),
@@ -1074,35 +1032,87 @@ public static class Program
                                     break;
                                 }
                                 outerProducerPaused = true;
-                                continue;
-                            }
-
-                            if (!TryStartOutputAndConfirmMonitoringProgress(
-                                    output,
-                                    ring,
-                                    control,
-                                    consumerFrontierFrame,
-                                    ref stopRequested,
-                                    ref flushOnStop))
-                            {
+                                superseded = true;
                                 break;
                             }
+                            long progress = renderer.RenderPositionFrames;
+                            if (progress > lastProgress)
+                            {
+                                lastProgress = progress;
+                                refillDeadline = Environment.TickCount64 + 30_000;
+                            }
+                            if (Environment.TickCount64 >= refillDeadline)
+                            {
+                                throw new TimeoutException(
+                                    "The monitoring replacement made no render progress for 30 seconds.");
+                            }
+                            Thread.Sleep(1);
+                        }
+                        if (stopRequested)
+                        {
                             break;
                         }
-                    }
-                    finally
-                    {
-                        if (outerProducerPaused)
+                        if (ring.ProducerFaulted)
                         {
-                            renderWorker.ResumeFromProducerFrontier();
+                            throw new MidoraAudioException(
+                                "The render-ahead producer faulted while replacing a monitoring future; "
+                                + DescribeRenderAheadFault(renderWorker, renderer));
                         }
+                        if (superseded)
+                        {
+                            continue;
+                        }
+
+                        // Require a short quiet interval before restarting the
+                        // endpoint. Human rapid-toggle bursts then replace one
+                        // audible future instead of repeatedly cycling WASAPI.
+                        if (!TryCollectMonitoringCommandsUntilQuiescent(
+                                control,
+                                monitoringCommandBatch,
+                                ref pendingMonitoringCommandCount,
+                                ref stopRequested,
+                                ref flushOnStop,
+                                out bool changed,
+                                applied: !renderer.HasPendingMonitoringCommands,
+                                discardRecoveriesThrough: ring.UnderrunCount))
+                        {
+                            break;
+                        }
+                        if (changed)
+                        {
+                            if (!renderWorker.TryPauseAtProducerFrontier(
+                                    TimeSpan.FromSeconds(5),
+                                    stopCommandPending))
+                            {
+                                ConsumePrioritizedStop(
+                                    control,
+                                    ref stopRequested,
+                                    ref flushOnStop);
+                                break;
+                            }
+                            outerProducerPaused = true;
+                            continue;
+                        }
+
+                        if (!TryStartOutputAndConfirmMonitoringProgress(
+                                output,
+                                ring,
+                                control,
+                                consumerFrontierFrame,
+                                ref stopRequested,
+                                ref flushOnStop))
+                        {
+                            break;
+                        }
+                        break;
                     }
                 }
-                else
+                finally
                 {
-                    playbackSpanSource?.RequestMonitoringFallback();
-                    renderer.EnqueueMonitoringCommands(
-                        monitoringCommandBatch.AsSpan(0, pendingMonitoringCommandCount));
+                    if (outerProducerPaused)
+                    {
+                        renderWorker.ResumeFromProducerFrontier();
+                    }
                 }
             }
 

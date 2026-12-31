@@ -101,7 +101,7 @@ public sealed class BassWasapiChildPlaybackBackend
 
     public long RenderPositionFrames => CurrentStatus.RenderPositionFrame;
 
-    public bool IsBuffering => CurrentStatus.State == AudioWorkerState.Buffering;
+    public bool IsBuffering => CurrentStatus.State is AudioWorkerState.Buffering or AudioWorkerState.MonitoringRebuild;
 
     public BufferingRecoveryStatus? CurrentRecovery
     {

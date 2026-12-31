@@ -261,7 +261,8 @@ public sealed class BassMidiAudioWorkerSessionPolicyTests
             plan,
             soundFontPath,
             new BassMidiRendererSettings(500, 256),
-            AudioMasterSettings.LimiterV2,
+            new AudioMasterSettings(-90f, AudioMasterSettings.LimiterCeilingV2,
+                AudioMasterSettings.LimiterReleaseMillisecondsV2, limiterEnabled: true),
             renderAheadMilliseconds: 100,
             deviceBufferRequestMilliseconds: 50,
             deviceId: null,
@@ -304,8 +305,8 @@ public sealed class BassMidiAudioWorkerSessionPolicyTests
 
         long deadline = Environment.TickCount64 + 5_000;
         AudioWorkerStatus status = session.Status;
-        while (status.PositionFrame <= positionBeforeMonitoring
-            && status.State is AudioWorkerState.Playing or AudioWorkerState.Buffering
+        while ((status.PositionFrame <= positionBeforeMonitoring || status.State == AudioWorkerState.MonitoringRebuild)
+            && status.State is AudioWorkerState.Playing or AudioWorkerState.Buffering or AudioWorkerState.MonitoringRebuild
             && Environment.TickCount64 < deadline)
         {
             Thread.Sleep(5);
@@ -368,7 +369,8 @@ public sealed class BassMidiAudioWorkerSessionPolicyTests
             plan,
             soundFontPath,
             new BassMidiRendererSettings(500, 256),
-            AudioMasterSettings.LimiterV2,
+            new AudioMasterSettings(-90f, AudioMasterSettings.LimiterCeilingV2,
+                AudioMasterSettings.LimiterReleaseMillisecondsV2, limiterEnabled: true),
             renderAheadMilliseconds: 20,
             deviceBufferRequestMilliseconds: 50,
             deviceId: null,

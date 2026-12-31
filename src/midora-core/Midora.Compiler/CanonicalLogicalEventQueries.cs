@@ -11,7 +11,7 @@ internal interface ICanonicalAudioWindowSource
     IEnumerable<CanonicalMidiRenderEventPage> QueryAudioWindow(
         long startTick, long endTick, bool includeStateAtStart, bool includeTerminal,
         IReadOnlySet<MidoraId>? demandedSources, CancellationToken cancellationToken,
-        PureMidiContentPack.EndpointReader? reader);
+        PureMidiContentPack.EndpointReader? reader, IReadOnlySet<MidoraId>? controlsOnly);
 }
 
 public sealed partial class CanonicalCompiledResult
@@ -28,8 +28,8 @@ public sealed partial class CanonicalCompiledResult
         return _pagedRenderSource?.QueryRenderPages(startTick, endTick, includeStateAtStart, cancellationToken) ?? [];
     }
 
-    // The cold monitoring path needs just the checkpoint. Requesting even
-    // one Tick of notes may materialize millions of unrelated events.
+    // Requesting even one Tick of notes to inspect a checkpoint may
+    // materialize millions of unrelated records.
     public IEnumerable<CanonicalMidiEvent> EnumerateRangeRestores(CancellationToken cancellationToken = default)
     {
         var resident = EnumerateResidentAndLogicalEvents(StartTick, StartTick, true, cancellationToken)
@@ -79,7 +79,8 @@ public sealed partial class CanonicalCompiledResult
 
     internal IEnumerable<CanonicalMidiRenderEventPage> QueryAudioEventPages(
         long startTick, long endTick, bool terminal, IReadOnlySet<MidoraId>? demandedSources,
-        CancellationToken cancellationToken, PureMidiContentPack.EndpointReader? reader)
+        CancellationToken cancellationToken, PureMidiContentPack.EndpointReader? reader,
+        IReadOnlySet<MidoraId>? controlsOnly = null)
     {
         if (startTick < StartTick || endTick > EndTick || endTick < startTick
             || (terminal ? endTick != EndTick : startTick == endTick))
@@ -89,19 +90,19 @@ public sealed partial class CanonicalCompiledResult
         // there is no second (logical) cursor to merge.
         if (_logicalEventSource is null && _pagedRenderSource is ICanonicalAudioWindowSource window)
             return window.QueryAudioWindow(startTick, endTick, !terminal && startTick == StartTick,
-                terminal, demandedSources, cancellationToken, reader);
+                terminal, demandedSources, cancellationToken, reader, controlsOnly);
         return MergePagedRenderEvents(startTick, endTick, !terminal && startTick == StartTick,
-            demandedSources, cancellationToken, terminal, reader);
+            demandedSources, cancellationToken, terminal, reader, controlsOnly);
     }
 
     private IEnumerable<CanonicalMidiRenderEventPage> MergePagedRenderEvents(
         long startTick, long endTick, bool includeStateAtStart,
         IReadOnlySet<MidoraId>? demandedSources, CancellationToken cancellationToken, bool? audioTerminal = null,
-        PureMidiContentPack.EndpointReader? reader = null)
+        PureMidiContentPack.EndpointReader? reader = null, IReadOnlySet<MidoraId>? controlsOnly = null)
     {
         bool includeEnd = audioTerminal ?? endTick == EndTick;
         IEnumerable<CanonicalMidiRenderEventPage> pure = audioTerminal.HasValue && _pagedRenderSource is ICanonicalAudioWindowSource window
-            ? window.QueryAudioWindow(startTick, endTick, includeStateAtStart, includeEnd, demandedSources, cancellationToken, reader)
+            ? window.QueryAudioWindow(startTick, endTick, includeStateAtStart, includeEnd, demandedSources, cancellationToken, reader, controlsOnly)
             : demandedSources is not null && _pagedRenderSource is ICanonicalDemandFilteredMidiRenderPageSource filtered
                 ? filtered.QueryRenderPages(startTick, endTick, includeStateAtStart, demandedSources, cancellationToken)
                 : _pagedRenderSource?.QueryRenderPages(startTick, endTick, includeStateAtStart, cancellationToken) ?? [];

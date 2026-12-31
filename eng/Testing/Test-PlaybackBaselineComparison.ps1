@@ -429,7 +429,17 @@ if($Buffers){
         Reject 'wrong cleanup channel mask' {param($r) (PlayArm $r 0).cleanupMask=65534} 'wrong terminal cleanup' -Report $Buffers
         Reject 'missing emitted record' {param($r) (PlayArm $r 0).ProducerAtStop.EmittedRecordCount--} 'wrong producer' -Report $Buffers
         Reject 'cleanup resent on all-hit play' {param($r) (PlayArm $r 1).ProducerAtStop.EmittedRecordCount=16} 'wrong producer' -Report $Buffers
-        if ((PlayArm $testReport 0).eventProtocol -eq 5) {
+        Reject 'unsupported event protocol' {param($r) (PlayArm $r 0).eventProtocol=7} 'wrong terminal cleanup' -Report $Buffers
+        if ((PlayArm $testReport 0).eventProtocol -eq 6) {
+            Reject 'legacy event exchange with new Worker' {param($r) (PlayArm $r 0).eventProtocol=5} 'mismatched event/Worker ABI' -Report $Buffers
+            Reject 'missing event exchange proof' {
+                param($r)
+                $play=PlayArm $r 0
+                $play.Remove('eventProtocol')
+                $play.Remove('cleanupMask')
+            } 'wrong terminal cleanup' -Report $Buffers
+        }
+        if ((PlayArm $testReport 0).eventProtocol -in 5,6) {
             Reject 'cold window reported skipped' {param($r) (PlayArm $r 0).ProducerAtStop.FullySuppressedWindowCount=1} 'wrong full-window suppression' -Report $Buffers
             Reject 'all-hit window reported queried' {param($r) (PlayArm $r 1).ProducerAtStop.FullySuppressedWindowCount--} 'wrong full-window suppression' -Report $Buffers
         }
@@ -519,6 +529,11 @@ if($Interrupt){
     Reject 'missing device re-selection case' {param($r) (InterruptionRow $r).Stops--} 'interruption' -Report $Interrupt
     Reject 'lost cancellation guard' {param($r) (InterruptionRow $r).aborts=0} 'interruption' -Report $Interrupt
     Reject 'omitted command timing' {param($r) (InterruptionRow $r).bumps=@(0)} 'interruption' -Report $Interrupt
+    if ((InterruptionRow (Read-PlaybackReport $Interrupt)).Contains('rebuilds')) {
+        Reject 'unexplained waiting' {param($r) (InterruptionRow $r).waiting++} 'interruption wait coverage' -Report $Interrupt
+        Reject 'negative monitoring waits' {param($r) (InterruptionRow $r).rebuilds[0]=-1} 'invalid monitoring wait' -Report $Interrupt
+        Reject 'real underrun during monitoring' {param($r) (InterruptionRow $r).Underruns++} 'missing failure evidence' -Report $Interrupt
+    }
     if ((Read-PlaybackReport $Interrupt).Contains('InterruptTimings')) {
         Reject 'wrong shutdown sample kind' {param($r) $r.InterruptTimings='?' } 'interruption timing version' -Report $Interrupt
         Reject 'omitted shutdown breakdown' {param($r) (InterruptionRow $r).Remove('releaseTime')} 'interruption timing scope' -Report $Interrupt

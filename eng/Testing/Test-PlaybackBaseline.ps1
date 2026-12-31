@@ -602,6 +602,7 @@ if (backend.Device.IsFaulted || backend.OutputDeviceSelectionRequired || Now >= 
                 Console.Error.WriteLine($"Unexpected interruption recovery: {latch}");
                 recoveryRequested = latch.UnderrunCount;
                 buffering++;
+                waiting++;
                 c.Update();
                 if (c.State is PlaybackState.Error or PlaybackState.Stopped)
                     throw new InvalidOperationException("Failed interruption recovery", c.LastError);

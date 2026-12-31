@@ -127,6 +127,8 @@ Compiler 在 canonical 编译阶段执行 Mapping Function，活动音频线程�
 
 ## 7. ADR-CORE-006：动态 Mute / Solo 与进程边界
 
+> 监听清理与恢复的历史策略由 [GP6](../audio/Midora-Audio-Backend-Architecture-Decisions.md#gp6-monitor) 接续；进程和正式结果边界不变。
+
 决定：sample-domain 计划携带去重后的 Track source table，事件只保存连续 `SourceIndex`。渲染器为每个 source 保存预分配 enabled 位；实时线程只读取位和固定容量的无锁命令批次，不读取领域模型，也不分配托管对象。
 
 禁用 source 时，播放层按当前 render frontier 向该 source 仍占用的 Channel Unit 发送精确清理（All Notes Off、All Sound Off、Reset All Controllers 及 canonical reset defaults）；重新启用时先恢复该范围起点必要的非 Note 状态，再放行未来 canonical 事件，不重触发已经越过起点的 Note。内部音频子进程使用独立控制管道传递同一固定协议，Project 和编译器不进入子进程。
@@ -456,6 +458,8 @@ Error 且 `ActiveTaskKind=None` 是无活动音频任务的静止运行时状态
 Requirement trace：输入为当前播放状态、光标、显式/Loop 范围、有效 SF2、Project 编辑锁和 backend 生命周期结果；正式输出为唯一活动 Main/Preview 任务，或完全释放任务身份/派生引用/锁且位置可恢复的 Stopped/Error。边界是零长度范围仍可 Preparing 后立即 Stopped，缺失 SF2 属于启动 admission 失败而非不可恢复 backend Error，Stop 失败不允许残留“活动任务”。状态、错误、光标、锁和 sample plan 均只属于运行时，不持久化、不修改 Project/canonical；明确非目标是自动选择其他 SF2/设备、Pause/Scrub、抢占另一播放任务或吞掉清理异常。
 
 ## 31. ADR-CORE-029（已接受）：Mute/Solo 冷恢复重路由到活动 Channel Unit
+
+> GP6 之后不再将各新增可听轨的恢复包注入执行流，见 [ADR-AUDIO-030](../audio/Midora-Audio-Backend-Architecture-Decisions.md#gp6-monitor)。
 
 决定：播放中重新启用 Track 仍使用当前 render frontier 的 Playback CompileContext 获取 RangeRestore 非 Note 状态，但不得直接使用该冷编译结果重新紧凑分配的 Port/Channel。每条恢复事件以 `TrackId + LogicalNote instance ID + SubVoiceId` 找到正在播放的原 canonical allocation，把 MIDI channel status 和 Port 改写为活动计划的 Channel Unit 后再与 EnableSource 同批发送。
 

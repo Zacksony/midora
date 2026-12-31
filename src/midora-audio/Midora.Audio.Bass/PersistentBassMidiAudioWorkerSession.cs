@@ -199,7 +199,7 @@ internal sealed class PersistentBassMidiAudioWorkerSession : IBassMidiAudioWorke
     public void EnqueueMonitoringCommands(ReadOnlySpan<MidiMonitoringCommand> commands)
     {
         RequireActiveSession();
-        _host.EnqueueMonitoringCommands(_generation, commands, _eventStreamProducer, _totalFrameCount);
+        _host.EnqueueMonitoringCommands(_generation, commands, _eventStreamProducer);
     }
 
     public long PauseHeldPreviewAtProducerFrontier(TimeSpan timeout)

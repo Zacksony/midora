@@ -351,7 +351,7 @@ Copy/Cut 仅携带显式选中的真实轨，按全局顺序保留类型、完�
 
 组监听随原身份保留，仅当操作后仍有至少两名成员（含非相邻 Fixed）。迁出新组默认全关，并入已有组沿用目标；整组换地址保留原身份的监听。清空或退为单成员前说明影响，提交后清除，删除轨道亦清除其独奏/静音。取消或失败不提前清。音乐撤销重做恢复关系，不复活已清开关或覆盖后续手动监听。旧文件单成员组按 §16.7.5 处理。
 
-运行期过滤必须按来源精确释放被过滤 Track 的活动 Note并恢复重新进入成员所需状态。不得因单个 Track Mute 对整个 Usage/Root发送CC120/Reset，不得杀死 sibling Note、卡住 producer 或无限 Buffering。
+运行期过滤必须按来源精确释放被过滤 Track 的活动 Note，保持所有有效来源的非 Note 控制（§13.10.4）。不得因单个 Track Mute 对整个 Usage/Root 发送CC120/Reset，不得杀死 sibling Note、卡住 producer 或无限 Buffering。
 
 ## 24.10 跨 Logical / Pure MIDI Note 剪贴板
 

@@ -9,9 +9,9 @@ namespace Midora.Audio.Bass.Tests;
 public sealed class SharedAudioWorkerControlTests
 {
     [Fact]
-    public void CurrentRealtimeControlAbiIsVersionTen()
+    public void CurrentRealtimeControlAbiIsVersionEleven()
     {
-        Assert.Equal(10, SharedAudioWorkerControl.ProtocolVersion);
+        Assert.Equal(11, SharedAudioWorkerControl.ProtocolVersion);
         Assert.Equal(88, System.Runtime.InteropServices.Marshal.SizeOf<AudioWorkerStatus>());
     }
 
@@ -419,6 +419,8 @@ public sealed class SharedAudioWorkerControlTests
     [InlineData(8, SharedAudioWorkerControl.CommandCapacity - 1)]
     [InlineData(4, 7)]
     [InlineData(4, 8)]
+    [InlineData(4, 9)]
+    [InlineData(4, 10)]
     [InlineData(12, 1)]
     [InlineData(24, 1)]
     [InlineData(64, 1)]

@@ -409,9 +409,11 @@ public sealed partial class SampleLifecycleTests
                 reader.Seek(frame);
                 var values = Check(frame);
                 Assert.Contains(values, item => item.IsTerminal);
-                Assert.Equal(enable && frame <= 239 * 600, values.Any(item =>
+                Assert.Equal(frame <= 239 * 600, values.Any(item =>
                     item.Scheduled.SourceIndex == track && item.Scheduled.Message.MessageType == MidiMessageType.ControlChange
                     && item.Scheduled.Message.Byte1 == 11));
+                if (!enable) Assert.DoesNotContain(values, item => item.Scheduled.SourceIndex == track
+                    && MidiRenderEventDemandSnapshot.IsNote(item.Scheduled.Message));
             }
         }
         finally { Directory.Delete(dir, recursive: true); }

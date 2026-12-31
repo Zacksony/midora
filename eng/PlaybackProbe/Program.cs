@@ -44,7 +44,9 @@ internal static class Program
                 suite,
                 repeat,
                 frequency = Stopwatch.Frequency,
-                protocol = SharedAudioWorkerControl.ProtocolVersion,
+                // A const would be inlined from ProbeReference, hiding a mismatched pair.
+                protocol = (int)typeof(SharedAudioWorkerControl)
+                    .GetField(nameof(SharedAudioWorkerControl.ProtocolVersion))!.GetRawConstantValue()!,
                 runtime = Environment.Version.ToString(),
                 os = Environment.OSVersion.VersionString,
                 architecture = RuntimeInformation.ProcessArchitecture.ToString(),

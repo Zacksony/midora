@@ -4,6 +4,195 @@ namespace Midora.Audio.Bass.Tests;
 
 public sealed class MidiRenderEventStreamProtocolTests
 {
+    [Fact]
+    public void FailedMonitoringSourceAnalysisLeavesNoEventFile()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string directory = CreateDirectory();
+        try
+        {
+            var plan = CreateCachedPlan(new FailingProofProvider(), cacheHit: false);
+            var failure = Assert.Throws<InvalidDataException>(
+                () => MidiRenderEventStreamProducer.Create(plan, directory));
+            Assert.Equal("invalid source summary", failure.Message);
+            Assert.Empty(Directory.EnumerateFiles(directory));
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    private sealed class FailingProofProvider : IMidiRenderEventPageProvider, IMidiNoteFreeRenderSources
+    {
+        public void MarkNoteFreeTracks(Span<bool> result) =>
+            throw new InvalidDataException("invalid source summary");
+
+        public IEnumerable<ScheduledPortMidiMessage> Query(
+            long startFrame, long endFrame, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("must not start producing");
+    }
+
+    [Fact]
+    public void FailedMonitoringReaderReleasesItsMappingAndFileImmediately()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string directory = CreateDirectory();
+        try
+        {
+            string name = $"midora-invalid-initial-state-{Guid.NewGuid():N}";
+            string path = Path.Combine(directory, "invalid.mres");
+            File.WriteAllBytes(path, []);
+            using (var writer = MidiRenderEventStreamControl.Create(name, 16))
+            using (var mapping = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting(name))
+            using (var view = mapping.CreateViewAccessor())
+            {
+                view.Write(24, -1L); // CommittedCount
+                Assert.Throws<InvalidDataException>(() => new MidiRenderEventStreamReader(new(name, path)));
+            }
+            using var reopened = MidiRenderEventStreamControl.Create(name, 16);
+            using var exclusively = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(5)]
+    [InlineData(7)]
+    public void RejectsEventExchangeFromIncompatiblePeer(int version)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string name = $"midora-events-{Guid.NewGuid():N}";
+        using var control = MidiRenderEventStreamControl.Create(name, 600);
+        using var peer = MidiRenderEventStreamControl.Open(name);
+        Assert.Equal(600, peer.MonitoringSourceCount);
+        using var map = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting(name);
+        using var view = map.CreateViewAccessor();
+        Assert.Equal(6, view.ReadInt32(8));
+        view.Write(8, version);
+        Assert.Throws<InvalidDataException>(() => MidiRenderEventStreamControl.Open(name));
+    }
+
+    [Fact]
+    public void WorkerPublishesCoherentRecoveryTicketsWithoutAllocatingInEitherPeer()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        const int count = 1_056;
+        string name = $"midora-recovery-{Guid.NewGuid():N}";
+        using var producer = MidiRenderEventStreamControl.Create(name, count);
+        using var worker = MidiRenderEventStreamControl.Open(name);
+        var snapshot = new MonitoringEventRequest(count);
+        long[] starts = new long[MidiRenderEventStreamControl.UnitCount];
+        long[] since = new long[count];
+        bool[] bypass = new bool[count];
+        Array.Fill(starts, 99L);
+        starts[^1] = 37;
+        since[^1] = -1;
+        bypass[^1] = true;
+        worker.RequestMonitoringGeneration(1, 99, starts, since, bypass);
+        Assert.True(producer.TryReadMonitoringRequest(2, snapshot));
+        long bytes = GC.GetAllocatedBytesForCurrentThread();
+        bool ok = true;
+        for (int i = 2; i < 258; ++i)
+        {
+            since[0] = i;
+            worker.RequestMonitoringGeneration(i, i + 100L, starts, since, bypass);
+            ok &= !producer.TryReadMonitoringRequest(i * 2 - 1, snapshot)
+                && producer.TryReadMonitoringRequest(i * 2, snapshot)
+                && snapshot.FirstFrame == 37 && snapshot.Frontier == i + 100L
+                && snapshot.Generation == i && snapshot.AudibleSince[0] == i
+                && snapshot.AudibleSince[^1] == -1 && snapshot.Bypassed[^1] == 1;
+        }
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - bytes;
+        Assert.True(ok);
+        Assert.Equal(0, allocated);
+        Assert.False(producer.TryReadMonitoringRequest(2, snapshot));
+        starts[^1] = 1_001;
+        worker.RequestMonitoringGeneration(258, 1_000, starts, since, bypass);
+        Assert.Throws<InvalidDataException>(() => producer.TryReadMonitoringRequest(516, snapshot));
+    }
+
+    [Fact]
+    public void MonitoringPastExcludesSpeculativeAndMissedKeysEvenWhenHistoryRollsOver()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string directory = CreateDirectory();
+        try
+        {
+            var plan = CreateCachedPlan(new PeriodicEventProvider(), cacheHit: false);
+            using var producer = MidiRenderEventStreamProducer.Create(plan, directory)!;
+            using var reader = new MidiRenderEventStreamReader(producer.Descriptor);
+            using var exchange = MidiRenderEventStreamControl.Open(producer.Descriptor.ControlMapName);
+            reader.RequestThrough(10_000);
+            void Check(long enabledSince, long generation, long producerStart)
+            {
+                Assert.True(SpinWait.SpinUntil(() => reader.IsCompleted || reader.IsFaulted, 5000));
+                Assert.False(reader.IsFaulted);
+                var pub = exchange.ReadPublishedState();
+                Assert.Equal(generation, pub.Generation);
+                long[] expected = Enumerable.Range(0, 10).Select(i => i * 1_000L)
+                    .Where(i => enabledSince >= 0 && i >= enabledSince).ToArray();
+                Assert.Equal(expected.Count(i => i >= producerStart), pub.RecordCount);
+                List<long> actual = [];
+                while (reader.TryDequeue(out var item)) actual.Add(item.Scheduled.SampleFrame);
+                Assert.Equal(expected, actual);
+            }
+            Check(0, 0, 0);
+            long[] starts = new long[256];
+            for (int i = 1; i <= 70; i++)
+            {
+                long cut = i * 100L;
+                long since = i < 20 ? 0 : i < 30 ? -1 : 3_000;
+                Array.Fill(starts, cut);
+                starts[0] = 0;
+                reader.SeekForMonitoring(cut, starts, [since], [true], reusePast: true);
+                Check(since, i, i <= 64 ? cut : 0);
+            }
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    [Fact]
+    public void PrivateReplayDrainsMultipleRingsWithoutPublishingTheFuturePrematurely()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        const int count = 530_003;
+        string directory = CreateDirectory();
+        try
+        {
+            var plan = CreateCachedPlan(new FutureRepeatedEventProvider(count, 500), cacheHit: false);
+            using var producer = MidiRenderEventStreamProducer.Create(plan, directory)!;
+            using var reader = new MidiRenderEventStreamReader(producer.Descriptor);
+            reader.RequestThrough(10_000);
+            for (int i = 0; i < 2; i++)
+            {
+                if (i == 1)
+                {
+                    long[] starts = new long[256];
+                    Array.Fill(starts, 1_000L);
+                    starts[0] = 100;
+                    reader.SeekForMonitoring(1_000, starts, [0L], [true], reusePast: true);
+                }
+                Assert.True(SpinWait.SpinUntil(() => reader.SafeThroughFrame == 500, 5000));
+                Assert.False(reader.IsCompleted);
+                long deadline = Environment.TickCount64 + 15_000;
+                int received = 0;
+                while (!reader.IsCompleted || reader.TryPeek(out _))
+                {
+                    Assert.False(reader.IsFaulted);
+                    Assert.True(Environment.TickCount64 < deadline);
+                    while (reader.TryDequeue(out var item))
+                    {
+                        Assert.Equal(500, item.Scheduled.SampleFrame);
+                        Assert.Equal(1 + received % 127, item.Scheduled.Message.Byte2);
+                        received++;
+                    }
+                    Thread.Yield();
+                }
+                Assert.Equal(count, received);
+            }
+            Assert.Equal(count, producer.Snapshot.EmittedRecordCount);
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(96_000)]
@@ -60,11 +249,49 @@ public sealed class MidiRenderEventStreamProtocolTests
         using var control = MidiRenderEventStreamControl.Create(name);
         using var map = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting(name);
         using var view = map.CreateViewAccessor();
-        view.Write(48, 1L); // v5: unpaired sequence write
+        view.Write(48, 1L); // v6: unpaired sequence write
         Assert.False(control.TryReadPublishedState(out _));
         Assert.Throws<OperationCanceledException>(() => control.ReadPublishedState(new CancellationToken(true)));
         view.Write(48, 2L);
         Assert.True(control.TryReadPublishedState(out _));
+    }
+
+    [Fact]
+    public async Task PendingPublicationCannotBlockMonitoringOrStop()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string name = $"midora-pending-{Guid.NewGuid():N}";
+        using var control = MidiRenderEventStreamControl.Create(name, 1);
+        using var map = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting(name);
+        using var view = map.CreateViewAccessor();
+        string path = Path.GetTempFileName();
+        try
+        {
+            using var reader = new MidiRenderEventStreamReader(new(name, path));
+            control.Publish(0, 300, false, 0, 0);
+            Assert.True(SpinWait.SpinUntil(() => reader.SafeThroughFrame == 300, 5000));
+            view.Write(48, 3L); // Producer preempted in the middle of a publication.
+            var seek = Task.Run(() => reader.SeekForMonitoring(
+                200, new long[256], [0], [false], reusePast: true));
+            try
+            {
+                await seek.WaitAsync(TimeSpan.FromSeconds(2));
+                Assert.Equal(0, reader.SafeThroughFrame);
+                Assert.False(reader.TryDequeue(out _));
+                var request = new MonitoringEventRequest(1);
+                Assert.True(control.TryReadMonitoringRequest(2, request));
+                Assert.Equal(0, request.FirstFrame); // No proof -> request fresh data.
+                Assert.Equal(1, request.Generation);
+                Assert.Equal(200, request.Frontier);
+                await Task.Run(reader.Dispose).WaitAsync(TimeSpan.FromSeconds(2));
+            }
+            finally
+            {
+                view.Write(48, 4L);
+                await seek;
+            }
+        }
+        finally { File.Delete(path); }
     }
 
     [Theory]
@@ -374,6 +601,45 @@ public sealed class MidiRenderEventStreamProtocolTests
         {
             Directory.Delete(directory, recursive: true);
         }
+    }
+
+    [Fact]
+    public void WorkerSeekSupersedesPendingRequestsAndCommitsOnlyTheNewReaderPrefix()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string directory = CreateDirectory();
+        try
+        {
+            MidiRenderPlan plan = CreateCachedPlan(new PeriodicEventProvider(), cacheHit: false);
+            using var producer = MidiRenderEventStreamProducer.Create(plan, directory)!;
+            using var reader = new MidiRenderEventStreamReader(producer.Descriptor);
+            using var exchange = MidiRenderEventStreamControl.Open(producer.Descriptor.ControlMapName);
+            reader.RequestThrough(10_000);
+            void Wait()
+            {
+                Assert.True(SpinWait.SpinUntil(() => reader.IsCompleted || reader.IsFaulted, 5000));
+                Assert.False(reader.IsFaulted);
+                Assert.Equal(10_000, reader.SafeThroughFrame);
+            }
+            Wait();
+            Assert.True(reader.TryPeek(out var first));
+            Assert.Equal(0, first.Scheduled.SampleFrame);
+            long[] starts = new long[256];
+            for (int i = 0; i < 128; i++)
+            {
+                Array.Fill(starts, 6_000L);
+                starts[0] = 1_000;
+                reader.SeekForMonitoring(6_000, starts, [(i & 1) == 0 ? -1L : 3_000], [true]);
+                if (i % 13 != 0 && i != 127) continue;
+                Wait();
+                Assert.Equal(i + 1, exchange.ReadPublishedState().Generation);
+                List<long> frames = [];
+                while (reader.TryDequeue(out var item)) frames.Add(item.Scheduled.SampleFrame);
+                if ((i & 1) == 0) Assert.Empty(frames);
+                else Assert.Equal([3_000L, 4_000, 5_000, 6_000, 7_000, 8_000, 9_000], frames);
+            }
+        }
+        finally { Directory.Delete(directory, recursive: true); }
     }
 
     [Fact]

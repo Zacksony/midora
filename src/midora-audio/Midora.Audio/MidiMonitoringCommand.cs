@@ -15,6 +15,12 @@ public readonly record struct MidiMonitoringCommand(
     MidiMessage Message,
     bool SourceEnabled)
 {
+    // A no-op may neither replace the audible future nor preempt the
+    // recovery that still owns it. Unknown sources require normal handling.
+    internal bool RequiresReplacement(ReadOnlySpan<bool> noteFreeSources) =>
+        Kind != MidiMonitoringCommandKind.SetSourceEnabled
+        || (uint)SourceIndex >= (uint)noteFreeSources.Length || !noteFreeSources[SourceIndex];
+
     public static MidiMonitoringCommand EnableSource(int sourceIndex) =>
         new(MidiMonitoringCommandKind.SetSourceEnabled, sourceIndex, 0, default, true);
 

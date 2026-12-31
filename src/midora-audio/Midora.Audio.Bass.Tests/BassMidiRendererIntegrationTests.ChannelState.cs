@@ -45,7 +45,56 @@ public sealed partial class BassMidiRendererIntegrationTests
         {
             if (pair == "EEK" && tick != 0) Assert.Equal(12u, channel[MIDI_EVENT_PITCHRANGE]);
             if (pair == "CYBER_NIGHT") Assert.Equal(tick < 768 ? 2u : 48u, channel[MIDI_EVENT_PITCHRANGE]);
-        });
+        }, MaskControls);
+
+        void MaskControls(PlaybackController player)
+        {
+            var tracks = project.PureMidiTracks.Where(t => t.Segments.Any(s =>
+                s.ChannelEvents.Count != 0 || s.OpaqueEvents.Count != 0)).ToArray();
+            Assert.NotEmpty(tracks);
+            foreach (var track in tracks) player.SetTrackMuted(track.Id, true);
+        }
+    }
+
+    [Theory, SupportedOSPlatform("windows")]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, true, true)]
+    public void MonitoringKeepsSharedControlsAcrossStartAndSeek(bool paged, bool solo, bool separate)
+    {
+        EnsureEnvironment();
+        using var project = new MidoraProject(480);
+        var b = Fragment(project, 0, 480, -1);
+        var a = Fragment(project, 0, 480, 67, separateRoot: separate);
+        b.Notes.Add(new(project) { StartTick = 240, LengthTicks = 120, Key = 60, NoteOnVelocity = 100 });
+        foreach (var (segment, tick, level, bend) in new[] { (b, 60, 20, 60), (a, 70, 35, 76) })
+        {
+            segment.ChannelEvents.Add(new(project)
+                { Tick = tick, Kind = DirectMidiChannelEventKind.ControlChange, Data1 = 11, Data2 = level });
+            segment.ChannelEvents.Add(new(project)
+                { Tick = tick, Kind = DirectMidiChannelEventKind.PitchBend, Data1 = 0, Data2 = bend, Order = 1 });
+        }
+        var dir = Directory.CreateTempSubdirectory("midora-monitoring-state-");
+        try
+        {
+            using var pack = paged ? PackFragments(project, Path.Combine(dir.FullName, "pack")) : null;
+            CheckChannelState(project, SoundFontPath, [59, 60, 69, 70, 120, 241], separate ? 2 : 1, paged,
+                (tick, state) =>
+                {
+                    if (tick < 60) return;
+                    bool lastIsA = !separate && tick >= 70;
+                    Assert.Equal(lastIsA ? 35u : 20u, state[MIDI_EVENT_EXPRESSION]);
+                    Assert.Equal((lastIsA ? 76u : 60u) * 128, state[MIDI_EVENT_PITCH]);
+                }, controller =>
+                {
+                    if (solo) controller.SetTrackSolo(project.PureMidiTracks[0].Id, true);
+                    else controller.SetTrackMuted(project.PureMidiTracks[1].Id, true);
+                });
+        }
+        finally { dir.Delete(true); }
     }
 
     [Theory, SupportedOSPlatform("windows")]
@@ -97,7 +146,7 @@ public sealed partial class BassMidiRendererIntegrationTests
                 Assert.Equal(tick < 25 ? 101u : 35u, state[MIDI_EVENT_EXPRESSION]);
                 Assert.Equal(tick < 20 ? 8u : 13u, state[MIDI_EVENT_PITCHRANGE]);
                 Assert.Equal(tick < 20 ? 8192u : 9216u, state[MIDI_EVENT_PITCH]);
-            });
+            }, controller => controller.SetTrackMuted(track.Id, true));
 
         LogicalParameterMapping Map(MidiValueTarget target)
         {
@@ -300,7 +349,8 @@ public sealed partial class BassMidiRendererIntegrationTests
     // Without the limiter's look-ahead, a pull cannot apply the next distinct event frame.
     [SupportedOSPlatform("windows")]
     private void CheckChannelState(MidoraProject project, string font, long[] ticks, int unitCount,
-        bool paged, Action<long, Dictionary<uint, uint>> check)
+        bool paged, Action<long, Dictionary<uint, uint>> check,
+        Action<PlaybackController>? configureMonitoring = null)
     {
         using var session = new ProjectCompilationSession(project, font);
         using var persistent = new PersistentBassMidiSoundFont(font);
@@ -316,6 +366,17 @@ public sealed partial class BassMidiRendererIntegrationTests
             player.Start(0);
             Decode(backend.Plan, ticks, "full");
             player.Stop();
+            if (configureMonitoring is not null)
+            {
+                var before = backend.Plan;
+                configureMonitoring(player);
+                player.Start(0);
+                Assert.False(backend.Plan.InitiallyDisabledSourceIndices.IsEmpty);
+                Decode(backend.Plan, ticks, "monitored");
+                int[] sources = backend.Plan.InitiallyDisabledSourceIndices.ToArray();
+                Decode(before, ticks, "live", sources);
+                player.Stop();
+            }
             // Alternate which path gets the first compile and run the other
             // through the same session's warm entry. Do not compare Seek only
             // against a range just prepared by Start.
@@ -357,21 +418,52 @@ public sealed partial class BassMidiRendererIntegrationTests
                 .Select(e => new ScheduledPortMidiMessage(p.ZeroBasedPortNumber, e)))
                 .Concat(plan.EventPageProvider?.Query(0, 1) ?? []).ToArray();
 
-        void Decode(MidiRenderPlan plan, long[] positions, string path)
+        void Decode(MidiRenderPlan plan, long[] positions, string path, int[]? switches = null)
         {
             Assert.Equal(paged, plan.EventPageProvider is not null);
             using var producer = MidiRenderEventStreamProducer.Create(plan, dir.FullName);
             using var renderer = new BassMidiRenderer(CrossWire(plan, dir.FullName, producer),
                 font, new(256, 256), new(0, 1, 100, limiterEnabled: false), null, 1, null, persistent);
+            // Native state is readable only at its own frontier. A Unit kept
+            // ahead while old raw frames bridge to it correctly reports FUTURE
+            // controls. Exercise its PCM separately, here force the no-ring
+            // fallback on actual changes and leave proven no-ops alone.
             long decoded = 0;
             var units = plan.Units.ToArray();
             Assert.Equal(unitCount, units.Length);
             Assert.Contains(units, unit => unit.CanonicalUnitNumber == 0);
             Assert.Equal(unitCount, renderer.UnitStreamCountForDiagnostics);
+            bool muted = false;
             foreach (long tick in positions)
             {
-                long through = path == "full" ? tempo.TickToSampleFrame(tick, 0, SampleRate) + 1 : 1;
-                AdvanceDecoder(renderer, through - decoded);
+                long through = path is "full" or "monitored" or "live"
+                    ? tempo.TickToSampleFrame(tick, 0, SampleRate) + 1 : 1;
+                long started = 0, before = renderer.PrivateFrames;
+                bool rebuild = false;
+                if (switches is not null)
+                {
+                    // The decision must follow the endpoint, not the ahead cursor.
+                    muted = !muted;
+                    var mask = switches.Select(index => muted
+                        ? MidiMonitoringCommand.DisableSource(index)
+                        : MidiMonitoringCommand.EnableSource(index)).ToArray();
+                    rebuild = renderer.RequiresMonitoringReplacement(mask);
+                    long target = rebuild ? Math.Min(plan.TotalFrameCount, through + 1024) : through - 1;
+                    // Account for normal playback up to the test location separately.
+                    // Do not charge a multi-minute forward decode to the switch itself.
+                    AdvanceDecoder(renderer, target - decoded);
+                    decoded = through - 1;
+                    started = Environment.TickCount64;
+                    if (rebuild)
+                        ((IMonitoringResettableRenderSource)renderer).ResetForMonitoringColdStart(decoded, mask);
+                }
+                try { AdvanceDecoder(renderer, through - decoded); }
+                finally
+                {
+                    if (switches is not null)
+                        _stateOutput.WriteLine($"live tick={tick} endpoint={through - 1} muted={muted} render={renderer.RenderPositionFrames} " +
+                            $"replayed={renderer.PrivateFrames - before} rebuild={rebuild} ms={Environment.TickCount64 - started}");
+                }
                 decoded = through;
                 foreach (var unit in units)
                 {
@@ -397,7 +489,7 @@ public sealed partial class BassMidiRendererIntegrationTests
         }
     }
 
-    private static unsafe void AdvanceDecoder(BassMidiRenderer renderer, long frames, float[]? capture = null)
+    private static unsafe void AdvanceDecoder(IAudioRenderSource renderer, long frames, float[]? capture = null)
     {
         long limit = Environment.TickCount64 + 30_000;
         float* scratch = stackalloc float[2 * 1024];

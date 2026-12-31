@@ -4,7 +4,7 @@ using Midora.Midi;
 
 namespace Midora.Audio;
 
-public sealed class MidiRenderEventStreamProducer : IDisposable
+public sealed partial class MidiRenderEventStreamProducer : IDisposable
 {
     private const int QuerySliceMilliseconds = 250;
     private const int WriteBatchRecordCount = 16_384;
@@ -12,6 +12,10 @@ public sealed class MidiRenderEventStreamProducer : IDisposable
     private readonly MidiRenderEventDemandState _demand;
     private readonly IRollingMidiEventReader? _reader;
     private MidiRenderEventDemandSnapshot _activeDemand;
+    private long _monitoringSequence;
+    private readonly MonitoringEventRequest _ticket;
+    private MonitoringEventRequest? _monitoring;
+    private MidiRenderEventDemandSnapshot? _historyDemand;
     private readonly MidiRenderEventStreamControl _control;
     private readonly FileStream _data;
     private readonly CancellationTokenSource _cancellation = new();
@@ -41,6 +45,7 @@ public sealed class MidiRenderEventStreamProducer : IDisposable
         _provider = provider;
         _demand = demand;
         _activeDemand = demand.Capture();
+        _ticket = new(_activeDemand.SourceCount);
         _totalFrameCount = totalFrameCount;
         _querySliceFrames = Math.Max(1, checked((long)sampleRate * QuerySliceMilliseconds / 1_000));
         _reader = (provider as IRollingMidiEventSource)?.OpenReader(_querySliceFrames);
@@ -48,26 +53,44 @@ public sealed class MidiRenderEventStreamProducer : IDisposable
         string identity = Guid.NewGuid().ToString("N");
         string dataPath = Path.Combine(directory, $"midi-events-{identity}.mres");
         string controlName = $"Midora.MidiEvents.{identity}";
-        _data = new FileStream(
-            dataPath,
-            FileMode.CreateNew,
-            FileAccess.Write,
-            FileShare.Read | FileShare.Delete,
-            1024 * 1024,
-            FileOptions.SequentialScan);
-        _control = MidiRenderEventStreamControl.Create(controlName);
-        Descriptor = new(controlName, dataPath);
-        long startupFrames = Math.Min(
-            totalFrameCount,
-            RollingAudioPreparationPolicy.MillisecondsToFrames(
-                sampleRate,
-                RollingAudioPreparationPolicy.StartupMilliseconds));
-        _control.RequestThrough(startupFrames);
-        _task = Task.Factory.StartNew(
-            Run,
-            _cancellation.Token,
-            TaskCreationOptions.LongRunning,
-            TaskScheduler.Default);
+        try
+        {
+            _data = new FileStream(
+                dataPath,
+                FileMode.CreateNew,
+                FileAccess.Write,
+                FileShare.Read | FileShare.Delete,
+                1024 * 1024,
+                FileOptions.SequentialScan);
+            _control = MidiRenderEventStreamControl.Create(controlName, _activeDemand.SourceCount);
+            if (provider is IMidiNoteFreeRenderSources proof) _control.PublishNoteFreeSources(proof);
+            Descriptor = new(controlName, dataPath);
+            long startupFrames = Math.Min(
+                totalFrameCount,
+                RollingAudioPreparationPolicy.MillisecondsToFrames(
+                    sampleRate,
+                    RollingAudioPreparationPolicy.StartupMilliseconds));
+            _control.RequestThrough(startupFrames);
+            _task = Task.Factory.StartNew(
+                Run,
+                _cancellation.Token,
+                TaskCreationOptions.LongRunning,
+                TaskScheduler.Default);
+        }
+        catch
+        {
+            // A failed source proof or protocol initialization never transfers
+            // ownership to a producer that the caller can dispose.
+            _control?.Dispose();
+            if (_data is not null)
+            {
+                _data.Dispose();
+                try { File.Delete(dataPath); } catch (IOException) { }
+            }
+            _rewindApplied.Dispose();
+            _cancellation.Dispose();
+            throw;
+        }
     }
 
     public MidiRenderEventStreamDescriptor Descriptor { get; }
@@ -97,6 +120,14 @@ public sealed class MidiRenderEventStreamProducer : IDisposable
                 directory,
                 plan.SampleRate,
                 plan.TotalFrameCount);
+    }
+
+    internal void ValidateMonitoringCommands(ReadOnlySpan<MidiMonitoringCommand> commands)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        _demand.ValidateMonitoringCommands(commands);
+        if (Volatile.Read(ref _faulted) != 0)
+            throw new InvalidOperationException("The rolling MIDI event producer has faulted.");
     }
 
     public void ApplyMonitoringCommands(
@@ -171,6 +202,19 @@ public sealed class MidiRenderEventStreamProducer : IDisposable
                 long emittedThisSlice = 0;
                 bool interruptedForRewind = false;
                 MidiRenderEventDemandSnapshot demand = _activeDemand;
+                MonitoringEventRequest? history = _monitoring;
+                if (history is not null && producedThrough < history.Frontier)
+                {
+                    sliceEnd = Math.Min(sliceEnd, history.Frontier);
+                    demand = _historyDemand!;
+                }
+                else
+                {
+                    _monitoring = null;
+                    _historyDemand = null;
+                    history = null;
+                }
+                int inspected = 0;
                 IEnumerable<ScheduledPortMidiMessage> values;
                 if (terminal)
                 {
@@ -196,7 +240,8 @@ public sealed class MidiRenderEventStreamProducer : IDisposable
                     // enumerated. Abandon the unpublished old-generation suffix
                     // immediately instead of making the UI wait for the entire
                     // 250 ms event window to drain.
-                    if (Volatile.Read(ref _pendingRewindFrame) >= 0)
+                    if (Volatile.Read(ref _pendingRewindFrame) >= 0
+                        || ((++inspected & 255) == 0 && _control.MonitoringSequence != _monitoringSequence))
                     {
                         interruptedForRewind = true;
                         break;
@@ -208,6 +253,13 @@ public sealed class MidiRenderEventStreamProducer : IDisposable
                         throw new InvalidDataException(
                             "The rolling MIDI event provider returned an out-of-window or unordered event.");
                     }
+                    if (history is not null && !history.Includes(value)) continue;
+                    // Non-canonical providers can also feed the transport.
+                    // Preserve all channel control even for muted Tracks.
+                    if (value.Scheduled.SourceIndex >= 0
+                        && value.Scheduled.SourceIndex < demand.SourceCount
+                        && !demand.AcceptsMessage(value.Scheduled.SourceIndex, value.Scheduled.Message))
+                        continue;
                     WriteRecord(
                         buffer.AsSpan(
                             bufferedRecords * MidiRenderEventStreamControl.RecordByteCount,
@@ -272,15 +324,37 @@ public sealed class MidiRenderEventStreamProducer : IDisposable
         lock (_rewindGate)
         {
             long rewindFrame = Volatile.Read(ref _pendingRewindFrame);
-            if (rewindFrame < 0) return false;
-            // The monitor serializes updates until _rewindApplied. Never apply
-            // a new mask to an unpublished slice of the previous generation.
+            long sequence = _control.MonitoringSequence;
+            if (sequence != _monitoringSequence)
+            {
+                var request = _ticket;
+                if (!_control.TryReadMonitoringRequest(sequence, request))
+                {
+                    // A partial ticket invalidates the abandoned window. Wait for
+                    // a coherent replacement without spinning on the writer.
+                    Thread.Sleep(1);
+                    return true;
+                }
+                if (rewindFrame >= 0 || request.Frontier > _totalFrameCount || request.Generation <= generation)
+                    throw new InvalidDataException("Conflicting or stale monitoring generation.");
+                _monitoringSequence = sequence;
+                _historyDemand = _demand.Install(request);
+                _monitoring = request;
+                rewindFrame = request.FirstFrame;
+                generation = request.Generation;
+            }
+            else
+            {
+                if (rewindFrame < 0) return false;
+                _monitoring = null;
+                _historyDemand = null;
+                generation = checked(generation + 1);
+            }
             _activeDemand = _demand.Capture();
             producedThrough = rewindFrame;
             Volatile.Write(ref _pendingRewindFrame, -1);
             recordCount = 0;
             previousFrame = producedThrough - 1;
-            generation = checked(generation + 1);
             if (_data.Position % MidiRenderEventStreamControl.RecordByteCount != 0)
                 throw new InvalidDataException("The rolling MIDI event stream is not record-aligned.");
             baseRecordOffset = _data.Position / MidiRenderEventStreamControl.RecordByteCount;
@@ -342,7 +416,7 @@ public readonly record struct MidiRenderEventProducerSnapshot(
     public long ProducerLagFrames => Math.Max(0, RequestedThroughFrame - ProducedThroughFrame);
 }
 
-public sealed class MidiRenderEventStreamReader : IDisposable
+public sealed partial class MidiRenderEventStreamReader : IDisposable
 {
     private const int RingCapacity = 262_144;
     private const int ReadBatchRecordCount = 16_384;
@@ -370,24 +444,35 @@ public sealed class MidiRenderEventStreamReader : IDisposable
     {
         ArgumentNullException.ThrowIfNull(descriptor);
         _control = MidiRenderEventStreamControl.Open(descriptor.ControlMapName);
-        _data = new FileStream(
-            descriptor.DataFilePath,
-            FileMode.Open,
-            FileAccess.Read,
-            FileShare.ReadWrite | FileShare.Delete,
-            1024 * 1024,
-            FileOptions.RandomAccess);
-        MidiRenderEventStreamPublishedState published = _control.ReadPublishedState();
-        _activeGeneration = published.Generation;
-        _generationBaseRecordOffset = published.BaseRecordOffset;
-        _fileOffset = checked(
-            _generationBaseRecordOffset * MidiRenderEventStreamControl.RecordByteCount);
-        _requestedThroughFrame = _control.RequestedThroughFrame;
-        _task = Task.Factory.StartNew(
-            Run,
-            _cancellation.Token,
-            TaskCreationOptions.LongRunning,
-            TaskScheduler.Default);
+        try
+        {
+            _historySince = new long[_control.MonitoringSourceCount];
+            _data = new FileStream(
+                descriptor.DataFilePath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete,
+                1024 * 1024,
+                FileOptions.RandomAccess);
+            MidiRenderEventStreamPublishedState published = _control.ReadPublishedState();
+            _activeGeneration = published.Generation;
+            _generationBaseRecordOffset = published.BaseRecordOffset;
+            _fileOffset = checked(
+                _generationBaseRecordOffset * MidiRenderEventStreamControl.RecordByteCount);
+            _requestedThroughFrame = _control.RequestedThroughFrame;
+            _task = Task.Factory.StartNew(
+                Run,
+                _cancellation.Token,
+                TaskCreationOptions.LongRunning,
+                TaskScheduler.Default);
+        }
+        catch
+        {
+            _data?.Dispose();
+            _control.Dispose();
+            _cancellation.Dispose();
+            throw;
+        }
     }
 
     // Publication is independent of the renderer's partial safe frontier.
@@ -427,8 +512,9 @@ public sealed class MidiRenderEventStreamReader : IDisposable
 
     public bool TryPeek(out ScheduledPortMidiMessage value)
     {
-        long read = Volatile.Read(ref _readPosition);
-        if (read >= Volatile.Read(ref _writePosition))
+        long read;
+        if (Volatile.Read(ref _pendingGeneration) != 0
+            || (read = Volatile.Read(ref _readPosition)) >= Volatile.Read(ref _writePosition))
         {
             value = default;
             return false;
@@ -439,8 +525,9 @@ public sealed class MidiRenderEventStreamReader : IDisposable
 
     public bool TryDequeue(out ScheduledPortMidiMessage value)
     {
-        long read = Volatile.Read(ref _readPosition);
-        if (read >= Volatile.Read(ref _writePosition))
+        long read;
+        if (Volatile.Read(ref _pendingGeneration) != 0
+            || (read = Volatile.Read(ref _readPosition)) >= Volatile.Read(ref _writePosition))
         {
             value = default;
             return false;
@@ -455,23 +542,12 @@ public sealed class MidiRenderEventStreamReader : IDisposable
         if (sampleFrame < 0) throw new ArgumentOutOfRangeException(nameof(sampleFrame));
         lock (_feederGate)
         {
-            Span<byte> record = stackalloc byte[MidiRenderEventStreamControl.RecordByteCount];
+            _pastCount = _pastIndex = 0;
+            _pastEnd = sampleFrame;
             while (true)
             {
                 MidiRenderEventStreamPublishedState published = _control.ReadPublishedState();
-                long low = 0;
-                long high = published.RecordCount;
-                while (low < high)
-                {
-                    long middle = low + ((high - low) >> 1);
-                    _data.Position = checked(
-                        (published.BaseRecordOffset + middle)
-                        * MidiRenderEventStreamControl.RecordByteCount);
-                    _data.ReadExactly(record);
-                    long frame = BinaryPrimitives.ReadInt64LittleEndian(record);
-                    if (frame < sampleFrame) low = middle + 1;
-                    else high = middle;
-                }
+                long low = FindFirstRecord(published.BaseRecordOffset, published.RecordCount, sampleFrame);
 
                 // A monitoring change appends and publishes a new generation.
                 // Never splice a binary-search result from an obsolete generation
@@ -483,6 +559,7 @@ public sealed class MidiRenderEventStreamReader : IDisposable
                     continue;
                 }
 
+                _pendingGeneration = 0;
                 _loadedCount = low;
                 _activeGeneration = published.Generation;
                 _generationBaseRecordOffset = published.BaseRecordOffset;
@@ -505,6 +582,7 @@ public sealed class MidiRenderEventStreamReader : IDisposable
     private void Run()
     {
         byte[] buffer = new byte[ReadBatchRecordCount * MidiRenderEventStreamControl.RecordByteCount];
+        long publicationDeadline = 0;
         try
         {
             while (!_cancellation.IsCancellationRequested)
@@ -520,16 +598,42 @@ public sealed class MidiRenderEventStreamReader : IDisposable
                     // generation N+1, and then combine N's committed count with
                     // N+1's loaded count. Dense streams make that race wide
                     // enough to fault the reader during Mute/Solo replacement.
-                    MidiRenderEventStreamPublishedState published =
-                        _control.ReadPublishedState(_cancellation.Token);
+                    // A paused publisher must not hold Seek or Stop hostage via
+                    // _feederGate. Keep the timeout, but yield the gate between
+                    // observations; never publish a speculative prefix.
+                    if (!_control.TryReadPublishedState(out var published))
+                    {
+                        if (publicationDeadline == 0) publicationDeadline = Environment.TickCount64 + 30_000;
+                        else if (Environment.TickCount64 >= publicationDeadline)
+                            throw new TimeoutException("The rolling MIDI event publication did not complete.");
+                        free = 0;
+                        goto WaitForNextSnapshot;
+                    }
+                    publicationDeadline = 0;
                     if (published.IsFaulted)
                     {
                         Volatile.Write(ref _faulted, 1);
                         return;
                     }
+                    if (_pendingGeneration != 0)
+                    {
+                        if (published.Generation < _pendingGeneration)
+                        {
+                            free = 0;
+                            goto WaitForNextSnapshot;
+                        }
+                        if (published.Generation != _pendingGeneration)
+                            throw new InvalidDataException("The Worker received an unrelated event generation.");
+                        AcceptMonitoringGeneration(published);
+                    }
                     if (published.Generation != Volatile.Read(ref _activeGeneration))
                     {
                         free = 0;
+                        goto WaitForNextSnapshot;
+                    }
+                    if (_pastIndex < _pastCount)
+                    {
+                        free = FeedPastEvents(buffer);
                         goto WaitForNextSnapshot;
                     }
                     long committedCount = published.RecordCount;
@@ -581,9 +685,8 @@ public sealed class MidiRenderEventStreamReader : IDisposable
                         _loadedCount += take;
                         Volatile.Write(ref _writePosition, write + enqueued);
                     }
-                    MidiRenderEventStreamPublishedState latest =
-                        _control.ReadPublishedState(_cancellation.Token);
-                    if (latest.Generation == _activeGeneration)
+                    if (_control.TryReadPublishedState(out var latest)
+                        && latest.Generation == _activeGeneration)
                     {
                         published = latest;
                     }
@@ -667,11 +770,11 @@ public sealed class MidiRenderEventStreamReader : IDisposable
     }
 }
 
-internal sealed class MidiRenderEventStreamControl : IDisposable
+internal sealed partial class MidiRenderEventStreamControl : IDisposable
 {
     private const int Capacity = 4096;
     private const long Magic = 0x314d52545345524d;
-    private const int Version = 5;
+    private const int Version = 6;
     private const long MagicOffset = 0;
     private const long VersionOffset = 8;
     private const long RequestedOffset = 16;
@@ -733,16 +836,27 @@ internal sealed class MidiRenderEventStreamControl : IDisposable
         return true;
     }
 
-    public static MidiRenderEventStreamControl Create(string name)
+    public static MidiRenderEventStreamControl Create(string name, int sourceCount = 0)
     {
         if (!OperatingSystem.IsWindows())
             throw new PlatformNotSupportedException("Named MIDI event streams require Windows.");
-        MemoryMappedFile mapping = MemoryMappedFile.CreateNew(name, Capacity);
-        MemoryMappedViewAccessor view = mapping.CreateViewAccessor(0, Capacity);
-        MidiRenderEventStreamControl result = new(mapping, view);
-        view.Write(MagicOffset, Magic);
-        view.Write(VersionOffset, Version);
-        return result;
+        long capacity = MappingSize(sourceCount);
+        MemoryMappedFile mapping = MemoryMappedFile.CreateNew(name, capacity);
+        MemoryMappedViewAccessor? view = null;
+        try
+        {
+            view = mapping.CreateViewAccessor(0, capacity);
+            view.Write(MagicOffset, Magic);
+            view.Write(SourceCountOffset, sourceCount);
+            view.Write(VersionOffset, Version);
+            return new(mapping, view);
+        }
+        catch
+        {
+            view?.Dispose();
+            mapping.Dispose();
+            throw;
+        }
     }
 
     public static MidiRenderEventStreamControl Open(string name)
@@ -750,14 +864,21 @@ internal sealed class MidiRenderEventStreamControl : IDisposable
         if (!OperatingSystem.IsWindows())
             throw new PlatformNotSupportedException("Named MIDI event streams require Windows.");
         MemoryMappedFile mapping = MemoryMappedFile.OpenExisting(name);
-        MemoryMappedViewAccessor view = mapping.CreateViewAccessor(0, Capacity);
-        if (view.ReadInt64(MagicOffset) != Magic || view.ReadInt32(VersionOffset) != Version)
+        MemoryMappedViewAccessor? view = null;
+        try
         {
-            view.Dispose();
-            mapping.Dispose();
-            throw new InvalidDataException("The rolling MIDI event stream header is invalid.");
+            view = mapping.CreateViewAccessor();
+            if (view.Capacity < Capacity || view.ReadInt64(MagicOffset) != Magic || view.ReadInt32(VersionOffset) != Version
+                || view.ReadInt32(SourceCountOffset) < 0 || view.Capacity < MappingSize(view.ReadInt32(SourceCountOffset)))
+                throw new InvalidDataException("The rolling MIDI event stream header is invalid.");
+            return new(mapping, view);
         }
-        return new(mapping, view);
+        catch
+        {
+            view?.Dispose();
+            mapping.Dispose();
+            throw;
+        }
     }
 
     public void RequestThrough(long frame)

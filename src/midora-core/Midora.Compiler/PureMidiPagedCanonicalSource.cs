@@ -14,7 +14,7 @@ public sealed partial class MidoraCompiler
         ICanonicalDemandFilteredMidiRenderPageSource,
         ICanonicalAudioWindowSource,
         ICanonicalSmfTrackPageSource,
-        ICanonicalPureMidiAudioMetadataSource
+        ICanonicalPureMidiAudioMetadataSource, ICanonicalNoteFreeSource
     {
         private readonly PureMidiPlan _plan;
         private readonly IReadOnlyDictionary<MidoraId, int> _unitByRoot;
@@ -53,6 +53,26 @@ public sealed partial class MidoraCompiler
         public string ContentFingerprint { get; }
         public IReadOnlyList<CanonicalPureMidiAudioFragmentDescriptor> PureMidiAudioFragments { get; }
         public IReadOnlyList<CanonicalMidiPresetReference> PureMidiPresetReferences { get; }
+
+        public void MarkNoteFreeTracks(IReadOnlyDictionary<MidoraId, int> indices, Span<bool> result)
+        {
+            // Reuse the compile-time channel summaries: NoteOff and zero-velocity
+            // NoteOn alone can change a sibling. Never infer this from NoteOn count.
+            foreach (var root in _plan.Roots)
+                foreach (var source in root.Tracks)
+                {
+                    if (!indices.TryGetValue(source.Track.Id, out int index)) continue;
+                    bool proven = true;
+                    foreach (var segment in source.Track.Segments)
+                        if (segment.Notes.Count != 0 ||
+                            !_channelAnalysis.TryGetValue(segment.Id, out var analysis) || analysis.HasRawNotes)
+                        {
+                            proven = false;
+                            break;
+                        }
+                    result[index] = proven;
+                }
+        }
 
         private CanonicalPureMidiAudioFragmentDescriptor[] BuildAudioFragments(
             CancellationToken cancellationToken)
@@ -344,15 +364,15 @@ public sealed partial class MidoraCompiler
         public IEnumerable<CanonicalMidiRenderEventPage> QueryAudioWindow(
             long startTick, long endTick, bool includeStateAtStart, bool includeTerminal,
             IReadOnlySet<MidoraId>? demandedSources, CancellationToken cancellationToken,
-            PureMidiContentPack.EndpointReader? reader) =>
+            PureMidiContentPack.EndpointReader? reader, IReadOnlySet<MidoraId>? controlsOnly) =>
             QueryRenderPagesCore(startTick, endTick, includeStateAtStart, demandedSources,
-                cancellationToken, includeTerminal, reader);
+                cancellationToken, includeTerminal, reader, controlsOnly);
 
         // Preparing: use the same selected sources and segment/local
         // interval as AppendSegmentRange, but only for the unambiguous
         // first segment of each track. No predecessor, clip or history.
         private void DecodeFirstEndpoints(PureMidiContentPack.EndpointReader reader,
-            IReadOnlySet<MidoraId> demanded, long endTick, CancellationToken token)
+            IReadOnlySet<MidoraId> demanded, long endTick, CancellationToken token, IReadOnlySet<MidoraId>? controlsOnly)
         {
             int remaining = reader.FirstBatchSegmentLimit;
             foreach (var root in _plan.Roots)
@@ -361,7 +381,8 @@ public sealed partial class MidoraCompiler
                 foreach (var track in root.Tracks)
                 {
                     token.ThrowIfCancellationRequested();
-                    if (!demanded.Contains(track.Track.Id) || track.Segments.Length == 0) continue;
+                    if (!demanded.Contains(track.Track.Id) || track.Segments.Length == 0
+                        || controlsOnly?.Contains(track.Track.Id) == true) continue;
                     // Budget even the earlier short, edited or ambiguous segments:
                     // their cursors share the directory with staged reads.
                     foreach (var segment in track.Segments)
@@ -388,7 +409,7 @@ public sealed partial class MidoraCompiler
             IReadOnlySet<MidoraId>? demandedMonitoringSourceIds,
             CancellationToken cancellationToken,
             bool? audioTerminal = null,
-            PureMidiContentPack.EndpointReader? reader = null)
+            PureMidiContentPack.EndpointReader? reader = null, IReadOnlySet<MidoraId>? controlsOnly = null)
         {
             if (startTick < _compiledStartTick || endTick > _compiledEndTick || endTick < startTick
                 || endTick == startTick && audioTerminal != true)
@@ -397,7 +418,7 @@ public sealed partial class MidoraCompiler
             if (startTick == 0 && audioTerminal == false && reader is { CanBatch: true }
                 && demandedMonitoringSourceIds is not null && Environment.ProcessorCount >= 4)
             {
-                DecodeFirstEndpoints(reader, demandedMonitoringSourceIds, endTick, cancellationToken);
+                DecodeFirstEndpoints(reader, demandedMonitoringSourceIds, endTick, cancellationToken, controlsOnly);
             }
             using BoundedCanonicalMidiRenderEventSorter sorter = new();
             CanonicalMidiRenderSortSink sink = new(sorter);
@@ -457,10 +478,11 @@ public sealed partial class MidoraCompiler
                 {
                     // This branch emits only paired/channel events. State,
                     // SysEx modes and Root lifecycle are separate consumers.
-                    if (segment.Notes.Count == 0 && segment.ChannelEvents.Count == 0) return;
+                    bool includeNotes = segment.Notes.Count != 0 && controlsOnly?.Contains(track.Track.Id) != true;
+                    if (!includeNotes && segment.ChannelEvents.Count == 0) return;
                     AppendSegmentRange(rootPlan.Root, track, segment, port, channel, startTick,
                         endTick, sink, cancellationToken,
-                        includeCompiledEnd: audioTerminal ?? true, reader: reader);
+                        includePairedNotes: includeNotes, includeCompiledEnd: audioTerminal ?? true, reader: reader);
                 }
                 AppendRootRangeState(
                     rootPlan,

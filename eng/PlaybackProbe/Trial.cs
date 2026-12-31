@@ -49,7 +49,7 @@ static class Trial
     static double? D(double a, double b) => a == 0 || b == 0 ? null : Math.Round(a - b, 3);
 
     // The regular matrix has 16 active Roots, no pending notes or polluted
-    // controllers at the end. Protocol 5 also sends precisely one terminal
+    // controllers at the end. Protocol 5/6 also sends precisely one terminal
     // CC120 per Root, outside the half-open output interval. Check this on the
     // original plan after timing Stop. Do not extend any IPC file's lifetime.
     // Bind by capability so the very same probe can measure protocol 4.
@@ -59,7 +59,7 @@ static class Trial
         var control = audio.GetType("Midora.Audio.MidiRenderEventStreamControl", throwOnError: true)!;
         int protocol = (int)control.GetField("Version", BindingFlags.Static | BindingFlags.NonPublic)!.GetRawConstantValue()!;
         if (protocol == 4) return (4, 0);
-        Require(protocol == 5, "Unknown event stream version");
+        Require(protocol is 5 or 6, "Unknown event stream version");
         var api = audio.GetType("Midora.Audio.IMidiRenderTerminalEventProvider", throwOnError: true)!;
         var suffix = (IEnumerable<ScheduledPortMidiMessage>)api.GetMethod("QueryTerminal")!.Invoke(
             plan.EventPageProvider, [null, CancellationToken.None])!;

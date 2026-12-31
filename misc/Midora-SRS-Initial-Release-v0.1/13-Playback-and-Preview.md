@@ -134,7 +134,7 @@ Playing 可包含内部子状态：
 Playing.Normal
 Playing.Buffering
 ```
-`Playing.Buffering` 用于表示 underrun 后等待预渲染恢复。
+`Playing.Buffering` 用于表示 underrun 后等待预渲染恢复。§13.10.10 监听需要等待时也允许处于此子状态，但主动重建不计欠载，不请求自然小节恢复；以本次切换帧为界，仍可停止或被新的切换取代。
 ### 13.3.4 Stopping
 `Stopping` 表示系统正在执行 Stop 清理。
 清理包括：
@@ -490,43 +490,34 @@ Mute / Solo 不影响 MIDI 导出。
 Mute / Solo 不影响音频文件渲染。
 成品输出由导出 / 渲染设置中的 Track 选择决定。
 ```
-### 13.10.4 Mute / Solo 过滤不只过滤 Note
-被过滤 Track 的以下事件不得发送：
-```text
-Note
-Program
-Bank Select
-Pitch Bend
-Pitch Bend Range
-CC
-RPN
-NRPN
-Logical Parameter Mapping 后影响到的非 Note 状态
-范围起点状态恢复事件
-Pure MIDI direct/opaque 可播放事件
-```
-这用于避免被过滤 Track 的状态污染其分配到的 Channel Unit。
+### 13.10.4 音符可听性与非音符控制分离
+
+§13.10.2 的集合只决定音符可听性，不是控制消息的选轨清单。沿用 Note On、Note Off、零力度 Note On 的过滤、配对与释放规则。无论直接 Mute、组 Mute 或因 Solo 被排除，主播放所有正式来源仍在各自有效执行域内，按原 canonical 顺序贡献可播放的非音符：
+
+- 包括初始化、范围起点恢复、映射输出、Bank/Program、Pitch Bend 与范围、CC、RPN/NRPN、压力和 §23.13.2 已准入的 Part Mode。保留原域、连通区间及硬边界；不跨独立 Root、Usage 或隔离实例拼接。
+- 不扩大后端准入或历史恢复集合：CC91/93 的 NOFX、其余 opaque 不发送、历史逐键压力不补等规则不变。来源明确写入的 CC120/123 **在原 Tick** 即使静音仍作用于其整个通道；之后开始或跳转不补放。它们不是监听自身的临时清理命令。
+- 从头、范围开始、跳转、回绕及播放中切换遵守同一规则。精确 PCM 覆盖仍免查，等价的不可观察工作可省略，但再次需要时状态必须正确；不得仅因来源当前不可听而漏掉共享域的控制。
 ### 13.10.5 播放中打开 Mute
 播放中将某 Track Mute 打开时：
 ```text
 立即生效。
 立即截断并清理该 Track 当前活动声音。
 不等待 Release / Tail 自然结束。
-停止发送该 Track 后续事件。
+停止该 Track 后续音符发声；非音符按 §13.10.4 继续。
 ```
 ### 13.10.6 播放中开启 Solo
 播放中开启 Solo 后：
 ```text
-所有不在 Solo 集合且当前正在发声的 Track 立即清理。
+按 §13.10.2 计算最终可听集合，组 Solo 与轨道 Solo 均按同一规则处理。
 只清理新被过滤掉的 Track。
 不影响仍应发声的 Track。
 ```
 ### 13.10.7 解除 Mute / Solo
 播放中解除 Mute 或取消 Solo 过滤后，重新进入候选集合的 Track：
 ```text
-从当前 tick 冷启动恢复必要非 Note 状态。
+保留持续生效的非 Note 状态，不按重新启用的 Track 重发控制。
 不补发之前因过滤错过的 Note On。
-恢复事件在当前 tick 后续普通事件之前发送。
+确需重建时，以实际生效帧为界，恢复该执行域的有序前态，再执行边界及之后的普通事件。
 ```
 ### 13.10.8 Mute / Solo 清理范围
 Mute / Solo 导致 Track 被过滤时：
@@ -540,7 +531,7 @@ All Notes Off
 All Sound Off
 Reset All Controllers
 ```
-仅当该清理不会影响仍应可听的其他来源时才可使用，并须限制在该 Track 关联的 Channel Unit / Stream 内。共享执行组按 §13.10.10 处理，不能只凭“关联该 Track”清空整个 Unit。
+仅当该清理不会影响仍应可听的其他来源时才可使用，并须限制在该 Track 关联的 Channel Unit / Stream 内。共享执行组按 §13.10.10 处理，不能只凭“关联该 Track”清空整个 Unit。 也不得丢失或重复非音符控制。
 ### 13.10.9 来源追踪要求
 为了支持 Mute / Solo，播放事件至少需要能追踪到：
 ```text
@@ -559,11 +550,13 @@ Port / Channel Unit
 
 同一 MIDI Channel Root 的多个 Pure MIDI Track 共享一个 Channel Unit。播放层不得通过清空整个 Unit 来实现单个子 Track 的 Mute/Solo，因为这会杀死 sibling Track 的 Note 并破坏其共享状态。
 
-过滤变化必须在稳定 producer frontier 原子替换未来 suffix，并基于 canonical 来源追踪：精确释放刚被过滤 Track 拥有的活动 Note；保留仍可听 Track 的活动 Note；随后从当前 tick 重建该 Root 由仍可听 Track 决定的必要 Channel 状态。若当前 canonical/source tracing 不能证明该恢复安全，必须进入受控 Buffering 并从当前 tick 冷启动该 Root，不能继续输出旧 suffix、卡在 Playing 或静默清空整个 Root。
+过滤变化必须在稳定 producer frontier 原子替换未来 suffix，并基于 canonical 来源追踪：精确释放刚被过滤 Track 拥有的活动 Note；保留仍可听 Track 的活动 Note；持续保留该 Root 全部正式来源决定的 Channel 状态。请求位置、预取上界及准备下界均不是实际生效帧。若当前 canonical/source tracing 不能证明该恢复安全，必须进入受控 Buffering 并从当前 tick 冷启动该 Root，不能继续输出旧 suffix、卡在 Playing 或静默清空整个 Root。
 
-多个 Logical Track 共享同一 Event Instrument Usage 时适用同一原则：不得为静音单个成员而清空整个 Usage Unit；必须以 Track 来源追踪精确释放 Note，并从当前 tick 重建该 Usage 的必要映射后 Channel 状态。
+多个 Logical Track 共享同一 Event Instrument Usage 时适用同一原则：不得为静音单个成员而清空整个 Usage Unit；必须以 Track 来源追踪精确释放 Note，并保留该 Usage 全部成员按正式顺序贡献的映射后 Channel 状态。
 
-包括音色、参数、模式与通道压力在内的非 Note 状态恢复以仍可听来源的有序状态为准（§12.4.3）；§23.7.5 的 SMF 承载轨不是监听归属。既不能因承载轨被过滤就丢弃其他来源，也不能因其可听就保留已过滤来源的写入。
+仅同一次主播放内变更监听时，允许为不能直接接续的执行域用本次任务内的正式事件在内部推进至实际生效帧。优先保留未受影响的有效状态。不得回读任务起点前的音符、补响已错过的音、把此前起音搬到切换点或重新输出已过的帧。内部计算与输出水位分开，允许必要的等待，工作集有界，Stop 可打断。普通起播、跳转、回绕仍按各自冷启动规则。
+
+包括音色、参数、模式与通道压力在内的非 Note 状态按 §12.4.3、§13.10.4 恢复。§23.7.5 的 SMF 承载轨不是监听归属；承载轨或原来源的监听开关都不得删去有效控制。
 
 ---
 
@@ -610,7 +603,7 @@ Playing、Buffering、实时 Preview 或文件 Rendering 期间禁止提交程�
 
 每次创建、重建或复用 Unit Stream 时，必须先清除前一任务的 mode/state，再按 canonical Unit descriptor 建立唯一 channel 0：Logical/Event Instrument Unit 与 Melodic Pure MIDI Root 显式建立为 melodic；Percussion Pure MIDI Root 显式建立为 percussion/drum。物理 Channel 10 的默认 BASSMIDI 行为不得替代该 descriptor。
 
-Pure MIDI Root 的 canonical audio projection 可以额外携带第 23.13.2 节限定的 GS/XG Part Mode privileged SysEx。该事件必须经过正式 canonical 顺序、range-start restore、Mute/Solo 来源过滤、paged event stream、IPC 与 PCM/cache identity 后，重定向并发送到抽象 Unit 的 channel 0；Worker 在发送完整规范化 SysEx 后还必须在同一正式顺序点通过 BASSMIDI 的显式 Unit mode 建立等价 Melodic/Percussion 状态，避免后端对厂商 SysEx 的 preset remap 因 SoundFont 而产生不一致。不得由 Worker 回读 opaque Project 数据或把任意 SysEx 直接送入后端。
+Pure MIDI Root 的 canonical audio projection 可以额外携带第 23.13.2 节限定的 GS/XG Part Mode privileged SysEx。该事件必须经过正式 canonical 顺序、range-start restore、§13.10.4 监听控制保留、paged event stream、IPC 与 PCM/cache identity 后，重定向并发送到抽象 Unit 的 channel 0；Worker 在发送完整规范化 SysEx 后还必须在同一正式顺序点通过 BASSMIDI 的显式 Unit mode 建立等价 Melodic/Percussion 状态，避免后端对厂商 SysEx 的 preset remap 因 SoundFont 而产生不一致。不得由 Worker 回读 opaque Project 数据或把任意 SysEx 直接送入后端。
 
 ### 13.12.3 Stream 复用
 Stream 复用只能是性能优化。复用前必须重新确认：
@@ -1181,19 +1174,21 @@ Playback span cache
 Render-Ahead ring
 ```
 
-Segment/Usage/Root raw PCM 位于 Mute/Solo、Playback Master Volume 与 Limiter 之前。Playback span 对当前 audible Track 集合做确定性求和，再统一应用 Master 与一个全局 Limiter。Limiter 不得分别作用于每个 Unit 或 Segment。
+Segment/Usage/Root raw PCM 位于 Mute/Solo、Playback Master Volume 与 Limiter 之前。Playback span 按 §13.10 的音符可听集合及完整有效控制生成各执行域的声音，确定性求和，再统一应用 Master 与一个全局 Limiter。Limiter 不得分别作用于每个 Unit 或 Segment。
 
 同一 Pure MIDI Root 的 Track，以及同一 Event Instrument Usage 的 Logical Track，必须分别先按 global Arrangement order 与 canonical execution order 合并，再由一个共享 Unit synth stream 生成 PCM；严禁按成员 Track 分别合成后相加。共享组 PCM 同样位于 Mute/Solo 后缀重建结果与全局 Master/Limiter 之前；Pure MIDI 的详细 key、dirty range 与 checkpoint 收敛规则见第 23.10 节，Logical Usage 使用同构的 group key 与连通区间规则。
 
 相同 Project semantic revision、CompileContext、范围和完整 cache key 的 exact replay 命中时，不得再次进行语义编译或 BASSMIDI 合成。Pure MIDI Root/Segment 的正式可听内容 identity 必须确定性覆盖实际 Direct Note / Channel Event 字段、分页源 fingerprint 与 copy-on-write 删除/替换/新增 delta；集合 `Generation`、编辑次数或仅 stable ID 不得代替内容 identity。跨范围复用必须把范围冷启动上下文纳入 key；不得把含范围前持续 Note 的连续 PCM 切片冒充从中途冷启动的结果。
 
-精确 Root/Unit PCM 命中还必须在 rolling event producer 查询 canonical/source pages 之前形成 source demand schedule。完整由 exact PCM 覆盖的 owner 在相应 frame range 内不得查询、排序或通过 IPC 发送其 MIDI events；混合 hit/miss 只为 miss owner 生产事件。Mute/Solo/monitoring 一旦使某个 cached owner 需要实时重建，必须从命令生效时的实际可听 frame 重建事件 suffix，并在本次 playback generation 后续保持 synthesis bypass；不得因过早丢弃事件而产生不可恢复的未来缺口。
+精确 Root/Unit PCM 命中还必须在 rolling event producer 查询 canonical/source pages 之前形成 source demand schedule。完整由 exact PCM 覆盖的 owner 在相应 frame range 内不得查询、排序或通过 IPC 发送其 MIDI events；混合 hit/miss 只为 miss owner 生产事件，含其静音成员的有效非音符。Mute/Solo/monitoring 一旦使某个 cached owner 需要实时重建，必须从命令生效时的实际可听 frame 重建事件 suffix，并在本次 playback generation 后续保持 synthesis bypass；不得因过早丢弃事件而产生不可恢复的未来缺口。
 
 上述重建不得截断正在被 Worker 读取的 event stream。Producer 必须把新 suffix 追加为新的 event generation，并原子发布 generation ID、base record offset、committed count 与 through frame；旧 generation 在 Worker 显式 Seek 到新 generation 前继续可读。Reader 发现 generation 已变化时必须停止装载旧 suffix 的新增记录，只有在 Seek 获得同一代的稳定快照后才能清空 ring 并切换。这样 Monitoring 即使发生在 producer 已因 exact PCM 命中而跳过数秒事件之后，也必须从可听 frame 恢复完整 MIDI 需求，不能把已跳过区间留成静音缺口。
 
 Reader feeder 读取 published generation、committed count 和 generation-local loaded count 时，必须与 `Seek` 切换 active generation、base offset、loaded count 和 ring cursor 使用同一互斥域。不得在线程锁外冻结旧 published snapshot、等待 `Seek` 完成后再把该旧 snapshot 与新 generation 计数混算；这种竞争必须由结构消除，而不是在 fault 后重试或吞掉错误。
 
 Monitoring generation 可以在 rewind frame 处先发布空 prefix，再由 Producer 渐进生成到实际 audible frontier。Reader 的 `Seek(sampleFrame)` 因此不能只二分 Seek 当时已经 published 的记录；`sampleFrame` 必须成为该 active generation 的持续下界。之后才 appended、但 frame 仍小于该下界的记录必须计入已读取 file prefix、不得进入 reader ring；到达下界后的记录才允许发布给 renderer。否则 renderer 会在当前 render position 收到过去事件并 fault。该过滤不允许删除等于下界的事件，也不能推进越过尚未完整读取的同 frame suffix。
+
+按 §13.10.10 必须私有推进时，可将所需执行域的读取下界前移，但输出仍严格从实际生效帧开始，普通 Seek 的持续下界不变。未变的精确命中仍免查。同任务回读可复用已确认走过的正式事件前缀，不能沿用未消费的旧预测或跳过命中时未曾生成的必要事件。
 
 render-ahead worker 的故障路径必须保留 source 抛出的异常，或区分 source `Fault`、invalid pull result 与 destination write rejection；Worker 报错必须同时包含该原因和正式 renderer fault。不得仅报告通用 ring fault，从而丢失可定位信息。
 
@@ -1236,7 +1231,7 @@ Buffering 完整恢复区间使用独立于 reusable quota 的 transient recover
 
 完整 tile 写完并校验 checksum/generation 后才原子发布。WASAPI callback、BASSMIDI render/mix、ring 搬运线程不得做 cache 文件 I/O。损坏或半写 entry 必须隔离并重建，不能作为命中。
 
-realtime plan 必须为全部 Pure MIDI Track（无论其内容由内存集合还是分页源承载）建立 `Track source → Root cache owner` 绑定。若某 Source 在播放开始时已被 Mute/Solo 过滤，或运行期 Monitoring 使其 owner 进入 synthesis/cache bypass，则本次 generation 中未被完整写出的 owner entry 不得列入 completed-key 集合、不得发布、也不得因此禁用整个 session 的 reusable retention。缓存发布队列发现 retention 已因另一项明确原因禁用时只跳过新条目，不得把原有 write-failure/preference 状态覆盖成 quota-full Warning。
+realtime plan 必须为全部 Pure MIDI Track（无论其内容由内存集合还是分页源承载）建立 `Track source → Root cache owner` 绑定。若某 Source 在播放开始时已被 Mute/Solo 排除发声，或运行期 Monitoring 使其 owner 进入 synthesis/cache bypass，则本次 generation 中未被完整写出的 owner entry 不得列入 completed-key 集合、不得发布、也不得因此禁用整个 session 的 reusable retention。缓存发布队列发现 retention 已因另一项明确原因禁用时只跳过新条目，不得把原有 write-failure/preference 状态覆盖成 quota-full Warning。
 
 缓存 miss 的 PCM 以 16,384-frame block 直接顺序追加到当前 reusable generation journal；不得先形成完整随机写 sparse spool，再为发布复制一遍完整 payload。每个 block 在追加前计算并写入 checksum，journal 结构、block index/count/length 与 completed-key集合经校验后，完整 generation 通过同卷原子移动和索引提交变为可命中 Pack。未完成 generation、缺失/重复 block、任务取消或崩溃留下的文件只是不在索引内的 dead/orphan bytes，由后续重整回收；任何部分 block 均不得单独命中或被解释为可恢复 BASS voice state。
 
@@ -1293,7 +1288,7 @@ the existing Startup PCM requirement
 
 随后 canonical range reader、sample projection、rolling event producer、Worker event consumer、BASSMIDI renderer、Pack writer与设备消费并行滚动。一个超长Segment只需要其开头窗口；距离当前光标超过Target High的Segment数量、Note数量、event数量和source page bytes不得决定启动等待。
 
-初版 rolling event transport固定为每个session一个append-only data file和一个named memory-mapped control block。Data record固定24 bytes：
+初版 rolling event transport固定为每个session一个append-only data file和一个named memory-mapped control block（v6，含 Worker 在实际边界请求监听重建及代次确认、准备时固定的无音符端点来源标记；仅接受同版）。Data record固定24 bytes：
 
 ```text
 Int64 sampleFrame
@@ -1677,7 +1672,7 @@ IPC 延迟和吞吐量计入 §13.19.12 的约 200 ms 性能基准。
 
 “接收冻结的 canonical compiled result”允许通过 §13.19.13 的 committed append-only event stream按窗口传输。MDAP整计划文件只允许用于有界预览、测试或兼容的小计划；实时整项目播放不得把一个固定整文件byte/event limit当作Project容量上限，也不得在每次播放前重复序列化并读取全部远处事件。持久Worker只消费当前session已提交prefix；主进程从当前光标窗口按需继续查询canonical range source。
 
-共享控制 ABI 当前为 v10（含 `PersistentReleaseOutput` 命令），主进程与 Worker 只接受相同版本。沿用 v8 的单写者、固定槽原子发布：写者只使用已退出且所有读者已释放的槽，完成写入后一次切换已发布槽；读者在同一次原子操作中选取并登记已发布槽，读完释放该槽。发布中被抢占不使既有完整快照失效。并发写者、非法值、槽耗尽、已退出的写者留下未完成发布均为显式故障；不得回退到旧版状态快照的固定次数重试。§13.19.13 的 MIDI 事件文件协议独立。
+共享控制 ABI 当前为 v11（区分主动监听重建与欠载，监听按来源切换，不再由主程序拼接旧控制与临时关音，保留 `PersistentReleaseOutput` 命令），主进程与 Worker 只接受相同版本。沿用 v8 的单写者、固定槽原子发布：写者只使用已退出且所有读者已释放的槽，完成写入后一次切换已发布槽；读者在同一次原子操作中选取并登记已发布槽，读完释放该槽。发布中被抢占不使既有完整快照失效。并发写者、非法值、槽耗尽、已退出的写者留下未完成发布均为显式故障；不得回退到旧版状态快照的固定次数重试。§13.19.13 的 MIDI 事件文件协议独立。
 
 控制区保留 1,024 条命令、每条 24 字节。BufferingRecoveryPrepare 携带正 sample-domain 排他终点和正缺帧序号，Worker 不从 Tick 或拍号推导终点，只处理匹配的锁存。Held Preview 可在 producer 暂停处替换尚未渲染的未来，暂停期间允许继续消费已准备的内容。完整快照区分接纳的播放代次与已回执代次，Completed 不代替同代清理回执。见 ADR-AUDIO-021、022、024、025。
 

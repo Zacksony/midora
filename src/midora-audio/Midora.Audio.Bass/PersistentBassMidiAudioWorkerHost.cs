@@ -263,17 +263,12 @@ internal sealed class PersistentBassMidiAudioWorkerHost : IDisposable
 
     internal void EnqueueMonitoringCommands(
         long generation, ReadOnlySpan<MidiMonitoringCommand> commands,
-        MidiRenderEventStreamProducer? producer, long totalFrameCount)
+        MidiRenderEventStreamProducer? producer)
     {
         lock (_sync)
         {
             RequirePlaybackWriter(generation);
-            // PositionFrame is callback-consumed, not necessarily audible.
-            // Publish a conservative prefix. The Worker seeks forward to the
-            // exact audible frontier after stopping the device.
-            AudioWorkerStatus status = Status;
-            long rewind = Math.Clamp(status.PositionFrame - status.ActualDeviceBufferFrameCount, 0, totalFrameCount);
-            if (!_control.TryEnqueueMonitoringCommands(commands, producer, rewind))
+            if (!_control.TryEnqueueRealtimeMonitoringCommands(commands, producer))
                 throw new InvalidOperationException("The bounded audio worker command ring is full.");
         }
     }

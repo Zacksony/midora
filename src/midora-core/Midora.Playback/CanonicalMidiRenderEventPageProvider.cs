@@ -7,7 +7,8 @@ using Midora.Midi;
 namespace Midora.Playback;
 
 internal sealed partial class CanonicalMidiRenderEventPageProvider :
-    IMidiRenderEventDemandAwarePageProvider, IMidiRenderTerminalEventProvider, IRetainedStorageSource, IRollingMidiEventSource
+    IMidiRenderEventDemandAwarePageProvider, IMidiRenderTerminalEventProvider, IRetainedStorageSource, IRollingMidiEventSource,
+    IMidiNoteFreeRenderSources
 {
     private readonly CanonicalCompiledResult _compiled;
     private readonly TempoSampleMap _map;
@@ -17,6 +18,9 @@ internal sealed partial class CanonicalMidiRenderEventPageProvider :
     private readonly CanonicalMidiRenderEvent[] _modes;
     private readonly IReadOnlyDictionary<MidoraId, int> _sourceIndices;
     private readonly IReadOnlySet<MidoraId>? _audibleTrackIds;
+
+    void IMidiNoteFreeRenderSources.MarkNoteFreeTracks(Span<bool> result) =>
+        _compiled.MarkNoteFreeTracks(_sourceIndices, result);
 
     public void CollectRetainedStorage(RetainedStorageCollector collector)
     {
@@ -91,6 +95,7 @@ internal sealed partial class CanonicalMidiRenderEventPageProvider :
         if (!terminal && startTick == endTick) yield break;
 
         IReadOnlySet<MidoraId>? demandedSourceIds = reader?.Selected;
+        var controlsOnly = reader?.ControlsOnly;
         if (demandedSourceIds is null && demand is not null)
         {
             HashSet<MidoraId> selected = [];
@@ -100,6 +105,7 @@ internal sealed partial class CanonicalMidiRenderEventPageProvider :
                     : demand.MayDemandSource(sourceIndex, startFrame, endFrame))
                 {
                     selected.Add(sourceId);
+                    if (!demand.IsNoteSourceEnabled(sourceIndex)) (controlsOnly ??= []).Add(sourceId);
                 }
             }
             if (selected.Count == 0)
@@ -109,7 +115,8 @@ internal sealed partial class CanonicalMidiRenderEventPageProvider :
             demandedSourceIds = selected;
         }
 
-        var pages = _compiled.QueryAudioEventPages(startTick, endTick, terminal, demandedSourceIds, cancellationToken, reader?.Endpoints);
+        var pages = _compiled.QueryAudioEventPages(startTick, endTick, terminal,
+            demandedSourceIds, cancellationToken, reader?.Endpoints, controlsOnly is { Count: > 0 } ? controlsOnly : null);
         foreach (CanonicalMidiRenderEvent value in Merge(Enumerate(pages), _modes,
             FirstModeAt(startTick), FirstModeAt(endTick)))
         {
@@ -129,6 +136,7 @@ internal sealed partial class CanonicalMidiRenderEventPageProvider :
                 _sampleRate);
             if (frame < startFrame || (terminal ? frame != endFrame : frame >= endFrame)) continue;
             int sourceIndex = _sourceIndices.GetValueOrDefault(value.MonitoringSourceId, -1);
+            if (demand is not null && !demand.AcceptsMessage(sourceIndex, value.Message)) continue;
             int ordinal = _boundaries.GetEndingOrdinal(value, frame, out var closing);
             if (demand is not null && !(closing is not null
                     ? demand.IsClosingEventDemanded(sourceIndex, closing)

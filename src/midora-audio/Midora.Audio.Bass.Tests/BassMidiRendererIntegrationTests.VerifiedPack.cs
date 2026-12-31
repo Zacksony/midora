@@ -69,9 +69,11 @@ public sealed partial class BassMidiRendererIntegrationTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void MutingOnlyASharedControllerMustNotReplayItsStemOrDiscardAnotherRootsHit(bool paged)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void MutingASharedSourceOnlyFiltersItsNotesAndRetainsAnotherRootsHit(bool paged, bool hasNote)
     {
         EnsureEnvironment();
         var dir = Directory.CreateTempSubdirectory("midora-shared-hit-");
@@ -84,7 +86,7 @@ public sealed partial class BassMidiRendererIntegrationTests
             project.Conductor.Tempos[0] = project.Conductor.Tempos[0] with { BeatsPerMinute = 120 };
             project.Conductor.EndMarker = new(project, end);
             Fragment(project, 0, end, 60);
-            Fragment(project, 0, end, -1, cc: 0);
+            Fragment(project, 0, end, hasNote ? 64 : -1, cc: hasNote ? 63 : 0);
             Fragment(project, 0, end, 71, separateRoot: true);
             using var pack = paged ? PackFragments(project, Path.Combine(dir.FullName, "content")) : null;
             using var compiler = new MidoraCompiler();
@@ -100,7 +102,12 @@ public sealed partial class BassMidiRendererIntegrationTests
             float[] both = RenderFresh(all);
             float[] one = RenderFresh(filtered);
             Assert.Contains(both, sample => sample != 0);
-            Assert.False(one.AsSpan().SequenceEqual(both));
+            // A muted CC-only track still controls the first root, including
+            // when its PCM is cached. A note from that same source must vanish.
+            if (hasNote)
+                Assert.False(one.AsSpan().SequenceEqual(both));
+            else
+                SamePcm(both, one);
             int pass = 0;
             foreach (var plan in new[] { all, filtered, all })
             {

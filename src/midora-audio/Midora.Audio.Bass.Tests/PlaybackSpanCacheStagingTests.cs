@@ -101,6 +101,21 @@ public sealed class PlaybackSpanCacheStagingTests
     }
 
     [Fact]
+    public void OnlyMonitoredSpansInvalidateThePreControlRetentionKey()
+    {
+        // Frozen 9df3860 inputs. Unmasked PCM is still valid; an older
+        // monitored mix may be missing a muted member's control messages.
+        var plan = CreatePlan(0, 0);
+        static string Key(MidiRenderPlan p) => PlaybackSpanCacheKey.Create(
+            p, new string('a', 64), "native", 500, new(-0.1f, 1f, 50f, true));
+        Assert.Equal("96ba61484f9e17538b1b016e1738b79572e40099fa55e204da1f1cfc8a31509c", Key(plan));
+        var masked = plan.WithInitiallyDisabledSourceIndices([0]);
+        Assert.NotEqual("37ce4711099c07ad410a917d8d3758399f0f7ad1321a4a693397235a7e9d9657", Key(masked));
+        Assert.Equal(Key(masked), Key(CreatePlan(15, 15).WithInitiallyDisabledSourceIndices([0])));
+        Assert.NotEqual(Key(plan), Key(masked));
+    }
+
+    [Fact]
     public void LongPlaybackSpanDoesNotMaterializeTheWholeCacheBeforeRollingStartup()
     {
         using TemporaryDirectory directory = new();

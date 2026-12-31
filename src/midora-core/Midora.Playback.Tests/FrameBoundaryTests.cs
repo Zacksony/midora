@@ -256,26 +256,15 @@ public sealed partial class PlaybackTests
             playback.SetSharedGroupMuted(root.Id, true);
             backend.MonitoringCommands.Clear();
             playback.SetSharedGroupMuted(root.Id, false);
-            int owner = -1;
-            var values = new List<int>();
-            foreach (var command in backend.MonitoringCommands)
-            {
-                if (command.Kind == MidiMonitoringCommandKind.SetSourceEnabled)
-                {
-                    Assert.True(command.SourceEnabled);
-                    owner++;
-                    Assert.Equal(backend.LastStartedPlan!.FindSourceIndex(project.PureMidiTracks[owner].Id.Value),
-                        command.SourceIndex);
-                }
-                else if (command.Message.MessageType == MidiMessageType.ControlChange
-                    && command.Message.Byte1 is >= 20 and < 25)
-                {
-                    Assert.Equal(20 + owner, command.Message.Byte1);
-                    values.Add(command.Message.Byte2);
-                }
-            }
-            Assert.Equal(4, owner);
-            Assert.Equal([25, 26, 27, 28, 29], values);
+            var plan = backend.LastStartedPlan!;
+            Assert.Equal(project.PureMidiTracks.Select(t =>
+                MidiMonitoringCommand.EnableSource(plan.FindSourceIndex(t.Id.Value))), backend.MonitoringCommands);
+            var cc = ExecutionEvents(plan).Select(item => item.Scheduled)
+                .Where(e => e.Message.MessageType == MidiMessageType.ControlChange && e.Message.Byte1 is >= 20 and < 25)
+                .ToArray();
+            Assert.Equal([25, 26, 27, 28, 29], cc.Where(e => e.SampleFrame == 242).Select(e => (int)e.Message.Byte2));
+            Assert.Equal([40, 41, 42, 43, 44, 75, 76, 77, 78, 79],
+                cc.Where(e => e.SampleFrame == 243).Select(e => (int)e.Message.Byte2));
             playback.Stop();
         }
         finally { File.Delete(font); File.Delete(path); }
@@ -310,9 +299,11 @@ public sealed partial class PlaybackTests
             Assert.DoesNotContain(backend.MonitoringCommands, c => c.Kind == MidiMonitoringCommandKind.SendMessage
                 && c.Message.MessageType == MidiMessageType.NoteOff);
             playback.SetTrackMuted(track.Id, false);
-            var restore = Assert.Single(backend.MonitoringCommands, c => c.Kind == MidiMonitoringCommandKind.SendMessage
-                && c.Message.MessageType == MidiMessageType.ControlChange && c.Message.Byte1 == 11);
-            Assert.Equal(25, restore.Message.Byte2);
+            Assert.All(backend.MonitoringCommands, c => Assert.Equal(MidiMonitoringCommandKind.SetSourceEnabled, c.Kind));
+            var controllers = ExecutionEvents(backend.LastStartedPlan!).Select(e => e.Scheduled)
+                .Where(e => e.Message.MessageType == MidiMessageType.ControlChange && e.Message.Byte1 == 11).ToArray();
+            Assert.Equal(25, controllers.Last(e => e.SampleFrame < 243).Message.Byte2);
+            Assert.Equal([40, 41, 42, 43], controllers.Where(e => e.SampleFrame == 243).Select(e => (int)e.Message.Byte2));
             playback.Stop();
         }
         finally { File.Delete(font); File.Delete(path); }

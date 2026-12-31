@@ -235,6 +235,75 @@ public sealed unsafe class WorkerBufferingRecoveryTests
         VerifyFrames(frames, 0, 32);
     }
 
+    [Theory]
+    [InlineData("controls")]
+    [InlineData("controls-during")]
+    [InlineData("notes")]
+    [InlineData("notes-during")]
+    [InlineData("stop")]
+    public void RecoveryOnlyYieldsToMonitoringThatActuallyReplacesTheFuture(string action)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        NativeAudioIntegrationEnvironment.LoadBassMidi();
+        MidiRenderPlan plan = new(48_000, 1_000,
+            [new MidiPortRenderPlan(0,
+            [
+                new(0, MidiMessage.ControlChange(0, 11, 48), 0),
+                new(200, MidiMessage.NoteOn(0, 60, 110), 1),
+                new(700, MidiMessage.NoteOff(0, 60, 0), 1)
+            ])], sourceIds: [1, 2]);
+        using var renderer = new BassMidiRenderer(plan,
+            NativeAudioIntegrationEnvironment.RequireSoundFontPath(), new(128, 256), AudioMasterSettings.LimiterV2);
+        using var control = SharedAudioWorkerControl.Create($"Midora.Test.Buffer.{Guid.NewGuid():N}");
+        using var client = SharedAudioWorkerControl.Open(control.Name);
+        var source = new SequenceSource(1_000);
+        using var ring = new AudioFrameRingBuffer(source.Format, 32);
+        float* frames = stackalloc float[64];
+        bool delayed = action.EndsWith("-during", StringComparison.Ordinal);
+        bool notes = action.StartsWith("notes", StringComparison.Ordinal);
+        void Queue()
+        {
+            Assert.True(client.TryEnqueueMonitoringCommands([MidiMonitoringCommand.DisableSource(0)]));
+            if (notes) Assert.True(client.TryEnqueueMonitoringCommands([MidiMonitoringCommand.DisableSource(1)]));
+            if (action == "stop") Assert.True(client.TryEnqueueStop(false));
+        }
+        bool queued = false;
+        using var replay = new BufferingRecoveryRenderSource(source, 128, 16, (start, prepared) =>
+        {
+            if (delayed && !queued && prepared >= 48)
+            {
+                queued = true;
+                Queue();
+            }
+        });
+        using var producer = new AudioRenderAheadWorker(replay, ring, 16, allowRestartAfterEndOfStream: true);
+        WorkerBufferingRecovery recovery = new(control, ring, producer, replay, null, true, renderer);
+        Assert.Equal(AudioPullStatus.Buffering, ring.PullFrames(frames, 32).Status);
+        Assert.True(client.TryEnqueueBufferingRecovery(120, 1));
+        Assert.True(control.TryDequeue(out var request));
+        if (!delayed) Queue();
+        producer.Start();
+        bool recovered = recovery.TryRecover(request, false);
+        Assert.Equal(delayed, queued);
+        Assert.Equal(!notes && action != "stop", recovered);
+        Assert.Equal(!recovered, ring.IsBuffering);
+        if (recovered)
+        {
+            Assert.Equal(32, ring.PullFrames(frames, 32).FrameCount);
+            VerifyFrames(frames, 0, 32);
+        }
+        if (action == "stop")
+        {
+            Assert.True(control.TryDequeuePendingStop(out bool flush));
+            Assert.False(flush);
+            return;
+        }
+        var commands = new MidiMonitoringCommand[SharedAudioWorkerControl.CommandCapacity];
+        Assert.True(control.TryDequeuePlaybackCommand(commands, out _, out int count));
+        Assert.Equal(notes ? 2 : 1, count);
+        Assert.Equal(!recovered, renderer.RequiresMonitoringReplacement(commands.AsSpan(0, count)));
+    }
+
     [Fact]
     public void LargeVariableCallbackCanRelatchAtTheSameFrameBeforePlaybackContinues()
     {

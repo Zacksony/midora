@@ -36,7 +36,9 @@ public static class PlaybackSpanCacheKey
         using (BinaryWriter writer = new(payload, Encoding.UTF8, leaveOpen: true))
         {
             writer.Write("MIDORA_PLAYBACK_SPAN_CACHE_KEY_V9");
-            writer.Write(7); // Frame-boundary ownership and complete same-frame projection.
+            // V7 mixed muted control sources out of monitored spans. Keep
+            // existing, unaffected unfiltered PCM (and all raw stem keys).
+            writer.Write(plan.InitiallyDisabledSourceIndices.IsEmpty ? 7 : 8);
             writer.Write(2); // Corrected look-ahead inter-sample limiter algorithm.
             writer.Write(plan.SampleRate);
             writer.Write(plan.TotalFrameCount);

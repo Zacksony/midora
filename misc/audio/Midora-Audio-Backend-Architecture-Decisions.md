@@ -124,7 +124,7 @@ Preparing 通过固定版本的二进制计划格式传递冻结的 sample-domai
 
 Monitoring cold start 建立干净 BASSMIDI Unit Stream 时，必须在回退事件游标前依次发送 `MIDI_EVENT_NOTESOFF`、`MIDI_EVENT_SOUNDOFF`、`MIDI_EVENT_RESET`，再按 canonical descriptor 发送 Melodic `MIDI_EVENT_DEFDRUMS(0)` 或正式 Percussion mode 初始化，并检查每次原生调用。原因是 `MIDI_EVENT_RESET` 只实现 CC121 Reset Controllers，不会释放 Rolling Preparation 已提前提交的未来按键，也不能替代 Root mode。该修复保持 ABI v4 布局及字段含义与 canonical、MDAP、缓存及持久化格式不变；新增 mode 字段/版本由 ADR-AUDIO-012 和 Pure MIDI 实施变更单独冻结。
 
-主进程生成 Mute/Solo cleanup 与非 Note restore 命令时，以设备已消费 sample frame 映射当前 tick，不以可提前数秒的底层 Render-Ahead frame 解释当前音乐状态；Worker 收到命令后仍在自己的稳定 producer frontier 原子丢弃旧 prepared suffix 并冷启动。两者之间至多保守滞后一个有界 Render-Ahead 区间，不能超前读取尚未播放 Segment 的状态或补发范围前 NoteOn。
+> 历史策略（GP6 后由 [ADR-AUDIO-030](#gp6-monitor) 取代）。主进程生成 Mute/Solo cleanup 与非 Note restore 命令时，以设备已消费 sample frame 映射当前 tick，不以可提前数秒的底层 Render-Ahead frame 解释当前音乐状态；Worker 收到命令后仍在自己的稳定 producer frontier 原子丢弃旧 prepared suffix 并冷启动。两者之间至多保守滞后一个有界 Render-Ahead 区间，不能超前读取尚未播放 Segment 的状态或补发范围前 NoteOn。
 
 ABI v2 引入并由当前 ABI v4 保持：固定 header offset 68 是对齐 `Int32 statusSequence`，以单 Writer seqlock 发布整组状态。Writer 必须用 compare-exchange 将偶数序列变为奇数，发布全部字段后以 release 写入下一偶数；并发 Writer 或遗留奇数序列立即作为协议错误。Reader 只接受前后相同的偶数序列，最多无分配重试 1024 次，耗尽则报告 IPC 一致性错误；序列允许 two's-complement wrap。ABI v3 在 offset 88 增加 held preview plan generation；v4 保持 header 布局，在现有 16-byte command record 的 offset 4 通用 64-bit payload 上增加 `BufferingRecoveryPrepare(endFrame)`。Create/Open 只接受 v4，不提供 v1～v3 回退。状态发布与读取热路径、序列 wrap、并发压力和中断 Writer 均由自动门验证。
 
@@ -410,6 +410,27 @@ VI-a1 的跨卷测试复现了旧版和初始候选共有的读环竞态。两�
 协议 v10 没有子批长度，但写指针只在整批末尾发布。Worker 播放控制线程按同一快照取出连续前缀，一次提交读指针；合并余量不足则原样留队，不拆开开关和恢复。预填期间遇到下一批放不下时，上批已交给渲染器后在同一已停输出边界继续接手，不能让旧事件代预填成为下一次接手的前提。保留 Stop 优先级、恢复答复的身份与过期条件、现有队列容量与回调约束。不以合并绕过容量限制，也不改变声音域、Note 规则、持久化或 MIDI 文件。见 [GP1](../Midora-Correctness-2026-12-30/01-Monitoring-Commands.md)；连续性与控制保留另见 GP6。
 
 若监听冷启动的真实边界恰为排他终点，渲染器不会再取一块 PCM。在生产者暂停的重置入口完成该批交接，不为消费命令而延长计划或额外发起一次解码。倒数一帧仍走正常渲染。终点与普通位置共用消息和容量校验，不能把不合法请求当作成功。
+
+<a id="gp6-monitor"></a>
+
+## 10.21 ADR-AUDIO-030：GP6，监听不筛掉控制来源（2026-12-31）
+
+[PM-03 和 Q-PM01/02](Midora-Playback-Range-and-Monitoring-2026-12-30.md#questions) 更新了 [§13.10](../Midora-SRS-Initial-Release-v0.1/13-Playback-and-Preview.md#1310-track-mute--solo-临时监听状态)。主播放候选只决定发声。已有音符配对与关闭规则不变，非音符由正式执行域全部成员提供，按执行投影而非 SMF 归属；音频准入与历史恢复集合不扩大。GP1 的协议合法性和批次原子性不变，但不能再用解禁成员按轨拼出的恢复包替代域内持续控制。真实生效位置与准备下界分开；不把控制轨的显式清音与监听自身的清理混为一谈。详见 [GP6](../Midora-Correctness-2026-12-30/06-Live-Monitoring.md)。
+
+GP6b 的需求快照对音符单独保留可听位。整源与关闭事件的需求只按缓存覆盖判定。分页端不解码不可听来源的成对音符端点；其余记录在投影、传输及原生提交时统一只筛 NoteOn / NoteOff（含零力度）。渲染层始终保留最终判断；常驻事件、Root 硬清理和模式不能绕过规则。初始静音涉及的原始 stem 仍整域旁路，不读写为干净命中；已混合整段键仅对带过滤的计划升级，不废弃无过滤结果。
+
+<a id="gp6-frontier"></a>
+
+## 10.22 ADR-AUDIO-031：监听的实际生效帧、执行域接续与配对协议（2026-12-31）
+
+依据 [Q-GP06、Q-GP07 与隔离对照](../Midora-Correctness-2026-12-30/06-Live-Monitoring.md#实施记录)。一次持续的键与已预取的混音无法通过补发旧 NoteOn、仅发 NoteOff 或减去成员 PCM 恢复；热缓存甚至没有对应的活动原生声部。主程序只原子发布按稳定身份计算的来源差分，不从 UI 位置推断已发声键，不按启用来源拼控制包。Worker 暂停输出并确认第一未消费帧 C，撤销尚未消费的旧未来。正常起播/跳转与试听不是这一接续流程。
+
+- 内部共享控制 v11，双向拒绝 v10 混搭。分页事件 v6 保留原记录、追加、提交前缀和背压；另设 Worker 单写的有界请求槽，以完整来源状态、单调旁路位、需要恢复的 Unit 下界和 C 请求新代。主进程单写原发布槽，代号确认。重入请求可覆盖未完成请求，不能靠漏掉中间增量工作。锁定 Reader 切代和游标，早到/晚到的旧记录均不交付。环满、坏消息、旧版不推进需求。回调不进请求、读盘、重建或等待路径。重建等待以独立 Worker 状态公布 C 和原欠载计数；不伪造新欠载、不让主程序为它请求恢复区间。
+- 未受影响的原生流优先接续，有限保存单 Unit 的未合成混音前样本，仅取尚未消费的部分，保留正式求和顺序。受影响的共享域，或无法直接接续时，从本任务相应活动生命周期的起点私下推进到 C（不含 C），按当前可听区间取音符，照常推进全部控制。不跨硬边界，不重触被过滤的旧音。旧帧不输出、不写入干净缓存、不重复进入全局处理。C 处执行正式事件，监控替换期间允许 Buffering，可被 Stop 或更新代次中断。
+- 只有本次主播放用到的缓冲和按需事件可保留，随会话回收。不创建每轨常驻原生流或按播放长度增长的 RAM 索引，不改 Project、音色设置、导出及 canonical 语义。
+- 回读只索引同任务已走过且已提交的普通原始事件区间（最近 64 段），在各代的实际边界截断；不采纳旧预取后缀。覆盖证明不充分（包括原先由 PCM 代替的活动域）则向生产端按需索取；不回退用户游标，不从已混合样本中拆轨。缓存可用性或索引淘汰不影响结果。
+- 已证明不含任何音符消息的纯控制来源开关不替换声音，也不得打断仍持有设备的欠载恢复；Stop 始终优先。旧代事件页发布中，允许放弃回读优化、重新请求必要范围，不能在交接锁内等待旧代发布而阻塞切换或停止。
+- 纯控制成员例外：仅在整个本次播放计划可证明某 MIDI 来源既无成对音符也无原始 Note On / Off（包含零力度和单独的释放）时，开关它不会改变声音。主程序仍验证并原子发送原批次；Worker 可跳过无声学变化的整批，混合批不因此多重建一个域。分页源复用编译期各段统计，在 v6 只读头按来源提供证明；常驻源按计划内消息核实。证据不足一律走正常重建。不从名称、是否有音符起点或当前活动键数推断。
 
 ## 11. 验证门
 

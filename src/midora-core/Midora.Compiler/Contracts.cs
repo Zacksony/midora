@@ -448,6 +448,11 @@ public sealed record CanonicalPureMidiAudioFragmentDescriptor(
     string SemanticFingerprint,
     IReadOnlyList<MidoraId> ContributingTrackIds);
 
+internal interface ICanonicalNoteFreeSource
+{
+    void MarkNoteFreeTracks(IReadOnlyDictionary<MidoraId, int> indices, Span<bool> result);
+}
+
 public interface ICanonicalPureMidiAudioMetadataSource
 {
     IReadOnlyList<CanonicalPureMidiAudioFragmentDescriptor> PureMidiAudioFragments { get; }
@@ -666,6 +671,9 @@ public sealed partial class CanonicalCompiledResult
         _pureMidiAudioMetadataSource?.PureMidiAudioFragments ?? [];
     public IReadOnlyList<CanonicalMidiPresetReference> PureMidiPresetReferences =>
         _pureMidiAudioMetadataSource?.PureMidiPresetReferences ?? [];
+
+    internal void MarkNoteFreeTracks(IReadOnlyDictionary<MidoraId, int> indices, Span<bool> result) =>
+        (_pagedEventSource as ICanonicalNoteFreeSource)?.MarkNoteFreeTracks(indices, result);
 
     public IEnumerable<CanonicalMidiEventPage> QueryEventPages(
         long startTick,

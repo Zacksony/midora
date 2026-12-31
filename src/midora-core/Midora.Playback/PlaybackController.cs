@@ -1,7 +1,6 @@
 using Midora.Audio;
 using Midora.Compiler;
 using Midora.Domain;
-using Midora.Midi;
 using System.Runtime.InteropServices;
 
 namespace Midora.Playback;
@@ -121,7 +120,7 @@ public interface IBufferingRecoveryRealtimePlaybackBackend
 
     bool HasBufferingRecoveryStorage { get; }
 
-    // Null outside Buffering. All three values come from one committed status.
+    // Null unless an underrun is latched; intentional monitoring waits need no recovery request.
     BufferingRecoveryStatus? CurrentRecovery { get; }
     void BeginBufferingRecovery(long recoveryEndFrame, long underrunCount);
 }
@@ -840,6 +839,13 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
                     SetState(PlaybackState.Buffering);
                     return Task.CompletedTask;
                 }
+                if (_backend.IsBuffering)
+                {
+                    // Monitoring rebuild (or a fresh latch observed between polls).
+                    // Only a committed CurrentRecovery can authorize spooling.
+                    SetState(PlaybackState.Buffering);
+                    return Task.CompletedTask;
+                }
             }
             else if (_backend.IsBuffering)
                 throw new NotSupportedException(
@@ -1421,17 +1427,11 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
             return;
         }
 
-        CanonicalCompiledResult compiled = _activeResult
-            ?? throw new InvalidOperationException("The active canonical playback result is unavailable.");
         MidiRenderPlan plan = _activePlan
             ?? throw new InvalidOperationException("The active sample-domain playback plan is unavailable.");
-        // PositionFrames is the first unconsumed frame. Never fold its earlier
-        // ticks into the restore or into the count of already pressed keys.
-        long renderTick = _activeTempoMap!.LowerBoundTick(
-            _backend.PositionFrames,
-            compiled.StartTick,
-            _backend.ActualSampleRate,
-            compiled.EndTick);
+        // The device, not the UI clock, determines the first unconsumed
+        // frame. Do not manufacture note releases or a per-track controller
+        // checkpoint: both would be wrong for a shared execution domain.
         MidoraId[] newlyDisabled = previouslyAudible.Except(_audibleTracks).OrderBy(value => value).ToArray();
         MidoraId[] newlyEnabled = _audibleTracks.Except(previouslyAudible).OrderBy(value => value).ToArray();
         if (newlyDisabled.Length == 0 && newlyEnabled.Length == 0)
@@ -1439,165 +1439,22 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
             return;
         }
 
-        CanonicalCompiledResult? restoreResult = newlyEnabled.Length == 0 || renderTick >= compiled.EndTick
-            ? null
-            : _session.CompileForPlayback(renderTick, EffectiveEndTick(_requestedEndTick));
-        if (restoreResult is not null && !restoreResult.IsConsumable)
-        {
-            throw new InvalidOperationException("A monitoring cold-start state could not be compiled.");
-        }
-        ChannelUnitAllocation[] activeAllocations = compiled.Allocations.ToArray()
-            .Where(value => value.StartTick <= renderTick && value.EndTick > renderTick)
-            .ToArray();
-        Dictionary<(MidoraId TrackId, MidoraId InstanceId, MidoraId SubVoiceId), ChannelUnitAllocation>
-            activeLogicalRouting = activeAllocations
-                .Where(value => value.MidiChannelRootId == default)
-                .Where(value => value.StartTick <= renderTick && value.EndTick > renderTick)
-                .ToDictionary(
-                    value => (value.TrackId, value.InstanceId, value.SubVoiceId),
-                    value => value);
-        Dictionary<MidoraId, ChannelUnitAllocation> activeRootRouting = activeAllocations
-            .Where(value => value.MidiChannelRootId != default)
-            .GroupBy(value => value.MidiChannelRootId)
-            .ToDictionary(
-                value => value.Key,
-                value => value.OrderBy(item => item.StartTick).ThenBy(item => item.EndTick).First());
-
         List<MidiMonitoringCommand> commands = [];
         foreach (MidoraId trackId in newlyDisabled)
         {
             int sourceIndex = plan.FindSourceIndex(trackId.Value);
             if (sourceIndex < 0) continue;
             commands.Add(MidiMonitoringCommand.DisableSource(sourceIndex));
-            AppendTrackCleanup(commands, compiled, trackId, renderTick);
         }
-        // Read the joint checkpoint once, even when a group Solo changes many
-        // sources. Retain only the commands we must dispatch, in source order.
-        if (newlyEnabled.Length != 0)
+        foreach (MidoraId trackId in newlyEnabled)
         {
-            Dictionary<MidoraId, List<MidiMonitoringCommand>> restores = new(newlyEnabled.Length);
-            foreach (MidoraId trackId in newlyEnabled)
-            {
-                int sourceIndex = plan.FindSourceIndex(trackId.Value);
-                if (sourceIndex >= 0)
-                    restores.Add(trackId, [MidiMonitoringCommand.EnableSource(sourceIndex)]);
-            }
-            if (restoreResult is not null && restores.Count != 0)
-            {
-                foreach (CanonicalMidiEvent value in restoreResult.EnumerateRangeRestores())
-                {
-                    if (value.Tick != restoreResult.StartTick || value.Role != CanonicalEventRole.RangeRestore
-                        || !restores.TryGetValue(value.Source.TrackId, out var target))
-                        continue;
-                    ChannelUnitAllocation activeAllocation;
-                    bool routed = value.Source.MidiChannelRootId != default
-                        ? activeRootRouting.TryGetValue(
-                            value.Source.MidiChannelRootId,
-                            out activeAllocation)
-                        : activeLogicalRouting.TryGetValue(
-                            (
-                                value.Source.TrackId,
-                                value.Source.LogicalNoteId,
-                                value.Source.SubVoiceId),
-                            out activeAllocation);
-                    if (!routed)
-                    {
-                        throw new InvalidOperationException(
-                            "A monitoring restore event could not be routed to its active canonical Channel Unit.");
-                    }
-                    // Range restores bypass the render plan. Apply the same NOFX
-                    // projection to Pure MIDI (including generated defaults), but
-                    // keep the source enable even if no messages remain.
-                    if (value.Source.MidiChannelRootId != default
-                        && MidiRenderPlanAdapter.IsIgnoredByNoFx(value.Message))
-                        continue;
-                    target.Add(MidiMonitoringCommand.Send(
-                        activeAllocation.ZeroBasedPort,
-                        WithChannel(value.Message, activeAllocation.ZeroBasedChannel)));
-                }
-            }
-            foreach (MidoraId trackId in newlyEnabled)
-                if (restores.TryGetValue(trackId, out var group)) commands.AddRange(group);
+            int sourceIndex = plan.FindSourceIndex(trackId.Value);
+            if (sourceIndex < 0) continue;
+            commands.Add(MidiMonitoringCommand.EnableSource(sourceIndex));
         }
         if (commands.Count != 0)
         {
             _backend.ApplyMonitoringCommands(CollectionsMarshal.AsSpan(commands));
-        }
-    }
-
-    private static MidiMessage WithChannel(MidiMessage message, byte channel)
-    {
-        if (!message.IsChannelVoiceMessage)
-        {
-            throw new InvalidOperationException(
-                "Monitoring state restore accepts only canonical MIDI channel messages.");
-        }
-        uint packed = message.PackedValue & ~MidiMessage.ChannelNumberMask | channel;
-        return MidiMessage.FromPackedValue(packed);
-    }
-
-    private readonly MonitoringNoteBalance _monitoringNoteBalance = new();
-
-    private void AppendTrackCleanup(
-        List<MidiMonitoringCommand> commands,
-        CanonicalCompiledResult compiled,
-        MidoraId trackId,
-        long tick)
-    {
-        Dictionary<(byte Port, byte Channel, byte Key), int> activeNotes =
-            _monitoringNoteBalance.Read(compiled, trackId, tick);
-
-        foreach (((byte port, byte channel, byte key), int count) in activeNotes
-            .OrderBy(value => value.Key.Port)
-            .ThenBy(value => value.Key.Channel)
-            .ThenBy(value => value.Key.Key))
-        {
-            for (int index = 0; index < count; index++)
-            {
-                commands.Add(MidiMonitoringCommand.Send(
-                    port,
-                    MidiMessage.NoteOff(channel, key, 0)));
-            }
-        }
-    }
-
-    /// <summary>Incremental prefix counts, not retained MIDI events or live source readers.</summary>
-    private sealed class MonitoringNoteBalance
-    {
-        private WeakReference<CanonicalCompiledResult>? _source;
-        private long _tick;
-        private readonly Dictionary<(MidoraId Track, byte Port, byte Channel, byte Key), int> _counts = [];
-
-        public Dictionary<(byte Port, byte Channel, byte Key), int> Read(
-            CanonicalCompiledResult source, MidoraId track, long tick)
-        {
-            if (_source is null || !_source.TryGetTarget(out var previous)
-                || !ReferenceEquals(previous, source) || tick < _tick)
-            {
-                _source = new(source); _tick = source.StartTick; _counts.Clear();
-            }
-            try
-            {
-                foreach (CanonicalMidiEvent value in source.EnumerateResidentAndLogicalEvents(_tick, tick, false))
-                {
-                    MidiMessage message = value.Message;
-                    bool on = message.MessageType == MidiMessageType.NoteOn && message.Byte2 != 0;
-                    bool off = message.MessageType == MidiMessageType.NoteOff
-                        || message.MessageType == MidiMessageType.NoteOn && message.Byte2 == 0;
-                    if (!on && !off) continue;
-                    var key = (value.Source.TrackId, value.ZeroBasedPort, value.ZeroBasedChannel, message.Byte1);
-                    int count = _counts.GetValueOrDefault(key);
-                    if (on) _counts[key] = checked(count + 1);
-                    else if (count > 1) _counts[key] = count - 1;
-                    else _counts.Remove(key);
-                }
-                _tick = tick;
-            }
-            catch { _source = null; _counts.Clear(); throw; }
-            Dictionary<(byte Port, byte Channel, byte Key), int> result = [];
-            foreach (var (key, count) in _counts)
-                if (key.Track == track) result[(key.Port, key.Channel, key.Key)] = count;
-            return result;
         }
     }
 
@@ -1640,8 +1497,6 @@ public sealed partial class PlaybackController : IDisposable, IAsyncDisposable
             throw new ArgumentOutOfRangeException(nameof(trackId));
         }
     }
-
-
 
     private void EnsureSharedGroupExists(MidoraId sharedGroupId)
     {

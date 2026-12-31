@@ -390,7 +390,7 @@ canonical compiled result 默认忽略 Mute / Solo 状态。
 Mute / Solo 不改变成品输出语义。
 全项目 canonical compiled result 默认包含所有有效参与编译的 Track。
 ```
-播放上下文可以在 canonical 语义基础上按当前 Mute / Solo 生成播放用过滤结果。
+播放上下文可以在 canonical 语义基础上按当前 Mute / Solo 生成播放用过滤结果。 此过滤只改变音符可听性，不改变有效非音符控制的来源与顺序（§13.10.4）。
 MIDI 导出和音频文件渲染必须使用显式 Track 选择，而不是隐式使用 Mute / Solo。
 ### 12.6.3 Track 选择集合
 当 CompileContext 显式选择 Track 集合时：

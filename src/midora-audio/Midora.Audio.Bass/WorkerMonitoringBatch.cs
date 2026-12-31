@@ -16,18 +16,13 @@ internal static class WorkerMonitoringBatch
         bool applied,
         out bool deferred)
     {
-        if (control.TryDequeueMonitoringCommands(
-                batch[count..], out int added, out deferred, discardRecoveriesThrough))
-        {
-            count += added;
-            return true;
-        }
-        if (!deferred || !applied) return false;
-
-        // The renderer has consumed the prior switches. Keep output stopped
-        // at the same frontier and take a whole fresh snapshot, even if its
-        // size is identical to (or smaller than) the previous one.
-        return control.TryDequeueMonitoringCommands(
-            batch, out count, out deferred, discardRecoveriesThrough);
+        // Once installed, SetSourceEnabled has already taken effect in the
+        // renderer. Do not enqueue that same batch again while catching up.
+        int start = applied ? 0 : count;
+        if (!control.TryDequeueMonitoringCommands(
+                batch[start..], out int added, out deferred, discardRecoveriesThrough))
+            return false;
+        count = start + added;
+        return true;
     }
 }

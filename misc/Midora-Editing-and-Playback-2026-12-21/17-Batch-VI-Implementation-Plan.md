@@ -225,6 +225,8 @@
 
 ## 8. VI-f（延期）｜监听切换：先解决按钮卡，再验证声音能否更快切换
 
+**接续更新（GP6）**：下述历史基线不作新行为依据。按[§13.10](../Midora-SRS-Initial-Release-v0.1/13-Playback-and-Preview.md#1310-track-mute--solo-临时监听状态)保留静音成员的非音符，先满足 [GP6](../Midora-Correctness-2026-12-30/06-Live-Monitoring.md) 连续性与代际约束。本节性能工作仍延期。
+
 [实窗](15-Batch-VI-Investigation.md#monitor) 12 次切换会话的后端位置最大间隔 127.73～263.83 ms，不切换 84 次不超过 26.09 ms。另捕获 [两次编译/JIT 尖峰](15-Batch-VI-Investigation.md#range)，不足以解释单次 1,086.76 ms 的全部原因。按输入、调用返回、实际切换边界、设备再推进分别取时，不把前三者任一当作“声音已换完”。
 
 ### f1 · 主窗上的范围恢复与事务

@@ -55,6 +55,9 @@
 
 ## 2026-12-31 修订摘要
 
+- [PM-03、Q-PM01/02](../audio/Midora-Playback-Range-and-Monitoring-2026-12-30.md#questions)：主播放静音不移除有效非音符控制，显式 CC120/123 在原 Tick 生效、历史不补，保留音符事件规则。修订 §12.6、13.10/12/19、23.4/13、24.9 及第 22 章 INV-011/060/070/087 和索引；§13.24.2 与 §16.7.5 的归属不变。见 [ADR-AUDIO-030](../audio/Midora-Audio-Backend-Architecture-Decisions.md#gp6-monitor)。
+- [Q-GP06、07](../Midora-Correctness-2026-12-30/06-Live-Monitoring.md#gp6c)：同任务监听允许必要的私有前态推进；升级命令和事件内部协议，拒绝混用。见 §13.3.3、13.10.10、13.19.10/13、13.30、INV-060/070。
+
 - [Q-GP05 与音频导出补充决定](../Midora-Correctness-2026-12-30/05-Program-and-Projection.md#q-gp05)：取消 MIDI、WAV 按逻辑轨批量分文件。MIDI 保留 Whole Project / Per Port；音频固定 Whole Mix。两者均在编译前选轨，可单选。更新第 4、5、13～15、18～20、22、23 章（INV-036、045、主题索引）及 ADR-CORE-011/016/017。原分轨命名、独立编译及部分成功规则不再适用；不改变项目格式或 SMF 内部轨道组织。
 
 ## 2026-12-30 修订摘要

@@ -5,15 +5,13 @@ namespace Midora.Audio.Bass;
 
 internal sealed unsafe class RollingPreparationRenderSource : IAudioRenderSource, IDisposable
 {
-    private const int MonitoringTransitionMilliseconds = 4;
     private readonly IAudioRenderSource _underlying;
     private readonly AudioFrameRingBuffer _prepared;
     private readonly AudioRenderAheadWorker _worker;
     private readonly int _lowWatermarkFrames;
     private readonly int _resumeWatermarkFrames;
-    private readonly int _transitionFrameCount;
     private int _watermarkBuffering;
-    private int _transitionRemainingFrames;
+    private MonitoringTransition _transition;
     private bool _disposed;
 
     public RollingPreparationRenderSource(
@@ -40,9 +38,6 @@ internal sealed unsafe class RollingPreparationRenderSource : IAudioRenderSource
         _resumeWatermarkFrames = RollingAudioPreparationPolicy.MillisecondsToFrames(
             underlying.Format.SampleRate,
             RollingAudioPreparationPolicy.ResumeWatermarkMilliseconds);
-        _transitionFrameCount = RollingAudioPreparationPolicy.MillisecondsToFrames(
-            underlying.Format.SampleRate,
-            MonitoringTransitionMilliseconds);
         _prepared = new AudioFrameRingBuffer(underlying.Format, highFrames);
         int workFrames = InitialReleaseAudioRuntimePolicy.WorkFramesForRingCapacity(highFrames);
         _worker = new AudioRenderAheadWorker(
@@ -134,7 +129,7 @@ internal sealed unsafe class RollingPreparationRenderSource : IAudioRenderSource
         AudioPullResult result = _prepared.PullFrames(destination, requestedFrameCount);
         if (result.FrameCount != 0)
         {
-            ApplyMonitoringTransition(destination, result.FrameCount);
+            _transition.Apply(destination, result.FrameCount);
         }
         return result;
     }
@@ -207,7 +202,7 @@ internal sealed unsafe class RollingPreparationRenderSource : IAudioRenderSource
             // absolute frame; discarding the suffix alone retains an old epoch.
             _prepared.ResetAtFramePosition(frontier);
             resettable.ResetForMonitoringColdStart(frontier, commands);
-            _transitionRemainingFrames = _transitionFrameCount;
+            _transition.Begin(Format.SampleRate);
             _worker.RestartGenerationAtPausedFrontier();
             Volatile.Write(ref _watermarkBuffering, 0);
             return true;
@@ -228,27 +223,29 @@ internal sealed unsafe class RollingPreparationRenderSource : IAudioRenderSource
         _worker.Dispose();
         _prepared.Dispose();
     }
+}
 
-    private void ApplyMonitoringTransition(float* destination, int frameCount)
+// Producer-side, after final master processing. Exactly one stage owns the
+// transition (rolling OR direct); never ramp private, discarded catch-up.
+internal struct MonitoringTransition
+{
+    private int _total;
+    private int _remaining;
+
+    public void Begin(int sampleRate) =>
+        _remaining = _total = RollingAudioPreparationPolicy.MillisecondsToFrames(sampleRate, 4);
+
+    public unsafe void Apply(float* stereo, int frames)
     {
-        int remaining = _transitionRemainingFrames;
-        int total = _transitionFrameCount;
-        if (remaining <= 0 || total <= 0)
+        int count = Math.Min(_remaining, frames);
+        if (count == 0) return;
+        int consumed = _total - _remaining;
+        for (int i = 0; i < count; i++)
         {
-            return;
+            float gain = _total == 1 ? 1f : (consumed + i) / (float)(_total - 1);
+            stereo[2 * i] *= gain;
+            stereo[2 * i + 1] *= gain;
         }
-        int transitionFrames = Math.Min(frameCount, remaining);
-        int alreadyConsumed = total - remaining;
-        for (int frameIndex = 0; frameIndex < transitionFrames; frameIndex++)
-        {
-            int transitionIndex = alreadyConsumed + frameIndex;
-            float newWeight = total == 1
-                ? 1f
-                : transitionIndex / (float)(total - 1);
-            int sampleIndex = frameIndex * Format.ChannelCount;
-            destination[sampleIndex] *= newWeight;
-            destination[sampleIndex + 1] *= newWeight;
-        }
-        _transitionRemainingFrames = remaining - transitionFrames;
+        _remaining -= count;
     }
 }

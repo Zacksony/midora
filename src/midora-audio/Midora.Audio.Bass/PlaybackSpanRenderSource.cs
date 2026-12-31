@@ -26,16 +26,14 @@ internal sealed unsafe class PlaybackSpanRenderSource
       IMonitoringResettableRenderSource,
       IDisposable
 {
-    private const int MonitoringTransitionMilliseconds = 4;
     private readonly IPlaybackSpanFallbackSource _underlying;
     private readonly AsyncPcmFileStream _cacheIo;
     private readonly bool _cacheHit;
     private readonly long _totalFrameCount;
-    private readonly int _transitionFrameCount;
     private long _positionFrames;
     private int _fallbackRequested;
     private int _usingUnderlying;
-    private int _transitionRemainingFrames;
+    private MonitoringTransition _transition;
     private int _captureInvalidated;
     private bool _disposed;
 
@@ -49,9 +47,6 @@ internal sealed unsafe class PlaybackSpanRenderSource
         Format = underlying.Format;
         _totalFrameCount = underlying.TotalFrameCount;
         _cacheHit = cacheHit;
-        _transitionFrameCount = Math.Max(
-            1,
-            checked((Format.SampleRate * MonitoringTransitionMilliseconds + 999) / 1000));
         string path = Path.GetFullPath(stagingPath);
         long expectedLength = checked(
             AudioPcmCachePayload.HeaderByteCount
@@ -128,7 +123,7 @@ internal sealed unsafe class PlaybackSpanRenderSource
         }
         _underlying.ResetForMonitoringColdStart(producerFrontierFrame, commands);
         _positionFrames = producerFrontierFrame;
-        _transitionRemainingFrames = 0;
+        _transition = default;
         Volatile.Write(ref _fallbackRequested, 0);
         Volatile.Write(ref _usingUnderlying, 1);
         if (!_cacheHit)
@@ -200,7 +195,7 @@ internal sealed unsafe class PlaybackSpanRenderSource
             && Volatile.Read(ref _fallbackRequested) != 0)
         {
             _underlying.ResetForMonitoringColdStart(position, []);
-            _transitionRemainingFrames = _transitionFrameCount;
+            _transition.Begin(Format.SampleRate);
             Volatile.Write(ref _usingUnderlying, 1);
         }
         if (Volatile.Read(ref _usingUnderlying) != 0)
@@ -210,10 +205,7 @@ internal sealed unsafe class PlaybackSpanRenderSource
             {
                 return AudioPullResult.Fault(rendered.FrameCount);
             }
-            if (_transitionRemainingFrames > 0 && rendered.FrameCount > 0)
-            {
-                ApplyMonitoringFadeIn(destination, rendered.FrameCount);
-            }
+            _transition.Apply(destination, rendered.FrameCount);
             _positionFrames += rendered.FrameCount;
             return rendered;
         }
@@ -239,26 +231,5 @@ internal sealed unsafe class PlaybackSpanRenderSource
         }
         _disposed = true;
         _cacheIo.Dispose();
-    }
-
-    private void ApplyMonitoringFadeIn(
-        float* destination,
-        int frameCount)
-    {
-        for (int frameIndex = 0; frameIndex < frameCount; frameIndex++)
-        {
-            if (_transitionRemainingFrames <= 0)
-            {
-                return;
-            }
-            int transitionIndex = _transitionFrameCount - _transitionRemainingFrames;
-            float newWeight = _transitionFrameCount == 1
-                ? 1f
-                : transitionIndex / (float)(_transitionFrameCount - 1);
-            int destinationSampleIndex = frameIndex * Format.ChannelCount;
-            destination[destinationSampleIndex] *= newWeight;
-            destination[destinationSampleIndex + 1] *= newWeight;
-            _transitionRemainingFrames--;
-        }
     }
 }

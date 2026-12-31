@@ -8,7 +8,7 @@ using NativeBassMidi = Midora.NativeInterops.BassMidi.BASSMIDI;
 
 namespace Midora.Audio.Bass;
 
-public sealed unsafe class BassMidiRenderer
+public sealed unsafe partial class BassMidiRenderer
     : IMidiRenderer,
       IPlaybackSpanFallbackSource,
       IMonitoringResettableRenderSource
@@ -235,12 +235,18 @@ public sealed unsafe class BassMidiRenderer
         _unitIndexByCanonicalNumber = new int[16 * 16];
         Array.Fill(_unitIndexByCanonicalNumber, -1);
         _sourceEnabled = new bool[plan.SourceIds.Length];
+        _audibleSince = new long[plan.SourceIds.Length];
+        _beforeChange = new long[plan.SourceIds.Length];
+        _lastNote = new long[plan.SourceIds.Length];
+        Array.Fill(_lastNote, -1L);
+        _changedOwners = new bool[plan.SourceIds.Length];
         _sourceCacheBypassed = new bool[plan.SourceIds.Length];
         _cacheOwnerIndicesBySource = MidiRenderEventDemandState.CreateCacheOwnerMap(plan, plan.SourceIds.Length);
         Array.Fill(_sourceEnabled, true);
         foreach (int sourceIndex in plan.InitiallyDisabledSourceIndices)
         {
             _sourceEnabled[sourceIndex] = false;
+            _audibleSince[sourceIndex] = -1;
             // A merged Pure MIDI Root cache can contain events from this child
             // source. Monitoring-dependent playback must synthesize the filtered
             // event set instead of replaying that unfiltered PCM.
@@ -272,6 +278,7 @@ public sealed unsafe class BassMidiRenderer
             {
                 _eventStreamReader = new(eventStreamDescriptor);
             }
+            _noteFree = FindNoteFreeSources();
             if (_persistentSoundFont is null)
             {
                 CreateSoundFonts(_soundFontConfigurations);
@@ -431,12 +438,6 @@ public sealed unsafe class BassMidiRenderer
     private void QueueMonitoringCommands(ReadOnlySpan<MidiMonitoringCommand> commands, long? resetFrame)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (commands.IsEmpty)
-        {
-            if (resetFrame.HasValue) SeekForMonitoringColdStart(resetFrame.Value);
-            return;
-        }
-
         ValidateMonitoringCommands(commands);
         lock (_monitoringProducerSync)
         {
@@ -447,12 +448,15 @@ public sealed unsafe class BassMidiRenderer
                 throw new InvalidOperationException("The bounded MIDI monitoring command queue is full.");
             }
 
-            if (resetFrame.HasValue) SeekForMonitoringColdStart(resetFrame.Value);
-            for (int i = 0; i < commands.Length; i++)
+            if (resetFrame.HasValue)
+                SeekForMonitoringColdStart(resetFrame.Value, commands);
+            foreach (ref readonly var command in commands)
             {
-                _monitoringCommands[(int)((write + i) % MonitoringCommandQueueCapacity)] = commands[i];
+                if (resetFrame.HasValue && command.Kind == MidiMonitoringCommandKind.SetSourceEnabled)
+                    continue; // Applied on the paused producer, before private reconstruction.
+                _monitoringCommands[(int)(write++ % MonitoringCommandQueueCapacity)] = command;
             }
-            Volatile.Write(ref _monitoringCommandWritePosition, write + commands.Length);
+            Volatile.Write(ref _monitoringCommandWritePosition, write);
             // A cold start owns the paused renderer. At the exclusive end
             // there will be no next raw block to consume this publication.
             if (resetFrame == _plan.TotalFrameCount && !ApplyPendingMonitoringCommands())
@@ -483,6 +487,12 @@ public sealed unsafe class BassMidiRenderer
                     : AudioPullResult.Continue(0);
             }
 
+            if (_renderPositionFrames < _positionFrames)
+            {
+                var progress = AdvancePrivateHistory();
+                if (progress == FillOutputResult.Fault) return AudioPullResult.Fault();
+                if (progress == FillOutputResult.Buffering) return AudioPullResult.Buffering();
+            }
             long availableFrames = _plan.TotalFrameCount - _positionFrames;
             int targetFrameCount = (int)Math.Min(requestedFrameCount, availableFrames);
 
@@ -522,6 +532,7 @@ public sealed unsafe class BassMidiRenderer
                     destination + (completedFrames * 2),
                     copyByteCount,
                     copyByteCount);
+                _directOutputTransition.Apply(destination + completedFrames * 2, copyFrameCount);
 
                 _stagedFrameOffset += copyFrameCount;
                 _stagedFrameCount -= copyFrameCount;
@@ -625,53 +636,6 @@ public sealed unsafe class BassMidiRenderer
         }
     }
 
-    private void SeekForMonitoringColdStart(long producerFrontierFrame)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        if (Volatile.Read(ref _pullActive) != 0
-            || producerFrontierFrame < 0
-            || producerFrontierFrame > _plan.TotalFrameCount)
-        {
-            throw new InvalidOperationException(
-                "A playback-span cache fallback requires an unused renderer and a valid producer frontier.");
-        }
-
-        _limiter.Reset();
-        _terminalComplete = false;
-        _cacheCaptureInvalidated |= _positionFrames != 0 || _renderPositionFrames != 0;
-        _stagedFrameOffset = 0;
-        _stagedFrameCount = 0;
-        _limiterInputFrameCount = 0;
-        for (int i = 0; i < _units.Length; i++)
-        {
-            UnitState unit = _units[i];
-            unit.EventIndex = MidiRenderPlanSplicer.FindFirstEventAtOrAfter(
-                unit.Plan.Events,
-                producerFrontierFrame);
-            unit.FragmentIndex = 0;
-            while (unit.FragmentIndex < unit.Fragments.Length
-                && unit.Fragments[unit.FragmentIndex].EndFrame < producerFrontierFrame)
-            {
-                unit.FragmentIndex++;
-            }
-            // Restore commands are consumed before the first ordinary event.
-            // Initialize an already active lifetime here, once, so the renderer
-            // cannot reset its channel a second time after applying the restore.
-            unit.FragmentInitialized = unit.FragmentIndex < unit.Fragments.Length
-                && unit.Fragments[unit.FragmentIndex].StartFrame <= producerFrontierFrame;
-            if (unit.FragmentInitialized)
-                unit.IsPercussion = unit.Fragments[unit.FragmentIndex].IsPercussion;
-            EstablishCanonicalInitialState(unit.StreamHandle, unit.IsPercussion);
-        }
-        _positionFrames = producerFrontierFrame;
-        _renderPositionFrames = producerFrontierFrame;
-        _mixOrderDirty = true;
-        _eventStreamReader?.Seek(producerFrontierFrame);
-        Array.Clear(_segmentCursorBySource);
-        Array.Fill(_activeSegmentIndexBySource, -1);
-        UpdateActiveSegmentsAtCurrentFrame();
-    }
-
     void IPlaybackSpanFallbackSource.ResetForMonitoringColdStart(
         long producerFrontierFrame,
         ReadOnlySpan<MidiMonitoringCommand> commands) =>
@@ -752,6 +716,7 @@ public sealed unsafe class BassMidiRenderer
             SetFault(AudioRenderFaultCode.InvalidPullRequest, 0, -1);
             return FillOutputResult.Fault;
         }
+        _enteredRawFrame = true;
         if (!SubmitEventsAtCurrentFrame()) return FillOutputResult.Fault;
         if (!complete) return FillOutputResult.Buffering;
         if (reader is not null && (reader.SafeThroughFrame != _renderPositionFrames || reader.TryPeek(out _)))
@@ -797,7 +762,9 @@ public sealed unsafe class BassMidiRenderer
         // feeder advance cannot authorize decoding past events we haven't read.
         long safeThrough = streamReader?.SafeThroughFrame ?? _plan.TotalFrameCount;
         UpdateActiveSegmentsAtCurrentFrame();
-        if (!ApplyPendingMonitoringCommands() || !SubmitEventsAtCurrentFrame())
+        bool history = _renderPositionFrames < _positionFrames;
+        _enteredRawFrame = true;
+        if ((!history && !ApplyPendingMonitoringCommands()) || !SubmitEventsAtCurrentFrame())
             return FillOutputResult.Fault;
         if (safeThrough <= _renderPositionFrames)
         {
@@ -812,9 +779,9 @@ public sealed unsafe class BassMidiRenderer
         for (int i = 0; i < _units.Length; i++)
             if (!PrepareFragment(_units[i], 0)) return FillOutputResult.Fault;
 
-        long nextEventFrame = Math.Min(
+        long nextEventFrame = Math.Min(_nextContinuationBoundary, Math.Min(
             FindNextEventFrameAfterCurrent(),
-            FindNextFragmentBoundaryFrame());
+            FindNextFragmentBoundaryFrame()));
         int frameCount = (int)Math.Min(
             Math.Min(DeterministicNativeDecodeFrameCount, maximumFrameCount),
             _plan.TotalFrameCount - _renderPositionFrames);
@@ -829,13 +796,13 @@ public sealed unsafe class BassMidiRenderer
             SetFault(AudioRenderFaultCode.BassMidiEventSubmissionFailed, 0, -1);
             return FillOutputResult.Fault;
         }
-        if (!PrepareCacheIoForBlock(frameCount))
+        if (!history && !PrepareCacheIoForBlock(frameCount))
         {
             return _fault.Code == AudioRenderFaultCode.None
                 ? FillOutputResult.Buffering
                 : FillOutputResult.Fault;
         }
-        if (!RenderFrames(destination, frameCount))
+        if (!RenderFrames(destination, frameCount, history))
         {
             return _fault.Code == AudioRenderFaultCode.None
                 ? FillOutputResult.Buffering
@@ -843,6 +810,8 @@ public sealed unsafe class BassMidiRenderer
         }
 
         _renderPositionFrames += frameCount;
+        _enteredRawFrame = false;
+        if (_renderPositionFrames == _nextContinuationBoundary) UpdateContinuationBoundary();
         renderedFrameCount = frameCount;
         return FillOutputResult.Success;
     }
@@ -855,6 +824,7 @@ public sealed unsafe class BassMidiRenderer
         }
 
         _disposed = true;
+        _continuation = null;
         Exception? cleanupFailure = ReleaseNativeResources();
         try
         {
@@ -1514,6 +1484,7 @@ public sealed unsafe class BassMidiRenderer
                     continue;
                 }
                 _sourceEnabled[command.SourceIndex] = command.SourceEnabled;
+                _audibleSince[command.SourceIndex] = command.SourceEnabled ? _renderPositionFrames : -1;
                 filterChanged = true;
                 foreach (int cacheOwnerIndex in _cacheOwnerIndicesBySource[command.SourceIndex])
                 {
@@ -1552,8 +1523,7 @@ public sealed unsafe class BassMidiRenderer
     private void UpdateOwnerAudibility()
     {
         // A shared Usage may be represented by a disabled Track, while the
-        // other members still have audible events. The filter applies to the
-        // events of each member, not to the complete synthesized stem.
+        // other members still have audible notes. Controllers are shared.
         _sourceEnabled.CopyTo(_ownerAudible, 0);
         foreach (var b in _plan.CacheSourceBindings)
             _ownerAudible[b.CacheOwnerSourceIndex] |= _sourceEnabled[b.SourceIndex];
@@ -1690,6 +1660,7 @@ public sealed unsafe class BassMidiRenderer
     // Split RAW batches before changing streams, including partial ring prefixes.
     private bool PrepareFragment(UnitState unit, int endingOrdinal)
     {
+        if (_renderPositionFrames < unit.DecodeFrom) return true;
         var fragments = unit.Fragments;
         if (endingOrdinal != 0)
         {
@@ -1748,6 +1719,7 @@ public sealed unsafe class BassMidiRenderer
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool ShouldSubmitScheduledEvent(UnitState unit, ScheduledMidiMessage scheduled)
     {
+        if (_renderPositionFrames < unit.DecodeFrom || _renderPositionFrames < unit.ResumeAt) return false;
         if (unit.Fragments.Length != 0)
         {
             int index = scheduled.EndingFragmentOrdinal - 1;
@@ -1758,7 +1730,11 @@ public sealed unsafe class BassMidiRenderer
             }
             if (IsCacheHit(unit, index)) return false;
         }
-        return scheduled.SourceIndex < 0 || _sourceEnabled[scheduled.SourceIndex];
+        if (scheduled.SourceIndex < 0 || !MidiRenderEventDemandSnapshot.IsNote(scheduled.Message)) return true;
+        long since = _audibleSince[scheduled.SourceIndex];
+        if (since < 0 || scheduled.SampleFrame < since) return false;
+        _lastNote[scheduled.SourceIndex] = scheduled.SampleFrame;
+        return true;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1838,7 +1814,7 @@ public sealed unsafe class BassMidiRenderer
         }
     }
 
-    private bool RenderFrames(float* destination, int frameCount)
+    private bool RenderFrames(float* destination, int frameCount, bool history)
     {
         nuint sampleCount = checked((nuint)frameCount * 2);
         NativeMemory.Clear(destination, checked(sampleCount * sizeof(float)));
@@ -1846,7 +1822,7 @@ public sealed unsafe class BassMidiRenderer
 
         // All active stems, even with retention disabled, use the same
         // grouping and sum order. Partial hits must not be mixed first.
-        for (int sourceIndex = 0; sourceIndex < _activeSegmentIndexBySource.Length; sourceIndex++)
+        for (int sourceIndex = 0; !history && sourceIndex < _activeSegmentIndexBySource.Length; sourceIndex++)
         {
             SegmentState? segment = GetActiveSegment(sourceIndex);
             if (segment is null)
@@ -1883,6 +1859,7 @@ public sealed unsafe class BassMidiRenderer
         for (int unitIndex = 0; unitIndex < _units.Length; unitIndex++)
         {
             UnitState unit = _units[unitIndex];
+            if (_renderPositionFrames < unit.DecodeFrom || _renderPositionFrames < unit.ResumeAt) continue;
             MidiUnitFragmentRenderPlan? fragment = GetActiveFragment(unit);
             if (unit.Fragments.Length != 0 && fragment is null)
             {
@@ -1897,32 +1874,39 @@ public sealed unsafe class BassMidiRenderer
         UpdateUnitMixOrder();
         foreach (int unitIndex in _mixOrder)
         {
-            if (!decodeRequired[unitIndex])
-            {
-                continue;
-            }
             UnitState unit = _units[unitIndex];
-            uint receivedByteCount = decoder!.GetResult(unitIndex);
-            if (receivedByteCount == uint.MaxValue)
-            {
-                SetFault(
-                    AudioRenderFaultCode.BassMidiDecodeFailed,
-                    decoder.GetError(unitIndex),
-                    unit.Plan.CanonicalZeroBasedPortNumber);
-                return false;
-            }
-            if (receivedByteCount != requestedByteCount)
-            {
-                SetFault(
-                    AudioRenderFaultCode.BassMidiShortRead,
-                    0,
-                    unit.Plan.CanonicalZeroBasedPortNumber);
-                return false;
-            }
-            _nativeSynthesisFrameCount += frameCount;
-
+            bool carried = !history && _renderPositionFrames < unit.ResumeAt;
+            if (!decodeRequired[unitIndex] && !carried) continue;
             float* unitScratch = _unitScratchBuffer
                 + checked(unitIndex * DeterministicNativeDecodeFrameCount * 2);
+            if (carried)
+            {
+                CopyContinuation(unitIndex, unitScratch, frameCount, save: false);
+            }
+            else
+            {
+                uint receivedByteCount = decoder!.GetResult(unitIndex);
+                if (receivedByteCount == uint.MaxValue)
+                {
+                    SetFault(
+                        AudioRenderFaultCode.BassMidiDecodeFailed,
+                        decoder.GetError(unitIndex),
+                        unit.Plan.CanonicalZeroBasedPortNumber);
+                    return false;
+                }
+                if (receivedByteCount != requestedByteCount)
+                {
+                    SetFault(
+                        AudioRenderFaultCode.BassMidiShortRead,
+                        0,
+                        unit.Plan.CanonicalZeroBasedPortNumber);
+                    return false;
+                }
+                _nativeSynthesisFrameCount += frameCount;
+                if (history) continue;
+                if (_continuation is not null) CopyContinuation(unitIndex, unitScratch, frameCount, save: true);
+            }
+
             MidiUnitFragmentRenderPlan? fragment = GetActiveFragment(unit);
             SegmentState? segment = fragment is null
                 ? null
@@ -1935,12 +1919,13 @@ public sealed unsafe class BassMidiRenderer
             }
             else if (fragment is null
                 || fragment.SourceIndex < 0
-                || _sourceEnabled[fragment.SourceIndex])
+                || _ownerAudible[fragment.SourceIndex])
             {
                 MixScratchInto(destination, unitScratch, sampleCount);
             }
         }
 
+        if (history) return true;
         for (int sourceIndex = 0; sourceIndex < _activeSegmentIndexBySource.Length; sourceIndex++)
         {
             SegmentState? segment = GetActiveSegment(sourceIndex);
@@ -2251,6 +2236,11 @@ public sealed unsafe class BassMidiRenderer
         public bool FragmentInitialized { get; set; }
 
         public bool IsPercussion { get; set; } = isPercussion;
+
+        public long SavedFrom;
+        public long SavedUntil;
+        public long DecodeFrom;
+        public long ResumeAt;
 
     }
 

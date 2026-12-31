@@ -110,17 +110,15 @@ public sealed partial class PlaybackTests
             foreach (var send in aState.Where(e => IsSendLevel(e.Message)))
                 Assert.Equal(tick >= 120 ? 0 : send.Message.Byte1 == 91 ? reverb : chorus, send.Message.Byte2);
 
-            var expected = aState.Where(e => !IsSendLevel(e.Message))
-                .Select(e => MidiMonitoringCommand.Send(3, e.Message)).Prepend(on).ToArray();
-            Assert.Contains(MidiMonitoringCommand.Send(3, MidiMessage.ControlChange(5, 11, 43)), expected);
+            Assert.Contains(aState, e => e.Message.Equals(MidiMessage.ControlChange(5, 11, 43)));
             player.SetTrackMuted(a, true);
             Assert.Equal(off, Assert.Single(pipe.Receive()));
             player.SetTrackMuted(a, false);
-            Assert.Equal(expected, pipe.Receive());
+            Assert.Equal(on, Assert.Single(pipe.Receive()));
             player.SetTrackSolo(b, true);
             Assert.Equal(off, Assert.Single(pipe.Receive()));
             player.SetTrackSolo(b, false);
-            Assert.Equal(expected, pipe.Receive());
+            Assert.Equal(on, Assert.Single(pipe.Receive()));
             player.Stop();
         }
         finally { File.Delete(font); File.Delete(path); }
@@ -223,16 +221,10 @@ public sealed partial class PlaybackTests
                 }
             }
             Toggle(true);
-            Assert.Equal([MidiMonitoringCommand.DisableSource(sources[0]), MidiMonitoringCommand.DisableSource(sources[1]),
-                MidiMonitoringCommand.Send(3, MidiMessage.NoteOff(5, 60))], pipe.Receive());
+            Assert.Equal(sources.Select(MidiMonitoringCommand.DisableSource), pipe.Receive());
             Toggle(false);
             var batch = pipe.Receive();
-            Assert.Equal(sources.Select(MidiMonitoringCommand.EnableSource),
-                batch.Where(c => c.Kind == MidiMonitoringCommandKind.SetSourceEnabled));
-            Assert.DoesNotContain(batch, c => IsSendLevel(c.Message) || c.Message.MessageType == MidiMessageType.NoteOn);
-            int second = Array.IndexOf(batch, MidiMonitoringCommand.EnableSource(sources[1]));
-            Assert.Contains(MidiMonitoringCommand.Send(3, MidiMessage.ControlChange(5, 11, 43)), batch[..second]);
-            Assert.Contains(MidiMonitoringCommand.Send(3, MidiMessage.ControlChange(5, 74, 91)), batch[second..]);
+            Assert.Equal(sources.Select(MidiMonitoringCommand.EnableSource), batch);
             Assert.Equal(PlaybackState.Buffering, player.State);
             backend.IsBuffering = false;
             player.Update();
@@ -292,6 +284,10 @@ public sealed partial class PlaybackTests
             AddControl(project, 0, 40, 91, 40);
             AddControl(project, 0, 41, 93, 36);
             AddControl(project, 0, 180, 11, 75);
+            project.PureMidiTracks[0].Segments[0].Notes.Add(new(project)
+            {
+                StartTick = 180, LengthTicks = 90, Key = 75, NoteOnVelocity = 80, NoteOffOrder = 2
+            });
             var a = project.PureMidiTracks[0].Id;
             using var pack = SampleLifecycleTests.Page(project, path);
             using var session = new ProjectCompilationSession(project, font);
@@ -315,14 +311,17 @@ public sealed partial class PlaybackTests
                 Assert.True(SpinWait.SpinUntil(() => reader.IsCompleted || reader.IsFaulted, TimeSpan.FromSeconds(5)));
                 Assert.False(reader.IsFaulted);
                 var cc = new List<ScheduledMidiMessage>();
+                int attacks = 0;
                 while (reader.TryDequeue(out var item))
                 {
                     Assert.False(IsSendLevel(item.Scheduled.Message));
+                    if (item.Scheduled.Message.MessageType == MidiMessageType.NoteOn
+                        && item.Scheduled.Message.Byte1 == 75 && item.Scheduled.Message.Byte2 > 0) attacks++;
                     if (item.Scheduled.Message.PackedValue == MidiMessage.ControlChange(5, 11, 75).PackedValue)
                         cc.Add(item.Scheduled);
                 }
-                if (audible) Assert.Equal(9_000, Assert.Single(cc).SampleFrame);
-                else Assert.Empty(cc);
+                Assert.Equal(9_000, Assert.Single(cc).SampleFrame);
+                Assert.Equal(audible ? 1 : 0, attacks);
             }
 
             VerifyFuture(0, true);
@@ -332,8 +331,7 @@ public sealed partial class PlaybackTests
             var state = session.CompileForPlayback(120, null).EnumerateRangeRestores()
                 .Where(e => e.Source.TrackId == a).ToArray();
             Assert.Equal(2, state.Count(e => IsSendLevel(e.Message)));
-            var expected = state.Where(e => !IsSendLevel(e.Message))
-                .Select(e => MidiMonitoringCommand.Send(3, e.Message)).Prepend(on).ToArray();
+            MidiMonitoringCommand[] expected = [on];
             player.SetTrackMuted(a, true);
             Assert.Equal(off, Assert.Single(pipe.Receive()));
             VerifyFuture(1, false);

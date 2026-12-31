@@ -142,7 +142,7 @@ does not change canonical source semantics
 does not affect MIDI Export or Audio Render
 ```
 
-Root 源数据不保存 Mute/Solo。Arrangement 中可见的 shared Root block 可按第 24.9 节拥有独立 group Mute/Solo 运行时状态，且不得改写成员 Track 开关。Root 级共享 Channel 状态意味着单独 Mute 某个成员 Track 可能改变其他成员在监听时收到的共享状态；播放层必须按 canonical 来源追踪执行受控过滤和恢复，不得修改 Project 或重新分配 Root Unit。多成员 Fixed 即使分散也按同一组计。
+Root 源数据不保存 Mute/Solo。Arrangement 中可见的 shared Root block 可按第 24.9 节拥有独立 group Mute/Solo 运行时状态，且不得改写成员 Track 开关。Root 级 Channel 状态仍由全部正式成员共同决定，静音或 Solo 过滤不排除控制来源（§13.10.4）；播放层必须按 canonical 来源追踪执行受控过滤和恢复，不得修改 Project 或重新分配 Root Unit。多成员 Fixed 即使分散也按同一组计。
 
 ## 23.5 Midi Segment
 
@@ -748,7 +748,7 @@ Stream 创建、重建和复用前必须按 canonical Unit 的 Channel Mode 建�
 
 ### 23.13.3 Mute / Solo
 
-播放中对 Pure MIDI Track 更改 Mute/Solo 时，按 §13.10.10 精确释放被过滤来源的活动 Note，保留仍可听的来源；不得为单轨静音向整个共享 Root 发送 CC120 或 Reset。已输出的声音不能追溯改变。后续从切换边界按仍可听来源恢复必要的非 Note 状态；重新可听时也不补发此前的 Note On。监听不改写成品输出。
+播放中对 Pure MIDI Track 更改 Mute/Solo 时，按 §13.10.10 精确释放被过滤来源的活动 Note，保留仍可听的来源；不得为单轨静音向整个共享 Root 发送 CC120 或 Reset。已输出的声音不能追溯改变。静音成员的有效非 Note 控制仍与其他成员按原顺序生效，包括原 Tick 的显式 CC120/123（不作历史补发）；重新可听时也不补发此前的 Note On。监听不改写成品输出。
 
 ## 23.14 UI 与编辑器复用
 

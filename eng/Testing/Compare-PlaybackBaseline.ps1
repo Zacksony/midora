@@ -4,11 +4,13 @@ param(
     [Parameter(Mandatory)][string] $Candidate,
     [string] $Baseline,
     [switch] $FailOnRegression,
-    [switch] $SummaryOnly
+    [switch] $SummaryOnly,
+    [switch] $MonitoringUpgrade
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($FailOnRegression -and !$Baseline){throw '-FailOnRegression requires a baseline.'}
+if($MonitoringUpgrade -and !$Baseline){throw '-MonitoringUpgrade requires a paired v10/v11 comparison.'}
 . "$PSScriptRoot/PlaybackReport.ps1"
 
 # First validate the fixture, row ledger and product invariants. A complete
@@ -150,7 +152,7 @@ function Assert-BlockRun($run, $first, $num) {
         $key="$num-$rate-$tracks-active-full-$arm"
         Assert-True ($v.Count -eq 23 -and $v[0] -eq ($j+1) -and $v[1] -eq [int]$hold -and
             $p.name -ceq $key -and $d.j -eq $j -and $d.rate -eq $rate -and $d.tracks -eq $tracks -and
-            $p.eventProtocol -eq 5 -and !$p.Span -and $p.Bound -eq 16 -and $p.total -eq 864000 -and
+            $p.eventProtocol -in 5,6 -and !$p.Span -and $p.Bound -eq 16 -and $p.total -eq 864000 -and
             $p.hot -eq ($j -ne 0) -and $p.hz -eq 48000) "block/host pairing $key"
         foreach ($n in $v) {
             Assert-True (($n -is [long] -or $n -is [int]) -and $n -ge 0) "bad block counters $key"
@@ -931,11 +933,14 @@ function Read-Playback([string] $path) {
                         $sample=$inputs[$id]
                         # Old archives predate the protocol 5 event-only suffix.
                         $tailCount=0
-                        if ($d.Contains('eventProtocol') -or $d.Contains('cleanupMask')) {
+                        if ($first.protocol -eq 11 -or $d.Contains('eventProtocol') -or $d.Contains('cleanupMask')) {
                             Assert-True ($d.Contains('eventProtocol') -and $d.Contains('cleanupMask') -and
                                 (($d.eventProtocol -eq 4 -and $d.cleanupMask -eq 0) -or
-                                 ($d.eventProtocol -eq 5 -and $d.cleanupMask -eq 65535))) "wrong terminal cleanup $id"
-                            if ($d.eventProtocol -eq 5) { $tailCount=16 }
+                                 ($d.eventProtocol -in 5,6 -and $d.cleanupMask -eq 65535))) "wrong terminal cleanup $id"
+                            if ($d.eventProtocol -in 5,6) { $tailCount=16 }
+                            if ($first.protocol -eq 11 -or $d.eventProtocol -eq 6) {
+                                Assert-True ($first.protocol -eq 11 -and $d.eventProtocol -eq 6) "mismatched event/Worker ABI $id"
+                            }
                         }
                         Assert-True ($null -ne $sample -and $d.seconds -eq $sample.seconds -and $d.observe -eq $sample.observe -and
                             $d.ProducerAtStop.EmittedRecordCount -eq $(if($d.hot){0}else{2*$sample.notes+16+$tailCount}) -and !$d.ProducerAtStop.IsFaulted) "wrong producer $id"
@@ -945,7 +950,7 @@ function Read-Playback([string] $path) {
                             $atStop.FullySuppressedWindowCount -ge 0) "producer progress $identity"
                         # Only these full-length active fixtures cover every queried
                         # window cold and suppress all of them on warm playback.
-                        if ($d.Contains('eventProtocol') -and $d.eventProtocol -eq 5 -and
+                        if ($d.Contains('eventProtocol') -and $d.eventProtocol -in 5,6 -and
                             $suite -cin 'buffers','solo' -and !$d.Span -and
                             $d.name -cmatch '^\d+-(1600|16000)-(16|400)-active-full-[CH]$') {
                             $expectedSuppressed=if ($d.hot) { $atStop.QueriedWindowCount } else { 0 }
@@ -1672,6 +1677,18 @@ function Read-Playback([string] $path) {
                         $d.imported -eq ($d.n -eq 64) -and $d.aborts -eq 1 -and $d.bumps.Count -eq 8 -and
                         $d.Starts -eq 8 -and $d.Starts -eq $d.Stops -and $d.exit -and
                         $d.ExitCode -eq 0 -and $d.Allocation -eq 0) "interruption $identity"
+                    if ($d.Contains('rebuilds') -or $d.Contains('waiting') -or $first.protocol -eq 11) {
+                        Assert-True ($d.Contains('rebuilds') -and $d.Contains('waiting') -and
+                            $d.rebuilds.Count -eq 4 -and $d.waiting -ge 0 -and $d.buffering -ge 0) "interruption wait counts $identity"
+                        $rebuilt=0
+                        foreach ($count in $d.rebuilds) {
+                            Assert-True (($count -is [int] -or $count -is [long]) -and $count -ge 0 -and
+                                ($first.protocol -eq 11 -or $count -eq 0)) "invalid monitoring wait $identity"
+                            $rebuilt+=$count
+                        }
+                        Assert-True ($d.waiting -eq $d.buffering+$rebuilt) "interruption wait coverage $identity"
+                        Metric "interrupt/$($d.n)/rebuildPolls" $rebuilt
+                    }
                     $actions='mute','unmute','solo','unsolo','seek','range','wrap','release'
                     for($i=0;$i -lt $actions.Count;$i++){
                         Metric "interrupt/$($d.n)/$($actions[$i])/ms" $d.bumps[$i]
@@ -1847,8 +1864,13 @@ function Read-Playback([string] $path) {
 $now=Read-Playback $Candidate
 $previous=if($Baseline){Read-Playback $Baseline}else{$null}
 if($previous){
+    if ($MonitoringUpgrade) {
+        Assert-True ($previous.Protocol -eq 10 -and $now.Protocol -eq 11 -and
+            $previous.Worker -cne $now.Worker) 'expected Worker v10 -> v11'
+    }
     Assert-True ($previous.Fixture.Count -eq $now.Fixture.Count) 'different fixtures'
     foreach($key in $now.Fixture.Keys){
+        if ($MonitoringUpgrade -and $key -ceq 'WorkerProtocol') { continue }
         Assert-True ($now.Fixture[$key] -ceq $previous.Fixture[$key]) "incompatible fixture or changed reference: $key"
     }
     if($previous.Probe -cne $now.Probe){throw 'Different probe binaries. Rebuild both runs with the same probe.'}

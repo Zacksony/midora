@@ -19,6 +19,11 @@ public readonly record struct ScheduledPortMidiMessage
     public bool IsTerminal { get; init; }
 }
 
+internal interface IMidiNoteFreeRenderSources
+{
+    void MarkNoteFreeTracks(Span<bool> result);
+}
+
 public interface IMidiRenderEventPageProvider
 {
     IEnumerable<ScheduledPortMidiMessage> Query(
@@ -78,13 +83,14 @@ public sealed class MidiRenderEventDemandSnapshot
     private readonly MidiRenderSourceCacheInterval[][] _cacheIntervalsByOwner;
     private readonly HashSet<(long Track, long Segment)> _hits;
     private readonly long[][] _uncachedEnds;
+    private readonly long[]? _historyStarts;
 
     internal MidiRenderEventDemandSnapshot(
         bool[] sourceEnabled,
         bool[] cacheOwnerBypassed,
         int[][] cacheOwnersBySource,
         MidiRenderSourceCacheInterval[][] cacheIntervalsByOwner,
-        HashSet<(long Track, long Segment)> hits, long[][] uncachedEnds)
+        HashSet<(long Track, long Segment)> hits, long[][] uncachedEnds, long[]? historyStarts = null)
     {
         _sourceEnabled = sourceEnabled;
         _cacheOwnerBypassed = cacheOwnerBypassed;
@@ -92,9 +98,21 @@ public sealed class MidiRenderEventDemandSnapshot
         _cacheIntervalsByOwner = cacheIntervalsByOwner;
         _hits = hits;
         _uncachedEnds = uncachedEnds;
+        _historyStarts = historyStarts;
     }
 
     public int SourceCount => _sourceEnabled.Length;
+
+    // Coverage belongs to the whole execution domain. Only note messages
+    // are gated by the individual Track (including NoteOn with velocity 0).
+    internal bool IsNoteSourceEnabled(int sourceIndex) => _sourceEnabled[sourceIndex];
+
+    internal static bool IsNote(MidiMessage message) =>
+        message.MessageType is MidiMessageType.NoteOn or MidiMessageType.NoteOff;
+
+    internal bool AcceptsMessage(int sourceIndex, MidiMessage message) =>
+        sourceIndex == -1 || (uint)sourceIndex < (uint)_sourceEnabled.Length
+            && (_sourceEnabled[sourceIndex] || !IsNote(message));
 
     public bool IsSourceDemanded(int sourceIndex, long sampleFrame)
     {
@@ -102,11 +120,6 @@ public sealed class MidiRenderEventDemandSnapshot
         {
             return false;
         }
-        if (!_sourceEnabled[sourceIndex])
-        {
-            return false;
-        }
-
         int[] owners = _cacheOwnersBySource[sourceIndex];
         if (owners.Length == 0)
         {
@@ -114,6 +127,7 @@ public sealed class MidiRenderEventDemandSnapshot
         }
         foreach (int owner in owners)
         {
+            if (_historyStarts is not null && _historyStarts[owner] > sampleFrame) continue;
             if (_cacheOwnerBypassed[owner]
                 || OwnerRequiresSynthesis(owner, sampleFrame, sampleFrame))
             {
@@ -124,7 +138,8 @@ public sealed class MidiRenderEventDemandSnapshot
     }
 
     public bool IsClosingEventDemanded(int sourceIndex, MidiUnitFragmentRenderPlan fragment) =>
-        (sourceIndex == -1 || (uint)sourceIndex < (uint)_sourceEnabled.Length && _sourceEnabled[sourceIndex])
+        (sourceIndex == -1 || (uint)sourceIndex < (uint)_sourceEnabled.Length)
+        && (_historyStarts is null || _historyStarts[fragment.SourceIndex] <= fragment.EndFrame)
         && (_cacheOwnerBypassed[fragment.SourceIndex] || !_hits.Contains((fragment.TrackId, fragment.SegmentId)));
 
     // The producer's suppression counters and the page provider must use the
@@ -134,8 +149,7 @@ public sealed class MidiRenderEventDemandSnapshot
     {
         if ((uint)sourceIndex >= (uint)_sourceEnabled.Length
             || startFrame < 0
-            || endFrame <= startFrame
-            || !_sourceEnabled[sourceIndex])
+            || endFrame <= startFrame)
         {
             return false;
         }
@@ -147,6 +161,7 @@ public sealed class MidiRenderEventDemandSnapshot
         }
         foreach (int owner in owners)
         {
+            if (_historyStarts is not null && _historyStarts[owner] >= endFrame) continue;
             if (_cacheOwnerBypassed[owner]
                 || OwnerRequiresSynthesis(owner, startFrame, endFrame - 1)
                 || HasUncachedEnd(owner, startFrame, endFrame - 1))
@@ -172,7 +187,7 @@ public sealed class MidiRenderEventDemandSnapshot
 
     public bool MayDemandClosingSource(int sourceIndex, long firstFrame, long lastFrame)
     {
-        if ((uint)sourceIndex >= (uint)_sourceEnabled.Length || !_sourceEnabled[sourceIndex]) return false;
+        if ((uint)sourceIndex >= (uint)_sourceEnabled.Length) return false;
         var owners = _cacheOwnersBySource[sourceIndex];
         if (owners.Length == 0) return true;
         foreach (var owner in owners)
@@ -188,6 +203,11 @@ public sealed class MidiRenderEventDemandSnapshot
     {
         for (int owner = 0; owner < _cacheIntervalsByOwner.Length && limit > frame; owner++)
         {
+            if (_historyStarts is not null && _historyStarts[owner] > frame)
+            {
+                limit = Math.Min(limit, _historyStarts[owner]);
+                continue;
+            }
             if (_cacheOwnerBypassed[owner]) continue;
             var intervals = _cacheIntervalsByOwner[owner];
             int i = FirstEndingAfter(intervals, frame);
@@ -263,10 +283,12 @@ internal sealed class MidiRenderEventDemandState
     private readonly HashSet<(long Track, long Segment)> _hits = [];
     private readonly long[][] _uncachedEnds;
     private MidiRenderEventDemandSnapshot? _snapshot;
+    private readonly MidiRenderPlan _plan;
 
     public MidiRenderEventDemandState(MidiRenderPlan plan)
     {
         ArgumentNullException.ThrowIfNull(plan);
+        _plan = plan;
         int sourceCount = plan.SourceIds.Length;
         _sourceEnabled = new bool[sourceCount];
         Array.Fill(_sourceEnabled, true);
@@ -312,7 +334,46 @@ internal sealed class MidiRenderEventDemandState
         }
     }
 
-    public bool ApplyMonitoringCommands(ReadOnlySpan<MidiMonitoringCommand> commands)
+    internal MidiRenderEventDemandSnapshot? Install(MonitoringEventRequest request)
+    {
+        lock (_sync)
+        {
+            for (int i = 0; i < _sourceEnabled.Length; i++)
+            {
+                if (_cacheOwnerBypassed[i] && request.Bypassed[i] == 0)
+                    throw new InvalidDataException("Monitoring cannot reactivate a bypassed PCM entry.");
+                if (request.AudibleSince[i] != 0)
+                    foreach (int owner in _cacheOwnersBySource[i])
+                        if (request.Bypassed[owner] == 0)
+                            throw new InvalidDataException("A filtered source cannot use its original PCM.");
+            }
+            _snapshot = null;
+            for (int i = 0; i < _sourceEnabled.Length; i++)
+            {
+                _sourceEnabled[i] = request.AudibleSince[i] >= 0;
+                _cacheOwnerBypassed[i] = request.Bypassed[i] != 0;
+            }
+            if (request.FirstFrame == request.Frontier) return null;
+
+            // Only open the demanded execution domains in the private window.
+            // A Track newly enabled at C contributes controls, never old notes.
+            long[] starts = new long[_sourceEnabled.Length];
+            Array.Fill(starts, _plan.UnitFragments.IsEmpty ? request.FirstFrame : request.Frontier);
+            foreach (var f in _plan.UnitFragments)
+            {
+                long first = request.UnitStarts[f.CanonicalUnitNumber];
+                if (first < request.Frontier && f.StartFrame < request.Frontier && f.EndFrame > first)
+                    starts[f.SourceIndex] = Math.Min(starts[f.SourceIndex], first);
+            }
+            bool[] enabled = new bool[_sourceEnabled.Length];
+            for (int i = 0; i < enabled.Length; i++)
+                enabled[i] = _sourceEnabled[i] && request.AudibleSince[i] < request.Frontier;
+            return new(enabled, (bool[])_cacheOwnerBypassed.Clone(), _cacheOwnersBySource,
+                _cacheIntervalsByOwner, _hits, _uncachedEnds, starts);
+        }
+    }
+
+    internal void ValidateMonitoringCommands(ReadOnlySpan<MidiMonitoringCommand> commands)
     {
         // Validate the entire batch before changing even the first owner.
         // Bypass is monotonic for the generation and cannot be undone.
@@ -326,6 +387,11 @@ internal sealed class MidiRenderEventDemandState
                     nameof(commands));
             }
         }
+    }
+
+    public bool ApplyMonitoringCommands(ReadOnlySpan<MidiMonitoringCommand> commands)
+    {
+        ValidateMonitoringCommands(commands);
         bool changed = false;
         lock (_sync)
         {

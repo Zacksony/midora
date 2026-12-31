@@ -22,7 +22,8 @@ public enum AudioWorkerState : int
     Finalizing,
     Cancelled,
     OutputDeviceUnavailable,
-    HeldPreviewPaused
+    HeldPreviewPaused,
+    MonitoringRebuild
 }
 
 public enum AudioWorkerControlCommandKind : byte
@@ -84,7 +85,7 @@ public readonly record struct AudioWorkerStatus(
 [SupportedOSPlatform("windows")]
 public sealed unsafe class SharedAudioWorkerControl : IDisposable
 {
-    public const int ProtocolVersion = 10;
+    public const int ProtocolVersion = 11;
     public const int CommandCapacity = 1_024;
 
     private const int Magic = 0x4357414d;
@@ -509,9 +510,17 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
     public bool TryEnqueueMonitoringCommands(ReadOnlySpan<MidiMonitoringCommand> commands) =>
         TryEnqueueMonitoringCommands(commands, producer: null, rewindFrame: 0);
 
-    // The session is the sole writer. Keep the validated slots unpublished until
-    // the matching MIDI generation is ready. In particular a full ring must not
-    // change source demand or permanently bypass PCM while the UI rolls back.
+    // A real Worker requests event demand only after measuring the endpoint.
+    // No command publication (or queue rejection) may retire a live Reader.
+    internal bool TryEnqueueRealtimeMonitoringCommands(
+        ReadOnlySpan<MidiMonitoringCommand> commands,
+        MidiRenderEventStreamProducer? producer)
+    {
+        producer?.ValidateMonitoringCommands(commands);
+        return TryEnqueueMonitoringCommands(commands);
+    }
+
+    // Synchronous in-process transports with an already known frontier.
     internal bool TryEnqueueMonitoringCommands(
         ReadOnlySpan<MidiMonitoringCommand> commands,
         MidiRenderEventStreamProducer? producer,
@@ -636,9 +645,12 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
     /// frontier.
     /// </summary>
     public bool HasPendingMonitoringCommand()
+        => HasPendingMonitoringCommand(default);
+
+    internal bool HasPendingMonitoringCommand(ReadOnlySpan<bool> noteFreeSources)
     {
         using ViewLease lease = new(this);
-        return HasPendingCommand(AudioWorkerControlCommandKind.Monitoring);
+        return HasPendingCommand(AudioWorkerControlCommandKind.Monitoring, noteFreeSources);
     }
 
     /// <summary>
@@ -680,7 +692,7 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
     {
         commandCount = 0;
         deferred = false;
-        // There are no individual batch lengths in v10. Only a published
+        // There are no individual batch lengths in v11. Only a published
         // write position or a non-monitoring boundary can end a batch.
         if (write - read > destination.Length)
         {
@@ -770,14 +782,16 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
         return true;
     }
 
-    private bool HasPendingCommand(AudioWorkerControlCommandKind kind)
+    private bool HasPendingCommand(AudioWorkerControlCommandKind kind, ReadOnlySpan<bool> noteFreeSources = default)
     {
         long read = Int64At(CommandReadPositionOffset);
         long write = Volatile.Read(ref Int64At(CommandWritePositionOffset));
         ValidateCommandRingPositions(read, write);
         for (long position = read; position < write; position++)
         {
-            if (ReadCommand(position).Kind == kind)
+            var command = ReadCommand(position);
+            if (command.Kind == kind && (kind != AudioWorkerControlCommandKind.Monitoring
+                || command.MonitoringCommand.RequiresReplacement(noteFreeSources)))
             {
                 return true;
             }
@@ -1098,7 +1112,7 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
     }
 
     private static bool IsValidStatus(AudioWorkerStatus status) =>
-        (uint)status.State <= (uint)AudioWorkerState.HeldPreviewPaused
+        (uint)status.State <= (uint)AudioWorkerState.MonitoringRebuild
         && status.ActualSampleRate >= 0
         && status.ActualDeviceBufferFrameCount >= 0
         && status.PositionFrame >= 0
@@ -1113,7 +1127,7 @@ public sealed unsafe class SharedAudioWorkerControl : IDisposable
 
     private static void ValidateState(AudioWorkerState state)
     {
-        if ((uint)state > (uint)AudioWorkerState.HeldPreviewPaused)
+        if ((uint)state > (uint)AudioWorkerState.MonitoringRebuild)
         {
             throw new ArgumentOutOfRangeException(nameof(state));
         }

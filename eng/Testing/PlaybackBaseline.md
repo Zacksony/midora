@@ -149,6 +149,11 @@ $diag = & ./eng/Testing/New-PlaybackBaseline.ps1 -RangeExperiment
 
 每次会先打印 `Run:`。在 `.tmp/VI-<suite>-*/` 下有 `results.json`（每轮落盘）、独立运行的子目录及守护日志。每轮执行前重验清单、独立主端及缓存根、默认关闭两项授权；8 GiB Job 硬上限，同步检查进程树私有内存/工作集和系统余量 2 GiB。保留至少 8 GiB 磁盘余量。单轮未结束不标记 Complete；抛异常、缺证据、端点变化或守护中止应查相应 `child.stderr.log` 和 `guard.jsonl`。已完成但发现欠载等失败会先收齐整组再给非零退出，不可自动重跑到绿为止。可按 `-First` 复查某轮；不能拼接不同设置的报告冒充完整轮次。
 
+**GP6 监听专项**（[规则与实测](../../misc/Midora-Correctness-2026-12-30/06-Live-Monitoring.md#gp6-evidence)）。当前配对为主控 v11、事件流 v6。历史 v10/v5 档不能拿来混装程序。以相同探针分别驱动两组**内部配套**的主程序与 Worker，`monitor -MonitorTimings` 看操作返回与输入排队，`restore` 看高密度来源，`interrupt` 看实际任务、等待、撤销及 Stop。仍须分别取得 W/A 许可，遵守上表。只读已有档或运行离线协议反例无需设备，不得据此声称实际音频通过。
+
+- 正常仍拒绝跨版本比较。专门的 `Compare-PlaybackBaseline.ps1 -Baseline <旧> -Candidate <新> -MonitoringUpgrade -SummaryOnly` 只允许 v10 → v11，须不同 Worker 且探针及其他判据仍一致。事件协议必须与对应 Worker 匹配。完整六组相间 M0 用 `Compare-PlaybackRolling.ps1 -MonitoringUpgrade`，不与 VI-d/e 专项开关合并，也不要求重复取得 VI-d 初次优化的收益；保留每一项资源信号并另查原因。缺少任一实机组合不得补零、拼接或用离线数据代替。
+- `interrupt` 的 `waiting` 是观察到的等待轮询数，不是时长，更不是音频缺帧。只在四次监听变更各自窗口内，前后同一播放且 Worker 明示 MonitoringRebuild，才能单列 `rebuilds`。其他等待一律记 `buffering`，两者合计必须覆盖全部等待；v10 的主动重建计数只能为零。缺字段、账不平、真实欠载、非预期等待和未完成任务仍是失败。操作返回不代表端点已经续播，实际切换帧与续播耗时需另外量测。
+
 每个独立轮次都复制清单内的二进制以隔离运行目录，测试结束仍保留日志和部署。完整重跑前应另预留所有轮次的副本空间；8 GiB 是运行前的剩余空间检查，不是整个验证包的存储上限。归档通过后可按本轮输出的路径移除可重建副本，保留故障证据和配对主端。不要清空整个 `.tmp`。
 
 ```powershell

@@ -1024,11 +1024,13 @@ public sealed partial class PlaybackTests
             Assert.Contains(restoreCommands, value =>
                 value.Kind == MidiMonitoringCommandKind.SetSourceEnabled
                 && value.SourceEnabled);
-            MidiMonitoringCommand programRestore = Assert.Single(restoreCommands, value =>
-                value.Kind == MidiMonitoringCommandKind.SendMessage
-                && value.Message.MessageType == MidiMessageType.ProgramChange);
-            Assert.Equal(activeAllocation.ZeroBasedPort, programRestore.ZeroBasedPortNumber);
-            Assert.Equal(activeAllocation.ZeroBasedChannel, programRestore.Message.ChannelNumber);
+            var plan = backend.LastStartedPlan!;
+            Assert.Equal(MidiMonitoringCommand.EnableSource(plan.FindSourceIndex(restoredTrack.Id.Value)),
+                Assert.Single(restoreCommands));
+            Assert.Contains(ExecutionEvents(plan), item => item.ZeroBasedPortNumber == activeAllocation.ZeroBasedPort
+                && item.Scheduled.Message.ChannelNumber == activeAllocation.ZeroBasedChannel
+                && item.Scheduled.Message.MessageType == MidiMessageType.ProgramChange
+                && item.Scheduled.Message.Byte1 == 42);
             controller.Stop();
         }
         finally
@@ -1037,8 +1039,13 @@ public sealed partial class PlaybackTests
         }
     }
 
+    private static IEnumerable<ScheduledPortMidiMessage> ExecutionEvents(MidiRenderPlan plan) =>
+        plan.Ports.ToArray().SelectMany(p => p.Events.ToArray().Select(e =>
+            new ScheduledPortMidiMessage(p.ZeroBasedPortNumber, e)))
+            .Concat(plan.EventPageProvider?.Query(0, plan.TotalFrameCount) ?? []);
+
     [Fact]
-    public void MonitoringRestoreUsesConsumedPositionInsteadOfSpeculativeRenderAheadPosition()
+    public void MonitoringKeepsTheActivePlanIndependentOfSpeculativeRenderAheadPosition()
     {
         string soundFont = CreateTemporarySoundFont();
         try
@@ -1054,11 +1061,12 @@ public sealed partial class PlaybackTests
             int commandCountBeforeRestore = backend.MonitoringCommands.Count;
             controller.SetTrackMuted(restoredTrack.Id, false);
 
-            MidiMonitoringCommand programRestore = Assert.Single(
-                backend.MonitoringCommands.Skip(commandCountBeforeRestore),
-                value => value.Kind == MidiMonitoringCommandKind.SendMessage
-                    && value.Message.MessageType == MidiMessageType.ProgramChange);
-            Assert.Equal(42, programRestore.Message.Byte1);
+            var plan = backend.LastStartedPlan!;
+            Assert.Equal(MidiMonitoringCommand.EnableSource(plan.FindSourceIndex(restoredTrack.Id.Value)),
+                Assert.Single(backend.MonitoringCommands.Skip(commandCountBeforeRestore)));
+            Assert.Contains(ExecutionEvents(plan), item => item.Scheduled.SampleFrame < 15_000
+                && item.Scheduled.Message.MessageType == MidiMessageType.ProgramChange
+                && item.Scheduled.Message.Byte1 == 42);
             controller.Stop();
         }
         finally
@@ -2053,6 +2061,12 @@ public sealed partial class PlaybackTests
             using PlaybackController controller = new(session, backend);
             controller.Start();
             backend.PositionFrames = 4_800;
+            backend.MonitoringWait = true;
+            controller.Update();
+            Assert.Equal(PlaybackState.Buffering, controller.State);
+            Assert.Equal(0, backend.BeginRecoveryCount);
+            Assert.Null(controller.BufferingProgress);
+            backend.MonitoringWait = false;
             backend.IsBuffering = true;
             long frozenTick = controller.CurrentTick;
 
@@ -2464,9 +2478,10 @@ public sealed partial class PlaybackTests
         public int ActualSampleRate => 48_000;
         public long PositionFrames { get; set; }
         public long RenderPositionFrames { get; set; }
+        public bool MonitoringWait { get; set; }
         public bool IsBuffering
         {
-            get;
+            get => field || MonitoringWait;
             set
             {
                 if (value && !field) UnderrunCount++;
@@ -2474,7 +2489,7 @@ public sealed partial class PlaybackTests
             }
         }
         public long UnderrunCount { get; private set; }
-        public BufferingRecoveryStatus? CurrentRecovery => IsBuffering
+        public BufferingRecoveryStatus? CurrentRecovery => IsBuffering && !MonitoringWait
             ? new(UnderrunCount, PositionFrames, RenderPositionFrames)
             : null;
         public bool IsCompleted => false;

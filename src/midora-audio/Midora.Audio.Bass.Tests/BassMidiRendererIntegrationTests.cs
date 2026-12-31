@@ -883,7 +883,7 @@ public sealed partial class BassMidiRendererIntegrationTests
         string file = Path.GetTempFileName();
         try
         {
-            using var events = MidiRenderEventStreamControl.Create(name);
+            using var events = MidiRenderEventStreamControl.Create(name, 1);
             using var sender = SharedAudioWorkerControl.Create(name + ".Commands");
             using var worker = SharedAudioWorkerControl.Open(sender.Name);
             var batch = new MidiMonitoringCommand[SharedAudioWorkerControl.CommandCapacity];
@@ -896,14 +896,13 @@ public sealed partial class BassMidiRendererIntegrationTests
             using var renderer = CreateRenderer(plan, 256);
             var reset = (IMonitoringResettableRenderSource)renderer;
             reset.ResetForMonitoringColdStart(0, batch.AsSpan(0, count));
-            Assert.True(renderer.HasPendingMonitoringCommands);
-            // Nothing will ever be appended to generation 0. Its PCM
-            // watermark cannot be the condition for reading generation 1.
-            events.Publish(0, frames, true, 1, 0);
+            Assert.False(renderer.HasPendingMonitoringCommands);
+            // Nothing will ever be appended to generation 1. Its PCM
+            // watermark cannot be the condition for reading generation 2.
             Assert.True(sender.TryEnqueueMonitoringCommands([
                 MidiMonitoringCommand.EnableSource(0), MidiMonitoringCommand.Send(0, expression)]));
             Assert.False(WorkerMonitoringBatch.TryCollect(worker, batch, ref count,
-                0, !renderer.HasPendingMonitoringCommands, out bool deferred));
+                0, applied: false, out bool deferred));
             Assert.True(deferred);
 
             var actual = new float[frames * 2];
@@ -915,6 +914,7 @@ public sealed partial class BassMidiRendererIntegrationTests
                 Assert.True(WorkerMonitoringBatch.TryCollect(worker, batch, ref count, 0, true, out _));
                 Assert.Equal(2, count);
                 reset.ResetForMonitoringColdStart(0, batch.AsSpan(0, count));
+                events.Publish(0, frames, true, 2, 0);
                 long deadline = Environment.TickCount64 + 5000;
                 for (int at = 0; at < frames;)
                 {
@@ -958,8 +958,10 @@ public sealed partial class BassMidiRendererIntegrationTests
         Assert.Equal(1, renderer.PositionFrames);
         Assert.Equal(frames - 1, renderer.PullFrames(output, frames).FrameCount);
         reset.ResetForMonitoringColdStart(frames - 1, [MidiMonitoringCommand.DisableSource(0)]);
-        Assert.True(renderer.HasPendingMonitoringCommands);
+        Assert.False(renderer.HasPendingMonitoringCommands);
         Assert.Equal(1, renderer.PullFrames(output, frames).FrameCount);
+        Assert.Equal(0f, output[0]);
+        Assert.Equal(0f, output[1]);
         Assert.False(renderer.HasPendingMonitoringCommands);
 
         var batch = new MidiMonitoringCommand[SharedAudioWorkerControl.CommandCapacity];

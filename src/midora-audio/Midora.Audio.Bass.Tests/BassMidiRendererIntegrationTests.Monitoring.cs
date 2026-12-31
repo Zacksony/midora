@@ -27,7 +27,7 @@ public sealed partial class BassMidiRendererIntegrationTests
         public int Prepare() => SampleRate;
         public void Start(MidiRenderPlan plan, string soundFontPath, PlaybackMasterConfiguration master) => Plan = plan;
         public void ApplyMonitoringCommands(ReadOnlySpan<MidiMonitoringCommand> commands) =>
-            Assert.True(Sender.TryEnqueueMonitoringCommands(commands, Producer, PositionFrames - 1_200));
+            Assert.True(Sender.TryEnqueueRealtimeMonitoringCommands(commands, Producer));
         public void Stop(bool flush) { }
         public void Reset() { }
         public void SelectOutputDevice(string? deviceId) => throw new NotSupportedException();
@@ -98,7 +98,7 @@ public sealed partial class BassMidiRendererIntegrationTests
                         Assert.True(worker.TryDequeuePlaybackCommand(commands, out var first, out count));
                         Assert.Equal(AudioWorkerControlCommandKind.Monitoring, first.Kind);
                         Assert.Equal(MidiMonitoringCommand.EnableSource(plan.FindSourceIndex(track.Value)), commands[0]);
-                        Assert.Contains(MidiMonitoringCommand.Send(0, MidiMessage.ControlChange(0, 11, (byte)expression)), commands[..count]);
+                        Assert.Equal(1, count); // No per-track expression replay at the UI cursor.
                         Assert.False(worker.HasQueuedCommands());
                     }
                     Assert.True(rolling.TryResetForMonitoringColdStart(frontier, timeout, commands.AsSpan(0, count), static () => false));

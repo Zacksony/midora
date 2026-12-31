@@ -21,6 +21,7 @@ internal sealed partial class CanonicalMidiRenderEventPageProvider
         private long _until;
         private long _queries, _pages, _empty, _invalidations;
         internal readonly HashSet<MidoraId> Selected = [];
+        internal readonly HashSet<MidoraId> ControlsOnly = [];
         internal readonly PureMidiContentPack.EndpointReader Endpoints;
         internal bool FirstRequest { get; set; }
 
@@ -44,6 +45,7 @@ internal sealed partial class CanonicalMidiRenderEventPageProvider
             _nextFrame = -1;
             _demand = null;
             Selected.Clear();
+            ControlsOnly.Clear();
             Endpoints.Reset();
         }
 
@@ -84,7 +86,11 @@ internal sealed partial class CanonicalMidiRenderEventPageProvider
                     _demand = demand;
                     _pages++;
                     foreach ((MidoraId id, int index) in _provider._sourceIndices)
-                        if (demand.MayDemandSource(index, startFrame, endFrame)) Selected.Add(id);
+                    {
+                        if (!demand.MayDemandSource(index, startFrame, endFrame)) continue;
+                        Selected.Add(id);
+                        if (!demand.IsNoteSourceEnabled(index)) ControlsOnly.Add(id);
+                    }
                 }
                 _nextFrame = -1; // disposing a partially read window cannot advance the cursor
                 if (Selected.Count != 0)

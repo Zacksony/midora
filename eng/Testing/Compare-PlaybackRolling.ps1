@@ -7,6 +7,7 @@ param(
     # VI-e uses VI-d on BOTH sides. The production CPU gate and the
     # separate C/H/X/Y/K read-coverage gate must be met independently.
     [string]$BlockReport,
+    [switch]$MonitoringUpgrade,
     # Diagnostic subset only: never a substitute for a complete M0/M2 gate.
     [switch]$BlockReview,
     [switch]$FinalStopReview,
@@ -18,6 +19,9 @@ $ErrorActionPreference='Stop'
 . "$PSScriptRoot/PlaybackReport.ps1"
 if ($BlockReview -and $FinalStopReview) { throw 'Choose a single review schedule.' }
 $diagnostic=if ($FinalStopReview) { 'final-stop-review-1' } elseif ($BlockReview) { 'block-stop-review-1' }
+if ($MonitoringUpgrade -and ($diagnostic -or $PSBoundParameters.ContainsKey('BlockReport'))) {
+    throw 'Use the full v10/v11 matrix, separately from VI-d/e.'
+}
 $hotMode=$PSBoundParameters.ContainsKey('BlockReport') -or [bool]$diagnostic
 if ($diagnostic -and ($FailOnRegression -or $PSBoundParameters.ContainsKey('BlockReport'))) {
     throw 'A focused block review cannot replace the full M0/M2 gate.'
@@ -72,7 +76,7 @@ foreach ($i in 0..2) {
             }
         })
     }
-    $comparison=(& "$PSScriptRoot/Compare-PlaybackBaseline.ps1" -Baseline $Baseline[$i] -Candidate $Candidate[$i] -SummaryOnly) | ConvertFrom-Json
+    $comparison=(& "$PSScriptRoot/Compare-PlaybackBaseline.ps1" -Baseline $Baseline[$i] -Candidate $Candidate[$i] -SummaryOnly -MonitoringUpgrade:$MonitoringUpgrade) | ConvertFrom-Json
     foreach ($version in 'Baseline','Candidate') {
         $ref=if ($version -eq 'Baseline') {$Baseline[$i]} else {$Candidate[$i]}
         $side=if ($version -eq 'Baseline') {$comparison.Baseline} else {$comparison}
@@ -100,8 +104,9 @@ foreach ($i in 0..2) {
         for ($n=0; $n -lt $keys.Count; $n++) {
             $k=$keys[$n]
             $d=$samples[$n]
-            $isNew=$hotMode -or $version -ceq 'Candidate'
-            Require ($d.name -ceq "$index-$k" -and $d.eventProtocol -eq 5 -and $d.seconds -eq 18 -and
+            $isNew=$hotMode -or $version -ceq 'Candidate' -or $MonitoringUpgrade
+            $protocol=if ($side.Protocol -eq 11) {6} else {5}
+            Require ($d.name -ceq "$index-$k" -and $d.eventProtocol -eq $protocol -and $d.seconds -eq 18 -and
                 $d.total -eq 864000 -and $d.Bound -eq 16 -and !$d.Span -and !$d.Under -and
                 $d.packCount -gt 0 -and $isNew -eq ($null -ne $d.rolling)) "$i/$version/$k"
             Pin $common "execution/$k" @($d.hz,$d.buf,$d.mode,$d.ProducerAtStop.EmittedRecordCount,$d.packCount)
@@ -208,6 +213,13 @@ foreach ($k in $groups.Keys | Sort-Object) {
             $review += "$k/$field"
         }
     }
+}
+if ($MonitoringUpgrade) {
+    # Both arms already implement rolling and block reuse. Compare every
+    # cold/hot layout, rather than requiring a second VI-d allocation win.
+    [ordered]@{Protocols='10/5 -> 11/6';Review=$review;Metrics=$metrics} | ConvertTo-Json -Depth 10
+    if ($FailOnRegression -and $review.Count) { throw 'Review all v10/v11 timing or resource signals.' }
+    return
 }
 if ($diagnostic) {
     [ordered]@{Diagnostic=$diagnostic;Review=$review;Metrics=$metrics} |

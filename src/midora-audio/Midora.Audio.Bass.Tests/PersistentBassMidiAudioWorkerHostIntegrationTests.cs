@@ -54,7 +54,7 @@ public sealed class PersistentBassMidiAudioWorkerHostIntegrationTests
                     // A session may already have checked its local flags when
                     // Stop wins the race and the host accepts a new exchange.
                     Assert.Throws<InvalidOperationException>(() => host.EnqueueMonitoringCommands(
-                        generation - 1, [MidiMonitoringCommand.DisableSource(0)], null, 48_000));
+                        generation - 1, [MidiMonitoringCommand.DisableSource(0)], null));
                     Assert.Throws<InvalidOperationException>(() =>
                         host.BeginBufferingRecovery(generation - 1, 48_000, 1));
                 }
@@ -69,7 +69,7 @@ public sealed class PersistentBassMidiAudioWorkerHostIntegrationTests
                 Assert.Equal(generation, terminal.PersistentPlaybackAcceptedGeneration);
                 Assert.Equal(generation, terminal.PersistentResponseGeneration);
                 Assert.Throws<InvalidOperationException>(() => host.EnqueueMonitoringCommands(
-                    generation, [MidiMonitoringCommand.EnableSource(0)], null, 48_000));
+                    generation, [MidiMonitoringCommand.EnableSource(0)], null));
                 Assert.False(observer.HasQueuedCommands());
             }
         }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
@@ -632,8 +632,8 @@ public sealed class PersistentBassMidiAudioWorkerHostIntegrationTests
     {
         long deadline = Environment.TickCount64 + checked((long)timeout.TotalMilliseconds);
         AudioWorkerStatus status = session.Status;
-        while (status.PositionFrame <= positionBefore
-            && status.State is AudioWorkerState.Playing or AudioWorkerState.Buffering
+        while ((status.PositionFrame <= positionBefore || status.State == AudioWorkerState.MonitoringRebuild)
+            && status.State is AudioWorkerState.Playing or AudioWorkerState.Buffering or AudioWorkerState.MonitoringRebuild
             && Environment.TickCount64 < deadline)
         {
             Thread.Sleep(5);
