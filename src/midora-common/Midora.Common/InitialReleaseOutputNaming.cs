@@ -16,6 +16,8 @@ public static class InitialReleaseOutputNaming
     public static string GetConductorTrackName(string? projectName) =>
         string.IsNullOrWhiteSpace(projectName) ? ConductorTrackName : projectName;
 
+    public const string UnassignedMidiSourceKey = "unassigned";
+    public const string WholeProjectMidiSourceKey = "whole-project-midi";
     private const string ReadmeSourceKey = "readme";
     private const long ReadmeSourceOrder = long.MaxValue;
 
@@ -27,7 +29,7 @@ public static class InitialReleaseOutputNaming
         List<OutputFileNameCandidate> candidates =
         [
             new(
-                "whole-project-midi",
+                WholeProjectMidiSourceKey,
                 0,
                 SelectWholeProjectStem(
                     projectName,
@@ -51,22 +53,30 @@ public static class InitialReleaseOutputNaming
                 ".wav")
         ]);
 
+    public static string PortMidiSourceKey(int originalOneBasedPort)
+    {
+        ValidatePort(originalOneBasedPort);
+        return string.Create(CultureInfo.InvariantCulture, $"port:{originalOneBasedPort:D2}");
+    }
+
     public static OutputFileNamePlan PlanPortMidi(
         IEnumerable<int> originalOneBasedPorts,
-        bool includeReadme)
+        bool includeReadme,
+        bool hasUnassignedTracks = false)
     {
         ArgumentNullException.ThrowIfNull(originalOneBasedPorts);
 
         List<OutputFileNameCandidate> candidates = [];
         foreach (int port in originalOneBasedPorts)
         {
-            ValidatePort(port);
             candidates.Add(new(
-                string.Create(CultureInfo.InvariantCulture, $"port:{port:D2}"),
+                PortMidiSourceKey(port),
                 port,
                 string.Create(CultureInfo.InvariantCulture, $"Port {port:D2}"),
                 ".mid"));
         }
+        if (candidates.Count == 0 && hasUnassignedTracks)
+            candidates.Add(new(UnassignedMidiSourceKey, 0, "Unassigned", ".mid"));
         AddReadmeIfRequested(candidates, includeReadme);
         return WindowsOutputFileNamePlanner.PlanSingleDirectory(candidates);
     }

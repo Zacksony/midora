@@ -10,9 +10,10 @@ public sealed partial class MidoraCompiler
     {
         public void CollectRetainedStorage(RetainedStorageCollector collector)
         {
-            if (!collector.Add(this, 192)) return;
+            if (!collector.Add(this, 200)) return;
             collector.Text(ContentFingerprint);
             collector.Dictionary(_unitByRoot);
+            collector.Dictionary(_smfIndex);
             collector.Dictionary(_analysis);
             collector.Dictionary(_channelAnalysis);
             collector.Dictionary(_terminalNotes);
@@ -28,10 +29,8 @@ public sealed partial class MidoraCompiler
                 collector.Array(value.RawBoundaryNoteKeys);
             }
             collector.Add(_resetDefaults, 16 * 1024); // bounded MIDI initial-state maps
-            collector.Add(_plan, 56); // x64 header, four array references, IsDeferred and padding
+            collector.Add(_plan, 40); // x64 header, two array references, IsDeferred and padding
             collector.Array(_plan.Roots);
-            collector.Array(_plan.TrackDescriptors);
-            collector.Array(_plan.ChannelModeSystemExclusiveEvents);
             if (collector.Array(_plan.OpaqueEvents))
                 foreach (CanonicalOpaqueMidiEvent value in _plan.OpaqueEvents)
                     collector.Bytes(value.Payload);

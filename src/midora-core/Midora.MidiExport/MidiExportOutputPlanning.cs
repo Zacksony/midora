@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using Midora.Midi;
 using Midora.OutputPlanning;
 
 namespace Midora.MidiExport;
@@ -49,6 +50,18 @@ public static class MidiExportOutputPlanner
     private const string InvalidPathCode = "MIDORA-MIDI-EXPORT-OUTPUT-PATH";
     private const int MaximumWindowsPathCodeUnits = 32_767;
 
+    public static MidiExportFrozenOutputPlan PlanCompilation(
+        MidiExportCompilationResult compilation, string outputDirectory,
+        string? projectName, string? currentProjectFileStem, bool includeReadme)
+    {
+        ArgumentNullException.ThrowIfNull(compilation);
+        OutputFileNamePlan names = compilation.Mode == MidiExportMode.WholeProject
+            ? InitialReleaseOutputNaming.PlanWholeProjectMidi(projectName, currentProjectFileStem, includeReadme)
+            : InitialReleaseOutputNaming.PlanPortMidi(compilation.UsedZeroBasedPorts.Select(p => p + 1),
+                includeReadme, compilation.FileLayout.HasUnassignedTracks);
+        return Freeze(compilation.Mode, outputDirectory, names, compilation);
+    }
+
     public static MidiExportFrozenOutputPlan PlanWholeProject(
         string outputDirectory,
         string? projectName,
@@ -74,7 +87,8 @@ public static class MidiExportOutputPlanner
     private static MidiExportFrozenOutputPlan Freeze(
         MidiExportMode mode,
         string outputDirectory,
-        OutputFileNamePlan fileNamePlan)
+        OutputFileNamePlan fileNamePlan,
+        MidiExportCompilationResult? compilation = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(outputDirectory);
         ArgumentNullException.ThrowIfNull(fileNamePlan);
@@ -85,7 +99,15 @@ public static class MidiExportOutputPlanner
         string normalizedDirectory;
         try
         {
-            normalizedDirectory = Path.GetFullPath(outputDirectory);
+            // Check the spelling before Win32 normalizes e.g. "Folder.\\child"
+            // to a different destination than the user entered.
+            foreach (var part in outputDirectory[Path.GetPathRoot(outputDirectory)!.Length..].Split(
+                         Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+            {
+                if (part is not ("" or "." or "..") && !WindowsOutputFileNamePlanner.IsValidDirectoryComponent(part))
+                    throw new ArgumentException($"Invalid output directory component: {part}");
+            }
+            normalizedDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(outputDirectory));
         }
         catch (Exception exception) when (exception is ArgumentException
             or NotSupportedException
@@ -95,11 +117,19 @@ public static class MidiExportOutputPlanner
             return new(mode, outputDirectory, false, [], diagnostics.ToArray());
         }
 
-        if (File.Exists(normalizedDirectory))
+        for (string? part = normalizedDirectory; part is not null && !Directory.Exists(part);
+             part = Path.GetDirectoryName(part))
         {
-            diagnostics.Add(new(
-                InvalidPathCode,
-                "The selected MIDI export output directory is an existing file."));
+            if (File.Exists(part))
+            {
+                diagnostics.Add(new(InvalidPathCode, $"The output directory path is blocked by an existing file: {part}"));
+                break;
+            }
+            if (Path.GetFileName(part).Length == 0)
+            {
+                diagnostics.Add(new(InvalidPathCode, $"Invalid or unavailable output directory: {part}"));
+                break;
+            }
         }
 
         List<MidiExportPlannedTarget> targets = [];
@@ -128,7 +158,24 @@ public static class MidiExportOutputPlanner
                 fullPath,
                 File.Exists(fullPath)));
         }
-        if (!targets.Any(target => target.FileName.EndsWith(".mid", StringComparison.OrdinalIgnoreCase)))
+        if (compilation is not null)
+        {
+            foreach (var (key, count) in compilation.FileLayout.Files(mode))
+            {
+                try
+                {
+                    StandardMidiFile.ValidateEncodingHeader(compilation.CompiledResult.TicksPerQuarterNote, count);
+                }
+                catch (StandardMidiFileEncodingException error)
+                {
+                    var diagnostic = MidiExportEncodingErrors.FromException(error);
+                    string file = targets.Find(t => t.SourceKey == key)?.FileName ?? key;
+                    diagnostics.Add(new(diagnostic.Code, $"{file}: {diagnostic.Message}", key));
+                }
+            }
+        }
+        if ((compilation?.Succeeded ?? true)
+            && !targets.Any(target => target.FileName.EndsWith(".mid", StringComparison.OrdinalIgnoreCase)))
         {
             diagnostics.Add(new(
                 InvalidPathCode,

@@ -54,6 +54,10 @@ internal static class CanonicalMidiOrdering
         _ => 4
     };
 
+    public static bool OpaqueBeforeChannel(long opaqueOrder, CanonicalSmfTrackChannelEvent channel) =>
+        opaqueOrder < channel.EventOrder
+        || opaqueOrder == channel.EventOrder && channel.Role == CanonicalEventRole.RootBoundaryCleanup;
+
     public static int DirectEndpointOrder(MidiMessage message) =>
         message.MessageType == MidiMessageType.NoteOff
             || message.MessageType == MidiMessageType.NoteOn && message.Byte2 == 0
@@ -147,6 +151,8 @@ public sealed class CompilationRequest
     public bool CollectDebugDiagnostics { get; init; }
     public HashSet<MidoraId>? IncludedTrackIds { get; init; }
     public HashSet<MidoraId>? IncludedSubVoiceIds { get; init; }
+    // Optional side result. Never enters a canonical event, fingerprint or project.
+    internal SmfExportPreflight? FilePreflight { get; init; }
 
     /// <summary>
     /// Internal held-preview causal window. The instance gate remains open for the whole window,
@@ -431,6 +437,13 @@ public interface ICanonicalSmfTrackPageSource
         CancellationToken cancellationToken = default);
 }
 
+// A deferred Pure projection owns every channel and opaque event of its
+// registered tracks. Other sources can still mix resident and paged events.
+internal interface ICompletePureMidiSmfTrackPageSource : ICanonicalSmfTrackPageSource
+{
+    bool ContainsTrack(MidoraId id);
+}
+
 public readonly record struct CanonicalMidiPresetReference(
     byte ZeroBasedPort,
     byte ZeroBasedChannel,
@@ -481,12 +494,26 @@ public enum CanonicalSmfTrackKind
     LogicalChannelUnit
 }
 
+/// <summary>A single resolved address. Null on a descriptor means no allocation, never Port 1.Channel 1.</summary>
+public readonly record struct CanonicalSmfUnit
+{
+    public CanonicalSmfUnit(byte zeroBasedPort, byte zeroBasedChannel)
+    {
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(zeroBasedPort, (byte)15);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(zeroBasedChannel, (byte)15);
+        ZeroBasedPort = zeroBasedPort;
+        ZeroBasedChannel = zeroBasedChannel;
+    }
+
+    public byte ZeroBasedPort { get; }
+    public byte ZeroBasedChannel { get; }
+}
+
 public readonly record struct CanonicalSmfTrackDescriptor(
     MidoraId ExportTrackId,
     CanonicalSmfTrackKind Kind,
     string Name,
-    byte ZeroBasedPort,
-    byte ZeroBasedChannel,
+    CanonicalSmfUnit? Unit,
     long EndTick,
     MidoraId MidiChannelRootId = default,
     MidoraId SourceTrackId = default,
@@ -759,11 +786,14 @@ public sealed partial class CanonicalCompiledResult
         CancellationToken cancellationToken = default)
     {
         if (exportTrackId == default) throw new ArgumentOutOfRangeException(nameof(exportTrackId));
+        if (_pagedSmfTrackSource is ICompletePureMidiSmfTrackPageSource pages && pages.ContainsTrack(exportTrackId))
+            return pages.QueryTrackChannelEventPages(exportTrackId, StartTick, EndTick, cancellationToken);
         // Pure SMF tracks never own Logical events. Do not scan the complete Logical
         // store once for every sibling Pure track in a mixed-project export.
-        bool pureTrack = Array.Exists(_smfTracks, descriptor => descriptor.ExportTrackId == exportTrackId
+        bool onlyResident = _logicalEventSource is null || Array.Exists(_smfTracks,
+            descriptor => descriptor.ExportTrackId == exportTrackId
             && descriptor.Kind == CanonicalSmfTrackKind.PureMidiTrack);
-        IEnumerable<CanonicalMidiEvent> resident = pureTrack ? _events
+        IEnumerable<CanonicalMidiEvent> resident = onlyResident ? _events
             : EnumerateResidentAndLogicalEvents(cancellationToken);
         IEnumerable<CanonicalSmfTrackChannelEvent> inMemory = resident
             .Where(value => value.ExportTrackId == exportTrackId)
@@ -784,6 +814,8 @@ public sealed partial class CanonicalCompiledResult
         CancellationToken cancellationToken = default)
     {
         if (exportTrackId == default) throw new ArgumentOutOfRangeException(nameof(exportTrackId));
+        if (_pagedSmfTrackSource is ICompletePureMidiSmfTrackPageSource pages && pages.ContainsTrack(exportTrackId))
+            return pages.QueryTrackOpaqueEventPages(exportTrackId, StartTick, EndTick, cancellationToken);
         IEnumerable<CanonicalOpaqueMidiEvent> inMemory = _opaqueMidiEvents
             .Where(value => value.ExportTrackId == exportTrackId);
         IEnumerable<CanonicalOpaqueMidiEvent> paged = _pagedSmfTrackSource is null
@@ -997,8 +1029,7 @@ public sealed partial class CanonicalCompiledResult
         IEnumerable<CanonicalSmfTrackChannelEvent> source,
         CancellationToken cancellationToken)
     {
-        List<CanonicalSmfTrackChannelEvent> page = new(
-            CanonicalSmfTrackChannelEventPage.MaximumRecordCount);
+        List<CanonicalSmfTrackChannelEvent> page = [];
         foreach (CanonicalSmfTrackChannelEvent value in source)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -1014,7 +1045,7 @@ public sealed partial class CanonicalCompiledResult
         IEnumerable<CanonicalOpaqueMidiEvent> source,
         CancellationToken cancellationToken)
     {
-        List<CanonicalOpaqueMidiEvent> page = new(CanonicalOpaqueMidiEventPage.MaximumRecordCount);
+        List<CanonicalOpaqueMidiEvent> page = [];
         foreach (CanonicalOpaqueMidiEvent value in source)
         {
             cancellationToken.ThrowIfCancellationRequested();

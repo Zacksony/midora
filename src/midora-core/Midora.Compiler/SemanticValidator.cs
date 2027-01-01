@@ -712,13 +712,11 @@ public static partial class SemanticValidator
             diagnostics,
             groupIsMidiRoot: false);
 
+        var membersByRoot = project.PureMidiTracks.ToLookup(t => t.MidiChannelRootId, t => t.Id);
         foreach (MidiChannelRoot root in project.MidiChannelRoots)
         {
             SourceReference rootSource = new(MidiChannelRootId: root.Id);
-            PureMidiTrack[] members = project.PureMidiTracks
-                .Where(value => value.MidiChannelRootId == root.Id)
-                .ToArray();
-            if (members.Length == 0)
+            if (!membersByRoot.Contains(root.Id))
             {
                 AddError(
                     "MIDORA1420",
@@ -769,12 +767,7 @@ public static partial class SemanticValidator
             project,
             project.MidiChannelRoots
                 .Where(value => value.RoutingMode == MidiChannelRootRoutingMode.Auto)
-                .Select(value => (
-                    value.Id,
-                    project.PureMidiTracks
-                        .Where(track => track.MidiChannelRootId == value.Id)
-                        .Select(track => track.Id)
-                        .ToHashSet()))
+                .Select(value => (value.Id, membersByRoot[value.Id].ToHashSet()))
                 .Where(value => value.Item2.Count > 1),
             "MIDORA1424",
             "Pure MIDI Tracks sharing one Auto Root must be contiguous in the global Arrangement order.",
@@ -882,7 +875,8 @@ public static partial class SemanticValidator
         List<CompilerDiagnostic> diagnostics,
         CancellationToken cancellationToken)
     {
-        HashSet<MidoraId> allTrackIds = [];
+        HashSet<MidoraId> allTrackIds = request.IncludedTrackIds is null ? []
+            : project.PureMidiTracks.Select(t => t.Id).ToHashSet();
         HashSet<MidoraId> participatingTrackIds = [];
         HashSet<MidoraId> damagedInstrumentIds = project.DamagedEventInstruments
             .Select(value => value.Id)
@@ -1052,8 +1046,7 @@ public static partial class SemanticValidator
             }
         }
         if (request.IncludedTrackIds is not null
-            && request.IncludedTrackIds.Any(id => !allTrackIds.Contains(id)
-                && project.PureMidiTracks.All(track => track.Id != id)))
+            && request.IncludedTrackIds.Any(id => !allTrackIds.Contains(id)))
         {
             AddError("MIDORA1302", "The compilation request references a missing Logical Track.", new(), diagnostics);
         }

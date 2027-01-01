@@ -2,7 +2,7 @@
 
 [问题与实施顺序](README.md#order) · [工程侧验证](09-Verification.md) · [01 切换报错](#uat-gp-01) · [02 范围与起播](#uat-gp-02) · [03 映射与音色](#uat-gp-03) · [04 共享监听](#uat-gp-04) · [05 文件往返](#uat-gp-05)
 
-**[01.a～b 已通过](#uat-gp-01-result)、[02.a～c 及两首实曲补听已通过](#uat-gp-02-result)、[03.a～c 已通过](#uat-gp-03-result)、[04.a～c 已通过](#uat-gp-04-result)，05 未交付。** 每次只交付当批，相邻阶段由工程侧合测。未交付批次中的短名代表拟制样本。交付时附程序位置、样本路径、对应构建、复位方法及已知差异。原始字节、私有标记、精确帧、分页和压力测试由开发侧完成。
+**[01.a～b 已通过](#uat-gp-01-result)、[02.a～c 及两首实曲补听已通过](#uat-gp-02-result)、[03.a～c 已通过](#uat-gp-03-result)、[04.a～c 已通过](#uat-gp-04-result)、[05.a～d 已通过](#uat-gp-05-result)。** 每次只交付当批，相邻阶段由工程侧合测。交付时附程序位置、样本路径、对应构建、复位方法及已知差异。原始字节、私有标记、精确帧、分页和压力测试由开发侧完成。
 
 播放用固定的可用音色与适中音量，听感对照不在两次之间更换音色或设备。听差异时只比较**标记后新开始的音**；唯独 04.b 明确要听未操作的轨是否断音。样本不可用、提示不可见或听不清，直接注明，不用猜通过。破损样本和导出只用测试副本。
 
@@ -75,12 +75,14 @@
 
 ## 05｜打开、导出、再打开 · [GP7](07-Routing-and-Import.md) + [GP8](08-File-Fidelity-and-Review.md)
 
+**[05.a～d 全部通过](#uat-gp-05-result)。** 本地样本为 `outputs/GP78-20270101/` 的四个合成 SMF 和三个工程；不用音色库，不要求听测。用标准 Release 目录 `src/midora-desktop/Midora.Desktop/bin/Release/net10.0-windows/win-x64/Midora.exe`（构建核对见 [GP8 工程记录](08-File-Fidelity-and-Review.md#gp8-evidence)）。从“打开 MIDI 为新工程”打开 `.mid`，从“打开项目”打开 `.midora`；每项重新打开原样本，不保存或覆盖样本。MIDI Export 保持默认勾选 README，指定一个新的输出目录，点 **Review Plan** 再确认 **Start Export**。每轮换空目录，除非专门试覆盖保护。保留原始报告即可，不必手动查 SMF 字节。
+
 | 编号 | 操作 | 通过标准 |
 |---|---|---|
-| UAT-GP-05.a | 打开「文本与模式」「连续组 ABC」「打散组 ACB」。核对轨序、Route 标签、列表中的文本归属及导入提示。 | 文本归 10、不多建 1；ABC 仍共享 Auto，ACB 保序并告警，有实际地址的受影响组按地址回退，其他组不变。 |
-| UAT-GP-05.b | 打开「末点与模式」，查看导入详情与事件列表，导出完整范围再打开。 | 首次导入时，同一源轨拆出的两段分别长 11 和 10，Tick 10 两个控制点都在；另一轨音符长度不变。用户模式切换保留。无法证明来源的清理可能再延长新段，不要求每轮轨长相等。 |
-| UAT-GP-05.c | 打开「无地址组」，按 Port 导出全部，再仅选无地址轨到另一空目录。按清单打开结果。 | 全选时甲丙丁在 Port 03、乙在 Port 06，无地址轨不重复；仅选时 MIDI 文件只有 `Unassigned.mid`。重新打开保留原序和有效分组，不凭空加段。 |
-| UAT-GP-05.d | 「顺序风险」按 `[22,96)` 导出，检查 Review 和 README；再勾选 `Treat compiler warnings as errors` 重试，最后改用「无风险对照」。 | 同 Root 只报一条，3 处、首处工程 Tick 22。普通导出可完成，严格时不新增或覆盖任何输出；无风险对照仍能严格导出。 |
+| UAT-GP-05.a | 依次打开三个 `05a` 样本。在「文本与模式」查看两轨 List，然后核对 ABC、ACB 的轨序、Route 与导入提示。 | 只出现 10、9 两轨，文本 T 和模式归 10，CC7 归 9；ABC 中 A、B 共享 Auto，C 独立。ACB 不重排，只有一条不连续警告，A、B 按实际地址共用 Fixed，C 仍为 Auto。 |
+| UAT-GP-05.b | 打开 `05b-末点与模式.mid`，查看导入详情和 List，再按默认完整范围导出、重开。 | 首次只有一条轨尾延长 Info。Channel 10 长 11，Tick 10 有 CC11=73、74；Channel 9 音符长 10，松键力度 51。用户模式切换重开后仍在。真实清理点可能再次延长新段，勿用每轮轨长相等作判据。 |
+| UAT-GP-05.c | 打开 `05c-无地址组.midora`，选 PerPort，结束时间留空。先导全部，再勾 Use only the checked Tracks，仅选甲丁导到另一目录。检查 Review 和 README，打开各输出 MIDI。 | 全选时 `Port 03.mid` 收甲丙丁、`Port 06.mid` 收乙；只选时 MIDI 文件只有 `Unassigned.mid`，顺序甲丁。甲丁不重复、不同组、均无段；乙丙有实际地址，文件初始化回读成 1 Tick 段是预期行为。 |
+| UAT-GP-05.d | `05d-顺序风险.midora` 整曲模式 Start Tick=22、End Tick=96。看 Review 和 README。原目录勾 Treat compiler warnings as errors 重试，再用 `05d-无风险对照.midora` 同范围严格导出。 | 同 Root 只有一条 MIDORA2251，3 处、首处工程 Tick 22。普通导出可完成；严格时仍能查看诊断和路径，Start 禁用，不新增或覆盖文件。无风险对照仍能严格导出。 |
 
 ## 回填方式
 
@@ -92,7 +94,7 @@
 | 02 | a～c | 已交付 / 全部通过 | 2026-12-30 [用户确认，含两首实曲补听](#uat-gp-02-result) · [GP2 范围](02-Scope-and-Boundaries.md#gp2-evidence) · [GP3 恢复](03-Channel-State.md#gp3-evidence) |
 | 03 | a～c | 已交付 / 全部通过 | 2026-12-31 [用户确认](#uat-gp-03-result) · [两项桌面复验通过](#gp03-desktop) · [GP4 工程证据](04-Mapping-and-Parameters.md#gp4-evidence) · [GP5 合验](05-Program-and-Projection.md#gp5-evidence) |
 | 04 | a～c | 已交付 / 全部通过 | 2026-12-31 [用户确认](#uat-gp-04-result) · [GP6 工程证据](06-Live-Monitoring.md#gp6-evidence) |
-| 05 | a～d | 未交付 / 未验 | — |
+| 05 | a～d | 已交付 / 全部通过 | 2027-01-01 [用户确认](#uat-gp-05-result) · [GP7 导入](07-Routing-and-Import.md#gp7-evidence) · [GP8 文件](08-File-Fidelity-and-Review.md#gp8-evidence) |
 
 <a id="uat-gp-01-result"></a>
 
@@ -170,3 +172,18 @@
 - **04.c** 静音来源的显式 CC120 在原位置生效，从该位置之后起播不补发，独立通道不受影响。
 
 PM-03、PM-04 本批验收完成，不含延期的监听提速及无缝循环。**SRS 同步：无需更新。** 本次仅记录既定条件的验收结果，[GP6 规格同步与工程复验](06-Live-Monitoring.md#gp6-evidence)另列。
+
+<a id="uat-gp-05-result"></a>
+
+### 2027-01-01 · GP7、GP8 联合人工验收
+
+> UAT-GP-05.a～d 全部验收通过。
+
+[本批 Release 与操作步骤](#uat-gp-05)对应 `88772d6` 基线加 GP7、GP8。用户确认以下四项通过：
+
+- **05.a** 拆轨后的文本与模式归属正确；连续 Auto 组正常恢复，打散的组保留文件顺序并提示回退。
+- **05.b** 末点事件保留，仅相关派生轨延长 1 Tick；音符时长、松键力度及用户模式切换在回读后正确。
+- **05.c** 无地址轨道按 Port 导出时仅归档一次；只选无地址组时生成 `Unassigned.mid`，重开后顺序和分组正确。
+- **05.d** 风险样本按 Root 汇总一条 MIDORA2251，共 3 处、首处工程 Tick 22。严格模式阻止写出，无风险对照可正常导出。
+
+GP1～GP8 的五批人工验收至此全部通过。**SRS 同步：无需更新。** 本次回填未新增需求；[GP7](07-Routing-and-Import.md#gp7-evidence) 和 [GP8](08-File-Fidelity-and-Review.md#gp8-evidence) 按现行 §14、§19、§23、§24 修复实现偏差，未改 `.midora` 格式。

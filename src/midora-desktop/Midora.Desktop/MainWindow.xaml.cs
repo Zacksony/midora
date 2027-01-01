@@ -4654,7 +4654,7 @@ public partial class MainWindow : Window
             {
                 location.Add($"MTrk {trackIndex}");
             }
-            if (diagnostic.SourceByteOffset is int byteOffset)
+            if (diagnostic.SourceByteOffset is long byteOffset)
             {
                 location.Add($"byte {byteOffset}");
             }
@@ -4686,41 +4686,6 @@ public partial class MainWindow : Window
             Owner = this
         };
         _ = ShowModalDialog(dialog);
-    }
-
-    private IReadOnlyDictionary<byte, byte>? ReviewMidiImportPortMapping(
-        IReadOnlyList<byte> sourcePorts)
-    {
-        if (sourcePorts.Count > 16)
-        {
-            ShowError(
-                "MIDI Port Mapping",
-                $"The source uses {sourcePorts.Count} distinct MIDI Ports; Midora supports at most 16.");
-            return null;
-        }
-        Dictionary<byte, byte> result = [];
-        HashSet<byte> used = [];
-        foreach (byte sourcePort in sourcePorts.Order())
-        {
-            SelectionDialog selection = new(
-                "Review MIDI Port Mapping",
-                $"Map source Port {sourcePort + 1} to one unused Midora Port (1–16).",
-                Enumerable.Range(0, 16)
-                    .Select(value => checked((byte)value))
-                    .Where(value => !used.Contains(value))
-                    .Select(value => new SelectionDialogItem(
-                        value,
-                        $"Midora Port {value + 1}",
-                        value == sourcePort && value < 16 ? "Same Port number" : string.Empty)))
-            {
-                Owner = this
-            };
-            if (ShowModalDialog(selection) != true || selection.SelectedValue is not byte targetPort)
-                return null;
-            result.Add(sourcePort, targetPort);
-            used.Add(targetPort);
-        }
-        return result;
     }
 
     private void OnTimelineLaneHeaderContextRequested(object? sender, TimelineLaneHeaderEventArgs e)
@@ -8616,45 +8581,27 @@ public partial class MainWindow : Window
             : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
         MidiExportDialog dialog = new(
             project,
-            initialDirectory)
+            initialDirectory,
+            _session.Persistence?.CurrentProjectPath)
         { Owner = this };
         if (ShowModalDialog(dialog) != true || dialog.Options is null) return;
 
         PreparedDesktopMidiExport? prepared = null;
         if (!await RunOperationAsync(
                 "Prepare MIDI Export",
-                () => Task.Run(() => prepared = _session.PrepareMidiExport(dialog.Options))))
+                token => Task.Run(() => prepared = _session.PrepareMidiExport(dialog.Options, token), token),
+                canCancel: true))
         {
             return;
         }
         if (prepared is null) return;
-        if (!prepared.Succeeded)
+        MidiExportReviewDialog review = new(prepared) { Owner = this };
+        if (ShowModalDialog(review) != true)
         {
-            string compile = string.Join("\n", prepared.Compilation.Diagnostics.Take(12)
-                .Select(item => $"{item.Severity} {item.Code}: {item.Message}"));
-            string planning = string.Join("\n", prepared.OutputPlan.Diagnostics.Take(12)
-                .Select(item => $"{item.Code}: {item.Message}"));
-            ShowError("MIDI Export Plan Failed", string.Join("\n", new[] { compile, planning }.Where(value => value.Length != 0)));
+            if (review.SourceRequest is { } diagnostic) NavigateToDiagnostic(diagnostic);
             return;
         }
-
-        string preview = string.Join("\n", prepared.OutputPlan.Targets.Take(16).Select(target =>
-            $"• {target.FullPath}{(target.ExistedAtFreeze ? "  [EXISTS]" : string.Empty)}"));
-        if (prepared.OutputPlan.Targets.Count > 16)
-        {
-            preview += $"\n… and {prepared.OutputPlan.Targets.Count - 16} more target(s)";
-        }
-        bool overwrite = prepared.OutputPlan.RequiresOverwriteAuthorization;
-        MessageBoxResult confirmation = MessageDialog.Show(
-            this,
-            $"Frozen MIDI export paths:\n\n{preview}\n\n" +
-            (overwrite
-                ? "One or more targets already exist. Choose Yes to authorize overwriting exactly these frozen paths."
-                : "Choose OK to start the export."),
-            "Confirm MIDI Export",
-            overwrite ? MessageBoxButton.YesNo : MessageBoxButton.OKCancel,
-            overwrite ? MessageBoxImage.Warning : MessageBoxImage.Information);
-        if (overwrite ? confirmation != MessageBoxResult.Yes : confirmation != MessageBoxResult.OK) return;
+        bool overwrite = review.OverwriteAuthorized;
 
         MidiExportTaskResult? result = null;
         using DispatcherCoalescingProgress<MidiExportProgress> progress = new(

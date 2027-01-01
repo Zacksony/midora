@@ -85,7 +85,8 @@ public sealed class PortMidiEncodingRequest
     public required CanonicalCompiledResult CompiledResult { get; init; }
     public required string ConductorTrackName { get; init; }
     public required IReadOnlyList<MidiExportLogicalTrackLayout> LogicalTracks { get; init; }
-    public required byte ZeroBasedOriginalPort { get; init; }
+    /// <summary>Null requests the stand-alone, address-free Unassigned.mid, never Port 1.</summary>
+    public required byte? ZeroBasedOriginalPort { get; init; }
 }
 
 public sealed class MidiExportEncodingResult

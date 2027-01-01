@@ -13,11 +13,12 @@ public sealed partial class MidoraCompiler
         ICanonicalMidiRenderPageSource,
         ICanonicalDemandFilteredMidiRenderPageSource,
         ICanonicalAudioWindowSource,
-        ICanonicalSmfTrackPageSource,
+        ICompletePureMidiSmfTrackPageSource,
         ICanonicalPureMidiAudioMetadataSource, ICanonicalNoteFreeSource
     {
         private readonly PureMidiPlan _plan;
         private readonly IReadOnlyDictionary<MidoraId, int> _unitByRoot;
+        private readonly Dictionary<MidoraId, (PureMidiRootPlan Root, PureMidiTrackPlan Track)> _smfIndex = [];
         private readonly MidiInitialState _resetDefaults;
         private readonly long _compiledStartTick;
         private readonly long _compiledEndTick;
@@ -40,6 +41,15 @@ public sealed partial class MidoraCompiler
             _resetDefaults = resetDefaults.Clone();
             _compiledStartTick = compiledStartTick;
             _compiledEndTick = compiledEndTick;
+            if (plan.IsDeferred)
+            {
+                foreach (var root in plan.Roots)
+                    foreach (var track in root.Tracks)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        _smfIndex.Add(track.Track.Id, (root, track));
+                    }
+            }
             channelCache.Build(this, cancellationToken);
             BuildTerminalNoteCounts(prefixCache, cancellationToken);
             (EventCount, NoteOnEventCount, PureMidiPresetReferences) =
@@ -261,6 +271,23 @@ public sealed partial class MidoraCompiler
             }
         }
 
+        private void AppendRootProjection(PureMidiRootPlan root, int unit,
+            long startTick, long endTick, bool includeStateAtStart,
+            ICollection<CanonicalMidiEvent> events, CancellationToken cancellationToken)
+        {
+            byte port = checked((byte)(unit >> 4));
+            byte channel = checked((byte)(unit & 15));
+            foreach (var track in root.Tracks)
+            {
+                foreach (var segment in track.Track.Segments.Where(IsRepresentableMidiSegment))
+                    AppendSegmentRange(root.Root, track, segment, port, channel, startTick, endTick,
+                        events, cancellationToken);
+            }
+            AppendRootRangeState(root, port, channel, startTick, includeStateAtStart,
+                demandedMonitoringSourceIds: null, events, cancellationToken);
+            AppendLifecycleRange(root, port, channel, startTick, endTick, events, cancellationToken);
+        }
+
         public IEnumerable<CanonicalMidiEventPage> QueryPages(
             long startTick,
             long endTick,
@@ -276,41 +303,8 @@ public sealed partial class MidoraCompiler
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!_unitByRoot.TryGetValue(rootPlan.Root.Id, out int unit)) continue;
-                byte port = checked((byte)(unit >> 4));
-                byte channel = checked((byte)(unit & 15));
-                foreach (PureMidiTrackPlan trackPlan in rootPlan.Tracks)
-                {
-                    foreach (MidiSegment segment in trackPlan.Track.Segments.Where(IsRepresentableMidiSegment))
-                    {
-                        AppendSegmentRange(
-                            rootPlan.Root,
-                            trackPlan,
-                            segment,
-                            port,
-                            channel,
-                            startTick,
-                            endTick,
-                            events,
-                            cancellationToken);
-                    }
-                }
-                AppendRootRangeState(
-                    rootPlan,
-                    port,
-                    channel,
-                    startTick,
-                    includeStateAtStart,
-                    demandedMonitoringSourceIds: null,
-                    events,
-                    cancellationToken);
-                AppendLifecycleRange(
-                    rootPlan,
-                    port,
-                    channel,
-                    startTick,
-                    endTick,
-                    events,
-                    cancellationToken);
+                AppendRootProjection(rootPlan, unit, startTick, endTick, includeStateAtStart,
+                    events, cancellationToken);
             }
 
             foreach (CanonicalMidiEventPage page in sorter.ReadCanonicalPages(cancellationToken))
@@ -511,6 +505,8 @@ public sealed partial class MidoraCompiler
                 yield return page;
         }
 
+        bool ICompletePureMidiSmfTrackPageSource.ContainsTrack(MidoraId id) => _smfIndex.ContainsKey(id);
+
         public IEnumerable<CanonicalSmfTrackChannelEventPage> QueryTrackChannelEventPages(
             MidoraId exportTrackId,
             long startTick,
@@ -525,44 +521,44 @@ public sealed partial class MidoraCompiler
                 throw new ArgumentOutOfRangeException(nameof(exportTrackId));
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!_smfIndex.TryGetValue(exportTrackId, out var pair)
+                || !_unitByRoot.TryGetValue(pair.Root.Root.Id, out int unit))
+                yield break;
+            var (rootPlan, trackPlan) = pair;
+            // Do not use ExportEndTick: a segment ending at the cut may still
+            // contribute a release at time zero. A track without *any* segment
+            // never carries state restoration, lifecycle or note endpoints.
+            if (trackPlan.Track.Segments.Count == 0) yield break;
             using BoundedCanonicalSmfEventSorter sorter = new();
             CanonicalSmfSortSink sink = new(sorter);
-            foreach (PureMidiRootPlan rootPlan in _plan.Roots)
+            byte port = checked((byte)(unit >> 4));
+            byte channel = checked((byte)(unit & 15));
+            foreach (MidiSegment segment in trackPlan.Track.Segments.Where(IsRepresentableMidiSegment))
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                PureMidiTrackPlan? trackPlan = rootPlan.Tracks
-                    .FirstOrDefault(value => value.Track.Id == exportTrackId);
-                if (trackPlan is null || !_unitByRoot.TryGetValue(rootPlan.Root.Id, out int unit))
-                    continue;
-                byte port = checked((byte)(unit >> 4));
-                byte channel = checked((byte)(unit & 15));
-                foreach (MidiSegment segment in trackPlan.Track.Segments.Where(IsRepresentableMidiSegment))
-                {
-                    AppendSegmentRange(
-                        rootPlan.Root,
-                        trackPlan,
-                        segment,
-                        port,
-                        channel,
-                        startTick,
-                        endTick,
-                        sink,
-                        cancellationToken);
-                }
-                FilteringSink lifecycle = new(sink, value => value.ExportTrackId == exportTrackId);
-                if (startTick == _compiledStartTick && rootPlan.RestoreTrackId == exportTrackId)
-                    AppendRootRangeState(rootPlan, port, channel, startTick, true, null, sink, cancellationToken);
-                AppendLifecycleRange(
-                    rootPlan,
+                AppendSegmentRange(
+                    rootPlan.Root,
+                    trackPlan,
+                    segment,
                     port,
                     channel,
                     startTick,
                     endTick,
-                    lifecycle,
-                    cancellationToken,
-                    requiredExportTrackId: exportTrackId);
-                break;
+                    sink,
+                    cancellationToken);
             }
+            FilteringSink lifecycle = new(sink, value => value.ExportTrackId == exportTrackId);
+            if (startTick == _compiledStartTick && rootPlan.RestoreTrackId == exportTrackId)
+                AppendRootRangeState(rootPlan, port, channel, startTick, true, null, sink, cancellationToken);
+            AppendLifecycleRange(
+                rootPlan,
+                port,
+                channel,
+                startTick,
+                endTick,
+                lifecycle,
+                cancellationToken,
+                requiredExportTrackId: exportTrackId);
             foreach (CanonicalSmfTrackChannelEventPage page in sorter.ReadPages(cancellationToken))
                 yield return page;
         }
@@ -581,42 +577,39 @@ public sealed partial class MidoraCompiler
                 throw new ArgumentOutOfRangeException(nameof(exportTrackId));
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!_smfIndex.TryGetValue(exportTrackId, out var pair) || pair.Track.Segments.Length == 0)
+                yield break;
+            var (rootPlan, trackPlan) = pair;
             using BoundedCanonicalOpaqueEventSorter sorter = new();
-            foreach (PureMidiRootPlan rootPlan in _plan.Roots)
+            foreach (MidiSegment segment in trackPlan.Segments)
             {
-                PureMidiTrackPlan? trackPlan = rootPlan.Tracks
-                    .FirstOrDefault(value => value.Track.Id == exportTrackId);
-                if (trackPlan is null) continue;
-                foreach (MidiSegment segment in trackPlan.Segments)
+                cancellationToken.ThrowIfCancellationRequested();
+                long contentStart = segment.ContentOffsetTick;
+                long contentEnd = checked(contentStart + segment.LengthTicks);
+                foreach (OpaqueMidiEventValue value in segment.OpaqueEvents.QueryValues(
+                    contentStart,
+                    contentEnd))
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    long contentStart = segment.ContentOffsetTick;
-                    long contentEnd = checked(contentStart + segment.LengthTicks);
-                    foreach (OpaqueMidiEventValue value in segment.OpaqueEvents.QueryValues(
-                        contentStart,
-                        contentEnd))
-                    {
-                        long absoluteTick = ProjectTick(segment, value.Tick);
-                        if (absoluteTick < startTick || absoluteTick >= endTick) continue;
-                        SourceReference source = DirectSource(
-                            rootPlan.Root.Id,
-                            trackPlan.Track.Id,
-                            segment.Id,
-                            value.Id,
-                            absoluteTick,
-                            SourceOrigin.OpaqueMidiEvent);
-                        sorter.Add(new(
-                            trackPlan.Track.Id,
-                            absoluteTick,
-                            value.Kind,
-                            value.MetaType,
-                            value.Payload,
-                            value.Order,
-                            source,
-                            trackPlan.TrackOrder));
-                    }
+                    long absoluteTick = ProjectTick(segment, value.Tick);
+                    if (absoluteTick < startTick || absoluteTick >= endTick) continue;
+                    SourceReference source = DirectSource(
+                        rootPlan.Root.Id,
+                        trackPlan.Track.Id,
+                        segment.Id,
+                        value.Id,
+                        absoluteTick,
+                        SourceOrigin.OpaqueMidiEvent);
+                    sorter.Add(new(
+                        trackPlan.Track.Id,
+                        absoluteTick,
+                        value.Kind,
+                        value.MetaType,
+                        value.Payload,
+                        value.Order,
+                        source,
+                        trackPlan.TrackOrder));
                 }
-                break;
             }
             foreach (CanonicalOpaqueMidiEventPage page in sorter.ReadPages(cancellationToken))
                 yield return page;

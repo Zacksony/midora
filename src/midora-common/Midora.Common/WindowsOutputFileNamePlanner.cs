@@ -355,6 +355,13 @@ public static class WindowsOutputFileNamePlanner
         return value[..end];
     }
 
+    /// <summary>Validate one directory component without silently renaming a user-selected path.</summary>
+    public static bool IsValidDirectoryComponent(string component) =>
+        component.Length is > 0 and <= MaximumFileNameCodeUnits
+        && component[^1] is not ('.' or ' ')
+        && component.IndexOfAny(Path.GetInvalidFileNameChars()) < 0
+        && !IsReservedDeviceName(component);
+
     private static bool IsReservedDeviceName(string stem)
     {
         int period = stem.IndexOf('.');

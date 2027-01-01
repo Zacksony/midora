@@ -38,6 +38,8 @@ public static class MidiExportReadmeFactory
         }
 
         CanonicalCompiledResult compiled = compilation.CompiledResult;
+        string? archive = compilation.UnassignedArchiveSourceKey is string key
+            ? outputPlan.Targets.Single(t => t.SourceKey == key).FileName : null;
         return new()
         {
             ProjectName = project.Metadata.ProjectName,
@@ -60,9 +62,12 @@ public static class MidiExportReadmeFactory
                 track.ProjectDisplayOrder,
                 track.DisplayName,
                 track.Participates,
-                track.ExclusionReason)).ToArray(),
+                track.ExclusionReason)
+            {
+                UnassignedArchiveName = track.IsUnassigned ? archive : null
+            }).ToArray(),
             PortMappings = BuildPortMappings(compilation, outputPlan),
-            Diagnostics = MidiExportReadmeDiagnosticProjection.Create(compiled.Diagnostics, cancellationToken),
+            Diagnostics = MidiExportReadmeDiagnosticProjection.Create(compilation.Diagnostics, cancellationToken),
             FileNames = outputPlan.Targets.Select(target => target.FileName).ToArray(),
             CreatedWithSoftwareVersion = createdWithSoftwareVersion,
             LastSavedWithSoftwareVersion = lastSavedWithSoftwareVersion,

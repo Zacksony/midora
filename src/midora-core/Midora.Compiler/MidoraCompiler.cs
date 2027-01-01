@@ -272,14 +272,8 @@ public sealed partial class MidoraCompiler : IDisposable
             request,
             request.StartTick,
             endTick,
-            cancellationToken);
-        AppendPureMidiExportCompatibilityDiagnostics(
-            pureMidiPlan,
-            request,
-            request.StartTick,
-            endTick,
-            diagnostics,
-            cancellationToken);
+            cancellationToken, out var modeEvents);
+        int riskStart = diagnostics.Count;
 
         bool expansionErrors = diagnostics.Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
 
@@ -319,12 +313,34 @@ public sealed partial class MidoraCompiler : IDisposable
         CompilerDiagnosticList bankConflicts = CollectExpandedBankConflicts(
             allocation.Groups, endTick, storageBudget, cancellationToken);
         expansionErrors |= bankConflicts.Count != 0;
+        // Shared SMF tracks must be checked against the *actual* channel projection:
+        // after allocation, including restores and cleanup, before the strict gate.
+        // Keep the warning block at its historical position before overlaps.
+        var fileCheck = request.Purpose == CompilationPurpose.MidiExport ? request.FilePreflight : null;
+        PureMidiPagedCanonicalSource? projected = null;
+        int riskCount = 0;
+        List<CompilerDiagnostic>? channelInfo = null;
+        if (request.Purpose == CompilationPurpose.MidiExport && !expansionErrors && !allocationErrors
+            && endTick > request.StartTick
+            && pureMidiPlan.Roots.Any(root => root.Tracks.Length > 1 && root.HasParticipatingSegments))
+        {
+            channelInfo = [];
+            projected = new(pureMidiPlan, allocation.UnitByRoot, project.GlobalResetDefaults,
+                request.StartTick, endTick, cancellationToken, _pureMidiPrefixes, _channelCache, channelInfo);
+            var warnings = projected.AppendPureMidiExportCompatibilityDiagnostics(modeEvents, fileCheck, cancellationToken);
+            riskCount = warnings.Count;
+            diagnostics.InsertRange(riskStart, warnings);
+            overlapDiagnosticStart += riskCount;
+        }
         bool warningsFail = request.TreatWarningsAsErrors
             && (overlapDiagnostics.CountSeverity(DiagnosticSeverity.Warning) != 0
                 || diagnostics.Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Warning));
         bool errors = expansionErrors || overlapErrors
             || diagnostics.Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
-        if (errors || warningsFail)
+        if (errors || warningsFail && fileCheck is null)
+            return RejectedResult();
+
+        CanonicalCompiledResult RejectedResult()
         {
             CompilationFailureStage failureStage = expansionErrors
                 ? CompilationFailureStage.InstanceExpansion
@@ -348,12 +364,20 @@ public sealed partial class MidoraCompiler : IDisposable
                 diagnostics,
                 failureStatistics,
                 failureStage);
+            fileCheck?.Freeze(diagnostics, riskStart, riskCount, overlapDiagnosticStart, overlapDiagnostics,
+                bankDiagnosticStart, bankConflicts);
             return new CanonicalCompiledResult(
                 project.TicksPerQuarterNote, CreateContextSummary(project, request, endTick),
                 [], conductor, [], CompilerDiagnosticList.Insert(diagnostics, overlapDiagnosticStart, overlapDiagnostics,
                     bankDiagnosticStart, bankConflicts),
                 true, false, failureStage, 0,
                 failureStatistics);
+        }
+
+        if (warningsFail && instances.Count == 0)
+        {
+            fileCheck!.CaptureBlockedLayout(FreezeSmfTrackDescriptors(pureMidiPlan, allocation.UnitByRoot), []);
+            return RejectedResult();
         }
 
         long logicalMaterializationStart = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -387,6 +411,23 @@ public sealed partial class MidoraCompiler : IDisposable
             cancellationToken);
         allEvents.Dispose();
         double logicalRangeMilliseconds = System.Diagnostics.Stopwatch.GetElapsedTime(logicalRangeStart).TotalMilliseconds;
+        if (warningsFail)
+        {
+            // A blocked Review still needs the exact target files. An allocated
+            // logical Unit alone is not proof that it actually emits in range.
+            // Discard the private event store; never publish a consumable result.
+            using (rangedStore)
+            {
+                HashSet<CanonicalSmfUnit> units = [];
+                foreach (var value in rangedStore.Values.Enumerate(reverse: true, cancellationToken))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    units.Add(new(value.ZeroBasedPort, value.ZeroBasedChannel));
+                }
+                fileCheck!.CaptureBlockedLayout(FreezeSmfTrackDescriptors(pureMidiPlan, allocation.UnitByRoot), units);
+            }
+            return RejectedResult();
+        }
         long logicalPublicationStart = System.Diagnostics.Stopwatch.GetTimestamp();
         LogicalCanonicalEventSource? logicalEventSource = null;
         CanonicalMidiEvent[] ranged;
@@ -417,11 +458,12 @@ public sealed partial class MidoraCompiler : IDisposable
         CanonicalOpaqueMidiEvent[] opaqueMidiEvents = pureMidiPlan.OpaqueEvents;
         CanonicalMidiChannelModeSystemExclusiveEvent[] channelModeSystemExclusiveEvents =
             MaterializePureMidiChannelModeSystemExclusiveEvents(
-                pureMidiPlan,
+                modeEvents,
                 allocation.UnitByRoot);
+        if (channelInfo is not null) diagnostics.AddRange(channelInfo);
         ICanonicalMidiEventPageSource? pagedEventSource = endTick > request.StartTick
             && pureMidiPlan.Roots.Any(root => root.HasParticipatingSegments)
-            ? new PureMidiPagedCanonicalSource(
+            ? projected ?? new PureMidiPagedCanonicalSource(
                 pureMidiPlan,
                 allocation.UnitByRoot,
                 project.GlobalResetDefaults,
@@ -480,6 +522,7 @@ public sealed partial class MidoraCompiler : IDisposable
             diagnostics,
             successStatistics,
             null);
+        fileCheck?.Freeze(diagnostics, riskStart, riskCount, overlapDiagnosticStart, overlapDiagnostics, -1, null);
         var compiled = new CanonicalCompiledResult(
             project.TicksPerQuarterNote, CreateContextSummary(project, request, endTick),
             ranged, conductor, rangedAllocations, CompilerDiagnosticList.Insert(diagnostics, overlapDiagnosticStart, overlapDiagnostics),
@@ -554,6 +597,7 @@ public sealed partial class MidoraCompiler : IDisposable
                 .Count(),
             UsedPortCount = allocation.Allocations
                 .Select(value => value.ZeroBasedPort)
+                .Concat(allocation.UnitByRoot.Values.Select(unit => (byte)(unit >> 4)))
                 .Distinct()
                 .Count(),
             NoteOnEventCount = noteOnEventCount,
@@ -4041,8 +4085,15 @@ internal static class SourceFingerprint
             Add(ref hash, value.ExportTrackId);
             Add(ref hash, (int)value.Kind);
             Add(ref hash, value.Name);
-            Add(ref hash, value.ZeroBasedPort);
-            Add(ref hash, value.ZeroBasedChannel);
+            if (value.Unit is { } unit)
+            {
+                Add(ref hash, unit.ZeroBasedPort);
+                Add(ref hash, unit.ZeroBasedChannel);
+            }
+            else
+            {
+                Add(ref hash, "SMF-AUTO-UNASSIGNED");
+            }
             Add(ref hash, value.EndTick);
             Add(ref hash, value.MidiChannelRootId);
             Add(ref hash, value.SourceTrackId);

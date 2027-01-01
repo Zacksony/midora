@@ -686,14 +686,19 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         IProgress<MidiProjectImportProgress>? progress = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        string fullPath = Path.GetFullPath(path);
+        using var source = new MidiProjectImportService.MidiImportFile(path);
+        return await ContinueMidiImportAsync(source, zeroBasedPortMapping, cancellationToken, progress);
+    }
+
+    internal async Task<IReadOnlyList<MidiProjectImportDiagnostic>> ContinueMidiImportAsync(
+        MidiProjectImportService.MidiImportFile source,
+        IReadOnlyDictionary<byte, byte>? zeroBasedPortMapping,
+        CancellationToken cancellationToken,
+        IProgress<MidiProjectImportProgress>? progress)
+    {
         MidiProjectImportResult imported = await Task.Run(
-            () => MidiProjectImportService.ImportFile(
-                fullPath,
-                Path.GetFileNameWithoutExtension(fullPath),
-                zeroBasedPortMapping,
-                cancellationToken,
-                progress),
+            () => source.Import(Path.GetFileNameWithoutExtension(source.SourcePath),
+                zeroBasedPortMapping, cancellationToken, progress),
             cancellationToken);
         IReadOnlyList<MidiProjectImportDiagnostic> diagnostics =
             await AdoptMidiImportAsNewProjectAsync(
@@ -868,13 +873,14 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
             cancellationToken);
     }
 
-    public PreparedDesktopMidiExport PrepareMidiExport(DesktopMidiExportOptions options)
+    public PreparedDesktopMidiExport PrepareMidiExport(DesktopMidiExportOptions options,
+        CancellationToken cancellationToken = default)
     {
         if (_context is null || Project is null)
         {
             throw new InvalidOperationException("No Project is open.");
         }
-        _ = _context.Compilation.EnsureCurrentCompilationAsync().GetAwaiter().GetResult();
+        _ = _context.Compilation.EnsureCurrentCompilationAsync(cancellationToken).GetAwaiter().GetResult();
         using IDisposable editLock = _context.Compilation.AcquireProjectEditLock();
         MidoraProjectFileInformationV1? information = Persistence?.FileInformation;
         return DesktopMidiExportService.Prepare(
@@ -882,7 +888,7 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
             Persistence?.CurrentProjectPath,
             information?.CreatedWithSoftwareVersion,
             information?.LastSavedWithSoftwareVersion,
-            options);
+            options, cancellationToken);
     }
 
     public async Task<MidiExportTaskResult> ExecuteMidiExportAsync(
@@ -2056,6 +2062,26 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
                     : source.EventInstrumentId;
             workspace.Selection.Replace(target);
             RefreshWorkspace(workspace);
+            return;
+        }
+        if (source.PureMidiTrackId != default || source.MidiChannelRootId != default)
+        {
+            // Export diagnostics describe project time, even for a rebased file.
+            // A shared Root is not a Conductor event. Prefer its affected member.
+            var target = Project.PureMidiTracksInArrangementOrder().FirstOrDefault(t =>
+                source.PureMidiTrackId != default ? t.Id == source.PureMidiTrackId
+                    : t.MidiChannelRootId == source.MidiChannelRootId);
+            if (target is null)
+                throw new InvalidOperationException("The diagnostic references a MIDI Track that no longer exists.");
+            var arrangement = OpenArrangement();
+            arrangement.SelectedArrangementTrackId = target.Id;
+            if (arrangement.ActiveLane is int lane)
+                arrangement.FirstLane = Math.Max(0, lane - 1);
+            if (source.Tick >= 0)
+            {
+                arrangement.EditCursorTick = source.Tick;
+                arrangement.CenterViewportOnTick(source.Tick);
+            }
             return;
         }
         if (source.TrackId != default)

@@ -59,10 +59,34 @@ public static partial class StandardMidiFile
             throw new MidoraMidiException("The file is not an SMF Type 1 file.");
     }
 
+    // A synchronous scan owns the pin. Only copied payloads, never the source
+    // pointer or stream, can reach a visitor or survive this call.
+    public static unsafe StandardMidiFileStreamResult ScanMemoryType0Or1(
+        ReadOnlySpan<byte> source,
+        IStandardMidiFileStreamVisitor visitor,
+        CancellationToken cancellationToken = default)
+    {
+        if (source.IsEmpty)
+            throw new MidoraMidiException("SMF input is truncated.");
+        if (source.Length > MaximumImportFileByteCount)
+            throw new MidoraMidiException(
+                $"SMF input exceeds the bounded {MaximumImportFileByteCount}-byte admission limit.");
+
+        fixed (byte* start = source)
+        {
+            using var stream = new UnmanagedMemoryStream(start, source.Length);
+            return ScanType0Or1Core(stream, visitor, cancellationToken, bounded: true);
+        }
+    }
+
     public static StandardMidiFileStreamResult ScanType0Or1(
         Stream source,
         IStandardMidiFileStreamVisitor visitor,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        ScanType0Or1Core(source, visitor, cancellationToken, bounded: false);
+
+    private static StandardMidiFileStreamResult ScanType0Or1Core(
+        Stream source, IStandardMidiFileStreamVisitor visitor, CancellationToken cancellationToken, bool bounded)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(visitor);
@@ -129,6 +153,10 @@ public static partial class StandardMidiFile
                     runningStatus = status is >= 0x80 and <= 0xef ? status : (byte)0;
                 }
 
+                // The span API retains the original admission limits. Reject before
+                // allocating a large payload, not after materializing the first pass.
+                if (bounded && status != 0xff && totalEventCount >= MaximumImportEventCount)
+                    throw AdmissionFailure(trackIndex, eventOffset);
                 if (status is >= 0x80 and <= 0xef)
                 {
                     int dataCount = (status & 0xf0) is 0xc0 or 0xd0 ? 1 : 2;
@@ -179,6 +207,9 @@ public static partial class StandardMidiFile
                         sawEndOfTrack = true;
                         continue;
                     }
+                    if (bounded && (totalEventCount >= MaximumImportEventCount
+                        || length > MaximumImportEventPayloadByteCount - totalPayloadBytes))
+                        throw AdmissionFailure(trackIndex, eventOffset);
                     ReadOnlyMemory<byte> data = ReadPayload(
                         cursor,
                         trackEndOffset,
@@ -212,6 +243,9 @@ public static partial class StandardMidiFile
                 if (status is 0xf0 or 0xf7)
                 {
                     int length = Variable(cursor, trackEndOffset);
+                    if (bounded && (totalEventCount >= MaximumImportEventCount
+                        || length > MaximumImportEventPayloadByteCount - totalPayloadBytes))
+                        throw AdmissionFailure(trackIndex, eventOffset);
                     ReadOnlyMemory<byte> data = ReadPayload(
                         cursor,
                         trackEndOffset,
@@ -259,6 +293,9 @@ public static partial class StandardMidiFile
             throw new MidoraMidiException("Unexpected bytes follow the declared SMF tracks.");
         return new(header, totalEventCount, totalPayloadBytes, tracks);
     }
+
+    private static MidoraMidiException AdmissionFailure(int track, long offset) =>
+        new($"SMF input exceeds the bounded event-count or event-payload admission limit in MTrk {track} at byte {offset}.");
 
     private sealed class ValidationVisitor : IStandardMidiFileStreamVisitor
     {

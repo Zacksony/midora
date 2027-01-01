@@ -42,7 +42,7 @@ internal sealed class BoundedCanonicalOpaqueEventSorter : IDisposable
         _maximumRunRecordCount = maximumRunRecordCount;
         _maximumRunPayloadByteCount = maximumRunPayloadByteCount;
         _maximumMergeFanIn = maximumMergeFanIn;
-        _buffer = new(maximumRunRecordCount);
+        _buffer = new(Math.Min(maximumRunRecordCount, 32));
     }
 
     public void Add(CanonicalOpaqueMidiEvent value)
@@ -227,7 +227,7 @@ internal sealed class BoundedCanonicalOpaqueEventSorter : IDisposable
         IReadOnlyList<CanonicalOpaqueMidiEvent> source,
         CancellationToken cancellationToken)
     {
-        List<CanonicalOpaqueMidiEvent> page = new(CanonicalOpaqueMidiEventPage.MaximumRecordCount);
+        List<CanonicalOpaqueMidiEvent> page = new(Math.Min(source.Count, CanonicalOpaqueMidiEventPage.MaximumRecordCount));
         int payloadByteCount = 0;
         foreach (CanonicalOpaqueMidiEvent value in source)
         {

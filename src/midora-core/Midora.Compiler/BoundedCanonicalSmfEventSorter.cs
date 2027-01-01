@@ -15,6 +15,7 @@ internal sealed class BoundedCanonicalSmfEventSorter : IDisposable
     private const int RecordByteCount = 40;
     private readonly int _sortRunRecordCount;
     private readonly int _maximumMergeFanIn;
+    private readonly IComparer<CanonicalSmfTrackChannelEvent> _comparer;
     private readonly List<CanonicalSmfTrackChannelEvent> _buffer;
     private readonly List<RunDescriptor> _runs = [];
     private MidoraOwnedTemporaryDirectoryLease? _runDirectoryLease;
@@ -28,9 +29,13 @@ internal sealed class BoundedCanonicalSmfEventSorter : IDisposable
     {
     }
 
+    internal BoundedCanonicalSmfEventSorter(IReadOnlyDictionary<MidoraId, int>? trackOrder)
+        : this(SortRunRecordCount, MaximumMergeFanIn, true, trackOrder) { }
+
     internal BoundedCanonicalSmfEventSorter(
         int sortRunRecordCount,
-        int maximumMergeFanIn)
+        int maximumMergeFanIn, bool groupByTrack = false,
+        IReadOnlyDictionary<MidoraId, int>? trackOrder = null)
     {
         if (sortRunRecordCount <= 0)
             throw new ArgumentOutOfRangeException(nameof(sortRunRecordCount));
@@ -38,7 +43,8 @@ internal sealed class BoundedCanonicalSmfEventSorter : IDisposable
             throw new ArgumentOutOfRangeException(nameof(maximumMergeFanIn));
         _sortRunRecordCount = sortRunRecordCount;
         _maximumMergeFanIn = maximumMergeFanIn;
-        _buffer = new(sortRunRecordCount);
+        _comparer = groupByTrack ? new Comparer(true, trackOrder) : Comparer.Instance;
+        _buffer = new(Math.Min(sortRunRecordCount, 256));
     }
 
     public void Add(CanonicalSmfTrackChannelEvent value)
@@ -57,7 +63,7 @@ internal sealed class BoundedCanonicalSmfEventSorter : IDisposable
         _reading = true;
         if (_runFile is null)
         {
-            _buffer.Sort(Comparer.Instance);
+            _buffer.Sort(_comparer);
             foreach (CanonicalSmfTrackChannelEventPage page in Page(_buffer, cancellationToken))
                 yield return page;
             yield break;
@@ -95,7 +101,7 @@ internal sealed class BoundedCanonicalSmfEventSorter : IDisposable
     private void FlushRun()
     {
         if (_buffer.Count == 0) return;
-        _buffer.Sort(Comparer.Instance);
+        _buffer.Sort(_comparer);
         EnsureRunFile();
         long offset = _runFile!.Position;
         byte[] bytes = ArrayPool<byte>.Shared.Rent(ReadBatchRecordCount * RecordByteCount);
@@ -203,12 +209,12 @@ internal sealed class BoundedCanonicalSmfEventSorter : IDisposable
             256 * 1024,
             FileOptions.RandomAccess);
 
-    private static IEnumerable<CanonicalSmfTrackChannelEvent> Merge(
+    private IEnumerable<CanonicalSmfTrackChannelEvent> Merge(
         SafeFileHandle handle,
         IReadOnlyList<RunDescriptor> runs,
         CancellationToken cancellationToken)
     {
-        PriorityQueue<RunReader, CanonicalSmfTrackChannelEvent> queue = new(Comparer.Instance);
+        PriorityQueue<RunReader, CanonicalSmfTrackChannelEvent> queue = new(_comparer);
         foreach (RunDescriptor descriptor in runs)
         {
             RunReader reader = new(handle, descriptor);
@@ -320,14 +326,18 @@ internal sealed class BoundedCanonicalSmfEventSorter : IDisposable
         }
     }
 
-    private sealed class Comparer : IComparer<CanonicalSmfTrackChannelEvent>
+    private sealed class Comparer(bool groupByTrack, IReadOnlyDictionary<MidoraId, int>? trackOrder = null)
+        : IComparer<CanonicalSmfTrackChannelEvent>
     {
-        public static Comparer Instance { get; } = new();
+        public static Comparer Instance { get; } = new(false);
 
         public int Compare(CanonicalSmfTrackChannelEvent x, CanonicalSmfTrackChannelEvent y)
         {
             int value = x.Tick.CompareTo(y.Tick);
             if (value != 0) return value;
+            if (groupByTrack && x.ExportTrackId != y.ExportTrackId)
+                return trackOrder is null ? x.ExportTrackId.CompareTo(y.ExportTrackId)
+                    : trackOrder[x.ExportTrackId].CompareTo(trackOrder[y.ExportTrackId]);
             value = CanonicalMidiOrdering.CompareRoles(x.Role, y.Role);
             if (value != 0) return value;
             value = x.EventOrder.CompareTo(y.EventOrder);

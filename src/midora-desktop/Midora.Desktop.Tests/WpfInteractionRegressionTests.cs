@@ -505,6 +505,148 @@ public sealed partial class WpfInteractionRegressionTests(Xunit.Abstractions.ITe
         }
     }
 
+    private static void AssertExportReview()
+    {
+        using var p = new MidoraProject(480);
+        var root = new MidiChannelRoot(p) { Name = "Test", RoutingMode = MidiChannelRootRoutingMode.Auto };
+        p.MidiChannelRoots.Add(root);
+        for (int i = 0; i < 500; i++)
+        {
+            var track = new PureMidiTrack(p) { MidiChannelRootId = root.Id, Name = "Empty " + i };
+            p.PureMidiTracks.Add(track);
+            p.ArrangementTracks.Add(new(ArrangementTrackKind.PureMidiTrack, track.Id));
+        }
+        var dir = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, ".tmp",
+            "export-review-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            var newFolder = Path.Combine(dir, "New");
+            var dialog = new MidiExportDialog(p, newFolder, "First.midora");
+            Assert.False(dialog.OutputDirectoryBox.IsReadOnly);
+            Assert.Equal(Visibility.Visible, dialog.TargetPath.Visibility);
+            Assert.Equal(newFolder, Path.GetDirectoryName(dialog.TargetPath.Text));
+            Assert.EndsWith(".mid", dialog.TargetPath.Text);
+            dialog.StartTickBox.Text = "22";
+            dialog.EndTickBox.Text = "21";
+            Assert.False(dialog.TryFreezeOptions());
+            dialog.EndTickBox.Text = "22";
+            Assert.True(dialog.TryFreezeOptions());
+            Assert.Equal(22, dialog.Options!.EndTick);
+            Assert.True(DesktopMidiExportService.Prepare(p, "First.midora", null, null, dialog.Options).Succeeded);
+            Assert.False(Directory.Exists(newFolder));
+            dialog.ModeBox.SelectedItem = MidiExport.MidiExportMode.PerPort;
+            Assert.Equal(Visibility.Collapsed, dialog.TargetPath.Visibility);
+            dialog.OutputDirectoryBox.Text = "relative";
+            Assert.False(dialog.TryFreezeOptions());
+            Assert.Null(dialog.Options);
+            File.WriteAllText(Path.Combine(dir, "Unassigned.mid"), "old");
+            var prepared = DesktopMidiExportService.Prepare(p, null, null, null, new(
+                MidiExport.MidiExportMode.PerPort, MidiExport.MidiExportRoutingStrategy.Preserve,
+                dir, 0, 100, true, false));
+            Assert.True(prepared.Succeeded);
+            var review = new MidiExportReviewDialog(prepared);
+            var content = Assert.IsAssignableFrom<FrameworkElement>(review.Content);
+            content.Measure(new Size(680, 460));
+            content.Arrange(new Rect(0, 0, 680, 460));
+            content.UpdateLayout();
+            Assert.Equal(2, review.OutputList.Items.Count);
+            Assert.Equal(500, review.ArchiveList.Items.Count);
+            Assert.Contains("Unassigned.mid", review.ArchiveDescription.Text);
+            Assert.Null(review.ArchiveList.ItemContainerGenerator.ContainerFromIndex(499));
+            Assert.True(review.StartButton.IsDefault);
+            Assert.False(review.StartButton.IsEnabled);
+            review.OverwriteBox.IsChecked = true;
+            Assert.True(review.StartButton.IsEnabled);
+            Assert.True(review.OverwriteAuthorized);
+            review.OverwriteBox.IsChecked = false;
+            Assert.False(review.StartButton.IsEnabled);
+            Assert.Equal("old", File.ReadAllText(Path.Combine(dir, "Unassigned.mid")));
+
+            var segment = new MidiSegment(p) { ProjectStartTick = 0, LengthTicks = 100 };
+            p.PureMidiTracks[0].Segments.Add(segment);
+            segment.ChannelEvents.Add(new DirectMidiChannelEvent(p)
+            {
+                Tick = 22, Kind = DirectMidiChannelEventKind.ControlChange, Data1 = 91, Data2 = 80, Order = 1
+            });
+            foreach (bool strict in new[] { true, false })
+            {
+                var next = DesktopMidiExportService.Prepare(p, null, null, null, new(
+                    MidiExport.MidiExportMode.PerPort, MidiExport.MidiExportRoutingStrategy.Preserve,
+                    dir, 22, 96, true, strict));
+                Assert.True(next.Compilation.CompiledResult.IsConsumable);
+                Assert.DoesNotContain(next.Compilation.CompiledResult.Diagnostics, d => d.Code == "MIDORA2251");
+                Assert.Equal(!strict, next.Succeeded);
+                var risk = new MidiExportReviewDialog(next);
+                Assert.Equal(!strict, risk.StartButton.IsEnabled);
+                Assert.True(risk.GoButton.IsEnabled);
+                Assert.Contains("1 warning", risk.Summary.Text);
+                var selected = Assert.IsType<DiagnosticRow>(risk.DiagnosticList.SelectedItem);
+                Assert.Equal(root.Id, selected.SourceReference.MidiChannelRootId);
+                Assert.Equal(22, selected.SourceReference.Tick);
+                Assert.Single(Directory.GetFiles(dir));
+            }
+            var other = new MidiSegment(p) { LengthTicks = 100 };
+            p.PureMidiTracks[1].Segments.Add(other);
+            other.ChannelEvents.Add(new DirectMidiChannelEvent(p)
+            {
+                Tick = 22, Kind = DirectMidiChannelEventKind.ControlChange, Data1 = 91, Data2 = 60, Order = 1
+            });
+            var blocked = DesktopMidiExportService.Prepare(p, null, null, null, new(
+                MidiExport.MidiExportMode.PerPort, MidiExport.MidiExportRoutingStrategy.Compact,
+                dir, 22, 96, true, true));
+            Assert.False(blocked.Compilation.CompiledResult.IsConsumable);
+            Assert.False(blocked.Succeeded);
+            var refused = new MidiExportReviewDialog(blocked);
+            Assert.Equal(2, refused.OutputList.Items.Count);
+            Assert.Contains(blocked.OutputPlan.Targets, t => t.FileName == "Port 01.mid");
+            Assert.False(refused.StartButton.IsEnabled);
+            Assert.True(refused.GoButton.IsEnabled);
+            Assert.Single(Directory.GetFiles(dir));
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    private static void AssertPortReview()
+    {
+        var dialog = new MidiPortMappingDialog(new([0, 20])
+        {
+            Routes = [new(5, 0, 9, null), new(7, 20, 0, null), new(8, 20, 4, null)]
+        });
+        var draft = Assert.IsType<MidiPortReview>(dialog.DataContext);
+        var content = Assert.IsAssignableFrom<FrameworkElement>(dialog.Content);
+        content.Measure(new Size(780, 500));
+        content.Arrange(new Rect(0, 0, 780, 500));
+        content.UpdateLayout();
+        var confirm = Assert.IsType<Button>(dialog.FindName("ConfirmButton"));
+        Assert.True(confirm.IsDefault);
+        Assert.False(confirm.IsEnabled);
+        Assert.Equal(2, dialog.TrackList.Items.Count);
+        Assert.Equal(1, dialog.SourceList.SelectedIndex);
+        var row = (ListBoxItem)dialog.SourceList.ItemContainerGenerator.ContainerFromIndex(1);
+        var combo = Assert.Single(Children<ComboBox>(row));
+        combo.SelectedIndex = 0;
+        Assert.False(confirm.IsEnabled);
+        combo.SelectedIndex = 1;
+        Assert.Equal(1, draft.Selected.TargetIndex);
+        Assert.True(confirm.IsEnabled);
+        content.UpdateLayout();
+        Assert.Contains(Children<TextBlock>(dialog.TrackList), e => e.Text.Contains("MTrk 8") && e.Text.Contains("Port 2 / Ch 5"));
+        dialog.SourceList.SelectedIndex = 0;
+        Assert.Single(dialog.TrackList.Items);
+        Assert.Null(dialog.Result);
+        dialog.Close();
+
+        static IEnumerable<T> Children<T>(DependencyObject node)
+        {
+            for (int index = 0; index < VisualTreeHelper.GetChildrenCount(node); index++)
+            {
+                var child = VisualTreeHelper.GetChild(node, index);
+                if (child is T matched) yield return matched;
+                foreach (var nested in Children<T>(child)) yield return nested;
+            }
+        }
+    }
+
     [SilentThemeFact]
     public void ComboAndScrollBarThemesProvideDedicatedTemplatesAndChevronGeometry() =>
         VerifyThemedControls(interactive: false);
@@ -540,6 +682,8 @@ public sealed partial class WpfInteractionRegressionTests(Xunit.Abstractions.ITe
                 AssertA1DialogLayoutsAndInitialSettingsPage();
                 AssertAdvancedParameterHints();
                 AssertInstrumentSelectionDialogBamlAndDraft();
+                AssertPortReview();
+                AssertExportReview();
                 Style comboItem = Assert.IsType<Style>(controls[typeof(ComboBoxItem)]);
                 Style scrollBar = Assert.IsType<Style>(controls[typeof(ScrollBar)]);
                 Style menuSeparator = Assert.IsType<Style>(

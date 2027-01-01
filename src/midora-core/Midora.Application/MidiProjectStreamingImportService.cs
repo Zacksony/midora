@@ -20,350 +20,441 @@ public static partial class MidiProjectImportService
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(projectName);
-        string fullPath = Path.GetFullPath(path);
-        using FileStream importSource = new(
-            fullPath,
-            FileMode.Open,
-            FileAccess.Read,
-            FileShare.Read,
-            256 * 1024,
-            FileOptions.SequentialScan);
-        progress?.Report(new(
-            MidiProjectImportPhase.ScanningSource,
-            0,
-            0,
-            0,
-            importSource.Length,
-            0));
-        Stopwatch firstPassTimer = Stopwatch.StartNew();
-        StreamingFirstPassVisitor firstPass = new(progress);
-        StandardMidiFileStreamResult scan = StandardMidiFile.ScanType0Or1(
-            importSource,
-            firstPass,
-            cancellationToken);
-        firstPassTimer.Stop();
-        progress?.Report(new(
-            MidiProjectImportPhase.ScanningSource,
-            scan.EventCount,
-            scan.EventCount,
-            scan.Header.FileByteCount,
-            scan.Header.FileByteCount,
-            ScanningSourceProgressEnd));
-        StreamingTrackPlan[] tracks = NormalizeStreamingMetadata(firstPass.Tracks);
-        List<MidiProjectImportDiagnostic> diagnostics = [];
-        AddStreamingTrackNameDiagnostic(tracks, diagnostics);
-        StreamingBucket[] buckets = BuildStreamingBuckets(scan.Header.Format, tracks);
-        byte[] sourcePorts = buckets
-            .Select(value => value.Key.SourcePort)
-            .Concat(tracks.SelectMany(value => value.OpaquePortFirstOrders.Keys))
-            .Concat(tracks.SelectMany(value => value.AcceptedMetadata?.SourcePort is byte port
-                ? new[] { port }
-                : Array.Empty<byte>()))
-            .Distinct()
-            .Order()
-            .ToArray();
-        Dictionary<byte, byte> portMap = ValidatePortMap(sourcePorts, zeroBasedPortMapping);
+        using var source = new MidiImportFile(path);
+        return source.Import(projectName, zeroBasedPortMapping, cancellationToken, progress);
+    }
 
-        MidoraProject project = new(scan.Header.TicksPerQuarterNote);
-        SessionContentDirectoryLease backingDirectory =
-            SessionContentDirectoryLease.Create(project);
-        string backingRoot = backingDirectory.DirectoryPath;
-        PureMidiContentPackDecodedCache decodedCache = new();
-        project.RegisterRuntimeResource(decodedCache);
-        List<StreamingImportTarget> targets = [];
-        try
+    // The window owns one of these for the whole open request, including any
+    // mapping review. On rejection or cancellation the same handle is released.
+    internal sealed class MidiImportFile(string path) : IDisposable
+    {
+        internal string SourcePath { get; } = Path.GetFullPath(path);
+        private FileStream? _stream;
+        private PreparedMidiImport? _plan;
+        private bool _disposed;
+
+        internal MidiProjectImportResult Import(
+            string projectName,
+            IReadOnlyDictionary<byte, byte>? mapping,
+            CancellationToken cancellationToken,
+            IProgress<MidiProjectImportProgress>? progress)
         {
-            project.Metadata.ProjectName = projectName.Trim();
-            ImportStreamingConductor(project, tracks, diagnostics, cancellationToken);
-            CreateStreamingProjectStructure(
-                project,
-                buckets,
-                portMap,
-                backingRoot,
-                decodedCache,
-                targets,
-                diagnostics,
-                cancellationToken);
-
-            Stopwatch secondPassTimer = Stopwatch.StartNew();
-            StreamingSecondPassVisitor secondPass = new(
-                project,
-                tracks,
-                targets,
-                diagnostics,
-                cancellationToken,
-                scan.EventCount,
-                scan.Header.FileByteCount,
-                progress);
-            importSource.Position = 0;
-            StandardMidiFileStreamResult secondScan = StandardMidiFile.ScanType0Or1(
-                importSource,
-                secondPass,
-                cancellationToken);
-            if (secondScan.Header != scan.Header
-                || secondScan.EventCount != scan.EventCount
-                || secondScan.PayloadByteCount != scan.PayloadByteCount
-                || !secondScan.Tracks.SequenceEqual(scan.Tracks))
-            {
-                throw new InvalidDataException(
-                    "The MIDI source changed between the two streaming import passes.");
-            }
-            secondPass.Complete();
-            secondPassTimer.Stop();
-
-            progress?.Report(new(
-                MidiProjectImportPhase.ValidatingProject,
-                scan.EventCount,
-                scan.EventCount,
-                scan.Header.FileByteCount,
-                scan.Header.FileByteCount,
-                0.96));
-
-            using MidoraCompiler compiler = new();
-            CanonicalCompiledResult validation = compiler.CompileFull(project, cancellationToken: cancellationToken);
-            if (!validation.IsConsumable)
-            {
-                string detail = string.Join(
-                    Environment.NewLine,
-                    validation.Diagnostics
-                        .Where(value => value.Severity == DiagnosticSeverity.Error)
-                        .Select(value => $"{value.Code}: {value.Message}"));
-                throw new InvalidDataException(
-                    "The imported MIDI cannot form a valid Midora Project."
-                    + (detail.Length == 0 ? string.Empty : Environment.NewLine + detail));
-            }
-
-            progress?.Report(new(
-                MidiProjectImportPhase.FinalizingProject,
-                scan.EventCount,
-                scan.EventCount,
-                scan.Header.FileByteCount,
-                scan.Header.FileByteCount,
-                0.98));
-
-            MidiProjectImportMetrics metrics = new(
-                scan.Header.FileByteCount,
-                scan.EventCount,
-                scan.PayloadByteCount,
-                targets.Sum(value => value.ImportedNoteCount),
-                targets.Sum(value => value.ImportedChannelEventCount + value.ImportedOpaqueEventCount),
-                targets.Sum(value => value.ContentPack?.PageCount ?? 0),
-                targets.Sum(value => value.ContentPack is null
-                    ? 0L
-                    : new FileInfo(value.ContentPack.Path).Length),
-                firstPassTimer.Elapsed,
-                secondPassTimer.Elapsed,
-                GC.GetTotalMemory(forceFullCollection: false),
-                Environment.WorkingSet);
-            ProjectFileSession.For(project).ProtectMidiSource(importSource);
-            return new(project, diagnostics.ToArray(), metrics);
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            ArgumentNullException.ThrowIfNull(projectName);
+            cancellationToken.ThrowIfCancellationRequested();
+            _stream ??= new(SourcePath, FileMode.Open, FileAccess.Read, FileShare.Read,
+                256 * 1024, FileOptions.SequentialScan);
+            _plan ??= new(_stream, default, cancellationToken, progress);
+            return _plan.Import(projectName, default, mapping, cancellationToken, progress);
         }
-        catch (Exception importFailure)
+
+        public void Dispose()
         {
-            List<Exception>? cleanupFailures = null;
-            foreach (StreamingImportTarget target in targets)
+            _disposed = true;
+            _stream?.Dispose();
+            _plan = null;
+        }
+    }
+
+    private sealed class PreparedMidiImport
+    {
+        private readonly FileStream? _file;
+        private readonly StandardMidiFileStreamResult _scan;
+        private readonly StreamingTrackPlan[] _tracks;
+        private readonly StreamingBucket[] _buckets;
+        private readonly List<MidiProjectImportDiagnostic> _diagnostics = [];
+        private readonly byte[] _sourcePorts;
+        private readonly TimeSpan _firstPassElapsed;
+        private bool _started;
+
+        internal PreparedMidiImport(FileStream? file, ReadOnlySpan<byte> bytes,
+            CancellationToken cancellationToken, IProgress<MidiProjectImportProgress>? progress)
+        {
+            _file = file;
+            cancellationToken.ThrowIfCancellationRequested();
+            progress?.Report(new(MidiProjectImportPhase.ScanningSource, 0, 0, 0, file?.Length ?? bytes.Length, 0));
+            Stopwatch timer = Stopwatch.StartNew();
+            StreamingFirstPassVisitor firstPass = new(progress);
+            _scan = Scan(bytes, firstPass, cancellationToken);
+            progress?.Report(new(MidiProjectImportPhase.ScanningSource, _scan.EventCount, _scan.EventCount,
+                _scan.Header.FileByteCount, _scan.Header.FileByteCount, ScanningSourceProgressEnd));
+            cancellationToken.ThrowIfCancellationRequested();
+            _tracks = firstPass.Tracks;
+            AddStreamingTrackNameDiagnostic(_tracks, _diagnostics);
+            _buckets = PlanImport(_scan.Header.Format, _tracks, _diagnostics, cancellationToken);
+            _sourcePorts = _buckets.Where(b => b.HasAddress).Select(b => b.Key.SourcePort).Distinct().Order().ToArray();
+            _firstPassElapsed = timer.Elapsed;
+        }
+
+        private StandardMidiFileStreamResult Scan(ReadOnlySpan<byte> bytes, IStandardMidiFileStreamVisitor visitor,
+            CancellationToken cancellationToken) => _file is null
+                ? StandardMidiFile.ScanMemoryType0Or1(bytes, visitor, cancellationToken)
+                : StandardMidiFile.ScanType0Or1(_file, visitor, cancellationToken);
+
+        internal MidiProjectImportResult Import(string projectName, ReadOnlySpan<byte> bytes,
+            IReadOnlyDictionary<byte, byte>? mapping, CancellationToken cancellationToken,
+            IProgress<MidiProjectImportProgress>? progress)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (_started) throw new InvalidOperationException("This MIDI import already started its second pass.");
+            Dictionary<byte, byte> portMap = ValidatePortMap(_sourcePorts, _buckets, mapping);
+            _started = true;
+            var scan = _scan;
+            var tracks = _tracks;
+            var diagnostics = _diagnostics;
+            MidoraProject project = new(scan.Header.TicksPerQuarterNote);
+            List<StreamingImportTarget> targets = [];
+            try
             {
+                // Preserve ordinary editable collections for small, already-resident inputs.
+                // Bound this path by record count as well as the original byte limit.
+                bool paged = _file is not null || scan.EventCount > PureMidiContentPackWriter.MaximumPageRecordCount
+                    || scan.PayloadByteCount > PureMidiContentPackWriter.MaximumDecodedPageByteCount;
+                using PagedImportStorage? storage = paged ? new(project, cancellationToken) : null;
+                project.Metadata.ProjectName = projectName.Trim();
+                ImportStreamingConductor(project, tracks, diagnostics, cancellationToken);
+                CreateStreamingProjectStructure(
+                    project, _buckets, portMap, storage, targets, diagnostics, cancellationToken);
+
+                Stopwatch secondPassTimer = Stopwatch.StartNew();
+                StreamingSecondPassVisitor secondPass = new(
+                    project,
+                    tracks,
+                    targets,
+                    diagnostics,
+                    cancellationToken,
+                    scan.EventCount,
+                    scan.Header.FileByteCount,
+                    progress);
+                StandardMidiFileStreamResult secondScan = Scan(bytes, secondPass, cancellationToken);
+                if (secondScan.Header != scan.Header
+                    || secondScan.EventCount != scan.EventCount
+                    || secondScan.PayloadByteCount != scan.PayloadByteCount
+                    || !secondScan.Tracks.SequenceEqual(scan.Tracks))
+                {
+                    throw new InvalidDataException(
+                        "The MIDI source changed between the two streaming import passes.");
+                }
+                secondPass.Complete();
+                secondPassTimer.Stop();
+
+                progress?.Report(new(
+                    MidiProjectImportPhase.ValidatingProject,
+                    scan.EventCount,
+                    scan.EventCount,
+                    scan.Header.FileByteCount,
+                    scan.Header.FileByteCount,
+                    0.96));
+
+                using MidoraCompiler compiler = new();
+                CanonicalCompiledResult validation = compiler.CompileFull(project, cancellationToken: cancellationToken);
+                if (!validation.IsConsumable)
+                {
+                    string detail = string.Join(
+                        Environment.NewLine,
+                        validation.Diagnostics
+                            .Where(value => value.Severity == DiagnosticSeverity.Error)
+                            .Select(value => $"{value.Code}: {value.Message}"));
+                    throw new InvalidDataException(
+                        "The imported MIDI cannot form a valid Midora Project."
+                        + (detail.Length == 0 ? string.Empty : Environment.NewLine + detail));
+                }
+
+                progress?.Report(new(
+                    MidiProjectImportPhase.FinalizingProject,
+                    scan.EventCount,
+                    scan.EventCount,
+                    scan.Header.FileByteCount,
+                    scan.Header.FileByteCount,
+                    0.98));
+
+                cancellationToken.ThrowIfCancellationRequested();
+                MidiProjectImportMetrics? metrics = _file is null ? null : new(
+                    scan.Header.FileByteCount,
+                    scan.EventCount,
+                    scan.PayloadByteCount,
+                    targets.Sum(value => value.ImportedNoteCount),
+                    targets.Sum(value => value.ImportedChannelEventCount + value.ImportedOpaqueEventCount),
+                    targets.Sum(value => value.ContentPack?.PageCount ?? 0),
+                    targets.Sum(value => value.ContentPack is null
+                        ? 0L
+                        : new FileInfo(value.ContentPack.Path).Length),
+                    _firstPassElapsed,
+                    secondPassTimer.Elapsed,
+                    GC.GetTotalMemory(forceFullCollection: false),
+                    Environment.WorkingSet);
+                if (_file is not null) ProjectFileSession.For(project).ProtectMidiSource(_file);
+                return new(project, diagnostics.ToArray(), metrics);
+            }
+            catch (Exception importFailure)
+            {
+                List<Exception>? cleanupFailures = null;
+                foreach (StreamingImportTarget target in targets)
+                {
+                    try
+                    {
+                        target.DisposePendingWriter();
+                    }
+                    catch (Exception cleanupFailure)
+                    {
+                        (cleanupFailures ??= []).Add(cleanupFailure);
+                    }
+                }
                 try
                 {
-                    target.DisposePendingWriter();
+                    project.Dispose();
                 }
                 catch (Exception cleanupFailure)
                 {
                     (cleanupFailures ??= []).Add(cleanupFailure);
                 }
+                if (cleanupFailures is not null)
+                {
+                    cleanupFailures.Insert(0, importFailure);
+                    throw new AggregateException(
+                        "MIDI import failed and one or more unpublished content-pack resources also failed to clean up.",
+                        cleanupFailures);
+                }
+                throw;
             }
-            try
-            {
-                project.Dispose();
-            }
-            catch (Exception cleanupFailure)
-            {
-                (cleanupFailures ??= []).Add(cleanupFailure);
-            }
-            if (cleanupFailures is not null)
-            {
-                cleanupFailures.Insert(0, importFailure);
-                throw new AggregateException(
-                    "MIDI import failed and one or more unpublished content-pack resources also failed to clean up.",
-                    cleanupFailures);
-            }
-            throw;
         }
     }
 
-    private static StreamingTrackPlan[] NormalizeStreamingMetadata(StreamingTrackPlan[] tracks)
+    private sealed class PagedImportStorage : IDisposable
     {
-        Dictionary<int, MidoraTrackMetadata> normalized = [];
-        HashSet<long> invalidRootIds = [];
-        foreach (StreamingTrackPlan track in tracks)
+        private readonly string _directory;
+        private readonly CancellationToken _cancellationToken;
+        public PureMidiContentPackDecodedCache Cache { get; } = new();
+        public PendingNoteFile Pending { get; }
+
+        public PagedImportStorage(MidoraProject project, CancellationToken cancellationToken)
         {
-            if (track.MetadataCandidates.Count != 1)
-            {
-                foreach (StreamingMetadataCandidate metadataCandidate in track.MetadataCandidates)
-                    invalidRootIds.Add(metadataCandidate.Metadata.SourceRootId);
-                continue;
-            }
-            StreamingMetadataCandidate candidate = track.MetadataCandidates[0];
-            (byte Port, byte Channel)[] routes = track.ChannelRoutes.Keys
-                .OrderBy(value => value.Port)
-                .ThenBy(value => value.Channel)
-                .ToArray();
-            byte? sourcePort = candidate.Metadata.SourcePort;
-            byte? sourceChannel = candidate.Metadata.SourceChannel;
-            bool valid = routes.Length <= 1;
-            if (sourcePort.HasValue != sourceChannel.HasValue)
-            {
-                valid = false;
-            }
-            else if (sourcePort.HasValue)
-            {
-                valid &= candidate.SourcePort == sourcePort.Value;
-                valid &= routes.Length == 0 || routes[0] == (sourcePort.Value, sourceChannel!.Value);
-            }
-            else if (routes.Length == 1)
-            {
-                sourcePort = routes[0].Port;
-                sourceChannel = routes[0].Channel;
-                valid &= candidate.SourcePort == sourcePort.Value;
-            }
-            else
-            {
-                valid = false;
-            }
-            if (sourcePort.HasValue)
-                valid &= track.OpaquePortFirstOrders.Keys.All(value => value == sourcePort.Value);
-            if (!valid)
-            {
-                invalidRootIds.Add(candidate.Metadata.SourceRootId);
-                continue;
-            }
-            normalized.Add(
-                track.SourceTrackIndex,
-                candidate.Metadata with { SourcePort = sourcePort, SourceChannel = sourceChannel });
+            _directory = SessionContentDirectoryLease.Create(project).DirectoryPath;
+            Pending = new(_directory);
+            _cancellationToken = cancellationToken;
+            project.RegisterRuntimeResource(Cache);
         }
 
-        foreach (IGrouping<long, MidoraTrackMetadata> group in normalized.Values.GroupBy(value => value.SourceRootId))
-        {
-            MidoraTrackMetadata first = group.First();
-            bool consistent = group.All(value =>
-                value.RootOrder == first.RootOrder
-                && value.RoutingMode == first.RoutingMode
-                && value.ChannelMode == first.ChannelMode
-                && value.SourcePort == first.SourcePort
-                && value.SourceChannel == first.SourceChannel
-                && string.Equals(value.RootName, first.RootName, StringComparison.Ordinal));
-            bool uniqueTrackIds = group.Select(value => value.SourceTrackId).Distinct().Count() == group.Count();
-            bool uniqueTrackOrders = group.Select(value => value.TrackOrder).Distinct().Count() == group.Count();
-            if (!consistent || !uniqueTrackIds || !uniqueTrackOrders) invalidRootIds.Add(group.Key);
-        }
-        foreach (IGrouping<(byte? Port, byte? Channel), MidoraTrackMetadata> group in normalized.Values
-            .GroupBy(value => (value.SourcePort, value.SourceChannel))
-            .Where(value => value.Select(item => item.SourceRootId).Distinct().Count() > 1))
-            invalidRootIds.UnionWith(group.Select(value => value.SourceRootId));
-        foreach (IGrouping<int, MidoraTrackMetadata> group in normalized.Values
-            .GroupBy(value => value.RootOrder)
-            .Where(value => value.Select(item => item.SourceRootId).Distinct().Count() > 1))
-            invalidRootIds.UnionWith(group.Select(value => value.SourceRootId));
-        foreach (IGrouping<long, MidoraTrackMetadata> group in normalized.Values
-            .GroupBy(value => value.SourceTrackId)
-            .Where(value => value.Select(item => item.SourceRootId).Distinct().Count() > 1))
-            invalidRootIds.UnionWith(group.Select(value => value.SourceRootId));
+        public PureMidiContentPackWriter Open(MidoraId trackId) =>
+            new(Path.Combine(_directory, $"mt_{trackId.Value}.mpk"), _cancellationToken);
 
-        foreach (StreamingTrackPlan track in tracks)
+        public void Dispose() => Pending.Dispose();
+    }
+
+    // A marker is a claim, not an instruction to move a track or to discard
+    // its other events. Only one routed candidate per source track is retained.
+    private static StreamingBucket[] PlanImport(
+        ushort format, StreamingTrackPlan[] tracks,
+        List<MidiProjectImportDiagnostic> diagnostics, CancellationToken cancellationToken)
+    {
+        Dictionary<long, List<StreamingTrackPlan>> groups = [];
+        HashSet<long> invalid = [];
+        Dictionary<long, long> members = [];
+        Dictionary<int, long> rootOrders = [];
+        Dictionary<int, long> positions = [];
+        Dictionary<(byte Port, byte Channel), long> addresses = [];
+
+        foreach (var track in tracks)
         {
-            MidoraTrackMetadata? metadata = normalized.GetValueOrDefault(track.SourceTrackIndex);
-            if (metadata is not null && !invalidRootIds.Contains(metadata.SourceRootId))
+            cancellationToken.ThrowIfCancellationRequested();
+            if (track.Candidate is not { } candidate) continue;
+            var metadata = candidate.Metadata;
+            long groupId = metadata.SourceRootId;
+            if (!groups.TryGetValue(groupId, out var group)) groups.Add(groupId, group = []);
+            group.Add(track);
+            if (track.DuplicateMarker || candidate.Tick != 0
+                || !TryResolveRoute(track, candidate, out var resolved))
             {
-                track.AcceptedMetadata = metadata;
-                track.AcceptedMetadataOrder = track.MetadataCandidates[0].Order;
+                invalid.Add(groupId);
+                continue;
             }
-            else
+            track.AcceptedMetadata = resolved;
+            if (group.Count > 1 && group[0].AcceptedMetadata is { } first
+                && !SameGroup(first, resolved))
+                invalid.Add(groupId);
+            Register(members, metadata.SourceTrackId, groupId, allowSameGroup: false);
+            Register(positions, metadata.TrackOrder, groupId, allowSameGroup: false);
+            Register(rootOrders, metadata.RootOrder, groupId, allowSameGroup: true);
+            if (resolved.SourcePort is byte port && resolved.SourceChannel is byte channel)
+                Register(addresses, (port, channel), groupId, allowSameGroup: true);
+        }
+        foreach (var (memberId, rootId) in members)
+        {
+            if (!groups.ContainsKey(memberId)) continue;
+            invalid.Add(memberId);
+            invalid.Add(rootId);
+        }
+
+        foreach (long id in invalid)
+            Reject(groups[id]);
+
+        // Every accepted member has exactly one bucket. Check positions after
+        // splitting other sources and skipping the conductor, not the MTrk IDs.
+        var buckets = BuildStreamingBuckets(format, tracks);
+        if (groups.Count == 0) return buckets;
+        Dictionary<long, int> last = [];
+        invalid.Clear();
+        for (int index = 0; index < buckets.Length; index++)
+        {
+            var track = buckets[index].Track;
+            if (track.AcceptedMetadata is not { RoutingMode: MidiChannelRootRoutingMode.Auto } m) continue;
+            long id = m.SourceRootId;
+            if (last.TryGetValue(id, out int previous) && previous != index - 1 && invalid.Add(id))
             {
-                foreach (StreamingMetadataCandidate candidate in track.MetadataCandidates)
-                    track.RecordOpaquePort(candidate.SourcePort, candidate.Order);
+                var source = track.Candidate!.Value;
+                diagnostics.Add(new(
+                    "MIDORA-MIDI-IMPORT-NONCONTIGUOUS-AUTO", DiagnosticSeverity.Warning,
+                    $"Auto group '{m.RootName}' has non-adjacent members at MTrk {track.SourceTrackIndex}. "
+                    + "Kept file order and used the standard MIDI routing instead.",
+                    track.SourceTrackIndex, source.SourceByteOffset, source.Tick));
+            }
+            last[id] = index;
+        }
+        foreach (long id in invalid)
+            Reject(groups[id]);
+        if (invalid.Count != 0) buckets = BuildStreamingBuckets(format, tracks);
+
+        // An ordinary track on the same route cannot implicitly join an
+        // unrelated Auto block. Each rejected address can change the lowest
+        // structure-only route once, with at most 16 channels per port.
+        while (true)
+        {
+            invalid.Clear();
+            foreach (var bucket in buckets)
+            {
+                if (bucket.Track.AcceptedMetadata is not null
+                    || !addresses.TryGetValue((bucket.Key.SourcePort, bucket.Key.Channel), out long id))
+                    continue;
+                if (groups[id][0].AcceptedMetadata is { RoutingMode: MidiChannelRootRoutingMode.Auto })
+                    invalid.Add(id);
+            }
+            if (invalid.Count == 0) return buckets;
+            cancellationToken.ThrowIfCancellationRequested();
+            foreach (long id in invalid) Reject(groups[id]);
+            buckets = BuildStreamingBuckets(format, tracks);
+        }
+
+        void Register<TKey>(Dictionary<TKey, long> index, TKey key, long id, bool allowSameGroup)
+            where TKey : notnull
+        {
+            if (index.TryAdd(key, id)) return;
+            long other = index[key];
+            if (other == id && allowSameGroup) return;
+            invalid.Add(id);
+            invalid.Add(other);
+        }
+
+        static bool SameGroup(MidoraTrackMetadata a, MidoraTrackMetadata b) =>
+            a.Version == b.Version && a.RootOrder == b.RootOrder
+            && a.RoutingMode == b.RoutingMode && a.ChannelMode == b.ChannelMode
+            && a.SourcePort == b.SourcePort && a.SourceChannel == b.SourceChannel
+            && a.RootName == b.RootName;
+
+        static void Reject(List<StreamingTrackPlan> group)
+        {
+            foreach (var track in group)
+            {
+                var candidate = track.Candidate!.Value;
+                track.RecordOpaquePort(candidate.SourcePort, candidate.Order);
+                track.AcceptedMetadata = null;
             }
         }
-        return tracks;
+    }
+
+    private static bool TryResolveRoute(StreamingTrackPlan track, StreamingMetadataCandidate candidate,
+        out MidoraTrackMetadata metadata)
+    {
+        metadata = candidate.Metadata;
+        if (metadata.Version == 3)
+            return track.HasInitialName && candidate.Order == 1 && track.EventCount == 2 && track.EndTick == 0;
+        if (track.ChannelRoutes.Count > 1 || track.OpaquePortFirstOrders.Keys.Any(p => p != candidate.SourcePort))
+            return false;
+        if (track.ChannelRoutes.Count == 0)
+            return metadata.SourcePort == candidate.SourcePort && metadata.SourceChannel.HasValue;
+        var (port, channel) = track.ChannelRoutes.Keys.Single();
+        if (port != candidate.SourcePort) return false;
+        if (metadata.Version == 1)
+            metadata = metadata with { SourcePort = port, SourceChannel = channel };
+        return metadata.SourcePort == port && metadata.SourceChannel == channel;
     }
 
     private static StreamingBucket[] BuildStreamingBuckets(
         ushort format,
         IReadOnlyList<StreamingTrackPlan> tracks)
     {
-        Dictionary<StreamingBucketKey, StreamingBucket> buckets = [];
+        // A structure-only track can precede its port's first addressed MTrk.
+        // Include addresses established solely by a verified route marker.
+        Dictionary<byte, byte> lowest = [];
         foreach (StreamingTrackPlan track in tracks)
         {
-            foreach (((byte port, byte channel), long firstOrder) in track.ChannelRoutes)
-                buckets.Add(
-                    new(track.SourceTrackIndex, port, channel),
-                    new(new(track.SourceTrackIndex, port, channel), track, firstOrder));
+            foreach (var route in track.ChannelRoutes.Keys)
+                Register(route.Port, route.Channel);
+            if (track.AcceptedMetadata is { SourcePort: byte port, SourceChannel: byte channel })
+                Register(port, channel);
         }
+
+        List<StreamingBucket> result = [];
         foreach (StreamingTrackPlan track in tracks)
         {
+            if (track.AcceptedMetadata is { Version: 3 })
+            {
+                if (format != 1 || track.SourceTrackIndex != 0) result.Add(new(null, track, 1));
+                continue;
+            }
+            // The index is local to a single MTrk. Text can be earlier than
+            // every address on that Port, but cannot change address order.
+            Dictionary<byte, StreamingBucket> firstByPort = [];
+            List<StreamingBucket> local = [];
+            foreach (((byte port, byte channel), long firstOrder) in track.ChannelRoutes)
+            {
+                StreamingBucket bucket = new(new(track.SourceTrackIndex, port, channel), track, firstOrder);
+                local.Add(bucket);
+                if (!firstByPort.TryGetValue(port, out var first) || firstOrder < first.FirstOrder)
+                    firstByPort[port] = bucket;
+            }
             foreach ((byte port, long firstOrder) in track.OpaquePortFirstOrders)
             {
-                StreamingBucket? owner = buckets.Values
-                    .Where(value => value.Key.SourceTrackIndex == track.SourceTrackIndex
-                        && value.Key.SourcePort == port)
-                    .OrderBy(value => value.FirstOrder)
-                    .ThenBy(value => value.Key.Channel)
-                    .FirstOrDefault();
-                if (owner is null)
+                if (!firstByPort.TryGetValue(port, out var owner))
                 {
-                    byte channel = track.AcceptedMetadata is
-                    { SourcePort: byte metadataPort, SourceChannel: byte metadataChannel }
-                        && metadataPort == port
-                            ? metadataChannel
-                            : buckets.Values
-                                .Where(value => value.Key.SourcePort == port)
-                                .Select(value => value.Key.Channel)
-                                .DefaultIfEmpty((byte)0)
-                                .Min();
-                    StreamingBucketKey key = new(track.SourceTrackIndex, port, channel);
-                    owner = new(key, track, firstOrder);
-                    buckets.Add(key, owner);
+                    owner = Structure(port, firstOrder);
+                    local.Add(owner);
                 }
-                owner.OwnedOpaquePorts.Add(port);
-                owner.FirstOrder = Math.Min(owner.FirstOrder, firstOrder);
+                owner.OwnsOpaque = true;
             }
+            if (local.Count == 0 && !(format == 1 && track.SourceTrackIndex == 0))
+                local.Add(Structure(track.AcceptedMetadata?.SourcePort ?? track.FinalSourcePort, long.MaxValue));
+            result.AddRange(local.OrderBy(b => b.FirstOrder));
+
+            StreamingBucket Structure(byte port, long order) => new(
+                new(track.SourceTrackIndex, port, track.AcceptedMetadata?.SourceChannel ?? lowest.GetValueOrDefault(port)),
+                track, order);
         }
-        foreach (StreamingTrackPlan track in tracks)
+        return result.ToArray();
+
+        void Register(byte port, byte channel)
         {
-            if (track.SourceTrackIndex == 0
-                && format == 1
-                && !buckets.Keys.Any(value => value.SourceTrackIndex == 0))
-                continue;
-            if (buckets.Keys.Any(value => value.SourceTrackIndex == track.SourceTrackIndex)) continue;
-            byte port = track.AcceptedMetadata?.SourcePort ?? track.FinalSourcePort;
-            byte channel = track.AcceptedMetadata?.SourceChannel
-                ?? buckets.Values.Where(value => value.Key.SourcePort == port)
-                    .Select(value => value.Key.Channel)
-                    .DefaultIfEmpty((byte)0)
-                    .Min();
-            StreamingBucketKey key = new(track.SourceTrackIndex, port, channel);
-            buckets.Add(key, new(key, track, long.MaxValue));
+            if (!lowest.TryGetValue(port, out var previous) || channel < previous)
+                lowest[port] = channel;
         }
-        return buckets.Values
-            .OrderBy(value => value.Key.SourceTrackIndex)
-            .ThenBy(value => value.FirstOrder)
-            .ThenBy(value => value.Key.SourcePort)
-            .ThenBy(value => value.Key.Channel)
-            .ToArray();
     }
 
     private static void CreateStreamingProjectStructure(
         MidoraProject project,
         IReadOnlyList<StreamingBucket> buckets,
         IReadOnlyDictionary<byte, byte> portMap,
-        string backingRoot,
-        PureMidiContentPackDecodedCache decodedCache,
+        PagedImportStorage? storage,
         ICollection<StreamingImportTarget> targets,
         ICollection<MidiProjectImportDiagnostic> diagnostics,
         CancellationToken cancellationToken)
     {
         Dictionary<(byte Port, byte Channel), MidiChannelRoot> roots = [];
+        Dictionary<long, MidiChannelRoot> unassigned = [];
+        var routeMetadata = buckets
+            .Where(b => b.HasAddress && b.Track.AcceptedMetadata is not null)
+            .GroupBy(b => (b.Key.SourcePort, b.Key.Channel))
+            .ToDictionary(g => g.Key, g => g.First().Track.AcceptedMetadata!);
         Dictionary<int, int> bucketCountBySourceTrack = buckets
-            .GroupBy(value => value.Key.SourceTrackIndex)
+            .GroupBy(value => value.Track.SourceTrackIndex)
             .ToDictionary(value => value.Key, value => value.Count());
         HashSet<int> fallbackSourceTracks = [];
         int fallbackCount = 0;
@@ -371,19 +462,38 @@ public static partial class MidiProjectImportService
         foreach (StreamingBucket bucket in buckets)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (!bucket.HasAddress)
+            {
+                // This member has no channel target or Segment. Pass two only
+                // consumes the two verified structural records on this MTrk.
+                var marker = bucket.Track.AcceptedMetadata!;
+                if (!unassigned.TryGetValue(marker.SourceRootId, out var group))
+                {
+                    group = new(project)
+                    {
+                        Name = marker.RootName, RoutingMode = MidiChannelRootRoutingMode.Auto,
+                        ChannelMode = marker.ChannelMode
+                    };
+                    unassigned.Add(marker.SourceRootId, group);
+                    project.MidiChannelRoots.Add(group);
+                }
+                AddMember(group, bucket.Track.TrackName);
+                continue;
+            }
             byte targetPort = portMap[bucket.Key.SourcePort];
             var route = (targetPort, bucket.Key.Channel);
             if (!roots.TryGetValue(route, out MidiChannelRoot? root))
             {
+                var marker = routeMetadata.GetValueOrDefault((bucket.Key.SourcePort, bucket.Key.Channel));
                 root = new(project)
                 {
-                    Name = bucket.Track.AcceptedMetadata?.RootName
+                    Name = marker?.RootName
                         ?? $"Port {targetPort + 1} / Channel {bucket.Key.Channel + 1}",
-                    RoutingMode = bucket.Track.AcceptedMetadata?.RoutingMode
+                    RoutingMode = marker?.RoutingMode
                         ?? MidiChannelRootRoutingMode.Fixed,
                     FixedZeroBasedPort = targetPort,
                     FixedZeroBasedChannel = bucket.Key.Channel,
-                    ChannelMode = bucket.Track.AcceptedMetadata?.ChannelMode
+                    ChannelMode = marker?.ChannelMode
                         ?? (bucket.Key.Channel == 9 ? MidiChannelMode.Percussion : MidiChannelMode.Melodic)
                 };
                 roots.Add(route, root);
@@ -401,20 +511,8 @@ public static partial class MidiProjectImportService
             string name = bucketCountBySourceTrack[bucket.Key.SourceTrackIndex] == 1
                 ? baseName
                 : $"{baseName} [Port {targetPort + 1}, Channel {bucket.Key.Channel + 1}]";
-            PureMidiTrack track = new(project)
-            {
-                Name = name,
-                MidiChannelRootId = root.Id,
-                Color = ProjectTrackColorPolicy.ColorForPureMidiTrackOrdinal(
-                    pureMidiTrackOrdinal)
-            };
-            pureMidiTrackOrdinal = checked(pureMidiTrackOrdinal + 1);
-            project.PureMidiTracks.Add(track);
-            project.ArrangementTracks.Add(new(
-                ArrangementTrackKind.PureMidiTrack,
-                track.Id));
+            PureMidiTrack track = AddMember(root, name);
             MidiSegment? segment = null;
-            PureMidiContentPackWriter? writer = null;
             if (bucket.Track.EndTick > 0)
             {
                 segment = new(project)
@@ -424,21 +522,22 @@ public static partial class MidiProjectImportService
                     ContentOffsetTick = 0
                 };
                 track.Segments.Add(segment);
-                writer = new(
-                    Path.Combine(backingRoot, $"mt_{track.Id.Value}.mpk"),
-                    cancellationToken);
             }
-            StreamingImportTarget target = new(
-                bucket,
-                targetPort,
-                root,
-                track,
-                segment,
-                writer,
-                decodedCache);
-            bucket.Target = target;
-            targets.Add(target);
+            targets.Add(new(bucket, targetPort, track, segment, storage));
         }
+        PureMidiTrack AddMember(MidiChannelRoot root, string name)
+        {
+            PureMidiTrack track = new(project)
+            {
+                Name = name,
+                MidiChannelRootId = root.Id,
+                Color = ProjectTrackColorPolicy.ColorForPureMidiTrackOrdinal(pureMidiTrackOrdinal++)
+            };
+            project.PureMidiTracks.Add(track);
+            project.ArrangementTracks.Add(new(ArrangementTrackKind.PureMidiTrack, track.Id));
+            return track;
+        }
+
         if (fallbackCount != 0)
         {
             diagnostics.Add(new(
@@ -517,9 +616,9 @@ public static partial class MidiProjectImportService
         ImportedTextLocation? firstWindows31JMarker = null;
         int invalidMarkerCount = 0;
         ImportedTextLocation? firstInvalidMarker = null;
-        foreach (StreamingTrackPlan track in tracks.OrderBy(value => value.SourceTrackIndex))
+        foreach (StreamingTrackPlan track in tracks)
         {
-            foreach (ParsedStandardMidiFileEvent value in track.ConductorEvents.OrderBy(value => value.Order))
+            foreach (StreamedStandardMidiFileEvent value in track.ConductorEvents)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 ReadOnlySpan<byte> data = value.Data.Span;
@@ -624,6 +723,7 @@ public static partial class MidiProjectImportService
                         break;
                 }
             }
+            track.ConductorEvents.Clear();
         }
         foreach (ImportedTempo value in tempos.Values.OrderBy(value => value.Tick))
             project.Conductor.Tempos.Add(new(project, value.Tick, value.BeatsPerMinute));
@@ -708,13 +808,13 @@ public static partial class MidiProjectImportService
 
     private static void RequireStreamingLength(
         StreamingTrackPlan track,
-        ParsedStandardMidiFileEvent value,
+        StreamedStandardMidiFileEvent value,
         int expected,
         string kind)
     {
-        if (value.Data.Length != expected)
+        if (value.DataLength != expected)
             throw new InvalidDataException(
-                $"SMF MTrk {track.SourceTrackIndex} {kind} payload has length {value.Data.Length}, expected {expected}, at byte {value.SourceByteOffset}.");
+                $"SMF MTrk {track.SourceTrackIndex} {kind} payload has length {value.DataLength}, expected {expected}, at byte {value.SourceByteOffset}.");
     }
 
     private sealed class StreamingFirstPassVisitor(
@@ -748,15 +848,20 @@ public static partial class MidiProjectImportService
             int sourceTrackIndex,
             StandardMidiFileEventKind kind,
             byte type,
-            int payloadByteCount) => kind == StandardMidiFileEventKind.Meta
-                && type is StandardMidiFile.TrackNameMetaType
-                    or StandardMidiFile.MidiPortMetaType
-                    or StandardMidiFile.SetTempoMetaType
-                    or StandardMidiFile.TimeSignatureMetaType
-                    or StandardMidiFile.KeySignatureMetaType
-                    or StandardMidiFile.MarkerMetaType
-                    or 0x7f
-                || kind == StandardMidiFileEventKind.SystemExclusive && payloadByteCount <= 16;
+            int payloadByteCount) => kind switch
+        {
+            StandardMidiFileEventKind.SystemExclusive => payloadByteCount <= 16,
+            StandardMidiFileEventKind.Meta => type switch
+            {
+                StandardMidiFile.TrackNameMetaType or StandardMidiFile.MarkerMetaType => true,
+                StandardMidiFile.MidiPortMetaType => payloadByteCount == 1,
+                StandardMidiFile.SetTempoMetaType or StandardMidiFile.TimeSignatureMetaType
+                    or StandardMidiFile.KeySignatureMetaType => payloadByteCount <= 4,
+                0x7f => payloadByteCount <= 37 + ushort.MaxValue,
+                _ => false
+            },
+            _ => false
+        };
 
         public void OnEvent(in StreamedStandardMidiFileEvent value)
         {
@@ -782,9 +887,7 @@ public static partial class MidiProjectImportService
             }
             StreamingTrackPlan track = _current
                 ?? throw new InvalidOperationException("No streaming Track is active.");
-            int sourceOffset = value.SourceByteOffset > int.MaxValue
-                ? int.MaxValue
-                : checked((int)value.SourceByteOffset);
+            long sourceOffset = value.SourceByteOffset;
             if (value.Kind == StandardMidiFileEventKind.Meta
                 && value.Type == StandardMidiFile.MidiPortMetaType)
             {
@@ -792,6 +895,8 @@ public static partial class MidiProjectImportService
                     throw new InvalidDataException(
                         $"SMF MTrk {track.SourceTrackIndex} has an invalid MIDI Port Meta payload at byte {value.SourceByteOffset}.");
                 _port = value.Data.Span[0];
+                if (value.Order == 1 && value.Tick == 0 && track.HasInitialName)
+                    track.HasInitialPort = true;
                 return;
             }
             if (value.Kind == StandardMidiFileEventKind.Meta
@@ -809,6 +914,9 @@ public static partial class MidiProjectImportService
                     }
                     string normalized = decoded.Trim();
                     if (normalized.Length != 0) track.TrackName = normalized;
+                    if (value.Order == 0 && value.Tick == 0 && encoding == ImportedTextEncoding.Utf8
+                        && normalized.Length != 0)
+                        track.HasInitialName = true;
                 }
                 else
                 {
@@ -821,20 +929,18 @@ public static partial class MidiProjectImportService
                 && value.Type == 0x7f
                 && TryParseMidoraMetadata(value.Data.Span, out MidoraTrackMetadata? metadata))
             {
-                track.MetadataCandidates.Add(new(metadata!, _port, value.Order));
+                if (track.Candidate is null)
+                    track.Candidate = new(metadata!, _port, value.Order, value.Tick, value.SourceByteOffset);
+                else
+                {
+                    track.DuplicateMarker = true;
+                    track.RecordOpaquePort(_port, value.Order);
+                }
                 return;
             }
-            ParsedStandardMidiFileEvent parsed = new(
-                value.Tick,
-                value.Order,
-                value.Kind,
-                value.Message,
-                value.Type,
-                value.Data,
-                sourceOffset);
-            if (IsConductor(parsed))
+            if (value.Kind == StandardMidiFileEventKind.Meta && IsConductorType(value.Type))
             {
-                track.ConductorEvents.Add(parsed);
+                track.ConductorEvents.Add(value);
                 return;
             }
             if (value.Kind == StandardMidiFileEventKind.ChannelVoice)
@@ -852,6 +958,13 @@ public static partial class MidiProjectImportService
                         value.Data.Span,
                         out MidiChannelModeSystemExclusive channelMode))
                 {
+                    if (value.Order == 3 && value.Tick == 0 && track.HasInitialPort
+                        && track.Candidate is { Order: 2, Tick: 0 }
+                        && value.Data.Span.SequenceEqual(RolandGsChannel10NormalPart))
+                        track.HasInitialGs = true;
+                    if (value.Order == 4 && value.Tick == 0 && track.HasInitialGs
+                        && value.Data.Span.SequenceEqual(YamahaXgChannel10NormalPart))
+                        track.HasInitialPair = true;
                     var route = (_port, channelMode.TargetChannel);
                     if (!track.ChannelRoutes.TryGetValue(route, out long firstOrder)
                         || value.Order < firstOrder)
@@ -878,6 +991,7 @@ public static partial class MidiProjectImportService
         private readonly StreamingTrackPlan[] _tracks;
         private readonly Dictionary<StreamingBucketKey, StreamingImportTarget> _targets;
         private readonly Dictionary<(int Track, byte Port), StreamingImportTarget> _opaqueOwners;
+        private readonly ILookup<int, StreamingImportTarget> _bySource;
         private readonly ICollection<MidiProjectImportDiagnostic> _diagnostics;
         private readonly CancellationToken _cancellationToken;
         private readonly long _totalEventCount;
@@ -902,14 +1016,9 @@ public static partial class MidiProjectImportService
             _tracks = tracks;
             _targets = targets.ToDictionary(value => value.Bucket.Key);
             _opaqueOwners = _targets.Values
-                .SelectMany(target => target.Bucket.OwnedOpaquePorts.Select(port => (Port: port, Target: target)))
-                .GroupBy(value => (targetTrack: value.Target.Bucket.Key.SourceTrackIndex, value.Port))
-                .ToDictionary(
-                    value => (value.Key.targetTrack, value.Key.Port),
-                    value => value
-                        .OrderBy(item => item.Target.Bucket.FirstOrder)
-                        .ThenBy(item => item.Target.Bucket.Key.Channel)
-                        .First().Target);
+                .Where(t => t.Bucket.OwnsOpaque)
+                .ToDictionary(t => (t.Bucket.Key.SourceTrackIndex, t.Bucket.Key.SourcePort));
+            _bySource = _targets.Values.ToLookup(t => t.Bucket.Key.SourceTrackIndex);
             _diagnostics = diagnostics;
             _cancellationToken = cancellationToken;
             _totalEventCount = totalEventCount;
@@ -931,7 +1040,12 @@ public static partial class MidiProjectImportService
             int sourceTrackIndex,
             StandardMidiFileEventKind kind,
             byte type,
-            int payloadByteCount) => true;
+            int payloadByteCount) =>
+            // Pass one already decoded Conductor/name records. Skip an oversized
+            // opaque payload too: OnEvent reports its actual track and byte offset.
+            payloadByteCount <= MaximumOpaquePayloadBytes
+            && (kind != StandardMidiFileEventKind.Meta
+                || type != StandardMidiFile.TrackNameMetaType && !IsConductorType(type));
 
         public void OnEvent(in StreamedStandardMidiFileEvent value)
         {
@@ -967,11 +1081,11 @@ public static partial class MidiProjectImportService
                 return;
             }
             if (value.Kind == StandardMidiFileEventKind.Meta
-                && (value.Type == StandardMidiFile.TrackNameMetaType || IsStreamingConductorType(value.Type)))
+                && (value.Type == StandardMidiFile.TrackNameMetaType || IsConductorType(value.Type)))
                 return;
             if (value.Kind == StandardMidiFileEventKind.Meta
                 && value.Type == 0x7f
-                && track.AcceptedMetadataOrder == value.Order)
+                && track.AcceptedMetadata is not null && track.Candidate?.Order == value.Order)
                 return;
             if (value.Kind == StandardMidiFileEventKind.ChannelVoice)
             {
@@ -984,7 +1098,7 @@ public static partial class MidiProjectImportService
                 target.AcceptChannelEvent(_project, value);
                 return;
             }
-            if (ShouldStripChannel10Initialization(track, value)) return;
+            if (track.IsInitialization(value.Order)) return;
             StreamingImportTarget? owner = null;
             if (value.Kind == StandardMidiFileEventKind.SystemExclusive
                 && value.Type == 0xf0
@@ -1004,75 +1118,111 @@ public static partial class MidiProjectImportService
 
         public void OnTrackEnd(StandardMidiFileStreamTrackResult result)
         {
-            foreach (StreamingImportTarget target in _targets.Values
-                .Where(value => value.Bucket.Key.SourceTrackIndex == result.SourceTrackIndex))
+            ImportPosition? unmatched = null;
+            foreach (var target in _bySource[result.SourceTrackIndex])
             {
-                target.EndSourceTrack(_project, _diagnostics);
+                _cancellationToken.ThrowIfCancellationRequested();
+                target.EndSourceTrack(_project, _cancellationToken);
+                if (target.FirstUnpaired is { } raw) RecordEarliest(ref unmatched, raw);
+                if (target.FirstTail is not { } tail) continue;
+                _extendedTracks++;
+                RecordEarliest(ref _firstTail, tail);
             }
+            if (unmatched is { } first)
+                _diagnostics.Add(new(
+                    "MIDORA-MIDI-IMPORT-UNPAIRED-NOTE", DiagnosticSeverity.Warning,
+                    $"MTrk {first.Track} contains unmatched Note messages. First at tick {first.Tick}, "
+                    + $"Port {first.Port + 1}, Channel {first.Channel + 1}; "
+                    + "they were preserved as raw direct MIDI events.",
+                    first.Track, first.Offset, first.Tick, first.Port, first.Channel));
             _current = null;
         }
 
+        private int _extendedTracks;
+        private ImportPosition? _firstTail;
+
         public void Complete()
         {
-            foreach (StreamingImportTarget target in _targets.Values)
-            {
-                target.Publish(_project);
-            }
+            if (_firstTail is { } first)
+                _diagnostics.Add(new(
+                    "MIDORA-MIDI-IMPORT-EXTENDED-TAIL", DiagnosticSeverity.Info,
+                    $"Extended {_extendedTracks} derived track(s) by one tick each to retain events at End of Track. "
+                    + $"First: MTrk {first.Track}, tick {first.Tick}, byte {first.Offset}.",
+                    first.Track, first.Offset, first.Tick, first.Port, first.Channel));
         }
-
-        private static bool IsStreamingConductorType(byte type) => type is
-            StandardMidiFile.SetTempoMetaType
-                or StandardMidiFile.TimeSignatureMetaType
-                or StandardMidiFile.KeySignatureMetaType
-                or StandardMidiFile.MarkerMetaType;
-
-        private static bool ShouldStripChannel10Initialization(
-            StreamingTrackPlan track,
-            in StreamedStandardMidiFileEvent value) => track.AcceptedMetadata is
-            {
-                ChannelMode: MidiChannelMode.Melodic,
-                SourceChannel: 9
-            }
-            && value.Tick == 0
-            && value.Kind == StandardMidiFileEventKind.SystemExclusive
-            && value.Type == 0xf0
-            && (value.Data.Span.SequenceEqual(RolandGsChannel10NormalPart)
-                || value.Data.Span.SequenceEqual(YamahaXgChannel10NormalPart));
     }
+
+    private readonly record struct ImportPosition(int Track, byte Port, byte Channel, long Tick, long Offset);
+
+    private static void RecordEarliest(ref ImportPosition? current, ImportPosition next)
+    {
+        if (current is null || next.Offset < current.Value.Offset) current = next;
+    }
+
+    internal static long ExtendImportTail(int track, long tick, long offset)
+    {
+        if (tick == long.MaxValue)
+            throw new InvalidDataException(
+                $"SMF MTrk {track} cannot retain the event at tick {tick}, byte {offset}: the required Segment length exceeds Int64.");
+        return checked(tick + 1);
+    }
+
+    private static bool IsConductorType(byte type) => type is
+        StandardMidiFile.SetTempoMetaType
+            or StandardMidiFile.TimeSignatureMetaType
+            or StandardMidiFile.KeySignatureMetaType
+            or StandardMidiFile.MarkerMetaType;
+
+    private const int MaximumOpaquePayloadBytes = PureMidiContentPackWriter.MaximumDecodedPageByteCount - 33;
 
     private sealed class StreamingImportTarget
     {
-        private readonly Queue<PendingNoteOn>?[] _activeNotes = new Queue<PendingNoteOn>?[128];
-        private bool _sourceTrackEnded;
-        private bool _published;
-        private bool _hasUnpaired;
-        private StreamedStandardMidiFileEvent? _firstUnpaired;
+        private PendingNoteQueue?[]? _activeNotes;
+        private ImportPosition? _firstUnpaired;
+        private ImportPosition? _firstTail;
+        public ImportPosition? FirstUnpaired => _firstUnpaired;
+        public ImportPosition? FirstTail => _firstTail;
+        private readonly PagedImportStorage? _storage;
+        private List<DirectMidiNote>? _residentNotes;
+        private List<DirectMidiChannelEvent>? _residentEvents;
+
+        private PureMidiContentPackWriter GetWriter() => Writer ??= _storage!.Open(Track.Id);
 
         public StreamingImportTarget(
             StreamingBucket bucket,
             byte targetPort,
-            MidiChannelRoot root,
             PureMidiTrack track,
             MidiSegment? segment,
-            PureMidiContentPackWriter? writer,
-            PureMidiContentPackDecodedCache decodedCache)
+            PagedImportStorage? storage)
         {
             Bucket = bucket;
             TargetPort = targetPort;
-            Root = root;
             Track = track;
             Segment = segment;
-            Writer = writer;
-            DecodedCache = decodedCache;
+            _storage = storage;
         }
 
         public StreamingBucket Bucket { get; }
         public byte TargetPort { get; }
-        public MidiChannelRoot Root { get; }
         public PureMidiTrack Track { get; }
-        public MidiSegment? Segment { get; }
+        public MidiSegment? Segment { get; private set; }
+
+        private void RecordPoint(MidoraProject project, long tick, long offset, bool unpaired = false)
+        {
+            if (Segment is null)
+            {
+                // EOT=0: defer creating even an empty segment until a real
+                // retained point arrives. Only a positive duration is published.
+                Segment = new(project) { LengthTicks = 1 };
+                Track.Segments.Add(Segment);
+            }
+            if (!unpaired && tick != Bucket.Track.EndTick) return;
+            ImportPosition source = new(Bucket.Key.SourceTrackIndex, TargetPort, Bucket.Key.Channel, tick, offset);
+            if (unpaired) RecordEarliest(ref _firstUnpaired, source);
+            if (tick == Bucket.Track.EndTick) RecordEarliest(ref _firstTail, source);
+        }
+
         public PureMidiContentPackWriter? Writer { get; private set; }
-        private PureMidiContentPackDecodedCache DecodedCache { get; }
         public PureMidiContentPack? ContentPack { get; private set; }
         public long ImportedNoteCount { get; private set; }
         public long ImportedChannelEventCount { get; private set; }
@@ -1082,129 +1232,110 @@ public static partial class MidiProjectImportService
             MidoraProject project,
             in StreamedStandardMidiFileEvent value)
         {
-            if (Writer is null || Segment is null) return;
             MidiMessage message = value.Message;
             if (message.MessageType == MidiMessageType.NoteOn && message.Byte2 != 0)
             {
-                Queue<PendingNoteOn> queue = _activeNotes[message.Byte1] ??= new();
+                _activeNotes ??= new PendingNoteQueue?[128];
+                PendingNoteQueue queue = _activeNotes[message.Byte1] ??= new(_storage?.Pending);
                 queue.Enqueue(new(value.Tick, value.Order, message, value.SourceByteOffset));
                 return;
             }
             if (message.MessageType == MidiMessageType.NoteOff
                 || message.MessageType == MidiMessageType.NoteOn && message.Byte2 == 0)
             {
-                Queue<PendingNoteOn>? queue = _activeNotes[message.Byte1];
-                if (queue is null || queue.Count == 0)
+                PendingNoteQueue? queue = _activeNotes?[message.Byte1];
+                if (queue is null || !queue.TryDequeue(out PendingNoteOn start))
                 {
-                    MarkUnpaired(value);
-                    WriteRaw(project, value.Tick, value.Order, message);
+                    WriteRaw(project, value.Tick, value.Order, message, value.SourceByteOffset);
                     return;
                 }
-                PendingNoteOn start = queue.Dequeue();
                 if (value.Tick <= start.Tick)
                 {
-                    MarkUnpaired(value);
-                    WriteRaw(project, start.Tick, start.Order, start.Message);
-                    WriteRaw(project, value.Tick, value.Order, message);
+                    WriteRaw(project, start.Tick, start.Order, start.Message, start.SourceByteOffset);
+                    WriteRaw(project, value.Tick, value.Order, message, value.SourceByteOffset);
                     return;
                 }
-                Writer.AddNote(Segment.Id, new(
-                    project.AllocateStableId(),
-                    start.Tick,
-                    value.Tick - start.Tick,
-                    start.Message.Byte1,
-                    start.Message.Byte2,
-                    message.MessageType == MidiMessageType.NoteOff ? message.Byte2 : 0,
-                    start.Order,
-                    value.Order));
+                if (_storage is null)
+                    (_residentNotes ??= []).Add(new(project)
+                    {
+                        StartTick = start.Tick,
+                        LengthTicks = value.Tick - start.Tick,
+                        Key = start.Message.Byte1,
+                        NoteOnVelocity = start.Message.Byte2,
+                        NoteOffVelocity = message.MessageType == MidiMessageType.NoteOff ? message.Byte2 : 0,
+                        NoteOnOrder = start.Order,
+                        NoteOffOrder = value.Order
+                    });
+                else
+                    GetWriter().AddNote(Segment!.Id, new(
+                        project.AllocateStableId(), start.Tick, value.Tick - start.Tick,
+                        start.Message.Byte1, start.Message.Byte2,
+                        message.MessageType == MidiMessageType.NoteOff ? message.Byte2 : 0,
+                        start.Order, value.Order));
                 ImportedNoteCount++;
                 return;
             }
-            WriteRaw(project, value.Tick, value.Order, message);
+            WriteRaw(project, value.Tick, value.Order, message, value.SourceByteOffset);
         }
 
         public void AcceptOpaqueEvent(
             MidoraProject project,
             in StreamedStandardMidiFileEvent value)
         {
-            if (Writer is null || Segment is null) return;
-            if (value.DataLength > PureMidiContentPackWriter.MaximumDecodedPageByteCount - 33)
+            RecordPoint(project, value.Tick, value.SourceByteOffset);
+            if (value.DataLength > MaximumOpaquePayloadBytes)
                 throw new InvalidDataException(
-                    $"SMF MTrk {value.SourceTrackIndex} contains one opaque event whose {value.DataLength}-byte payload exceeds the bounded Pure MIDI page size.");
-            Writer.AddOpaqueEvent(Segment.Id, new(
-                project.AllocateStableId(),
-                value.Tick,
-                value.Kind == StandardMidiFileEventKind.Meta
-                    ? OpaqueMidiEventKind.Meta
-                    : value.Type == 0xf7
-                        ? OpaqueMidiEventKind.SystemExclusiveContinuation
-                        : OpaqueMidiEventKind.SystemExclusive,
-                value.Kind == StandardMidiFileEventKind.Meta ? value.Type : (byte)0,
-                value.Data,
-                value.Order));
+                    $"SMF MTrk {value.SourceTrackIndex} at byte {value.SourceByteOffset} contains one opaque event whose {value.DataLength}-byte payload exceeds the bounded Pure MIDI page size.");
+            OpaqueMidiEventKind kind = value.Kind == StandardMidiFileEventKind.Meta
+                ? OpaqueMidiEventKind.Meta
+                : value.Type == 0xf7 ? OpaqueMidiEventKind.SystemExclusiveContinuation : OpaqueMidiEventKind.SystemExclusive;
+            byte metaType = value.Kind == StandardMidiFileEventKind.Meta ? value.Type : (byte)0;
+            if (_storage is null)
+                Segment!.OpaqueEvents.Add(new(project)
+                {
+                    Tick = value.Tick, Kind = kind, MetaType = metaType, Payload = value.Data.ToArray(), Order = value.Order
+                });
+            else
+                GetWriter().AddOpaqueEvent(Segment!.Id, new(
+                    project.AllocateStableId(), value.Tick, kind, metaType, value.Data, value.Order));
             ImportedOpaqueEventCount++;
         }
 
-        public void EndSourceTrack(
-            MidoraProject project,
-            ICollection<MidiProjectImportDiagnostic> diagnostics)
+        public void EndSourceTrack(MidoraProject project, CancellationToken cancellationToken)
         {
-            if (_sourceTrackEnded) return;
-            _sourceTrackEnded = true;
-            List<PendingNoteOn> unmatched = _activeNotes
-                .Where(value => value is not null && value.Count != 0)
-                .SelectMany(value => value!)
-                .OrderBy(value => value.Order)
-                .ToList();
-            foreach (PendingNoteOn value in unmatched)
+            // Drain the heads of at most 128 FIFO queues. A missing Note Off
+            // must not cause another array/sort of all pending notes.
+            if (_activeNotes is not null)
             {
-                _hasUnpaired = true;
-                _firstUnpaired ??= new(
-                    Bucket.Key.SourceTrackIndex,
-                    value.Tick,
-                    value.Order,
-                    StandardMidiFileEventKind.ChannelVoice,
-                    value.Message,
-                    0,
-                    default,
-                    0,
-                    value.SourceByteOffset,
-                    false);
-                WriteRaw(project, value.Tick, value.Order, value.Message);
+                PriorityQueue<PendingNoteQueue, long> heads = new();
+                foreach (var queue in _activeNotes)
+                    if (queue is not null && queue.TryPeek(out var first)) heads.Enqueue(queue, first.Order);
+                _activeNotes = null;
+                while (heads.TryDequeue(out var queue, out _))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (!queue.TryDequeue(out var note))
+                        throw new InvalidOperationException("The active MIDI note queue is unexpectedly empty.");
+                    WriteRaw(project, note.Tick, note.Order, note.Message, note.SourceByteOffset);
+                    if (queue.TryPeek(out var next)) heads.Enqueue(queue, next.Order);
+                }
             }
-            if (_hasUnpaired)
-            {
-                StreamedStandardMidiFileEvent location = _firstUnpaired
-                    ?? throw new InvalidOperationException("An unmatched Note diagnostic has no source event.");
-                diagnostics.Add(new(
-                    "MIDORA-MIDI-IMPORT-UNPAIRED-NOTE",
-                    DiagnosticSeverity.Warning,
-                    $"The source Track contains unmatched Note messages at tick {location.Tick}, "
-                    + $"Port {TargetPort + 1}, Channel {Bucket.Key.Channel + 1}; "
-                    + "they were preserved as raw direct MIDI events.",
-                    Bucket.Key.SourceTrackIndex,
-                    location.SourceByteOffset > int.MaxValue
-                        ? int.MaxValue
-                        : checked((int)location.SourceByteOffset),
-                    location.Tick,
-                    TargetPort,
-                    Bucket.Key.Channel));
-            }
-            // A target belongs to exactly one source MTrk. Publish it as soon as
-            // that MTrk ends so later tracks cannot retain one partially filled
-            // 4 MiB page builder and open writer per earlier Track/Channel bucket.
-            Publish(project);
-        }
-
-        public void Publish(MidoraProject project)
-        {
-            if (_published || Writer is null || Segment is null) return;
-            ContentPack = Writer.Complete(DecodedCache);
+            if (FirstTail is { } tail)
+                Segment!.LengthTicks = ExtendImportTail(tail.Track, tail.Tick, tail.Offset);
+            // Release paged builders and file handles before the next source track.
+            if (_residentNotes is not null)
+                Segment!.Notes.AddRange(_residentNotes.OrderBy(n => n.NoteOnOrder));
+            if (_residentEvents is not null)
+                foreach (var item in _residentEvents.OrderBy(e => e.Order))
+                    Segment!.ChannelEvents.Add(item);
+            _residentNotes = null;
+            _residentEvents = null;
+            if (Writer is null || Segment is null) return;
+            ContentPack = Writer.Complete(_storage!.Cache);
+            project.RegisterRuntimeResource(ContentPack);
             Writer.Dispose();
             Writer = null;
             Segment.AttachPagedContent(ContentPack.GetSegmentSource(Segment.Id));
-            project.RegisterRuntimeResource(ContentPack);
-            _published = true;
         }
 
         public void DisposePendingWriter()
@@ -1218,9 +1349,10 @@ public static partial class MidiProjectImportService
             MidoraProject project,
             long tick,
             long order,
-            MidiMessage message)
+            MidiMessage message,
+            long sourceOffset)
         {
-            if (Writer is null || Segment is null) return;
+            RecordPoint(project, tick, sourceOffset, message.MessageType is MidiMessageType.NoteOn or MidiMessageType.NoteOff);
             DirectMidiChannelEventKind kind = message.MessageType switch
             {
                 MidiMessageType.NoteOff => DirectMidiChannelEventKind.NoteOff,
@@ -1233,23 +1365,17 @@ public static partial class MidiProjectImportService
                 MidiMessageType.PitchWheelChange => DirectMidiChannelEventKind.PitchBend,
                 _ => throw new InvalidDataException($"Unsupported MIDI channel event type {message.MessageType}.")
             };
-            Writer.AddChannelEvent(Segment.Id, new(
-                project.AllocateStableId(),
-                tick,
-                kind,
-                message.Byte1,
-                kind == DirectMidiChannelEventKind.NoteOff
-                    && message.MessageType == MidiMessageType.NoteOn
-                        ? 0
-                        : message.Byte2,
-                order));
+            int data2 = message.MessageType == MidiMessageType.NoteOn && kind == DirectMidiChannelEventKind.NoteOff
+                ? 0 : message.Byte2;
+            if (_storage is null)
+                (_residentEvents ??= []).Add(new(project)
+                {
+                    Tick = tick, Kind = kind, Data1 = message.Byte1, Data2 = data2, Order = order
+                });
+            else
+                GetWriter().AddChannelEvent(Segment!.Id, new(
+                    project.AllocateStableId(), tick, kind, message.Byte1, data2, order));
             ImportedChannelEventCount++;
-        }
-
-        private void MarkUnpaired(in StreamedStandardMidiFileEvent value)
-        {
-            _hasUnpaired = true;
-            _firstUnpaired ??= value;
         }
     }
 
@@ -1262,14 +1388,20 @@ public static partial class MidiProjectImportService
         public byte FinalSourcePort { get; set; }
         public Dictionary<(byte Port, byte Channel), long> ChannelRoutes { get; } = [];
         public Dictionary<byte, long> OpaquePortFirstOrders { get; } = [];
-        public List<ParsedStandardMidiFileEvent> ConductorEvents { get; } = [];
-        public List<StreamingMetadataCandidate> MetadataCandidates { get; } = [];
+        public List<StreamedStandardMidiFileEvent> ConductorEvents { get; } = [];
+        public StreamingMetadataCandidate? Candidate { get; set; }
+        public bool DuplicateMarker { get; set; }
         public MidoraTrackMetadata? AcceptedMetadata { get; set; }
-        public long? AcceptedMetadataOrder { get; set; }
+        public bool HasInitialName { get; set; }
+        public bool HasInitialPort { get; set; }
+        public bool HasInitialGs { get; set; }
+        public bool HasInitialPair { get; set; }
+        public bool IsInitialization(long order) => order is 3 or 4 && HasInitialPair
+            && AcceptedMetadata is { Version: 2, ChannelMode: MidiChannelMode.Melodic, SourceChannel: 9 };
         public int Windows31JTrackNameCount { get; set; }
-        public int? FirstWindows31JTrackNameByteOffset { get; set; }
+        public long? FirstWindows31JTrackNameByteOffset { get; set; }
         public int InvalidTrackNameCount { get; set; }
-        public int? FirstInvalidTrackNameByteOffset { get; set; }
+        public long? FirstInvalidTrackNameByteOffset { get; set; }
 
         public void RecordOpaquePort(byte port, long order)
         {
@@ -1281,7 +1413,9 @@ public static partial class MidiProjectImportService
     private readonly record struct StreamingMetadataCandidate(
         MidoraTrackMetadata Metadata,
         byte SourcePort,
-        long Order);
+        long Order,
+        long Tick,
+        long SourceByteOffset);
 
     private readonly record struct StreamingBucketKey(
         int SourceTrackIndex,
@@ -1289,15 +1423,16 @@ public static partial class MidiProjectImportService
         byte Channel);
 
     private sealed class StreamingBucket(
-        StreamingBucketKey key,
+        StreamingBucketKey? key,
         StreamingTrackPlan track,
         long firstOrder)
     {
-        public StreamingBucketKey Key { get; } = key;
+        public bool HasAddress => key.HasValue;
+        public StreamingBucketKey Key => key
+            ?? throw new InvalidOperationException("An unassigned Auto member has no import address.");
         public StreamingTrackPlan Track { get; } = track;
-        public long FirstOrder { get; set; } = firstOrder;
-        public HashSet<byte> OwnedOpaquePorts { get; } = [];
-        public StreamingImportTarget? Target { get; set; }
+        public long FirstOrder { get; } = firstOrder;
+        public bool OwnsOpaque { get; set; }
     }
 
     private readonly record struct PendingNoteOn(

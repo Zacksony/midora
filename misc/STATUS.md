@@ -2,9 +2,9 @@
 
 [文档入口](README.md) · [按需求查证](workstreams.md) · [规格衔接](alignment.md)
 
-核对至 **2026-12-31，GP6 人工 04.a～c 已通过**。这里只写影响接续的变化。实际开工范围、实窗、实时音频、外部样本及发布仍需当次明确授权。
+核对至 **2027-01-01，GP1～GP8 工程复验及五批人工验收均已通过**。这里只写影响接续的变化。实际开工范围、实窗、实时音频、外部样本及发布仍需当次明确授权。
 
-## GP 正确性修复 · GP1～6 已验收，下一步 GP7
+## GP 正确性修复 · GP1～GP8 已验收
 
 [GP1 工程复验](Midora-Correctness-2026-12-30/01-Monitoring-Commands.md#gp1-evidence)：统一合法 CC91/93 的音频投影，补强批次及代次交接。Cyber Night 解除 Mute、Solo 失败分别从 49/235、4/5 降至 0；此数据取自离线命令复测。[UAT-GP-01.a～b](Midora-Correctness-2026-12-30/10-Acceptance.md#uat-gp-01-result) 已由用户确认全部通过。
 
@@ -16,7 +16,9 @@
 
 [GP5 工程复验](Midora-Correctness-2026-12-30/05-Program-and-Projection.md#gp5-evidence)：修复 Bank 双入口、分组发送、已采用与待用音色、恢复消息文件承载与预载。[03.a～c 人工验收](Midora-Correctness-2026-12-30/10-Acceptance.md#uat-gp-03-result)全部通过；另报的[单音符渲染与力度显示、诊断来源导航](Midora-Correctness-2026-12-30/10-Acceptance.md#gp03-desktop)均已修复，用户实窗复验通过。[Q-GP05](Midora-Correctness-2026-12-30/05-Program-and-Projection.md#q-gp05) 已实施并同步规格：不再按逻辑轨拆文件。MIDI 仍支持整曲及按 Port，音频固定 Whole Mix；两者均可只勾选一轨。
 
-[GP6](Midora-Correctness-2026-12-30/06-Live-Monitoring.md#gp6-evidence) 已按 Q-PM01/02、Q-GP06/07 同步规格。主程序与 Worker 配套（控制 v11、事件流 v6），不能混用旧 Worker。[人工 04.a～c](Midora-Correctness-2026-12-30/10-Acceptance.md#uat-gp-04-result) 已通过。下一步为 [GP7 导入路由与归属](Midora-Correctness-2026-12-30/07-Routing-and-Import.md)。本次不提前启动 VI-f。
+[GP6](Midora-Correctness-2026-12-30/06-Live-Monitoring.md#gp6-evidence) 已按 Q-PM01/02、Q-GP06/07 同步规格。主程序与 Worker 配套（控制 v11、事件流 v6），不能混用旧 Worker。[人工 04.a～c](Midora-Correctness-2026-12-30/10-Acceptance.md#uat-gp-04-result) 已通过。
+
+[GP7](Midora-Correctness-2026-12-30/07-Routing-and-Import.md#gp7-evidence) 已统一内存和磁盘导入、路由回退、固定开头及派生轨尾。[GP8](Midora-Correctness-2026-12-30/08-File-Fidelity-and-Review.md#gp8-evidence) 已落实 Auto 未分配、按 Port 归档和文件跨轨风险合并，补齐预检与严格门。两阶段 SRS 均无需更新；`.midora` 格式不变。[UAT-GP-05.a～d](Midora-Correctness-2026-12-30/10-Acceptance.md#uat-gp-05-result) 已由用户确认全部通过。VI-f～i 仍延期。
 
 ## PM 播放正确性 · PM-01～04 已验收
 

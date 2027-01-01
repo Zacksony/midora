@@ -28,7 +28,7 @@ public static class CanonicalMidiFileExporter
             request.ConductorTrackName,
             request.LogicalTracks,
             includedPort: null,
-            cancellationToken);
+            perPort: false, cancellationToken);
     }
 
     public static MidiExportEncodingResult EncodePort(PortMidiEncodingRequest request,
@@ -49,7 +49,7 @@ public static class CanonicalMidiFileExporter
             request.ConductorTrackName,
             request.LogicalTracks,
             request.ZeroBasedOriginalPort,
-            cancellationToken);
+            perPort: true, cancellationToken);
     }
 
     private static MidiExportEncodingResult EncodeCore(
@@ -57,6 +57,7 @@ public static class CanonicalMidiFileExporter
         string conductorTrackName,
         IReadOnlyList<MidiExportLogicalTrackLayout> logicalTracks,
         byte? includedPort,
+        bool perPort,
         CancellationToken cancellationToken)
     {
         List<MidiExportDiagnostic> diagnostics = [];
@@ -82,27 +83,26 @@ public static class CanonicalMidiFileExporter
             List<SourceReference> sources = [default];
 
             CanonicalSmfTrackDescriptor[] pureDescriptors = compiledResult.SmfTracks.ToArray()
-                .Where(value => value.Kind == CanonicalSmfTrackKind.PureMidiTrack
-                    && (!includedPort.HasValue || value.ZeroBasedPort == includedPort.Value))
+                .Where(value => value.Kind == CanonicalSmfTrackKind.PureMidiTrack)
                 .OrderBy(value => value.SourceTrackOrder)
                 .ToArray();
             HashSet<MidoraId> pureTrackIds = pureDescriptors
                 .Select(value => value.ExportTrackId)
                 .ToHashSet();
 
+            HashSet<MidiExportChannelUnit> allUnits = [];
             HashSet<MidiExportChannelUnit> usedUnits = [];
             Dictionary<MidiExportChannelUnit, SourceReference> unitSources = [];
             Dictionary<MidiExportChannelUnit, BankSequence> bankState = [];
             Dictionary<MidiExportChannelUnit, TerminalUnit>? terminal = null;
             foreach (CanonicalMidiEvent value in compiledResult.EnumerateResidentAndLogicalEvents(cancellationToken))
             {
-                bool isPure = value.Source.PureMidiTrackId != default
-                    || value.Source.MidiChannelRootId != default
-                    || value.ExportTrackId != default && pureTrackIds.Contains(value.ExportTrackId);
+                bool isPure = MidiExportFileLayout.IsPure(value, pureTrackIds);
                 ValidateCanonicalEvent(compiledResult, value, diagnostics, isPure);
                 if (isPure) continue;
                 MidiExportChannelUnit unit = new(value.ZeroBasedPort, value.ZeroBasedChannel);
-                if (includedPort.HasValue && value.ZeroBasedPort != includedPort.Value) continue;
+                allUnits.Add(unit);
+                if (perPort && value.ZeroBasedPort != includedPort) continue;
                 if (value.Source.TrackId == default && value.Tick == compiledResult.EndTick
                     && value.IsAllocationCleanup
                     && value.Source.Origin is SourceOrigin.ProjectResetDefaults or SourceOrigin.CompilerBoundaryCleanup)
@@ -160,7 +160,12 @@ public static class CanonicalMidiFileExporter
                 }
             }
             if (diagnostics.Count != 0) return Failure(diagnostics);
-            if (includedPort.HasValue && usedUnits.Count == 0 && pureDescriptors.Length == 0)
+            if (perPort)
+            {
+                var files = new MidiExportFileLayout(pureDescriptors, allUnits);
+                pureDescriptors = pureDescriptors.Where(t => files.Includes(t, includedPort)).ToArray();
+            }
+            if (perPort && usedUnits.Count == 0 && pureDescriptors.Length == 0)
             {
                 diagnostics.Add(new(
                     "MIDORA-MIDI-EXPORT-UNUSED-PORT",
@@ -176,8 +181,11 @@ public static class CanonicalMidiFileExporter
                 cancellationToken.ThrowIfCancellationRequested();
                 tracks.Add(BuildPureMidiTrackSource(
                     compiledResult,
-                    descriptor,
-                    includedPort.HasValue ? (byte)0 : descriptor.ZeroBasedPort, cancellationToken));
+                    descriptor with
+                    {
+                        Name = MidiExportFileLayout.PureTrackName(descriptor.Name, descriptor.SourceTrackOrder + 1)
+                    },
+                    includedPort.HasValue, cancellationToken));
                 sources.Add(new(PureMidiTrackId: descriptor.SourceTrackId,
                     MidiChannelRootId: descriptor.MidiChannelRootId, ExportTrackId: descriptor.ExportTrackId));
             }
@@ -213,19 +221,27 @@ public static class CanonicalMidiFileExporter
     private static StandardMidiFileTrackSource BuildPureMidiTrackSource(
         CanonicalCompiledResult compiled,
         CanonicalSmfTrackDescriptor descriptor,
-        byte outputPort, CancellationToken cancellationToken = default) => new(
+        bool normalizePort, CancellationToken cancellationToken = default) => new(
             descriptor.EndTick,
-            EnumeratePureMidiTrackEvents(compiled, descriptor, outputPort, cancellationToken), descriptor.Name);
+            EnumeratePureMidiTrackEvents(compiled, descriptor, normalizePort, cancellationToken), descriptor.Name);
 
     private static IEnumerable<StandardMidiFileEvent> EnumeratePureMidiTrackEvents(
         CanonicalCompiledResult compiled,
         CanonicalSmfTrackDescriptor descriptor,
-        byte outputPort, CancellationToken cancellationToken = default)
+        bool normalizePort, CancellationToken cancellationToken = default)
     {
         yield return StandardMidiFileEvent.Text(
             0,
             StandardMidiFile.TrackNameMetaType,
             descriptor.Name);
+        if (descriptor.Unit is not { } unit)
+        {
+            if (descriptor.RoutingMode != MidiChannelRootRoutingMode.Auto || descriptor.EndTick != 0)
+                throw new MidoraMidiException("An unassigned SMF track must be an empty Auto member.");
+            yield return StandardMidiFileEvent.Meta(0, 0x7f, BuildMidoraTrackMetadata(descriptor, null));
+            yield break;
+        }
+        byte outputPort = normalizePort ? (byte)0 : unit.ZeroBasedPort;
         yield return StandardMidiFileEvent.Meta(
             0,
             StandardMidiFile.MidiPortMetaType,
@@ -233,15 +249,9 @@ public static class CanonicalMidiFileExporter
         yield return StandardMidiFileEvent.Meta(
             0,
             0x7f,
-            BuildMidoraTrackMetadata(descriptor, outputPort));
-        if (descriptor.ZeroBasedChannel == 9
-            && descriptor.ChannelMode == MidiChannelMode.Melodic)
-        {
-            yield return StandardMidiFileEvent.SystemExclusive(0, RolandGsChannel10NormalPart);
-            yield return StandardMidiFileEvent.SystemExclusive(0, YamahaXgChannel10NormalPart);
-        }
-        yield return EffectsOffEvent(descriptor.ZeroBasedChannel, ReverbSendController);
-        yield return EffectsOffEvent(descriptor.ZeroBasedChannel, ChorusSendController);
+            BuildMidoraTrackMetadata(descriptor, new(outputPort, unit.ZeroBasedChannel)));
+        foreach (var value in InitializationEvents(unit.ZeroBasedChannel, descriptor.ChannelMode))
+            yield return value;
 
         IEnumerable<CanonicalSmfTrackChannelEvent> channelSource = compiled
             .QuerySmfTrackChannelEventPages(descriptor.ExportTrackId, cancellationToken)
@@ -307,17 +317,8 @@ public static class CanonicalMidiFileExporter
     {
         int value = channel.Tick.CompareTo(opaque.Tick);
         if (value != 0) return value;
-        value = channel.EventOrder.CompareTo(opaque.StableOrder);
-        if (value != 0) return value;
-        return SmfKindOrder(channel.Role).CompareTo(1);
+        return CanonicalMidiOrdering.OpaqueBeforeChannel(opaque.StableOrder, channel) ? 1 : -1;
     }
-
-    private static int SmfKindOrder(CanonicalEventRole role) => role switch
-    {
-        CanonicalEventRole.Reset => 0,
-        CanonicalEventRole.RootBoundaryCleanup => 2,
-        _ => 1
-    };
 
     private static void ValidatePagedPureMidiEvent(
         CanonicalCompiledResult compiled,
@@ -326,12 +327,13 @@ public static class CanonicalMidiFileExporter
     {
         long tick = checked(value.Tick - compiled.StartTick);
         if (value.ExportTrackId != descriptor.ExportTrackId
-            || value.ZeroBasedPort != descriptor.ZeroBasedPort
-            || value.ZeroBasedChannel != descriptor.ZeroBasedChannel
+            || descriptor.Unit is not { } unit
+            || value.ZeroBasedPort != unit.ZeroBasedPort
+            || value.ZeroBasedChannel != unit.ZeroBasedChannel
             || tick < 0
             || tick > descriptor.EndTick
             || !value.Message.IsChannelVoiceMessage
-            || value.Message.ChannelNumber != descriptor.ZeroBasedChannel)
+            || value.Message.ChannelNumber != unit.ZeroBasedChannel)
         {
             throw new MidoraMidiException(
                 $"Pure MIDI Track {descriptor.ExportTrackId} contains an inconsistent canonical channel event.");
@@ -526,13 +528,8 @@ public static class CanonicalMidiFileExporter
     {
         yield return StandardMidiFileEvent.Text(0, StandardMidiFile.TrackNameMetaType, trackName);
         yield return StandardMidiFileEvent.Meta(0, StandardMidiFile.MidiPortMetaType, [port]);
-        if (unit.ZeroBasedChannel == 9)
-        {
-            yield return StandardMidiFileEvent.SystemExclusive(0, RolandGsChannel10NormalPart);
-            yield return StandardMidiFileEvent.SystemExclusive(0, YamahaXgChannel10NormalPart);
-        }
-        yield return EffectsOffEvent(unit.ZeroBasedChannel, ReverbSendController);
-        yield return EffectsOffEvent(unit.ZeroBasedChannel, ChorusSendController);
+        foreach (var value in InitializationEvents(unit.ZeroBasedChannel, MidiChannelMode.Melodic))
+            yield return value;
         foreach (CanonicalMidiEvent value in compiled.EnumerateResidentAndLogicalUnitEvents(
             unit.ZeroBasedPort, unit.ZeroBasedChannel, cancellationToken))
         {
@@ -580,18 +577,30 @@ public static class CanonicalMidiFileExporter
         }
     }
 
-    private static StandardMidiFileEvent EffectsOffEvent(
-        byte zeroBasedChannel,
-        byte controller) =>
-        StandardMidiFileEvent.ChannelVoice(
-            0,
-            MidiMessage.ControlChange(zeroBasedChannel, controller, 0));
+    internal static SmfTrackInitialization Initialization(byte channel, MidiChannelMode mode) => new(
+        channel == 9 && mode == MidiChannelMode.Melodic,
+        MidiMessage.ControlChange(channel, ReverbSendController, 0),
+        MidiMessage.ControlChange(channel, ChorusSendController, 0));
+
+    private static IEnumerable<StandardMidiFileEvent> InitializationEvents(byte channel, MidiChannelMode mode)
+    {
+        var prefix = Initialization(channel, mode);
+        if (prefix.NormalPart)
+        {
+            yield return StandardMidiFileEvent.SystemExclusive(0, RolandGsChannel10NormalPart);
+            yield return StandardMidiFileEvent.SystemExclusive(0, YamahaXgChannel10NormalPart);
+        }
+        yield return StandardMidiFileEvent.ChannelVoice(0, prefix.Reverb);
+        yield return StandardMidiFileEvent.ChannelVoice(0, prefix.Chorus);
+    }
+
+    private static readonly System.Text.UTF8Encoding StrictUtf8 = new(false, true);
 
     private static byte[] BuildMidoraTrackMetadata(
         CanonicalSmfTrackDescriptor descriptor,
-        byte outputPort)
+        CanonicalSmfUnit? outputUnit)
     {
-        byte[] name = System.Text.Encoding.UTF8.GetBytes(descriptor.MidiChannelRootName);
+        byte[] name = StrictUtf8.GetBytes(descriptor.MidiChannelRootName);
         if (name.Length > ushort.MaxValue)
         {
             throw new MidoraMidiException("MIDI Channel Root name is too long for Midora private metadata.");
@@ -599,15 +608,19 @@ public static class CanonicalMidiFileExporter
         using MemoryStream output = new();
         using BinaryWriter writer = new(output, System.Text.Encoding.UTF8, leaveOpen: true);
         writer.Write("MIDORA"u8);
-        writer.Write((byte)2);
+        writer.Write(outputUnit.HasValue ? (byte)2 : (byte)3);
         writer.Write(descriptor.MidiChannelRootId.Value);
         writer.Write(descriptor.SourceTrackId.Value);
         writer.Write(descriptor.MidiChannelRootOrder);
         writer.Write(descriptor.SourceTrackOrder);
         writer.Write((byte)descriptor.RoutingMode);
         writer.Write((byte)descriptor.ChannelMode);
-        writer.Write(outputPort);
-        writer.Write(descriptor.ZeroBasedChannel);
+        if (outputUnit is { } unit)
+        {
+            writer.Write(unit.ZeroBasedPort);
+            writer.Write(unit.ZeroBasedChannel);
+        }
+        else writer.Write((byte)1); // v3: explicitly unassigned, no Port/Channel fields.
         writer.Write(checked((ushort)name.Length));
         writer.Write(name);
         return output.ToArray();

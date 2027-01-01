@@ -21,7 +21,10 @@ public sealed record MidiExportReadmeTrack(
     int ProjectDisplayOrder,
     string DisplayName,
     bool Exported,
-    string? ExclusionReason = null);
+    string? ExclusionReason = null)
+{
+    public string? UnassignedArchiveName { get; init; }
+}
 
 public sealed record MidiExportReadmePortMapping(
     int OriginalOneBasedPort,
@@ -132,6 +135,8 @@ public static class MidiExportReadmeBuilder
             string status = track.Exported
                 ? "exported"
                 : $"excluded: {Inline(track.ExclusionReason)}";
+            if (track.UnassignedArchiveName is string archive)
+                status += $"; unassigned Auto — archived in {Inline(archive)} only (no Port or Channel)";
             AppendLine(
                 output,
                 $"- {track.ProjectDisplayOrder.ToString(CultureInfo.InvariantCulture)}. " +
@@ -141,6 +146,13 @@ public static class MidiExportReadmeBuilder
         AppendLine(output);
         AppendLine(output, "## Port Mapping");
         AppendLine(output);
+        if (request.Routing == MidiExportRoutingStrategy.Compact)
+        {
+            AppendLine(output, "The export compiler assigns the lowest free Units after Fixed reservations. " +
+                "Compact uses this assignment directly; only per-file Port normalization changes the written address. " +
+                "Channels are unchanged.");
+            AppendLine(output);
+        }
         if (request.PortMappings.Count == 0)
         {
             AppendLine(output, "- No canonical MIDI Port was used.");
@@ -167,15 +179,16 @@ public static class MidiExportReadmeBuilder
         AppendLine(output, "## Channel 10 Melodic Compatibility");
         AppendLine(output);
         AppendLine(output, "Midora writes Roland GS and Yamaha XG Normal Part initialization, in that order, " +
-            "for each event Track that actually uses Channel 10. It does not send a GS, XG, or GM reset and " +
+            "on Channel 10 for Logical Units and melodic Pure MIDI tracks, not for percussion roots " +
+            "or unassigned tracks. It does not send a GS, XG, or GM reset and " +
             "does not replace canonical Bank or Program events. The fixed default vendor device identifiers " +
             "may be ignored by receivers configured for another identifier.");
 
         AppendLine(output);
         AppendLine(output, "## Compatibility Boundary");
         AppendLine(output);
-        AppendLine(output, "Each event Track contains exactly one original Midora Channel Unit (Port + Channel), " +
-            "and each used Unit appears in exactly one event Track in that file.");
+        AppendLine(output, "Each routed event Track addresses exactly one original Midora Channel Unit (Port + Channel). Each Logical Unit has one event Track in its file. Pure MIDI Tracks remain separate, " +
+            "including members that share a Unit. Unassigned tracks carry structure only.");
         AppendLine(output);
         AppendLine(output, "The files contain standard MIDI 1.0 SMF Type 1 data. Third-party playback may differ " +
             "for multi-Port interpretation, MIDI Port Meta events, Channel 10 vendor initialization, SoundFont " +

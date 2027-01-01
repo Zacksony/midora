@@ -4845,6 +4845,11 @@ public static class DiagnosticProjection
             return target is { } field ? $"{section} › {TemplateEventMidiTargets.Format(field)}" : section;
         }
         if (source.LogicalNoteId != default) return "Logical Note";
+        if (source.PureMidiTrackId != default || source.MidiChannelRootId != default)
+        {
+            string owner = source.PureMidiTrackId != default ? "MIDI Track" : "MIDI Channel Root";
+            return source.Tick >= 0 ? $"{owner} › Tick {source.Tick}" : owner;
+        }
         if (source.SegmentId != default) return "Segment";
         if (source.TrackId != default) return "Logical Track";
         if (source.SubVoiceId != default) return "SubVoice";

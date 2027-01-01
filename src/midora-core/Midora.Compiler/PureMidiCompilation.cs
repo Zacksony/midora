@@ -10,12 +10,10 @@ public sealed partial class MidoraCompiler
 
     private sealed record PureMidiPlan(
         PureMidiRootPlan[] Roots,
-        CanonicalSmfTrackDescriptor[] TrackDescriptors,
         CanonicalOpaqueMidiEvent[] OpaqueEvents,
-        PureMidiChannelModeSystemExclusiveEvent[] ChannelModeSystemExclusiveEvents,
         bool IsDeferred)
     {
-        public static PureMidiPlan Empty { get; } = new([], [], [], [], false);
+        public static PureMidiPlan Empty { get; } = new([], [], false);
     }
 
     private sealed record PureMidiRootPlan(
@@ -32,6 +30,7 @@ public sealed partial class MidoraCompiler
         PureMidiTrack Track,
         int RootOrder,
         int TrackOrder,
+        int ArrangementOrder,
         MidiSegment[] Segments,
         long ExportEndTick);
 
@@ -66,10 +65,12 @@ public sealed partial class MidoraCompiler
         CompilationRequest request,
         long startTick,
         long endTick,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        out PureMidiChannelModeSystemExclusiveEvent[] modes)
     {
         if (project.MidiChannelRoots.Count == 0)
         {
+            modes = [];
             return PureMidiPlan.Empty;
         }
 
@@ -85,20 +86,24 @@ public sealed partial class MidoraCompiler
         MidoraProject? owner = deferred
             ? new(project.TicksPerQuarterNote, project.NextStableId, project.Metadata.CreatedAtUtc)
             : null;
+        // TrackOrder orders Pure MIDI events. The SMF member position, however,
+        // is the global mixed Arrangement index, including unselected tracks.
         Dictionary<MidoraId, int> globalTrackOrder = globalTracks
             .Select((track, index) => (track.Id, index))
             .ToDictionary(value => value.Id, value => value.index);
+        Dictionary<MidoraId, int> arrangementOrder = project.ArrangementTracks
+            .Select((track, index) => (track, index))
+            .Where(v => v.track.Kind == ArrangementTrackKind.PureMidiTrack)
+            .ToDictionary(v => v.track.TrackId, v => v.index);
+        var tracksByRoot = globalTracks.ToLookup(t => t.MidiChannelRootId);
         List<PureMidiRootPlan> roots = [];
-        List<CanonicalSmfTrackDescriptor> descriptors = [];
         List<CanonicalOpaqueMidiEvent> opaque = [];
         int rootOrder = 0;
         request.Progress?.Report(CompilationPhase.MidiRoots, 0, project.MidiChannelRoots.Count);
         foreach (MidiChannelRoot root in project.MidiChannelRootsInOrder())
         {
             cancellationToken.ThrowIfCancellationRequested();
-            PureMidiTrack[] rootTracks = globalTracks
-                .Where(value => value.MidiChannelRootId == root.Id)
-                .ToArray();
+            var rootTracks = tracksByRoot[root.Id];
             bool participatesInRequest = request.IncludedTrackIds is null
                 || rootTracks.Any(value => request.IncludedTrackIds.Contains(value.Id));
             List<PureMidiTrackPlan> tracks = [];
@@ -120,8 +125,8 @@ public sealed partial class MidoraCompiler
                     .OrderBy(segment => segment.ProjectStartTick)
                     .ThenBy(segment => segment.Id)
                     .ToArray();
-                long trackEnd = track.Segments
-                    .Where(IsRepresentableMidiSegment)
+                // Never extend a file track for an entirely future segment.
+                long trackEnd = segments
                     .Select(segment => segment.ProjectStartTick + segment.LengthTicks)
                     .DefaultIfEmpty(0)
                     .Max();
@@ -130,23 +135,10 @@ public sealed partial class MidoraCompiler
                     track,
                     rootOrder,
                     childOrder,
+                    arrangementOrder[track.Id],
                     segments,
                     exportEnd);
                 tracks.Add(trackPlan);
-                descriptors.Add(new(
-                    track.Id,
-                    CanonicalSmfTrackKind.PureMidiTrack,
-                    track.Name,
-                    root.FixedZeroBasedPort,
-                    root.FixedZeroBasedChannel,
-                    exportEnd,
-                    root.Id,
-                    track.Id,
-                    root.ChannelMode,
-                    root.Name,
-                    rootOrder,
-                    childOrder,
-                    root.RoutingMode));
             }
 
             PureMidiTrackPlan[] rangeTracks = tracks.ToArray();
@@ -220,18 +212,13 @@ public sealed partial class MidoraCompiler
             }
         }
 
+        modes = BuildChannelModeSystemExclusiveEvents(roots, startTick, endTick, cancellationToken);
         return new(
             roots.ToArray(),
-            descriptors.ToArray(),
             opaque.OrderBy(value => value.Tick)
                 .ThenBy(value => value.ExportTrackId)
                 .ThenBy(value => value.StableOrder)
                 .ToArray(),
-            BuildChannelModeSystemExclusiveEvents(
-                roots,
-                startTick,
-                endTick,
-                cancellationToken),
             deferred);
     }
 
@@ -247,14 +234,22 @@ public sealed partial class MidoraCompiler
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (!rootPlan.HasParticipatingSegments) continue;
-            List<PureMidiChannelModeSystemExclusiveEvent> all = [];
+            // Preserve contiguous Root slices for an optional export preflight.
+            // Only the final prior mode in the same active interval is restored.
+            var active = startTick == 0 ? null : rootPlan.Intervals
+                .FirstOrDefault(i => i.StartTick < startTick && startTick < i.EndTick);
+            long earliest = active?.StartTick ?? startTick;
+            PureMidiChannelModeSystemExclusiveEvent? previous = null;
             foreach (PureMidiTrackPlan trackPlan in rootPlan.Tracks)
             {
                 foreach (MidiSegment segment in trackPlan.Track.Segments
                     .Where(IsRepresentableMidiSegment))
                 {
-                    long contentStart = segment.ContentOffsetTick;
-                    long contentEnd = checked(contentStart + segment.LengthTicks);
+                    long start = Math.Max(segment.ProjectStartTick, earliest);
+                    long end = Math.Min(segment.ProjectStartTick + segment.LengthTicks, endTick);
+                    if (start >= end) continue;
+                    long contentStart = segment.ContentOffsetTick + (start - segment.ProjectStartTick);
+                    long contentEnd = segment.ContentOffsetTick + (end - segment.ProjectStartTick);
                     foreach (OpaqueMidiEventValue opaque in segment.OpaqueEvents.QueryValues(
                         contentStart,
                         contentEnd))
@@ -268,7 +263,7 @@ public sealed partial class MidoraCompiler
                             continue;
                         }
                         long tick = ProjectTick(segment, opaque.Tick);
-                        all.Add(new(
+                        PureMidiChannelModeSystemExclusiveEvent item = new(
                             rootPlan.Root.Id,
                             trackPlan.Track.Id,
                             segment.Id,
@@ -278,24 +273,16 @@ public sealed partial class MidoraCompiler
                             CanonicalEventRole.DirectMidi,
                             opaque.Order,
                             trackPlan.TrackOrder,
-                            opaque.Order));
+                            opaque.Order);
+                        if (tick >= startTick) result.Add(item);
+                        else if (previous is not { } prior || CompareChannelModeSystemExclusive(item, prior) > 0)
+                            previous = item;
                     }
                 }
             }
 
-            all.Sort(CompareChannelModeSystemExclusive);
-            result.AddRange(all.Where(value => value.Tick >= startTick && value.Tick < endTick));
-
-            if (startTick <= 0) continue;
-            PureMidiRootInterval? activeInterval = rootPlan.Intervals
-                .FirstOrDefault(value => value.StartTick < startTick && value.EndTick > startTick);
-            if (activeInterval is null) continue;
-            PureMidiChannelModeSystemExclusiveEvent[] restoreCandidates = all
-                .Where(value => value.Tick >= activeInterval.StartTick && value.Tick < startTick)
-                .ToArray();
-            if (restoreCandidates.Length != 0)
+            if (previous is { } restored)
             {
-                PureMidiChannelModeSystemExclusiveEvent restored = restoreCandidates[^1];
                 result.Add(restored with
                 {
                     Tick = startTick,
@@ -303,7 +290,6 @@ public sealed partial class MidoraCompiler
                 });
             }
         }
-        result.Sort(CompareChannelModeSystemExclusive);
         return result.ToArray();
     }
 
@@ -336,16 +322,17 @@ public sealed partial class MidoraCompiler
 
     private static CanonicalMidiChannelModeSystemExclusiveEvent[]
         MaterializePureMidiChannelModeSystemExclusiveEvents(
-            PureMidiPlan plan,
+            PureMidiChannelModeSystemExclusiveEvent[] modes,
             IReadOnlyDictionary<MidoraId, int> unitByRoot)
     {
+        // The scratch array belongs to this compilation only. Never pin it in
+        // a paged source or publish Root grouping instead of canonical order.
+        Array.Sort(modes, CompareChannelModeSystemExclusive);
         CanonicalMidiChannelModeSystemExclusiveEvent[] result = new
-            CanonicalMidiChannelModeSystemExclusiveEvent[
-                plan.ChannelModeSystemExclusiveEvents.Length];
+            CanonicalMidiChannelModeSystemExclusiveEvent[modes.Length];
         for (int index = 0; index < result.Length; index++)
         {
-            PureMidiChannelModeSystemExclusiveEvent value =
-                plan.ChannelModeSystemExclusiveEvents[index];
+            PureMidiChannelModeSystemExclusiveEvent value = modes[index];
             int unit = unitByRoot[value.RootId];
             byte port = checked((byte)(unit >> 4));
             byte channel = checked((byte)(unit & 15));
@@ -375,261 +362,6 @@ public sealed partial class MidoraCompiler
                 value.SmfEventOrder);
         }
         return result;
-    }
-
-    private static void AppendPureMidiExportCompatibilityDiagnostics(
-        PureMidiPlan plan,
-        CompilationRequest request,
-        long startTick,
-        long endTick,
-        ICollection<CompilerDiagnostic> diagnostics,
-        CancellationToken cancellationToken)
-    {
-        if (request.Purpose != CompilationPurpose.MidiExport)
-        {
-            return;
-        }
-
-        foreach (PureMidiRootPlan rootPlan in plan.Roots)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            // Cross-MTrk ordering loss is impossible when the Root exports one MTrk.
-            // This is also the dominant imported-MIDI case and must not materialize
-            // two compatibility records for every Note in an extreme Track.
-            if (rootPlan.Tracks.Length < 2) continue;
-            using BoundedCanonicalSmfEventSorter sorter = new();
-            foreach (PureMidiTrackPlan trackPlan in rootPlan.Tracks)
-            {
-                foreach (MidiSegment segment in trackPlan.Segments)
-                {
-                    long contentEnd = checked(segment.ContentOffsetTick + segment.LengthTicks);
-                    long segmentEnd = checked(segment.ProjectStartTick + segment.LengthTicks);
-                    foreach (DirectMidiNoteValue note in segment.Notes.QueryValues(
-                        segment.ContentOffsetTick,
-                        contentEnd))
-                    {
-                        if (note.StartTick < segment.ContentOffsetTick || note.StartTick >= contentEnd)
-                        {
-                            continue;
-                        }
-                        long absoluteStart = ProjectTick(segment, note.StartTick);
-                        long absoluteEnd = absoluteStart + Math.Min(segmentEnd - absoluteStart, note.LengthTicks);
-                        Add(
-                            absoluteStart,
-                            MidiMessage.NoteOn(
-                                0,
-                                checked((byte)note.Key),
-                                checked((byte)note.NoteOnVelocity)),
-                            note.Id);
-                        Add(
-                            absoluteEnd,
-                            MidiMessage.NoteOff(
-                                0,
-                                checked((byte)note.Key),
-                                checked((byte)note.NoteOffVelocity)),
-                            note.Id);
-                    }
-                    foreach (DirectMidiChannelEventValue value in segment.ChannelEvents.QueryValues(
-                        segment.ContentOffsetTick,
-                        contentEnd))
-                    {
-                        if (value.Tick < segment.ContentOffsetTick || value.Tick >= contentEnd)
-                        {
-                            continue;
-                        }
-                        long absoluteTick = ProjectTick(segment, value.Tick);
-                        Add(absoluteTick, ToMidiMessage(value, channel: 0), value.Id);
-                    }
-
-                    void Add(long tick, MidiMessage message, MidoraId objectId)
-                    {
-                        if (tick < startTick || tick > endTick)
-                        {
-                            return;
-                        }
-                        sorter.Add(new(
-                            trackPlan.Track.Id,
-                            tick,
-                            0,
-                            0,
-                            message,
-                            CanonicalEventRole.DirectMidi,
-                            trackPlan.TrackOrder,
-                            objectId));
-                    }
-                }
-            }
-
-            long? firstTick = null;
-            long currentTick = long.MinValue;
-            PureMidiCompatibilityTickState tickState = new();
-            foreach (CanonicalSmfTrackChannelEvent value in sorter
-                .ReadPages(cancellationToken)
-                .SelectMany(page => page.Items))
-            {
-                if (value.Tick != currentTick)
-                {
-                    currentTick = value.Tick;
-                    tickState.Reset();
-                }
-                if (!tickState.Add(value.ExportTrackId, value.Message)) continue;
-                firstTick = value.Tick;
-                break;
-            }
-            if (!firstTick.HasValue)
-            {
-                continue;
-            }
-            diagnostics.Add(new(
-                "MIDORA2251",
-                DiagnosticSeverity.Warning,
-                $"MIDI Channel Root '{rootPlan.Root.Name}' has cross-Track same-tick order-sensitive events; the first combination is at tick {firstTick}. SMF players may not preserve Midora's cross-MTrk order.",
-                new(MidiChannelRootId: rootPlan.Root.Id, Tick: firstTick.Value)));
-        }
-    }
-
-    private sealed class PureMidiCompatibilityTickState
-    {
-        private readonly TrackWitness[] _noteOns = new TrackWitness[128];
-        private readonly TrackWitness[] _noteOffs = new TrackWitness[128];
-        private readonly Dictionary<int, StateTargetWitness> _stateTargets = [];
-        private TrackWitness _any;
-        private TrackWitness _channelMode;
-        private TrackWitness _bankProgramOrReset;
-        private TrackWitness _anyNoteOn;
-
-        public void Reset()
-        {
-            _any = default;
-            _channelMode = default;
-            _bankProgramOrReset = default;
-            _anyNoteOn = default;
-            Array.Clear(_noteOns);
-            Array.Clear(_noteOffs);
-            _stateTargets.Clear();
-        }
-
-        public bool Add(MidoraId trackId, MidiMessage message)
-        {
-            bool channelMode = IsChannelModeMessage(message);
-            bool bankProgramOrReset = IsBankProgramOrResetMessage(message);
-            bool noteOn = IsNoteOnMessage(message);
-            bool noteOff = IsNoteOffMessage(message);
-            if (channelMode ? _any.HasOther(trackId) : _channelMode.HasOther(trackId))
-                return true;
-            if (bankProgramOrReset && _anyNoteOn.HasOther(trackId)
-                || noteOn && _bankProgramOrReset.HasOther(trackId))
-            {
-                return true;
-            }
-            if (noteOn && _noteOffs[message.Byte1].HasOther(trackId)
-                || noteOff && _noteOns[message.Byte1].HasOther(trackId))
-            {
-                return true;
-            }
-            if (TryGetDirectStateTarget(message, out int target))
-            {
-                if (!_stateTargets.TryGetValue(target, out StateTargetWitness? witness))
-                {
-                    witness = new();
-                    _stateTargets.Add(target, witness);
-                }
-                if (witness.Add(trackId, message.PackedValue)) return true;
-            }
-
-            _any.Add(trackId);
-            if (channelMode) _channelMode.Add(trackId);
-            if (bankProgramOrReset) _bankProgramOrReset.Add(trackId);
-            if (noteOn)
-            {
-                _anyNoteOn.Add(trackId);
-                _noteOns[message.Byte1].Add(trackId);
-            }
-            if (noteOff) _noteOffs[message.Byte1].Add(trackId);
-            return false;
-        }
-    }
-
-    private struct TrackWitness
-    {
-        private MidoraId _firstTrackId;
-        private bool _hasMultipleTracks;
-
-        public bool HasOther(MidoraId trackId) => _firstTrackId != default
-            && (_hasMultipleTracks || _firstTrackId != trackId);
-
-        public void Add(MidoraId trackId)
-        {
-            if (_firstTrackId == default) _firstTrackId = trackId;
-            else if (_firstTrackId != trackId) _hasMultipleTracks = true;
-        }
-    }
-
-    private sealed class StateTargetWitness
-    {
-        private MidoraId _firstTrackId;
-        private uint _firstValue;
-        private bool _firstTrackHasMultipleValues;
-        private bool _hasMultipleTracks;
-
-        public bool Add(MidoraId trackId, uint value)
-        {
-            if (_firstTrackId == default)
-            {
-                _firstTrackId = trackId;
-                _firstValue = value;
-                return false;
-            }
-            if (_hasMultipleTracks) return value != _firstValue;
-            if (trackId == _firstTrackId)
-            {
-                _firstTrackHasMultipleValues |= value != _firstValue;
-                return false;
-            }
-            if (_firstTrackHasMultipleValues || value != _firstValue) return true;
-            _hasMultipleTracks = true;
-            return false;
-        }
-    }
-
-    private static bool IsNoteOnMessage(MidiMessage value) =>
-        value.MessageType == MidiMessageType.NoteOn && value.Byte2 != 0;
-
-    private static bool IsNoteOffMessage(MidiMessage value) =>
-        value.MessageType == MidiMessageType.NoteOff
-        || value.MessageType == MidiMessageType.NoteOn && value.Byte2 == 0;
-
-    private static bool IsChannelModeMessage(MidiMessage value) =>
-        value.MessageType == MidiMessageType.ControlChange && value.Byte1 >= 120;
-
-    private static bool IsBankProgramOrResetMessage(MidiMessage value) =>
-        value.MessageType == MidiMessageType.ProgramChange
-        || value.MessageType == MidiMessageType.ControlChange
-            && (value.Byte1 is 0 or 32 or 121 || value.Byte1 >= 120);
-
-    private static bool TryGetDirectStateTarget(MidiMessage value, out int target)
-    {
-        switch (value.MessageType)
-        {
-            case MidiMessageType.ControlChange:
-                target = 0x10000 + value.Byte1;
-                return true;
-            case MidiMessageType.ProgramChange:
-                target = 0x20000;
-                return true;
-            case MidiMessageType.PitchWheelChange:
-                target = 0x30000;
-                return true;
-            case MidiMessageType.ChannelPressure:
-                target = 0x40000;
-                return true;
-            case MidiMessageType.PolyphonicKeyPressure:
-                target = 0x50000 + value.Byte1;
-                return true;
-            default:
-                target = 0;
-                return false;
-        }
     }
 
     private static PureMidiRootInterval[] BuildRootIntervals(
@@ -703,18 +435,25 @@ public sealed partial class MidoraCompiler
         PureMidiPlan plan,
         IReadOnlyDictionary<MidoraId, int> unitByRoot)
     {
-        return plan.TrackDescriptors.Select(value =>
+        var result = new CanonicalSmfTrackDescriptor[plan.Roots.Sum(r => r.Tracks.Length)];
+        int index = 0;
+        foreach (var group in plan.Roots)
         {
-            if (!unitByRoot.TryGetValue(value.MidiChannelRootId, out int unit))
+            if (group.Tracks.Length == 0) continue;
+            var root = group.Root;
+            bool routed = unitByRoot.TryGetValue(root.Id, out int unit);
+            if (routed != (root.RoutingMode == MidiChannelRootRoutingMode.Fixed || group.HasParticipatingSegments))
+                throw new InvalidOperationException("Inconsistent MIDI Channel Root allocation in the SMF projection.");
+            CanonicalSmfUnit? address = routed
+                ? new(checked((byte)(unit >> 4)), checked((byte)(unit & 15))) : null;
+            foreach (var track in group.Tracks)
             {
-                return value;
+                result[index++] = new(track.Track.Id, CanonicalSmfTrackKind.PureMidiTrack, track.Track.Name,
+                    address, track.ExportEndTick, root.Id, track.Track.Id, root.ChannelMode, root.Name,
+                    track.RootOrder, track.ArrangementOrder, root.RoutingMode);
             }
-            return value with
-            {
-                ZeroBasedPort = checked((byte)(unit >> 4)),
-                ZeroBasedChannel = checked((byte)(unit & 15))
-            };
-        }).ToArray();
+        }
+        return result;
     }
 
 

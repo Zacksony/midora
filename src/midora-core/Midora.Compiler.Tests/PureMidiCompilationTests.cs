@@ -521,6 +521,64 @@ public sealed class PureMidiCompilationTests
             incremental.ChannelModeSystemExclusiveEvents.ToArray());
     }
 
+    [Fact]
+    public void AutoAddressIsFrozenPerRequestAndDoesNotDependOnDormantFields()
+    {
+        using MidoraProject p = new(480);
+        MidiChannelRoot r = AddRoot(p, 9, MidiChannelMode.Melodic);
+        r.RoutingMode = MidiChannelRootRoutingMode.Auto;
+        PureMidiTrack a = AddTrack(p, r, "A");
+        PureMidiTrack b = AddTrack(p, r, "B");
+        MidiSegment segment = AddSegment(p, a, 110, 10);
+        using MidoraCompiler cache = new();
+        CanonicalCompiledResult Check(HashSet<MidoraId>? ids, bool routed, params long[] ends)
+        {
+            var request = new CompilationRequest { StartTick = 22, EndTick = 96,
+                Purpose = CompilationPurpose.MidiExport, IncludedTrackIds = ids };
+            var change = new ProjectChangeSet();
+            change.TrackIds.Add(a.Id);
+            change.TrackIds.Add(b.Id);
+            var v = cache.CompileIncremental(p, change, request);
+            using MidoraCompiler full = new();
+            var expected = full.CompileFull(p, request);
+            Assert.True(v.IsConsumable, string.Join("\n", v.Diagnostics));
+            Assert.Equal(expected.Fingerprint, v.Fingerprint);
+            Assert.Equal(expected.SmfTracks.ToArray(), v.SmfTracks.ToArray());
+            Assert.Equal(expected.Allocations.ToArray(), v.Allocations.ToArray());
+            Assert.Equal(expected.Events.ToArray(), v.Events.ToArray());
+            Assert.Equal(expected.Statistics, v.Statistics);
+            Assert.Equal(expected.Diagnostics.ToArray(), v.Diagnostics.ToArray());
+            Assert.Equal(routed ? 1 : 0, v.Statistics.AllocatedMidiRootUnitCount);
+            Assert.Equal(ends, v.SmfTracks.ToArray().Select(d => d.EndTick));
+            Assert.All(v.SmfTracks.ToArray(), d => Assert.Equal(
+                routed ? new CanonicalSmfUnit(0, 0) : (CanonicalSmfUnit?)null, d.Unit));
+            return v;
+        }
+        var first = Check(null, false, 0, 0);
+        r.FixedZeroBasedChannel = 1;
+        r.FixedZeroBasedPort = 13;
+        Assert.Equal(first.Fingerprint, Check(null, false, 0, 0).Fingerprint);
+        r.FixedZeroBasedPort = 0;
+        r.FixedZeroBasedChannel = 9;
+        segment.ProjectStartTick = 22;
+        var active = Check(null, true, 10, 0);
+        Check([b.Id], false, 0);
+        var other = AddSegment(p, b, 90, 16);
+        Check([b.Id], true, 74);
+        (p.ArrangementTracks[0], p.ArrangementTracks[1]) = (p.ArrangementTracks[1], p.ArrangementTracks[0]);
+        var reordered = Check(null, true, 74, 10);
+        Assert.Equal(b.Id, reordered.SmfTracks[0].SourceTrackId);
+        b.Segments.Remove(other);
+        segment.ProjectStartTick = 110;
+        var moved = Check(null, false, 0, 0);
+        Assert.NotEqual(first.Fingerprint, moved.Fingerprint);
+        Assert.All(first.SmfTracks.ToArray(), d => Assert.Null(d.Unit));
+        Assert.Equal(a.Id, active.SmfTracks[0].SourceTrackId);
+        Assert.Equal(10, active.SmfTracks[0].EndTick);
+        Assert.NotNull(active.SmfTracks[1].Unit);
+        Assert.Equal(74, reordered.SmfTracks[0].EndTick);
+    }
+
     private static MidiChannelRoot AddRoot(
         MidoraProject project,
         byte fixedChannel,

@@ -73,12 +73,13 @@ public sealed class MidiExportTaskRunner
                 "The frozen MIDI export compilation and output plan modes differ.",
                 nameof(request));
         }
-        if (!request.Compilation.Succeeded)
+        if (!request.Compilation.Succeeded || !request.OutputPlan.Succeeded)
         {
             return new(
                 MidiExportTaskStatus.Failed,
                 request.Compilation.Diagnostics,
-                [],
+                request.OutputPlan.Diagnostics.Select(d => new MidiExportArtifactDiagnostic(
+                    d.SourceKey ?? "", new(d.Code, MidiExportDiagnosticCategory.Encoding, d.Message))).ToArray(),
                 null,
                 null);
         }
@@ -150,7 +151,7 @@ public sealed class MidiExportTaskRunner
                 request.Readme, cancellationToken),
             MidiExportMode.PerPort => MidiExportArtifactBuilder.BuildPorts(
                 request.OutputPlan,
-                compilation.UsedZeroBasedPorts.Select(port => new PortMidiArtifactRequest(
+                compilation.FileLayout.PerPortTargets.Select(port => new PortMidiArtifactRequest(
                     new PortMidiEncodingRequest
                     {
                         CompiledResult = compiled,

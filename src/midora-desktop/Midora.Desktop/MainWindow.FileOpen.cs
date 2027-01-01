@@ -104,6 +104,7 @@ public partial class MainWindow
         Exception? audioFailure = null;
         Exception? handoffWarning = null;
         bool midi = file.Kind == FileOpenKind.Midi;
+        using var source = midi ? new MidiProjectImportService.MidiImportFile(file.FullPath) : null;
         while (true)
         {
             if (!WindowAvailableForFileOpen() || !await RefreshSharedSettingsAsync()
@@ -121,7 +122,7 @@ public partial class MainWindow
                     using var progress = midi ? new DispatcherCoalescingProgress<MidiProjectImportProgress>(
                         Dispatcher, TimeSpan.FromMilliseconds(100),
                         value => _session.ReportTask(task, FormatMidiImportProgress(value), value.Fraction)) : null;
-                    diagnostics = await file.OpenAsync(_session, token, portMap, progress);
+                    diagnostics = await file.OpenAsync(_session, token, portMap, progress, source);
                 }
                 catch (Exception ex) when (_session.Persistence is not null
                     && !ReferenceEquals(previous, _session.Persistence))
@@ -145,7 +146,9 @@ public partial class MainWindow
             if (occupied is not null) return ReportOccupied(occupied);
             if (review is null) return cancelled ? FileOpenOutcome.Cancelled : FileOpenOutcome.Failed;
             if (!WindowAvailableForFileOpen()) return FileOpenOutcome.Busy;
-            portMap = ReviewMidiImportPortMapping(review.SourcePorts);
+            MidiPortMappingDialog dialog = new(review) { Owner = this };
+            if (ShowModalDialog(dialog) != true) return FileOpenOutcome.Cancelled;
+            portMap = dialog.Result;
             if (portMap is null) return FileOpenOutcome.Cancelled;
         }
 

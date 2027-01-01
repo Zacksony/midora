@@ -5,6 +5,7 @@ using System.Windows.Input;
 using Midora.Application;
 using Midora.MidiExport;
 using Midora.Domain;
+using Midora.OutputPlanning;
 
 namespace Midora.Desktop;
 
@@ -12,7 +13,8 @@ public partial class MidiExportDialog : Window
 {
     public MidiExportDialog(
         MidoraProject project,
-        string? initialDirectory)
+        string? initialDirectory,
+        string? currentProjectPath = null)
     {
         ArgumentNullException.ThrowIfNull(project);
         InitializeComponent();
@@ -26,7 +28,23 @@ public partial class MidiExportDialog : Window
         WarningsCheck.IsChecked = false;
         SelectedTracksCheck.IsChecked = false;
         TrackRows = TrackSelectionRow.ForExport(project);
+        var names = InitialReleaseOutputNaming.PlanWholeProjectMidi(
+            project.Metadata.ProjectName, Path.GetFileNameWithoutExtension(currentProjectPath), includeReadme: false);
+        string? name = names.Targets.FirstOrDefault()?.FileName;
+        ModeBox.SelectionChanged += (_, _) => ShowTarget();
+        OutputDirectoryBox.TextChanged += (_, _) => ShowTarget();
         OutputDirectoryBox.Text = initialDirectory ?? string.Empty;
+        ShowTarget();
+
+        void ShowTarget()
+        {
+            string directory = OutputDirectoryBox.Text;
+            string? path = ModeBox.SelectedItem is MidiExportMode.WholeProject && name is not null
+                ? Path.Join(directory, name) : null;
+            TargetPath.Visibility = path is null ? Visibility.Collapsed : Visibility.Visible;
+            TargetPath.Text = path;
+            TargetPath.ToolTip = path;
+        }
         DataContext = this;
     }
 
@@ -51,36 +69,34 @@ public partial class MidiExportDialog : Window
         if (dialog.Pick(this)) OutputDirectoryBox.Text = dialog.FileName;
     }
 
-    private void OnModeChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
-    {
-        if (RoutingBox is not null)
-        {
-            RoutingBox.IsEnabled = ModeBox.SelectedItem is not MidiExportMode.PerPort;
-        }
-    }
-
     private void OnReviewClick(object sender, RoutedEventArgs e)
     {
+        if (TryFreezeOptions()) DialogResult = true;
+    }
+
+    internal bool TryFreezeOptions()
+    {
+        Options = null;
         ValidationText.Text = string.Empty;
-        if (!Directory.Exists(OutputDirectoryBox.Text))
+        if (!Path.IsPathFullyQualified(OutputDirectoryBox.Text))
         {
-            ValidationText.Text = "Select an existing output directory.";
-            return;
+            ValidationText.Text = "Enter the full path of an output directory.";
+            return false;
         }
         if (!long.TryParse(StartTickBox.Text, NumberStyles.None, CultureInfo.InvariantCulture, out long start)
             || start < 0)
         {
             ValidationText.Text = "Start tick must be a non-negative integer.";
-            return;
+            return false;
         }
         long? end = null;
         if (!string.IsNullOrWhiteSpace(EndTickBox.Text))
         {
             if (!long.TryParse(EndTickBox.Text, NumberStyles.None, CultureInfo.InvariantCulture, out long parsed)
-                || parsed <= start)
+                || parsed < start)
             {
-                ValidationText.Text = "End tick must be an integer greater than the start tick.";
-                return;
+                ValidationText.Text = "End tick must be an integer at or after the start tick.";
+                return false;
             }
             end = parsed;
         }
@@ -90,20 +106,18 @@ public partial class MidiExportDialog : Window
         if (selectedTrackIds is { Count: 0 })
         {
             ValidationText.Text = "Check at least one Track, or disable explicit Track selection.";
-            return;
+            return false;
         }
         Options = new(
             (MidiExportMode)ModeBox.SelectedItem,
-            ModeBox.SelectedItem is MidiExportMode.PerPort
-                ? MidiExportRoutingStrategy.Preserve
-                : (MidiExportRoutingStrategy)RoutingBox.SelectedItem,
+            (MidiExportRoutingStrategy)RoutingBox.SelectedItem,
             OutputDirectoryBox.Text,
             start,
             end,
             ReadmeCheck.IsChecked == true,
             WarningsCheck.IsChecked == true,
             SelectedTrackIds: selectedTrackIds);
-        DialogResult = true;
+        return true;
     }
 
     private void OnCancelClick(object sender, RoutedEventArgs e) => DialogResult = false;

@@ -59,6 +59,12 @@ public sealed class LogicalCompiledMemoryOracleTests
         CanonicalCompiledResult result = compiler.CompileFull(fixture.Project, request);
         if (range) CheckRangeBeforeBend(result);
         if (result.IsConsumable) CheckBoundaryWheels(result);
+        if (scenario == "mixed")
+        {
+            // §23.12.3: the preceding Logical track occupies position zero.
+            Assert.Equal(new[] { 1, 2 }, result.SmfTracks.ToArray().Select(d => d.SourceTrackOrder));
+            Assert.All(result.SmfTracks.ToArray(), d => Assert.Equal(new CanonicalSmfUnit(2, 3), d.Unit));
+        }
         Assert.Equal(LogicalCompiledMemoryOracle.Expected(scenario, range), LogicalCompiledMemoryOracle.Digest(result));
     }
 
@@ -188,14 +194,16 @@ internal static class LogicalCompiledMemoryOracle
         ("complex", false) => "868e3ed830c537823e8656fae88428fe5ded27fce040813dd9fc18d1d8749394",
         ("complex", true) => "e3622fb75d9616f51cbde8f6a897a24fe5fd36782058727cada6a3b49fb89284",
         ("invalid", false) => "56de5a4705156aeb30e378ada00f59e530305bb007dd5da4a9951a0df5c2fade",
-        ("mixed", false) => "d30cd0b7f4c799e698d52f11feb1f527fefd20c659f0c972e8a2d55b63a1a030",
-        ("mixed", true) => "8a736956d14114865088ba15f7aa91b0287ce340c262b34fd0f53bff79968f85",
+        // GP8: Unit is optional as a pair, not two physical fields. Only the
+        // mixed descriptors and their fingerprints changed; see GP8 evidence.
+        ("mixed", false) => "cc41b0336675c97042e3845e517241f6633b8ca8b41220f1267d89aecaeb0070",
+        ("mixed", true) => "d633486e0f4d569d2f11b354f654388fdb43bcfc4dedf3ac987b82541f95ef29",
         _ => throw new ArgumentOutOfRangeException(nameof(scenario))
     };
 
     public static string ExpectedConsumer(bool range) => range
-        ? "9090c607d5e7a6d72d228f195396321bc7f4fc0cd8d7cab33875f6565c23007e"
-        : "0baf1bbfce0e19a60abb2b884140e35f2ad1342661dc42389d347691f636a62a";
+        ? "8f30dff21d38aa1391b161d6d7b1ff5b4bd92a640ff13c18c1e7c50dc1b79fa5"
+        : "420d5b4662873d7f49187301f0a45df089bdd0b8bc14899216c74a6c54d311c8";
 
     public sealed record Fixture(MidoraProject Project, LogicalTrack Track, Segment Segment) : IDisposable
     {

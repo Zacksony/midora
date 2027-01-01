@@ -221,12 +221,30 @@ public sealed class MidiExportEncodingBoundaryTests
         Assert.Empty(Directory.GetDirectories(directory.Root));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BlankNameUsesFrozenArrangementPositionEvenForAnUnassignedMember(bool routed)
+    {
+        var descriptor = new CanonicalSmfTrackDescriptor(new(1), CanonicalSmfTrackKind.PureMidiTrack,
+            "  ", routed ? new(2, 3) : null, 0, new(2), new(1), MidiChannelRootName: "Root",
+            MidiChannelRootOrder: 0, SourceTrackOrder: 5);
+        var result = CanonicalMidiFileExporter.EncodeWholeProject(new()
+        {
+            CompiledResult = Synthetic(0, [descriptor]), LogicalTracks = [], ConductorTrackName = "Test"
+        });
+        Assert.True(result.Succeeded);
+        var track = StandardMidiFile.ParseType0Or1(result.FileBytes).Tracks[1];
+        Assert.Equal("MIDI Track 6", Encoding.UTF8.GetString(track.Events.Single(e =>
+            e.Kind == StandardMidiFileEventKind.Meta && e.Type == StandardMidiFile.TrackNameMetaType).Data.Span));
+    }
+
     [Fact]
     public async Task DeferredPagedCanonicalFailureIsNotMisreportedAsAnIoFailure()
     {
         using TestDirectory directory = new();
         var descriptor = new CanonicalSmfTrackDescriptor(new(1), CanonicalSmfTrackKind.PureMidiTrack,
-            "Bad Page", 0, 0, 100, new(2), new(1));
+            "Bad Page", new(0, 0), 100, new(2), new(1));
         var compiled = Synthetic(100, [descriptor], new FailingPageSource());
         Assert.True(compiled.HasPagedEvents);
         var result = await new MidiExportTaskRunner().ExecuteAsync(new()
@@ -245,7 +263,7 @@ public sealed class MidiExportEncodingBoundaryTests
     public void TrackCountFailsDuringPreparationWithoutEnumeratingPages()
     {
         var descriptors = Enumerable.Range(1, ushort.MaxValue).Select(i =>
-            new CanonicalSmfTrackDescriptor(new(i), CanonicalSmfTrackKind.PureMidiTrack, "Track", 0, 0, 0,
+            new CanonicalSmfTrackDescriptor(new(i), CanonicalSmfTrackKind.PureMidiTrack, "Track", new(0, 0), 0,
                 new(100_000), new(i))).ToArray();
         var result = Encode(Synthetic(0, descriptors, new FailingPageSource()));
         Assert.False(result.Succeeded);
@@ -338,7 +356,8 @@ public sealed class MidiExportEncodingBoundaryTests
     private static MidiExportEncodingResult Encode(CanonicalCompiledResult result) => CanonicalMidiFileExporter.EncodeWholeProject(new()
         { CompiledResult = result, ConductorTrackName = "Song", LogicalTracks = [] });
     private static MidiExportCompilationResult Wrap(CanonicalCompiledResult result) =>
-        new(MidiExportMode.WholeProject, MidiExportRoutingStrategy.Preserve, "Song", result, [], [], []);
+        new(MidiExportMode.WholeProject, MidiExportRoutingStrategy.Preserve, "Song", result, [], [],
+            new(result.SmfTracks, new HashSet<MidiExportChannelUnit>()));
     private static CanonicalCompiledResult Synthetic(long endTick, CanonicalSmfTrackDescriptor[]? descriptors = null,
         ICanonicalMidiEventPageSource? pages = null) => new(192,
             new(new CompilationRequest { Purpose = CompilationPurpose.MidiExport, EndTick = endTick },

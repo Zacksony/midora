@@ -30,10 +30,12 @@ public static class DesktopMidiExportService
         string? currentProjectPath,
         string? createdWithSoftwareVersion,
         string? lastSavedWithSoftwareVersion,
-        DesktopMidiExportOptions options)
+        DesktopMidiExportOptions options,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(project);
         ArgumentNullException.ThrowIfNull(options);
+        cancellationToken.ThrowIfCancellationRequested();
         using MidoraCompiler compiler = new();
         MidiExportCompilationResult compilation = new MidiExportCompilationCoordinator(compiler).Compile(new()
         {
@@ -44,24 +46,14 @@ public static class DesktopMidiExportService
             EndTick = options.EndTick,
             SelectedTrackIds = options.SelectedTrackIds,
             TreatWarningsAsErrors = options.TreatWarningsAsErrors
-        });
+        }, cancellationToken);
 
         string? currentStem = currentProjectPath is null
             ? null
             : Path.GetFileNameWithoutExtension(currentProjectPath);
-        MidiExportFrozenOutputPlan plan = options.Mode switch
-        {
-            MidiExportMode.WholeProject => MidiExportOutputPlanner.PlanWholeProject(
-                options.OutputDirectory,
-                project.Metadata.ProjectName,
-                currentStem,
-                options.IncludeReadme),
-            MidiExportMode.PerPort => MidiExportOutputPlanner.PlanPorts(
-                options.OutputDirectory,
-                compilation.UsedZeroBasedPorts.Select(port => port + 1),
-                options.IncludeReadme),
-            _ => throw new ArgumentOutOfRangeException(nameof(options))
-        };
+        cancellationToken.ThrowIfCancellationRequested();
+        MidiExportFrozenOutputPlan plan = MidiExportOutputPlanner.PlanCompilation(
+            compilation, options.OutputDirectory, project.Metadata.ProjectName, currentStem, options.IncludeReadme);
 
         MidiExportReadmeRequest? readme = null;
         if (options.IncludeReadme && compilation.Succeeded && plan.Succeeded)
@@ -79,7 +71,8 @@ public static class DesktopMidiExportService
                 createdWithSoftwareVersion ?? MidoraSoftwareVersion.InformationalVersion,
                 lastSavedWithSoftwareVersion ?? MidoraSoftwareVersion.InformationalVersion,
                 MidoraSoftwareVersion.InformationalVersion,
-                DateTimeOffset.UtcNow);
+                DateTimeOffset.UtcNow,
+                cancellationToken);
         }
 
         return new()

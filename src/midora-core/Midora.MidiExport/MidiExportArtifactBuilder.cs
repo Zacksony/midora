@@ -1,5 +1,5 @@
 using System.Collections.ObjectModel;
-using System.Globalization;
+using Midora.OutputPlanning;
 
 namespace Midora.MidiExport;
 
@@ -30,8 +30,7 @@ public sealed class MidiExportArtifactBuildResult
 
 public static class MidiExportArtifactBuilder
 {
-    private const string WholeProjectSourceKey = "whole-project-midi";
-    private const string PortSourceKeyPrefix = "port:";
+    private const string WholeProjectSourceKey = InitialReleaseOutputNaming.WholeProjectMidiSourceKey;
     private const string ReadmeSourceKey = "readme";
 
     public static MidiExportArtifactBuildResult BuildWholeProject(
@@ -57,20 +56,20 @@ public static class MidiExportArtifactBuilder
         RequireMode(plan, MidiExportMode.PerPort);
         ArgumentNullException.ThrowIfNull(requests);
         List<(string SourceKey, MidiExportEncodingResult Result)> encoded = [];
-        HashSet<byte> ports = [];
+        HashSet<byte?> ports = [];
         foreach (PortMidiArtifactRequest request in requests)
         {
             ArgumentNullException.ThrowIfNull(request);
             ArgumentNullException.ThrowIfNull(request.EncodingRequest);
-            byte port = request.EncodingRequest.ZeroBasedOriginalPort;
+            byte? port = request.EncodingRequest.ZeroBasedOriginalPort;
             if (!ports.Add(port))
             {
                 throw new ArgumentException(
-                    $"Duplicate Per-Port MIDI artifact request for Port {port + 1}.",
+                    $"Duplicate Per-Port MIDI artifact request for {MidiExportFileLayout.SourceKey(port)}.",
                     nameof(requests));
             }
             encoded.Add((
-                PortSourceKeyPrefix + (port + 1).ToString("D2", CultureInfo.InvariantCulture),
+                MidiExportFileLayout.SourceKey(port),
                 CanonicalMidiFileExporter.EncodePort(request.EncodingRequest, cancellationToken)));
         }
         return Complete(plan, encoded, readmeRequest);

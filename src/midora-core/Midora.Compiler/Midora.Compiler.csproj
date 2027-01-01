@@ -17,6 +17,7 @@
     <InternalsVisibleTo Include="Midora.Compiler.Tests" />
     <InternalsVisibleTo Include="Midora.Playback" />
     <InternalsVisibleTo Include="Midora.Playback.Tests" />
+    <InternalsVisibleTo Include="Midora.MidiExport" />
     <InternalsVisibleTo Include="Midora.MidiExport.Tests" />
   </ItemGroup>
   <Target Name="RemoveLegacyMappingReferencePack" BeforeTargets="PrepareForBuild">

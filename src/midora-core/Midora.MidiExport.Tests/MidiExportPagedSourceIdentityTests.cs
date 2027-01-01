@@ -47,11 +47,8 @@ public sealed class MidiExportPagedSourceIdentityTests
             Assert.All(parsed.Tracks, track =>
             {
                 Assert.Equal(0, track.EndTick);
-                // GP2: no rendered music, restoration or cleanup on an empty range.
-                // GP8a / GAP-SRS20 separately removes exporter-only send initialization
-                // for unallocated Auto tracks. It is not part of the canonical stream.
-                Assert.DoesNotContain(track.Events, e => e.Kind == StandardMidiFileEventKind.ChannelVoice
-                    && !IsControl(e, 91, 0) && !IsControl(e, 93, 0));
+                Assert.DoesNotContain(track.Events, e => e.Kind != StandardMidiFileEventKind.Meta
+                    || e.Type == StandardMidiFile.MidiPortMetaType);
             });
         }
     }

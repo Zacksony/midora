@@ -22,7 +22,10 @@ public sealed record MidiExportTrackSnapshot(
     int ProjectDisplayOrder,
     string DisplayName,
     bool Participates,
-    string? ExclusionReason);
+    string? ExclusionReason)
+{
+    public bool IsUnassigned { get; init; }
+}
 
 public sealed class MidiExportCompilationResult
 {
@@ -33,7 +36,8 @@ public sealed class MidiExportCompilationResult
         CanonicalCompiledResult compiledResult,
         MidiExportLogicalTrackLayout[] layouts,
         MidiExportTrackSnapshot[] tracks,
-        byte[] usedZeroBasedPorts)
+        MidiExportFileLayout fileLayout,
+        CompilerDiagnosticList? fileDiagnostics = null)
     {
         Mode = mode;
         Routing = routing;
@@ -41,18 +45,25 @@ public sealed class MidiExportCompilationResult
         CompiledResult = compiledResult;
         Layouts = Array.AsReadOnly(layouts);
         Tracks = Array.AsReadOnly(tracks);
-        UsedZeroBasedPorts = Array.AsReadOnly(usedZeroBasedPorts);
+        FileLayout = fileLayout;
+        Diagnostics = fileDiagnostics ?? compiledResult.Diagnostics;
+        BlockedByWarnings = compiledResult.FailureStage == CompilationFailureStage.WarningPolicy
+            || compiledResult.IsConsumable && compiledResult.Context.TreatWarningsAsErrors
+            && CompilerDiagnosticList.CountSeverity(Diagnostics, DiagnosticSeverity.Warning) != 0;
     }
 
-    public bool Succeeded => CompiledResult.IsConsumable && !CompiledResult.IsPartial;
+    public bool BlockedByWarnings { get; }
+    public bool Succeeded => CompiledResult.IsConsumable && !CompiledResult.IsPartial && !BlockedByWarnings;
     public MidiExportMode Mode { get; }
     public MidiExportRoutingStrategy Routing { get; }
     public string ConductorTrackName { get; }
     public CanonicalCompiledResult CompiledResult { get; }
     public ReadOnlyCollection<MidiExportLogicalTrackLayout> Layouts { get; }
     public ReadOnlyCollection<MidiExportTrackSnapshot> Tracks { get; }
-    public ReadOnlyCollection<byte> UsedZeroBasedPorts { get; }
-    public ICompilerDiagnosticSequence Diagnostics => CompiledResult.Diagnostics;
+    internal MidiExportFileLayout FileLayout { get; }
+    public ReadOnlyCollection<byte> UsedZeroBasedPorts => FileLayout.UsedPorts;
+    public string? UnassignedArchiveSourceKey => FileLayout.ArchiveKey(Mode);
+    public ICompilerDiagnosticSequence Diagnostics { get; }
 }
 
 public sealed class MidiExportCompilationCoordinator
@@ -64,10 +75,14 @@ public sealed class MidiExportCompilationCoordinator
         _compiler = compiler ?? throw new ArgumentNullException(nameof(compiler));
     }
 
-    public MidiExportCompilationResult Compile(MidiExportCompilationRequest request)
+    public MidiExportCompilationResult Compile(MidiExportCompilationRequest request) =>
+        Compile(request, CancellationToken.None);
+
+    public MidiExportCompilationResult Compile(MidiExportCompilationRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(request.Project);
+        if (!Enum.IsDefined(request.Routing)) throw new ArgumentOutOfRangeException(nameof(request.Routing));
         if (!Enum.IsDefined(request.Mode))
             throw new ArgumentOutOfRangeException(nameof(request.Mode));
         if (request.StartTick < 0 || request.EndTick < request.StartTick)
@@ -75,8 +90,10 @@ public sealed class MidiExportCompilationCoordinator
             throw new ArgumentOutOfRangeException(nameof(request), "The MIDI export range is invalid.");
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         HashSet<MidoraId>? selected = request.SelectedTrackIds?.ToHashSet();
         LogicalTrack[] logicalTracks = request.Project.LogicalTracksInArrangementOrder().ToArray();
+        SmfExportPreflight preflight = new(CanonicalMidiFileExporter.Initialization);
         CanonicalCompiledResult compiled = _compiler.CompileFull(
             request.Project,
             new CompilationRequest
@@ -85,8 +102,9 @@ public sealed class MidiExportCompilationCoordinator
                 StartTick = request.StartTick,
                 EndTick = request.EndTick,
                 IncludedTrackIds = selected,
-                TreatWarningsAsErrors = request.TreatWarningsAsErrors
-            });
+                TreatWarningsAsErrors = request.TreatWarningsAsErrors,
+                FilePreflight = preflight
+            }, cancellationToken);
 
         HashSet<MidoraId> instrumentIds = request.Project.EventInstruments
             .Select(instrument => instrument.Id)
@@ -94,28 +112,43 @@ public sealed class MidiExportCompilationCoordinator
         List<MidiExportTrackSnapshot> trackSnapshots = [];
         List<MidiExportLogicalTrackLayout> layouts = [];
         Dictionary<MidoraId, HashSet<MidiExportChannelUnit>> unitsByTrack = [];
-        HashSet<byte> portSet = [];
+        HashSet<MidiExportChannelUnit> logicalUnits = [];
+        HashSet<MidoraId> pureIds = [];
+        foreach (var descriptor in compiled.SmfTracks)
+            if (descriptor.Kind == CanonicalSmfTrackKind.PureMidiTrack) pureIds.Add(descriptor.ExportTrackId);
         foreach (ChannelUnitAllocation allocation in compiled.Allocations)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (!unitsByTrack.TryGetValue(allocation.TrackId, out var units))
                 unitsByTrack[allocation.TrackId] = units = [];
             units.Add(new(allocation.ZeroBasedPort, allocation.ZeroBasedChannel));
         }
-        foreach (CanonicalMidiEvent value in compiled.EnumerateResidentAndLogicalEvents())
+        foreach (CanonicalMidiEvent value in compiled.EnumerateResidentAndLogicalEvents(cancellationToken))
         {
+            if (MidiExportFileLayout.IsPure(value, pureIds)) continue;
             if (!unitsByTrack.TryGetValue(value.Source.TrackId, out var units))
                 unitsByTrack[value.Source.TrackId] = units = [];
             units.Add(new(value.ZeroBasedPort, value.ZeroBasedChannel));
-            portSet.Add(value.ZeroBasedPort);
+            logicalUnits.Add(new(value.ZeroBasedPort, value.ZeroBasedChannel));
         }
+        // Strict compiler rejection does not expose events. Only the file
+        // inventory survives for Review; every execution path remains blocked.
+        if (preflight.BlockedLogicalUnits is { } blocked)
+            foreach (var unit in blocked) logicalUnits.Add(new(unit.ZeroBasedPort, unit.ZeroBasedChannel));
+        var files = new MidiExportFileLayout(preflight.BlockedTracks ?? compiled.SmfTracks, logicalUnits);
+        Dictionary<MidoraId, int> order = [];
+        int position = 0;
+        foreach (var track in request.Project.ArrangementTracks)
+            order.TryAdd(track.TrackId, ++position);
         for (int index = 0; index < logicalTracks.Length; index++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             LogicalTrack track = logicalTracks[index];
             bool selectedForTask = selected is null || selected.Contains(track.Id);
             MidoraId? instrumentId = request.Project.ResolveEventInstrumentDefinitionId(track);
             bool bound = instrumentId.HasValue && instrumentIds.Contains(instrumentId.Value);
             bool participates = selectedForTask && bound;
-            int projectDisplayOrder = index + 1;
+            int projectDisplayOrder = order[track.Id];
             string displayName = InitialReleaseOutputNaming.GetLogicalTrackDisplayName(
                 track.Name,
                 projectDisplayOrder);
@@ -152,20 +185,19 @@ public sealed class MidiExportCompilationCoordinator
         PureMidiTrack[] pureTracks = request.Project.PureMidiTracksInArrangementOrder().ToArray();
         for (int index = 0; index < pureTracks.Length; index++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             PureMidiTrack track = pureTracks[index];
             bool participates = selected is null || selected.Contains(track.Id);
             trackSnapshots.Add(new(
                 track.Id,
                 track.Id.ToString(),
-                logicalTracks.Length + index + 1,
-                string.IsNullOrWhiteSpace(track.Name) ? $"MIDI Track {index + 1}" : track.Name,
+                order[track.Id],
+                MidiExportFileLayout.PureTrackName(track.Name, order[track.Id]),
                 participates,
-                participates ? null : "Not selected"));
+                participates ? null : "Not selected") { IsUnassigned = files.IsUnassigned(track.Id) });
         }
 
-        foreach (CanonicalSmfTrackDescriptor value in compiled.SmfTracks)
-            if (value.Kind == CanonicalSmfTrackKind.PureMidiTrack) portSet.Add(value.ZeroBasedPort);
-        byte[] usedPorts = portSet.Order().ToArray();
+        trackSnapshots.Sort((a, b) => a.ProjectDisplayOrder.CompareTo(b.ProjectDisplayOrder));
         return new(
             request.Mode,
             request.Routing,
@@ -174,6 +206,7 @@ public sealed class MidiExportCompilationCoordinator
             compiled,
             layouts.ToArray(),
             trackSnapshots.ToArray(),
-            usedPorts);
+            files,
+            preflight.FileDiagnostics);
     }
 }

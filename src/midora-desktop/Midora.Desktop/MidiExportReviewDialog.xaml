@@ -1,0 +1,111 @@
+<Window x:Class="Midora.Desktop.MidiExportReviewDialog" Title="Review MIDI Export"
+        FontFamily="{StaticResource Font.UI}"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
+        xmlns:ui="clr-namespace:Midora.Desktop.Presentation.Controls;assembly=Midora.Desktop.Presentation"
+        Width="820" Height="590" MinWidth="680" MinHeight="460"
+        Background="{StaticResource Brush.Surface.0}" WindowStyle="None"
+        ResizeMode="CanResizeWithGrip" WindowStartupLocation="CenterOwner"
+        ShowInTaskbar="False" UseLayoutRounding="True" SnapsToDevicePixels="True">
+  <Window.Resources>
+    <BooleanToVisibilityConverter x:Key="ReviewBooleanVisibility"/>
+  </Window.Resources>
+  <shell:WindowChrome.WindowChrome>
+    <shell:WindowChrome CaptionHeight="36" CornerRadius="0" GlassFrameThickness="0"
+                        ResizeBorderThickness="6" UseAeroCaptionButtons="False"/>
+  </shell:WindowChrome.WindowChrome>
+  <Border BorderBrush="{StaticResource Brush.Border.Strong}" BorderThickness="1">
+    <Grid>
+      <Grid.RowDefinitions>
+        <RowDefinition Height="36"/>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="*"/>
+        <RowDefinition x:Name="DiagnosticHeight" Height="1.4*"/>
+        <RowDefinition Height="Auto"/>
+      </Grid.RowDefinitions>
+      <Grid Background="{StaticResource Brush.Black}" MouseLeftButtonDown="OnTitleMouseLeftButtonDown">
+        <TextBlock Margin="11,0,44,0" VerticalAlignment="Center" FontWeight="SemiBold" Text="{Binding Title, RelativeSource={RelativeSource AncestorType={x:Type Window}}}" TextTrimming="CharacterEllipsis"/>
+        <Button Width="46" Height="36" HorizontalAlignment="Right" Style="{StaticResource Button.Caption.Close}" Click="OnCancelClick"><ui:FluentIcon Style="{StaticResource Icon.WindowControl}" Data="{StaticResource WindowControl.Close}"/></Button>
+      </Grid>
+      <TextBlock x:Name="Summary" Grid.Row="1" TextWrapping="Wrap" Margin="14,12" FontWeight="SemiBold"/>
+      <Grid Grid.Row="2" Margin="12,0">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/><ColumnDefinition x:Name="ArchiveWidth" Width="0.8*"/>
+        </Grid.ColumnDefinitions>
+        <DockPanel>
+          <TextBlock DockPanel.Dock="Top" Style="{StaticResource Text.Overline}" Margin="2,0,2,6" Text="OUTPUT FILES"/>
+          <ListBox x:Name="OutputList" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <StackPanel>
+                  <TextBlock Text="{Binding FullPath}" TextWrapping="Wrap"/>
+                  <TextBlock Style="{StaticResource Text.Caption}" Foreground="{StaticResource Brush.Warning}" Text="Existing file · overwrite required">
+                    <TextBlock.Visibility>
+                      <Binding Path="ExistedAtFreeze" Converter="{StaticResource ReviewBooleanVisibility}"/>
+                    </TextBlock.Visibility>
+                  </TextBlock>
+                </StackPanel>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </DockPanel>
+        <DockPanel x:Name="ArchivePanel" Grid.Column="1" Margin="10,0,0,0">
+          <TextBlock DockPanel.Dock="Top" Style="{StaticResource Text.Overline}" Margin="2,0,2,6" Text="UNASSIGNED AUTO TRACKS"/>
+          <TextBlock x:Name="ArchiveDescription" DockPanel.Dock="Top" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="2,0,2,6"/>
+          <ListBox x:Name="ArchiveList" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                   ScrollViewer.CanContentScroll="True" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <TextBlock TextWrapping="Wrap"><Run Text="{Binding ProjectDisplayOrder, Mode=OneWay}"/><Run Text=".  "/><Run Text="{Binding DisplayName, Mode=OneWay}"/></TextBlock>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </DockPanel>
+      </Grid>
+      <DockPanel x:Name="DiagnosticPanel" Grid.Row="3" Margin="12,10,12,0">
+        <DockPanel DockPanel.Dock="Top" Margin="2,0,2,6">
+          <Button DockPanel.Dock="Right" x:Name="GoButton" Content="Go to Source" Click="OnGoToSource"/>
+          <StackPanel x:Name="Paging" DockPanel.Dock="Right" Orientation="Horizontal" Margin="0,0,8,0">
+            <Button x:Name="PreviousButton" Content="Previous" Click="OnPage"/>
+            <Button x:Name="NextButton" Content="Next" Click="OnPage" Margin="6,0,0,0"/>
+          </StackPanel>
+          <TextBlock x:Name="DiagnosticHeader" Style="{StaticResource Text.Overline}" VerticalAlignment="Center"/>
+        </DockPanel>
+        <ListBox x:Name="DiagnosticList" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                 ScrollViewer.CanContentScroll="True" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                 SelectionChanged="OnSelected" MouseDoubleClick="OnDoubleClick">
+          <ListBox.ItemTemplate>
+            <DataTemplate>
+              <StackPanel>
+                <TextBlock FontWeight="SemiBold">
+                  <TextBlock.Style>
+                    <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Caption}">
+                      <Setter Property="Foreground" Value="{StaticResource Brush.Info}"/>
+                      <Style.Triggers>
+                        <DataTrigger Binding="{Binding Severity}" Value="Warning"><Setter Property="Foreground" Value="{StaticResource Brush.Warning}"/></DataTrigger>
+                        <DataTrigger Binding="{Binding Severity}" Value="Error"><Setter Property="Foreground" Value="{StaticResource Brush.Red.Hover}"/></DataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </TextBlock.Style>
+                  <Run Text="{Binding Severity, Mode=OneWay}"/><Run Text="  ·  "/><Run Text="{Binding Code, Mode=OneWay}"/>
+                </TextBlock>
+                <TextBlock Text="{Binding Message}" TextWrapping="Wrap"/>
+              </StackPanel>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+      </DockPanel>
+      <Border Grid.Row="4" Margin="0,12,0,0" Padding="12,10" Background="{StaticResource Brush.Surface.1}" BorderBrush="{StaticResource Brush.Border}" BorderThickness="0,1,0,0">
+        <DockPanel>
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+            <Button Style="{StaticResource Button.Dialog.Cancel}" Content="Cancel" Margin="0,0,6,0" Click="OnCancelClick"/>
+            <Button x:Name="StartButton" Style="{StaticResource Button.Dialog.Confirm}" Content="Start Export" Click="OnStart"/>
+          </StackPanel>
+          <CheckBox x:Name="OverwriteBox" Content="Overwrite all listed existing files" VerticalAlignment="Center"
+                    Checked="OnAuthorization" Unchecked="OnAuthorization"/>
+        </DockPanel>
+      </Border>
+    </Grid>
+  </Border>
+</Window>

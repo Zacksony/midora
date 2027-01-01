@@ -84,10 +84,15 @@ internal sealed record FileOpenRequest
 
     internal async Task<IReadOnlyList<MidiProjectImportDiagnostic>?> OpenAsync(
         DesktopSessionController session, CancellationToken token,
-        IReadOnlyDictionary<byte, byte>? portMap = null, IProgress<MidiProjectImportProgress>? progress = null)
+        IReadOnlyDictionary<byte, byte>? portMap = null, IProgress<MidiProjectImportProgress>? progress = null,
+        MidiProjectImportService.MidiImportFile? source = null)
     {
         if (Kind == FileOpenKind.Midi)
-            return await session.ImportMidiAsNewProjectAsync(FullPath, portMap, token, progress);
+        {
+            if (source is null) return await session.ImportMidiAsNewProjectAsync(FullPath, portMap, token, progress);
+            if (source.SourcePath != FullPath) throw new ArgumentException("Wrong import source.", nameof(source));
+            return await session.ContinueMidiImportAsync(source, portMap, token, progress);
+        }
         await session.OpenProjectAsync(FullPath, cancellationToken: token);
         return null;
     }

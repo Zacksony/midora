@@ -1484,6 +1484,32 @@ public sealed class DesktopSessionControllerTests
     }
 
     [Fact]
+    public async Task MidiExportWarningNavigatesToProjectTickAndSharedMemberNotConductor()
+    {
+        await using DesktopSessionController session = new();
+        await session.CreateProjectAsync(new NewProjectCreationRequest
+        {
+            ProjectName = "MIDI review", PersistenceMode = NewProjectPersistenceMode.CreateUnsaved
+        });
+        session.Execute(ProjectDomainEditCommands.CreatePureMidiTrackWithNewRoot("A"));
+        var root = session.Project!.MidiChannelRoots.Single();
+        session.Execute(ProjectDomainEditCommands.CreatePureMidiTrack(root.Id, "B"));
+        var tracks = session.Project.PureMidiTracksInArrangementOrder().ToArray();
+        for (int i = 0; i < 2; i++)
+        {
+            var diagnostic = DiagnosticProjection.FromCompiler(new("MIDORA2251", DiagnosticSeverity.Warning,
+                "Two MIDI tracks", new(Tick: 22, MidiChannelRootId: root.Id,
+                    PureMidiTrackId: i == 0 ? default : tracks[i].Id)));
+            session.NavigateToDiagnostic(diagnostic);
+            var workspace = Assert.IsType<TimelineWorkspaceViewModel>(session.ActiveWorkspace);
+            Assert.True(workspace.IsArrangement);
+            Assert.Equal(22L, workspace.EditCursorTick);
+            Assert.Equal(tracks[i].Id, workspace.SelectedArrangementTrackId);
+            Assert.Contains("Tick 22", diagnostic.Source);
+        }
+    }
+
+    [Fact]
     public async Task InvalidPitchDiagnosticNavigationUsesSafeLaneAndDoesNotCrash()
     {
         await using DesktopSessionController session = new();
