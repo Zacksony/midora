@@ -40,15 +40,15 @@
 
 [25 组实现差异](maintenance/srs-consistency.md#实现差异)的原始反例、负责步骤与验收条件见 [GP 逐项对照](Midora-Correctness-2026-12-30/README.md#coverage)。不改变项目格式，不重开已验收批次。
 
-## 当前：EP 播放收尾
+## EP 播放 · 合并批已验收
 
-- **待人工 5 项**：[UAT-EP-09.a～d、09.g](Midora-Editing-and-Playback-2026-12-21/19-Batch-VI-Verification.md#uat)。依次为长曲结束与停止、前置命令与零帧、提示、等负载多轨、钢琴卷帘纯音高。09.f 和 09.h 已通过，不重复；正式试听通过不包含纯音高。
+- **[UAT-EP-09 合并批 7/7 通过](Midora-Editing-and-Playback-2026-12-21/19-Batch-VI-Verification.md#uat)**。2027-01-01 用户补充确认 09.a～d、09.g 此前已通过；09.f、09.h 已于 2026-12-29 通过。当前无需补验。
 - **延期 5 项**：[VI-f1/f2 监听与 VI-g/h/i 连续循环和交接](Midora-Editing-and-Playback-2026-12-21/17-Batch-VI-Implementation-Plan.md#deferred)，对应 [09.e、10.a～d](Midora-Editing-and-Playback-2026-12-21/19-Batch-VI-Verification.md#uat-deferred)。不阻塞收尾、未取消、无恢复日期。**条件未触发**：[VI-a3](Midora-Editing-and-Playback-2026-12-21/23-Batch-VI-a2.md#cold-stop)，不是待验或延期。
 - **观察，不作根因结论**：[VI-e §12](Midora-Editing-and-Playback-2026-12-21/30-Batch-VI-e.md#completion) 三次一般供给欠载均恢复，原始延迟未定。[DX2 §3.4](Midora-Editing-and-Playback-2026-12-21/31-DX2-Stopped-Output.md) 主线程排队可能抵消设备节省；不是继续预载的批准。首段预生成、预编译和整会话持有的边界见 [Q-AUD32](Midora-Editing-and-Playback-2026-12-21/28-Batch-VI-d0.md#follow-up)。
 
 ## 接下来可选：回到阶段 D
 
-[EP 的非延期项优先](Midora-Editing-and-Playback-2026-12-21/README.md)。[TRACK 交接](Midora-Next-Development-Requirements-2026-09-11/execution/00-Execution-Plan.md#track-handoff) 后，不重开 OPEN 和 TRACK，不预定其余 D 主题顺序。
+[EP](Midora-Editing-and-Playback-2026-12-21/README.md) 非延期项已验收。[TRACK 交接](Midora-Next-Development-Requirements-2026-09-11/execution/00-Execution-Plan.md#track-handoff) 后，不重开 OPEN 和 TRACK，不预定其余 D 主题顺序。
 
 - [R10 连续跟随、R11 琴键染色](Midora-Next-Development-Requirements-2026-09-11/execution/08-Playback-Follow-and-Key-Highlights.md)：各自先做性能实验，各自判定。
 - [R03、R08、R09、R02](Midora-Next-Development-Requirements-2026-09-11/execution/09-Window-Menus-and-Effects.md)：窗口可暂缓（Win10 虚拟机不算实机）；菜单图标等用户选型；快捷键先查冲突；动效须等正式发布且稳定。
