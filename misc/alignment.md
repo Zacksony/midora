@@ -8,7 +8,7 @@
 
 按[同步清单](maintenance/README.md#srs-sync)登记已确认但未同步的要求。待决定的问题在原任务页回答；仅实现偏离现行规格的缺陷在[实现差异](maintenance/srs-consistency.md#实现差异)或对应任务页跟踪，不靠修改规格关闭。补齐时把记录移到下方“已衔接”，保留确认来源、日期和条款去向。
 
-当前无待同步事项。
+**2027-01-01 · ORD｜已确认但未同步。** [方案 C](Midora-Same-Tick-Order-2027-01-01/README.md#confirmed)、[首轮 12 项](Midora-Same-Tick-Order-2027-01-01/02-Decisions.md#round1)及[补充 4 项](Midora-Same-Tick-Order-2027-01-01/02-Decisions.md#round2)均已确认。纯 MIDI 保留导入原序，编辑时安排新落点，已有完整 Inst. 确实换 Tick 也重新定位，三种 List 按各自源语义展示。补充明确旧普通控制反序时仍可提前 PC、坐标盖写占第一处、散点冲突局部保序、后续独立命令读取已提交序号；[区分结构复制与散点编辑](Midora-Same-Tick-Order-2027-01-01/01-Plan.md#review)。仅规划；获实施指令后按 [ORD0 对照](Midora-Same-Tick-Order-2027-01-01/01-Plan.md#srs) 在产品改动前补 §23.6、23.14.3、§8.55.4、§18.2.7～8、§20.4/6、00/22 和有关 ADR。不授权全局重排、改碰撞算法或升版。
 
 ## 已衔接
 

@@ -4,6 +4,14 @@
 
 同一字母或数字在不同计划中会重复。先认编号前缀，再读最后一次明确修订；**计划表、工程实测、用户签收、正式发布是四件事**。查正式要求仍回到 [SRS](Midora-SRS-Initial-Release-v0.1/00-Table-of-Contents-and-Document-Control.md)。规格差异见[衔接说明](alignment.md)和[本轮决策单](maintenance/srs-consistency.md)（[已定 Q-SRS01～28 总览](maintenance/srs-consistency.md#决策进度) · [22～25 数值与输出](maintenance/srs-consistency.md#已确认的双入口与导出边界) · [26 无通道空轨](maintenance/srs-consistency.md#q-srs26) · [27～28 轨尾与消息回读](maintenance/srs-consistency.md#已确认的轨尾与回读决定) · [实现差异](maintenance/srs-consistency.md#实现差异)）。
 
+## ORD：纯 MIDI 同 Tick 编辑顺序与三种钢琴卷帘 List
+
+[方案 C 与 CW 前置条件](Midora-Same-Tick-Order-2027-01-01/README.md) · [ORD0～4 与静态核对](Midora-Same-Tick-Order-2027-01-01/01-Plan.md#steps) · [Q-ORD01～12 原答](Midora-Same-Tick-Order-2027-01-01/02-Decisions.md#round1) · [Q-ORD13～16 原答](Midora-Same-Tick-Order-2027-01-01/02-Decisions.md#round2) · [Tick 768 复现、工程门与 UAT-ORD-01～02](Midora-Same-Tick-Order-2027-01-01/03-Verification.md)。16 项均已确认，尚未实施；ORD 独立阻塞 CW 的实施，不改变 CW 自己的任务编号和取舍。
+
+## CW：编曲工作流与项目管理
+
+[草稿第 1～49 行 → CW-01～31](Midora-Composition-Workflow-2027-01-01/README.md#coverage) · [批次与依赖](Midora-Composition-Workflow-2027-01-01/README.md#order) · [Q-CW01～27、42 具体问题及原答区](Midora-Composition-Workflow-2027-01-01/06-Decisions.md#start) · [工程与人工验收草案](Midora-Composition-Workflow-2027-01-01/07-Verification.md)。CW1～CW7 共 29 条拟议任务；[CW8、CW9 已取消](Midora-Composition-Workflow-2027-01-01/06-Decisions.md#cw-cancelled)。
+
 ## GP：编译、播放与 MIDI 文件正确性
 
 [阶段与依赖](Midora-Correctness-2026-12-30/README.md#order) · [GAP-SRS01～25、PM-01～04 逐项去向](Midora-Correctness-2026-12-30/README.md#coverage) · [工程验证和证据](Midora-Correctness-2026-12-30/09-Verification.md) · [UAT-GP-01～05](Midora-Correctness-2026-12-30/10-Acceptance.md)。GP 是实施计划；原始差异、复现和用户回答仍分别保存在 SRS 决策单和 PM 调查页。

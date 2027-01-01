@@ -2,7 +2,15 @@
 
 [文档入口](README.md) · [按需求查证](workstreams.md) · [规格衔接](alignment.md)
 
-核对至 **2027-01-01，GP1～GP8 工程复验及五批人工验收均已通过**。这里只写影响接续的变化。实际开工范围、实窗、实时音频、外部样本及发布仍需当次明确授权。
+核对至 **2027-01-01，先处理 ORD，再进入 CW；GP1～GP8 工程复验及五批人工验收均已通过**。这里只写影响接续的变化。实际开工范围、实窗、实时音频、外部样本及发布仍需当次明确授权。
+
+## ORD 同 Tick 顺序与三种钢琴卷帘 List · 阻塞 CW
+
+[方案 C](Midora-Same-Tick-Order-2027-01-01/README.md#confirmed) 与 [Q-ORD01～16](Midora-Same-Tick-Order-2027-01-01/02-Decisions.md#start) 全部确认，当前无待答项。下一步收到实施指令后从 [ORD0](Midora-Same-Tick-Order-2027-01-01/01-Plan.md#ord0) 开始，先固定[联合反例](Midora-Same-Tick-Order-2027-01-01/03-Verification.md#cases)并同步[规格与设计](alignment.md#srs-pending)。[ORD0～4 与解除条件](Midora-Same-Tick-Order-2027-01-01/README.md#order)独立于 CW；未实施、未[验收](Midora-Same-Tick-Order-2027-01-01/03-Verification.md#uat)。
+
+## CW 编曲工作流 · 规划待答
+
+用户指定的草稿“待办”第 1～49 行已列入 [CW-01～31](Midora-Composition-Workflow-2027-01-01/README.md#coverage)。按[批次建议](Midora-Composition-Workflow-2027-01-01/README.md#order)，可先答 [Q-CW01、02.a、02.b](Midora-Composition-Workflow-2027-01-01/06-Decisions.md#q-cw01) 确定第一批的画后选择、Inst. 空白点击与模板标尺行为。[CW8、CW9 已取消](Midora-Composition-Workflow-2027-01-01/06-Decisions.md#cw-cancelled)；保留 CW1～CW7 共 29 条，待答范围为 Q-CW01～27 和[补充 Q-CW42（拖动标尺手柄时的滚轮方向）](Midora-Composition-Workflow-2027-01-01/06-Decisions.md#q-cw42)。尚未启动产品实施、规格修订或人工验收。原阶段 D 的选择和延期项不变。
 
 ## GP 正确性修复 · GP1～GP8 已验收
 
