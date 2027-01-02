@@ -120,11 +120,27 @@ public sealed class BoundedDirectMidiAppendTests
         f.Document.ExecutePrepared(edit);
         AssertEquivalent(changes, original, f.Current, [new(first), only]);
         var copy = f.Current.Notes.CreateObjectSource().GetByOrdinal(original.Notes.Count);
-        Assert.Equal(notes.GetByOrdinal(2) with { Id = only, StartTick = 20, Key = 62 }, copy);
+        // ORD05: the old key-127 note ends at 20 with order 7. The copied
+        // attack may not reuse order 4 before it; its untouched tail keeps 5.
+        Assert.Equal(7, notes.GetByOrdinal(3).NoteOffOrder);
+        Assert.Equal(notes.GetByOrdinal(2) with { Id = only, StartTick = 20, Key = 62, NoteOnOrder = 8 }, copy);
         f.Document.Undo();
         Assert.Same(original, f.Current);
         f.Document.Redo();
         Assert.Equal(copy, f.Current.Notes.CreateObjectSource().GetByOrdinal(original.Notes.Count));
+    }
+
+    [Fact]
+    public void CtrlDragKeepsBothNumbersWhenTheDestinationEndpointsAreVacant()
+    {
+        using var f = new Fixture(paged: true);
+        var original = f.Current;
+        var note = original.Notes.CreateObjectSource().GetByOrdinal(2);
+        using var edit = f.Document.PrepareEdit(DuplicateDirectMidiNotes(original.Id, [note.Id], 11, 1));
+        var id = Assert.Single(edit.PreparedSelection!.ResultSelectionIds);
+        f.Document.ExecutePrepared(edit);
+        var copy = f.Current.Notes.CreateObjectSource().GetByOrdinal(original.Notes.Count);
+        Assert.Equal(note with { Id = id, StartTick = 21, Key = 62 }, copy);
     }
 
     [Fact]

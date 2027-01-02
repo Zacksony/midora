@@ -283,6 +283,28 @@ public sealed class DirectMidiNoteObjectSource : ITimelineObjectSource<DirectMid
     public long SourceRevision => _source.SourceRevision;
     public int PageCapacity => _source.PageCapacity;
     public DirectMidiNoteValue GetByOrdinal(int ordinal) => _source.GetByOrdinal(ordinal);
+    internal bool HasOrdinalStream => _paged is IPureMidiNoteOrdinalSource;
+    internal IEnumerable<DirectMidiNoteValue> ReadOrdinals(CancellationToken token)
+    {
+        int cursor = 0;
+        if (_paged is IPureMidiNoteOrdinalSource packed)
+        {
+            int index = 0;
+            foreach (var value in packed.ReadNoteOrdinals(token))
+            {
+                if (!_source.MapSourceValue(index++, value, out int ordinal, out var mapped)) continue;
+                if (ordinal != cursor++) throw new InvalidDataException("The MIDI Note source changed its slot order.");
+                yield return mapped;
+            }
+            if (index != _paged.NoteCount) throw new InvalidDataException("The MIDI Note source omitted a page.");
+        }
+        for (; cursor < Count; cursor++)
+        {
+            if ((cursor & 255) == 0) token.ThrowIfCancellationRequested();
+            yield return GetByOrdinal(cursor);
+        }
+    }
+
     internal int VisibleBeforeSourceIndex(int sourceIndex) => _source.VisibleBeforeSourceIndex(sourceIndex);
     internal int SourceIndexForVisibleOrdinal(int visibleOrdinal) => _source.SourceIndexForVisibleOrdinal(visibleOrdinal);
     internal IEnumerable<DirectMidiNoteSourceMatch> QueryByIds(IReadOnlySet<MidoraId> ids)

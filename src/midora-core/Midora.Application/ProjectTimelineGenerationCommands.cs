@@ -15,8 +15,8 @@ public static partial class ProjectDomainEditCommands
             options.ValidateValues();
             using var program = options.Compile();
             var segment = FindMidiSegment(project, segmentId).Segment;
-            long order = GetGenerationOrderStart(segment);
-            return PrepareBoundedDirectMidiNoteAppend(project, segmentId, firstId => Values(firstId));
+            long order = GetGenerationOrderStart(segment, options.MaximumCandidates * 2L);
+            return PrepareBoundedDirectMidiNoteAppend(project, segmentId, Values, generated: true);
             IEnumerable<DirectMidiNoteValue> Values(long nextId)
             {
                 foreach (var value in GenerateNotes(options, program, generation))
@@ -158,7 +158,7 @@ public static partial class ProjectDomainEditCommands
             if (!Enum.IsDefined(kind) || kind is DirectMidiChannelEventKind.NoteOn or DirectMidiChannelEventKind.NoteOff
                 || laneData1 is < 0 or > 127) throw new ArgumentOutOfRangeException(nameof(kind));
             using var program = options.Compile();
-            long order = GetGenerationOrderStart(FindMidiSegment(project, segmentId).Segment);
+            long order = GetGenerationOrderStart(FindMidiSegment(project, segmentId).Segment, options.MaximumCandidates);
             return PrepareBoundedDirectMidiEventAppend(project, segmentId, firstId => Values(firstId));
             IEnumerable<DirectMidiChannelEventValue> Values(long nextId)
             {
@@ -278,7 +278,7 @@ public static partial class ProjectDomainEditCommands
         };
     }
 
-    private static long GetGenerationOrderStart(MidiSegment segment)
+    private static long GetGenerationOrderStart(MidiSegment segment, long reserved)
     {
         var scope = BulkEditPreparationContext.Current!;
         long maximum = -1, read = 0;
@@ -303,7 +303,9 @@ public static partial class ProjectDomainEditCommands
             maximum = Math.Max(maximum, opaque.GetByOrdinal(i).Order);
         }
         scope.Checkpoint(total, total, TimelineEditPreparationPhase.Planning, 0, 0.05);
-        return checked(maximum + 1);
+        // Preserve the established sequence seed when representable.
+        // A distant saturated tick cannot exhaust this tick's order space.
+        return maximum <= long.MaxValue - reserved ? maximum + 1 : 0;
     }
 
     private sealed class GenerationProgress(IProgress<TimelineEditPreparationProgress>? destination)

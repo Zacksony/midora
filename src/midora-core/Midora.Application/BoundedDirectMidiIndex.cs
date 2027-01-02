@@ -695,8 +695,8 @@ internal sealed class BoundedDirectMidiIndex<T> where T : unmanaged
         public PendingPages(BoundedDirectMidiIndex<T> owner, BoundedEditResources resources,
             ImmutableList<Leaf>.Builder destination, CancellationToken token)
         {
-            _owner = owner; _store = new(resources); _destination = destination; _token = token;
-            if (owner._ordinal is not null) _deletedStore = new(resources);
+            _owner = owner; _store = new(resources, indexFile: true); _destination = destination; _token = token;
+            if (owner._ordinal is not null) _deletedStore = new(resources, indexFile: true);
         }
         public void Add(T value)
         {

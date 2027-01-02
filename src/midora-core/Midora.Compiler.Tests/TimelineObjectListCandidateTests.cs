@@ -24,6 +24,8 @@ public sealed class TimelineObjectListCandidateTests
                 original.EnumerateListCandidates(end).OrderBy(value => value.Id));
             Assert.Equal(edited.EnumerateAll().Where(value => value.StartTick < end).OrderBy(value => value.Id),
                 edited.EnumerateListCandidates(end).OrderBy(value => value.Id));
+            Assert.Equal(originalValues.Index().Where(item => item.Item.StartTick < end), original.EnumerateListEntries(end));
+            Assert.Equal(edited.EnumerateAll().Index().Where(item => item.Item.StartTick < end), edited.EnumerateListEntries(end));
         }
     }
 
@@ -40,8 +42,57 @@ public sealed class TimelineObjectListCandidateTests
         for (int i = 1799; i >= 0; i -= 47) voice.Events.RemoveAt(i);
         var snapshot = voice.Events.CreateQuerySnapshot();
         foreach (long end in new long[] { 0, 1, 16, 149, 2000, long.MaxValue })
+        {
             Assert.Equal(snapshot.EnumerateAll().Where(value => value.Tick < end).OrderBy(value => value.Id),
                 snapshot.EnumerateListCandidates(end).OrderBy(value => value.Id));
+            Assert.Equal(snapshot.EnumerateAll().Index().Where(item => item.Item.Tick < end), snapshot.EnumerateListEntries(end));
+        }
+    }
+
+    [Fact]
+    public void OverlayCanMoveIntoAnOtherwiseSkippedPrefixWithoutPerObjectBaseReads()
+    {
+        using MidoraProject project = new(192);
+        Segment segment = new(project);
+        // Prime relative to the sequence leaf size; one matching leaf spans two source pages.
+        var source = new CountedNotes(Enumerable.Range(0, 4096)
+            .Select(i => new LogicalNoteSnapshotValue(project.AllocateStableId(), i < 128 ? 1 : 50000 + i, 4, i % 128, 100)).ToArray());
+        segment.Notes.AdoptSource(project, source);
+        var original = segment.Notes.CreateQuerySnapshot();
+        segment.Notes[4001].StartTick = 0;
+        segment.Notes[3].StartTick = 88;
+        var moved = segment.Notes.CreateQuerySnapshot();
+        segment.Notes[4001].StartTick = 54001;
+        var reverted = segment.Notes.CreateQuerySnapshot();
+        source.Reads = 0;
+        Assert.Empty(original.EnumerateListEntries(1));
+        Assert.Equal(0, source.Reads);
+        var first = Assert.Single(moved.EnumerateListEntries(1));
+        Assert.Equal(4001, first.Ordinal);
+        Assert.Equal(0, first.Value.StartTick);
+        Assert.Empty(reverted.EnumerateListEntries(1));
+        Assert.InRange(source.Reads, 0, 6);
+        source.Reads = 0;
+        Assert.Equal(Enumerable.Range(0, 128).Except([3]).Append(4001),
+            moved.EnumerateListEntries(2).Select(pair => pair.Ordinal));
+        Assert.InRange(source.Reads, 2, 6);
+        Assert.Equal(Enumerable.Range(0, 128), original.EnumerateListEntries(2).Select(pair => pair.Ordinal));
+    }
+
+    private sealed class CountedNotes(LogicalNoteSnapshotValue[] source) : IImmutableTimelineValueSource<LogicalNoteSnapshotValue>
+    {
+        public int Count => source.Length;
+        public int Reads { get; set; }
+        public int PageCapacity => 83;
+        public LogicalNoteSnapshotValue this[int index] { get { Reads++; return source[index]; } }
+        public ReadOnlyMemory<LogicalNoteSnapshotValue> ReadPage(int pageIndex)
+        {
+            Reads++;
+            int at = pageIndex * PageCapacity;
+            return source.AsMemory(at, Math.Min(source.Length - at, PageCapacity));
+        }
+        public IEnumerator<LogicalNoteSnapshotValue> GetEnumerator() => source.AsEnumerable().GetEnumerator();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     [Fact]
@@ -60,9 +111,12 @@ public sealed class TimelineObjectListCandidateTests
                 original.EnumerateListCandidates(end).OrderBy(value => value.Id));
             Assert.Equal(edited.EnumerateAll().Where(value => value.Tick < end).OrderBy(value => value.Id),
                 edited.EnumerateListCandidates(end).OrderBy(value => value.Id));
+            Assert.Equal(values.Index().Where(item => item.Item.Tick < end), original.EnumerateListEntries(end));
+            Assert.Equal(edited.EnumerateAll().Index().Where(item => item.Item.Tick < end), edited.EnumerateListEntries(end));
         }
         using CancellationTokenSource cancel = new(); cancel.Cancel();
         Assert.ThrowsAny<OperationCanceledException>(() => edited.EnumerateListCandidates(long.MaxValue, cancel.Token).ToArray());
+        Assert.ThrowsAny<OperationCanceledException>(() => edited.EnumerateListEntries(long.MaxValue, cancel.Token).ToArray());
         Assert.Equal(edited.Count, edited.EnumerateListCandidates(long.MaxValue).Count());
     }
 }

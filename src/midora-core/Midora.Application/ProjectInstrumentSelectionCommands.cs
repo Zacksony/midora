@@ -35,19 +35,27 @@ public static partial class ProjectDomainEditCommands
 
         return new SequentialProjectEditCommand("Create instrument change",
         [
-            _ => ReserveInstrumentChangeOrder(segmentId, tick),
             _ => Command("Set Bank MSB", project => PrepareBoundedDirectMidiEventLine(project, segmentId,
-                DirectMidiChannelEventKind.ControlChange, 0, [new(tick, 0, address.BankMsb)])),
+                DirectMidiChannelEventKind.ControlChange, 0, [new(tick, 0, address.BankMsb)], deferToInstrument: true)),
             _ => Command("Set Bank LSB", project => PrepareBoundedDirectMidiEventLine(project, segmentId,
-                DirectMidiChannelEventKind.ControlChange, 32, [new(tick, 32, address.BankLsb)])),
+                DirectMidiChannelEventKind.ControlChange, 32, [new(tick, 32, address.BankLsb)], deferToInstrument: true)),
             _ => Command("Set Program", project => PrepareBoundedDirectMidiEventLine(project, segmentId,
-                DirectMidiChannelEventKind.ProgramChange, 0, [new(tick, address.Program, 0)])),
+                DirectMidiChannelEventKind.ProgramChange, 0, [new(tick, address.Program, 0)], deferToInstrument: true)),
             _ => Command("Order instrument members", project =>
             {
-                var members = ResolveMidiInstrumentMembers(FindMidiSegment(project, segmentId).Segment, tick);
-                return PrepareBoundedDirectMidiEventTransform(project, segmentId, members,
-                    _ => value => value with { Order = value.Kind == DirectMidiChannelEventKind.ProgramChange
-                        ? 2 : value.Data1 == 0 ? 0 : 1 }, BoundedEventCollisionMode.None);
+                using var scope = BulkEditPreparationContext.Enter(project: project);
+                var location = FindMidiSegment(project, segmentId);
+                var segment = location.Segment;
+                var members = ResolveMidiInstrumentMembers(segment, tick);
+                var selected = segment.ChannelEvents.CreateQuerySnapshot().QueryValues(tick, tick + 1)
+                    .Where(value => members.Contains(value.Id))
+                    .Select(value => DirectMidiPlacement.Item.Event(value, tick, DirectMidiPlacement.Placement.Instrument));
+                var changes = PureMidiTrackChange(location.Track.Id);
+                var revised = DirectMidiPlacement.Arrange(project, segment, segment, changes, scope, selected);
+                return ReferenceEquals(revised, segment)
+                    ? Prepared(false, changes, _ => { }, _ => { })
+                    : ProjectTimelineOwnerRootReplacement.PrepareDirectMidiSegment(project, location.Track,
+                        segment, revised, changes);
             }),
             _ => Command("Link instrument members", project =>
             {

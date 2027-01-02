@@ -1426,7 +1426,7 @@ public sealed class PureMidiContentPackDecodedCache : IDisposable
         PureMidiContentPack owner,
         int pageIndex,
         int decodedByteCount,
-        Func<object> factory,
+        Func<PureMidiContentPack, int, object> factory,
         out bool cacheHit,
         CancellationToken cancellationToken = default)
     {
@@ -1475,7 +1475,7 @@ public sealed class PureMidiContentPackDecodedCache : IDisposable
             // blocking an unrelated UI range query in another Track. The producer is
             // deliberately not canceled by an individual waiter: another raster/audio
             // consumer may already share this single-flight decode.
-            object value = factory();
+            object value = factory(owner, pageIndex);
             long retainedByteCount = value switch
             {
                 OpaqueMidiEventValue[] opaque => checked(24L + opaque.LongLength * Unsafe.SizeOf<OpaqueMidiEventValue>()
@@ -1785,12 +1785,13 @@ public sealed partial class PureMidiContentPack : IDisposable
         CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        PageDescriptor descriptor = _pages[pageIndex];
+        // Do not close over the page on every warm scalar read. Page
+        // descriptors are immutable and the miss path already knows the key.
         object result = _decodedCache.GetOrAdd(
             this,
             pageIndex,
-            descriptor.DecodedByteCount,
-            () => DecodeStoredPage(pageIndex, descriptor),
+            _pages[pageIndex].DecodedByteCount,
+            static (pack, index) => pack.DecodeStoredPage(index, pack._pages[index]),
             out bool cacheHit,
             cancellationToken);
         if (cacheHit) Interlocked.Increment(ref _pageCacheHitCount);
@@ -2199,6 +2200,7 @@ public sealed partial class PureMidiContentPack : IDisposable
         IPureMidiContentRangeFingerprintSource,
         IPureMidiCachedContentSource,
         IPureMidiNoteSelectionSource,
+        IPureMidiNoteOrdinalSource,
         IPureMidiNoteExclusionAwareSource,
         IPureMidiContentPackSegmentSource
     {
@@ -2745,6 +2747,19 @@ public sealed partial class PureMidiContentPack : IDisposable
             return true;
         }
 
+        public IEnumerable<DirectMidiNoteValue> ReadNoteOrdinals(CancellationToken token)
+        {
+            foreach (var page in _notePages)
+            {
+                var notes = (DirectMidiNoteValue[])_owner.GetDecodedPage(page.Index, token);
+                for (int i = 0; i < notes.Length; ++i)
+                {
+                    if ((i & 255) == 0) token.ThrowIfCancellationRequested();
+                    yield return notes[i];
+                }
+            }
+        }
+
         public DirectMidiNoteValue GetNote(int index)
         {
             PageDescriptor page = FindPage(_notePages, index);
@@ -2823,29 +2838,26 @@ public sealed partial class PureMidiContentPack : IDisposable
         {
             ArgumentNullException.ThrowIfNull(keys);
             if (keys.Count == 0) yield break;
-            Dictionary<long, HashSet<int>> keysByTick = keys
-                .GroupBy(static key => key.Tick)
-                .ToDictionary(
-                    static group => group.Key,
-                    static group => group.Select(static key => key.Key).ToHashSet());
-            long[] sortedTicks = keysByTick.Keys.Order().ToArray();
+            // The caller already has the exact (tick, key) set. Only build
+            // the sorted clock here, not a second dictionary and a HashSet
+            // per tick. Input often comes from an already sorted target run.
+            var sortedTicks = SortedClocks(keys, static key => key.Tick, out int length);
             foreach (PageDescriptor page in _noteOnEndpointPages)
             {
-                if (!MayContainRequestedTick(page, sortedTicks)) continue;
+                int tickIndex = Array.BinarySearch(sortedTicks, 0, length, page.MinimumTick);
+                if (tickIndex < 0) tickIndex = ~tickIndex;
+                if (tickIndex == length || sortedTicks[tickIndex] > page.MaximumTick) continue;
                 DirectMidiNoteValue[] values =
                     (DirectMidiNoteValue[])_owner.GetDecodedPage(page.Index);
-                int tickIndex = Array.BinarySearch(sortedTicks, page.MinimumTick);
-                if (tickIndex < 0) tickIndex = ~tickIndex;
-                while (tickIndex < sortedTicks.Length
-                    && sortedTicks[tickIndex] <= page.MaximumTick)
+                while (tickIndex < length && sortedTicks[tickIndex] <= page.MaximumTick)
                 {
                     long tick = sortedTicks[tickIndex++];
-                    HashSet<int> requestedKeys = keysByTick[tick];
+                    while (tickIndex < length && sortedTicks[tickIndex] == tick) tickIndex++;
                     int index = LowerBoundNote(new(values), tick, noteOn: true);
                     while (index < values.Length && values[index].StartTick == tick)
                     {
                         DirectMidiNoteValue value = values[index++];
-                        if (requestedKeys.Contains(value.Key))
+                        if (keys.Contains(new(tick, value.Key)))
                         {
                             // Endpoint pages are ordered by tick rather than source
                             // ordinal. Note collision resolution never removes an
@@ -2883,10 +2895,10 @@ public sealed partial class PureMidiContentPack : IDisposable
         {
             ArgumentNullException.ThrowIfNull(keys);
             if (keys.Count == 0) yield break;
-            long[] sortedTicks = keys.Select(static key => key.Tick).Distinct().Order().ToArray();
+            var sortedTicks = SortedClocks(keys, static key => key.Tick, out int length);
             foreach (PageDescriptor page in _channelPages)
             {
-                if (!MayContainRequestedTick(page, sortedTicks)) continue;
+                if (!MayContainRequestedTick(page, sortedTicks, length)) continue;
                 DirectMidiChannelEventValue[] values =
                     (DirectMidiChannelEventValue[])_owner.GetDecodedPage(page.Index);
                 for (int index = 0; index < values.Length; index++)
@@ -3335,13 +3347,31 @@ public sealed partial class PureMidiContentPack : IDisposable
                 && sortedIds[low].CompareTo(page.MaximumId) <= 0;
         }
 
+        private static long[] SortedClocks<TKey>(IReadOnlySet<TKey> keys, Func<TKey, long> clock, out int length)
+        {
+            var ticks = new long[keys.Count];
+            length = 0;
+            bool sorted = true;
+            foreach (var key in keys)
+            {
+                long tick = clock(key);
+                if (length > 0 && ticks[length - 1] == tick) continue;
+                if (length > 0 && ticks[length - 1] > tick) sorted = false;
+                ticks[length++] = tick;
+            }
+            // Remaining duplicates are harmless for page exclusion. The
+            // note lookup consumes each consecutive group exactly once.
+            if (!sorted) Array.Sort(ticks, 0, length);
+            return ticks;
+        }
+
         private static bool MayContainRequestedTick(
             PageDescriptor page,
-            long[] sortedTicks)
+            long[] sortedTicks, int length)
         {
-            int low = Array.BinarySearch(sortedTicks, page.MinimumTick);
+            int low = Array.BinarySearch(sortedTicks, 0, length, page.MinimumTick);
             if (low < 0) low = ~low;
-            return low < sortedTicks.Length && sortedTicks[low] <= page.MaximumTick;
+            return low < length && sortedTicks[low] <= page.MaximumTick;
         }
 
         private static int LowerBoundNote(

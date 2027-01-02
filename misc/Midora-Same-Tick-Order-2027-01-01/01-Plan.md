@@ -1,6 +1,8 @@
 # ORD｜分步实施计划与影响面
 
-[专题入口](README.md) · [决策单](02-Decisions.md#start) · [验证与验收](03-Verification.md#gates) · [规格衔接](../alignment.md#srs-pending)
+[专题入口](README.md) · [决策单](02-Decisions.md#start) · [验证与验收](03-Verification.md#gates) · [规格衔接](../alignment.md#srs-pending) · [实现与实测](04-Implementation.md)
+
+本页保留开工时的实施方案与验收条件。标注“改前”的代码证据来自 `84d2743`；链接用于定位当前文件，不代表旧分支仍在执行。最终行为以各主管 SRS 和 [17 项决定](02-Decisions.md#start)为准。
 
 <a id="steps"></a>
 
@@ -16,17 +18,17 @@
 
 **范围界限。** 纯 MIDI 仅对本轨被编辑的位置安排新顺序。不同轨道同 Root 仍先按 Arrangement 轨道序；后轨的 PC 即使排在自己最前，也不能让前轨同刻的音换音色。段边界、生命周期、恢复、生成初始化和导出专用前缀按既有规则，不作为可重新定位的旧对象。纯 MIDI 不折叠为逻辑目标；不改逻辑映射、预滚、Loop、监听或 BASS，不新建全局排序开关。
 
-下列均为**拟实施、未开始**。技术方案服从决策单最终答案；代码入口对照 `042a15e`，不承诺继续使用原来的类划分。
+下列是开工时的操作清单，原始代码入口对照 `042a15e`，不代表最终类划分。已按确认答复连续实施，详见[分阶段结果和复核](04-Implementation.md)。
 
 <a id="review"></a>
 
 ## 两轮决策合并与交叉核对 · 2027-01-01
 
-以下以[首轮 01～12](02-Decisions.md#round1)和[补充 13～16](02-Decisions.md#round2)的逐题原答为准。代码证据来自静态核对；[可执行预期](03-Verification.md#cases)尚未实测。没有新增待答项。
+以下以[首轮 01～12](02-Decisions.md#round1)、[补充 13～16](02-Decisions.md#round2)和[实测补决 17](02-Decisions.md#q-ord17)的逐题原答为准。下文保留开工时的静态核对（代码链接定位到同名文件，实施前内容以 `84d2743` 为准）；[可执行预期](03-Verification.md#cases)对应[实现与实测](04-Implementation.md)。没有新增待答项。
 
 | 顺序 | 判断 | 处理与边界 |
 |---|---|---|
-| 1 · 冻结 | 这次操作要改谁，碰撞后谁还在？ | 按命令原有规则先冻结选择、目标、表达式、随机输入及碰撞的比较依据。按身份指定某行和按坐标写入未指定行的动作分开。被淘汰的项不占位置。不得用新序号反选赢家（[16](02-Decisions.md#q-ord16)）。 |
+| 1 · 冻结 | 这次操作要改谁，碰撞后谁还在？ | 按命令原有规则先冻结选择、目标、表达式、随机输入及碰撞的比较依据。按身份指定某行和按坐标写入未指定行的动作分开。被淘汰的项不占位置。没有专门赢家规则的直接编辑，两名新来者按[命令前实际先后](02-Decisions.md#q-ord17)比较，音符留先、点留后。不得用新序号反选赢家（[16](02-Decisions.md#q-ord16)）。 |
 | 2 · 分流 | 结构整体搬运，还是独立新落点？ | 结构走 09，保留旧演奏；普通对象看 04、05，音符两端分别看最终 Tick。完整 Inst. 另走 07；换 Tick 且关联完整才重新定位已有整组，成员留在原位只改值不重排。 |
 | 3 · 留位 | 旧位置不变，是否有多个同目标？ | 直接点名的值编辑不产生新位置。未指定身份的坐标盖写按 [14](02-Decisions.md#q-ord14) 占第一条旧消息的**执行位置**，对命中的重复只保留一个结果；拖入、换目标、外来粘贴不继承旧位置。 |
 | 4 · 排新组 | 多条独立消息同时到达？ | 08 先保同一来源时刻一起搬来的内部顺序，再处理不同原 Tick 的依赖。若要求形成环，[15](02-Decisions.md#q-ord15) 仅将冲突部分按原 Tick、原序作为整体安放；不倒置旧反序，也不把整批退回时间排序。 |
@@ -35,11 +37,11 @@
 
 **交错示例（由 03、13 与 §12.4.3 推得，非新增选项）。** 原有 `Mod → 高位 5 → 甲` 时新增 PC27，位置在 5 后、甲前；原有 `甲 → 高位 5 → 乙` 时，既有高位 5 是甲之后的写入，不提前借用。若进入时 Bank 为 0.0，按服务第一颗音得到 `PC27 → 甲 → 高位 5 → 乙`，甲乙均用 0.0 的 27，高位 5 留给后续 PC。两例都没有移动原有 Bank 或补写任何缺项。若目标已存在 PC，先判断是改值还是替换，不能径直套用“新增”。
 
-**14 的代码证据。** [小路径](../../src/midora-core/Midora.Application/ProjectPureMidiTimelineEditCommands.cs)用 `existingByTick.TryAdd` 留下查询先返回的对象，直接改值；[精确碰撞](../../src/midora-core/Midora.Application/ExactTimelineCollisionPolicy.cs)的 `ResolveTargetedDirectMidiEvents` 在没有新 ID 进入原目标时跳过归并。[有界路径](../../src/midora-core/Midora.Application/BoundedDirectMidiEventEdits.cs)的 `PrepareBoundedDirectMidiEventLine` 先按存储位置取旧点，再以 `Overwrite` 让编辑项胜过其余候选。两路都不能以“恰好读到第一条”代替原执行序。ORD0 要对同一输入实际核对**剩余条数、位置、ID**，不将静态差异写成已复现的 UI 故障。另查 `SetDirectMidiEventValues`、`AdjustDirectMidiEventPointsCore` 的原地值调整：[已有测试](../../src/midora-core/Midora.Application.Tests/BoundedDirectMidiEventEditTests.cs)只证明未命中处的重复被保留，不能证明点名编辑不会误删同位置的另一条。
+**14 的改前代码证据。** [小路径](../../src/midora-core/Midora.Application/ProjectPureMidiTimelineEditCommands.cs)用 `existingByTick.TryAdd` 留下查询先返回的对象，直接改值；[精确碰撞](../../src/midora-core/Midora.Application/ExactTimelineCollisionPolicy.cs)的 `ResolveTargetedDirectMidiEvents` 在没有新 ID 进入原目标时跳过归并。[有界路径](../../src/midora-core/Midora.Application/BoundedDirectMidiEventEdits.cs)的 `PrepareBoundedDirectMidiEventLine` 先按存储位置取旧点，再以 `Overwrite` 让编辑项胜过其余候选。两路都不能以“恰好读到第一条”代替原执行序。ORD0 要对同一输入实际核对**剩余条数、位置、ID**，不将静态差异写成已复现的 UI 故障。另查 `SetDirectMidiEventValues`、`AdjustDirectMidiEventPointsCore` 的原地值调整：[已有测试](../../src/midora-core/Midora.Application.Tests/BoundedDirectMidiEventEditTests.cs)只证明未命中处的重复被保留，不能证明点名编辑不会误删同位置的另一条。
 
 **07 与 14 不能共用默认行为。** [新建或编辑包装](../../src/midora-core/Midora.Application/ProjectInstrumentSelectionCommands.cs)内部也调用画线写入和显式成员排序；[批量移动等操作](../../src/midora-core/Midora.Application/ProjectInstrumentChangeBatchCommands.cs)则经成员变换。以实际动作、完整成员和事务最终态为准，不让坐标盖写的“第一条”覆盖完整 Inst. 的起音前保证，亦不把直接编辑单个原始成员意外升级为移动整组。
 
-**16 的代码证据。** [已有完整 Inst. 的腾位](../../src/midora-core/Midora.Application/ProjectInstrumentChangeOrdering.cs)普通情形给旧序号加 3，极端边界改用保序排名。[量化](../../src/midora-core/Midora.Application/ProjectTimelineQuantizeEditCommands.cs)和[高级编辑](../../src/midora-core/Midora.Application/ProjectAdvancedNoteEditCommands.cs)中，纯 MIDI 的 `AdvancedFormalOrder` 比较显式序号、再比较 ID；`CreateHumanizeRandom` 也使用这些输入。[现有测试](../../src/midora-core/Midora.Application.Tests/ProjectAdvancedTimelineEditCommandsTests.cs)的 `DirectNoteQuantizeComparesMoverAndStationaryIncumbentInBothFormalDirections` 已覆盖较晚 Tick 的音因序号更早而获胜。不能把碰撞改成按时间排序来掩盖此差别。§20.4.14、17 的本次冻结、按类型归并与 §20.6.8.3 的跨 Lane 取舍仍各管各的。
+**16 的代码证据。** 改前 `ProjectInstrumentChangeOrdering.cs` 的完整 Inst. 腾位（现已并入[局部落位](../../src/midora-core/Midora.Application/DirectMidiPlacement.cs)）在普通情形给旧序号加 3，极端边界改用保序排名。[量化](../../src/midora-core/Midora.Application/ProjectTimelineQuantizeEditCommands.cs)和[高级编辑](../../src/midora-core/Midora.Application/ProjectAdvancedNoteEditCommands.cs)中，纯 MIDI 的 `AdvancedFormalOrder` 比较显式序号、再比较 ID；`CreateHumanizeRandom` 也使用这些输入。[现有测试](../../src/midora-core/Midora.Application.Tests/ProjectAdvancedTimelineEditCommandsTests.cs)的 `DirectNoteQuantizeComparesMoverAndStationaryIncumbentInBothFormalDirections` 已覆盖较晚 Tick 的音因序号更早而获胜。不能把碰撞改成按时间排序来掩盖此差别。§20.4.14、17 的本次冻结、按类型归并与 §20.6.8.3 的跨 Lane 取舍仍各管各的。
 
 <a id="ord0"></a>
 
@@ -55,7 +57,7 @@
 
 ## ORD1 · 本轨同刻的局部写入（01～06、13、14、16）
 
-**先找齐现有分支。** [普通创建](../../src/midora-core/Midora.Application/ProjectPureMidiEditCommands.cs)的 `CreateDirectMidiNote` 用 ID 派生一对序号，`CreateDirectMidiChannelEvent` 有显式传入和默认分配两路。前者默认用 `2 × ID` 和下一号，后者的默认值来自分配器下一号，两把尺子并不相同。因此后来创建的控制不保证先于或晚于原音，反之亦然。[点画与线画](../../src/midora-core/Midora.Application/ProjectPureMidiTimelineEditCommands.cs)的 `UpsertDirectMidiEventPoints` 又分新增与覆盖，超过 4096 的分支要单测（输入点数或原有事件数任一超过）。[创建完整 Inst.](../../src/midora-core/Midora.Application/ProjectInstrumentSelectionCommands.cs)已有[预留三个位置](../../src/midora-core/Midora.Application/ProjectInstrumentChangeOrdering.cs)的做法，但固定前插并不适用于所有消息。须区分编辑器的默认写入与已经给定正式原序的加载、导入、历史还原，不允许一律重算。
+**改前分支调查。** [普通创建](../../src/midora-core/Midora.Application/ProjectPureMidiEditCommands.cs)的 `CreateDirectMidiNote` 用 ID 派生一对序号，`CreateDirectMidiChannelEvent` 有显式传入和默认分配两路。前者默认用 `2 × ID` 和下一号，后者的默认值来自分配器下一号，两把尺子并不相同。因此后来创建的控制不保证先于或晚于原音，反之亦然。[点画与线画](../../src/midora-core/Midora.Application/ProjectPureMidiTimelineEditCommands.cs)的 `UpsertDirectMidiEventPoints` 又分新增与覆盖，超过 4096 的分支要单测（输入点数或原有事件数任一超过）。[创建完整 Inst.](../../src/midora-core/Midora.Application/ProjectInstrumentSelectionCommands.cs)原有预留三个位置（`ProjectInstrumentChangeOrdering.cs`）的做法，但固定前插并不适用于所有消息。须区分编辑器的默认写入与已经给定正式原序的加载、导入、历史还原，不允许一律重算。
 
 1. **1a 共用顺序规划。** 冻结旧修订；完成现有编辑合法性、越界、碰撞和包装成员判定后，以 owner + 本地 Tick 合并未动端点、保留原位的对象与新落点。读取本时刻的起音、**从更早处延续过来且在此关音的端点**、原始通道消息、Opaque；不能只查开始于此的矩形或可见 Lane。移走对象不占新序列的旧位置；同一对象两端分别判定。
 2. **1b 新增和原位。** 分别覆盖先写音后写 CC0、CC32、PC、普通 CC、Bend、通道压力，以及反向创建；普通新增按“关音 → CC0 → CC32 → PC → 普通 CC / 弯音 / 通道压力 → 起音”找位置，不重排整组。同类已有在前、新到追加，不按编号排。交错时新 Bank 赶在首个相关 PC 和首个普通起音前；普通控制服务首个普通起音，新起音在末尾。只写用户请求的目标，不自动补缺失 Bank 或 PC；仅旧普通控制反序按 13-A 正常插入。未动起音的改力度、改 Key、仅拖右侧、刷新显示、吸附回原位不搬起音；改 Gate 后确实换 Tick 的关音按 05。属性、原地调值或画线盖写已有单点保留旧位置；外来拖入、复制、粘贴即使值相同也按新落点处理，同 Tick 改目标亦然。坐标盖写命中多个同目标旧点按 14-A 只留第一处写入结果，即使新值恰与旧值相同也要核对其余重复与关联。不加旧音修正入口，不迁移或清洗样本。
@@ -66,7 +68,7 @@
 
 <a id="ord2"></a>
 
-## ORD2 · 变换、复制与大规模事务（07～09、15、16）
+## ORD2 · 变换、复制与大规模事务（07～09、15～17）
 
 **2a 入口矩阵。** 按操作最终实际落点判断，不能按“调用了哪个界面”或“ID 是否新分配”判断。以下是实施时逐行勾销的清单，不开放目前不支持的操作。
 
@@ -85,11 +87,11 @@
 
 **2c 事务与依赖。** 不把内部腾位当成第二次音乐编辑；一次提交和一次撤销，包含需要调整的未选对象，保留既有成功/失败的 ID 高水位约定。16-A 不另存旧排名。给后续编辑留下的序号也是可观察结果：等价输入通过小编辑与有界路径时，除了相对顺序，还要比较实际写回的序号。核对随机种子消费、批量表达式遍历、碰撞先后、合并同键音、按下松开配对。现有 Split 测试包含确切序号、被筛掉的半片和溢出零发布；保留仍成立的数值约束，规则必须变动处先写明替代依据、补对照，不能删断言过关。
 
-**2d 结构复制的隐含风险。** [结构投影](../../src/midora-core/Midora.Application/MusicClipboard/MusicProjection.Arrangement.cs)的 `Midi` / `MidiNotes` 分流转换音符、通道及 Opaque，直接 MIDI 路径保留旧序号。不同原 Tick 的序号并不保证递增，仅换算 Tick 不足以证明 09。例如旧起音在 766（序号 40），PC 在 767（序号 2），压到同一时刻仍须起音在前。按原时刻与原执行序合并**幸存端点**，包括单独投影的关音、正 Gate 最小长度修正与保留的不透明消息；不挪动无关 Tick。
+**2d 结构复制的隐含风险。** 改前[结构投影](../../src/midora-core/Midora.Application/MusicClipboard/MusicProjection.Arrangement.cs)的 `Midi` / `MidiNotes` 分流转换音符、通道及 Opaque，直接 MIDI 路径保留旧序号。不同原 Tick 的序号并不保证递增，仅换算 Tick 不足以证明 09。例如旧起音在 766（序号 40），PC 在 767（序号 2），压到同一时刻仍须起音在前。按原时刻与原执行序合并**幸存端点**，包括单独投影的关音、正 Gate 最小长度修正与保留的不透明消息；不挪动无关 Tick。
 
 **并列次序不可依赖新 ID。** [并列比较](../../src/midora-core/Midora.Compiler/PureMidiCompilation.cs)与[对应测试](../../src/midora-core/Midora.Compiler.Tests/PagedPureMidiCompilationTests.cs)表明，现有 Direct 消息可有相同 Tick 和显式序号；同序时先看关音类别，再有旧身份兜底。[整段／整轨捕获](../../src/midora-core/Midora.Application/ProjectMusicArrangementCapture.cs)经 [SnapshotMidiSegment](../../src/midora-core/Midora.Application/ProjectObjectClipboardPureMidi.cs) 分别冻结音符、通道与 Opaque。[结构载荷](../../src/midora-core/Midora.Application/MusicClipboard/MusicStructureCodec.Midi.cs)有两端和消息的序号、包装成员位置，却没有足以重建所有跨类并列先后的原始对象 ID。
 
-例如同刻同号的一条 PC 和一个普通起音，原来谁的 ID 较小，谁就先执行。对调原 ID，两个独立序列里的音乐字段可以完全相同，听感却不同。目标重新分配身份后，仅看这两列无法反推原序。这是按字段推得的反例，尚未执行复制验证。
+例如同刻同号的一条 PC 和一个普通起音，原来谁的 ID 较小，谁就先执行。对调原 ID，两个独立序列里的音乐字段可以完全相同，听感却不同。目标重新分配身份后，仅看这两列无法反推原序。该反例已补入[同精度、跨精度、复制和剪切验证](../../src/midora-core/Midora.Application.Tests/MusicTimelineTests.SameTick.cs)。
 
 - **新捕获：** 在源身份尚在时固定实际先后，仅对需要消除歧义的并列在快照内写出等价顺序，不改源数据或协议。普通不冲突的顺序字段保持原值。投影时另处理 09 的时间合并，不能误把原本不同 Tick 的同号当作旧快照缺失。
 - **已有快照：** 同目录升级按 [D-MI06.b](../Midora-Next-Development-Requirements-2026-09-11/04-Decisions-and-Preparation.md#q2-d-mi06-b) 与 §20.6.3～4 核验：能证明兼容就沿用。只在确实需要且无法恢复原先后的不兼容情形，明确提示重新复制，不清槽、不猜、不回读源窗口。不是看到两个序号相同就拒绝。未知协议阻止写入时仍须提示使用兼容版本，不能要求用户做无法完成的重新复制。若验证发现必须改格式或扩大拒绝范围，再带证据请示。
@@ -100,7 +102,7 @@
 
 ## ORD3 · List 三种来源，一套分页契约（10～12）
 
-**已查位置。** [TimelineObjectListSource](../../src/midora-desktop/Midora.Desktop/TimelineObjectListSource.cs) 的 `RowComparer` 先看 Tick，再按“音符、其他事件、Opaque”分组，最后才看 Order 和 ID。MIDI 行已有源 Order，却在类别之后才用；逻辑音符、参数点及普通模板行未传入对应源次序。仅把 Order 提到 Rank 前面不能同时修好三种视图。
+**改前的行排序。** [TimelineObjectListSource](../../src/midora-desktop/Midora.Desktop/TimelineObjectListSource.cs) 的 `RowComparer` 先看 Tick，再按“音符、其他事件、Opaque”分组，最后才看 Order 和 ID。MIDI 行已有源 Order，却在类别之后才用；逻辑音符、参数点及普通模板行未传入对应源次序。仅把 Order 提到 Rank 前面不能同时修好三种视图。
 
 | 步骤 | 读什么 | 应证明什么 |
 |---|---|---|
@@ -123,7 +125,7 @@
 
 <a id="srs"></a>
 
-## 实施前规格对照（本次仅列任务，不修订条文）
+## 实施前规格对照（实际修订见实现记录）
 
 | 去向 | 已有约束与需要补齐的界限 |
 |---|---|

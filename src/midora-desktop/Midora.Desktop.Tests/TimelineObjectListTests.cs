@@ -33,10 +33,10 @@ public sealed partial class TimelineObjectListTests(ITestOutputHelper output)
         Assert.False(source.IsActivated);
         var rows = await source.ReadRowsAsync(0, 4);
         Assert.Equal(new long[] { 0, 7, 7, 9000 }, rows.Select(value => value.Tick));
-        Assert.Equal(early.Id, rows[1].Id);
-        Assert.Equal(point.Id, rows[2].Id);
-        Assert.Equal(lane.Id, rows[2].LaneId);
-        Assert.Equal(lane.ParameterId, rows[2].ParameterId);
+        Assert.Equal(point.Id, rows[1].Id);
+        Assert.Equal(lane.Id, rows[1].LaneId);
+        Assert.Equal(lane.ParameterId, rows[1].ParameterId);
+        Assert.Equal(early.Id, rows[2].Id);
         Assert.Equal(2, rows.Count(value => value.IsNote));
         segment.Notes.Clear(); lane.Points.Clear();
         Assert.Equal(rows, await source.ReadRowsAsync(0, 4));
@@ -57,12 +57,12 @@ public sealed partial class TimelineObjectListTests(ITestOutputHelper output)
         Assert.Equal(4, source.Count);
         Assert.Single(rows, row => row.IsNote);
         Assert.Equal(note.Id, rows[1].Id);
-        Assert.Equal(8323, rows[2].Value);
-        Assert.Equal(new DirectMidiEventLaneTarget(DirectMidiChannelEventKind.PitchBend, 0), rows[2].DirectMidiTarget);
-        Assert.True(rows[3].IsOpaque);
-        Assert.Equal(3, rows[3].PayloadLength);
+        Assert.True(rows[2].IsOpaque);
+        Assert.Equal(3, rows[2].PayloadLength);
+        Assert.Equal(8323, rows[3].Value);
+        Assert.Equal(new DirectMidiEventLaneTarget(DirectMidiChannelEventKind.PitchBend, 0), rows[3].DirectMidiTarget);
         Assert.Equal("Program 4", TimelineObjectListSource.GetValueLabel(rows[0]));
-        Assert.DoesNotContain("Id", TimelineObjectListSource.GetValueLabel(rows[3]), StringComparison.Ordinal);
+        Assert.DoesNotContain("Id", TimelineObjectListSource.GetValueLabel(rows[2]), StringComparison.Ordinal);
     }
 
     [Fact]

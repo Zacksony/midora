@@ -75,48 +75,7 @@ public static partial class ProjectDomainEditCommands
             cancellationToken.ThrowIfCancellationRequested();
             ReportPreparationProgress(progress, TimelineEditPreparationPhase.ResolvingSelection, 0, noteIds.Count);
             MidiSegmentLocation location = FindMidiSegment(project, segmentId);
-            if (noteIds.Count >= BoundedNoteThreshold || location.Segment.Notes.Count >= BoundedNoteThreshold
-                || options.MaximumResultObjects >= BoundedNoteThreshold)
-                return PrepareBoundedDirectSplit(project, location, noteIds, options, publishResult, cancellationToken, progress, sharedAllocator);
-            ProjectTimelineOwnerSourceStamp sourceStamp =
-                ProjectTimelineOwnerSourceStamp.Capture(location.Segment);
-            AdvancedDirectNote[] selected = SelectAdvancedDirectNotes(location.Segment, noteIds);
-            ReportPreparationProgress(progress, TimelineEditPreparationPhase.ResolvingSelection, selected.Length, selected.Length);
-            ReportPreparationProgress(progress, TimelineEditPreparationPhase.Planning, 0, selected.Length);
-            SplitPlan plan = PlanSplit(
-                selected.Select(static value => ToAdvanced(value.Old)).ToArray(),
-                selected.Select(static value => value.FormalOrder).ToArray(),
-                options,
-                cancellationToken);
-            ReportPreparationProgress(progress, TimelineEditPreparationPhase.Planning, selected.Length, selected.Length);
-            long fragmentCount = CountSplitFragments(plan);
-            ReportPreparationProgress(progress, TimelineEditPreparationPhase.ResolvingCollisions, 0, fragmentCount);
-            DirectMidiNote[] displaced = ResolveDirectSplitCollisions(
-                location.Segment,
-                selected,
-                plan,
-                cancellationToken);
-            ReportPreparationProgress(progress, TimelineEditPreparationPhase.ResolvingCollisions, fragmentCount, fragmentCount);
-            ReportPreparationProgress(progress, TimelineEditPreparationPhase.BuildingResult, 0, fragmentCount);
-            DirectNoteValue[][] frozenFragments = FreezeDirectSplitFragments(
-                location.Segment,
-                selected,
-                plan,
-                cancellationToken);
-            IPreparedProjectEdit prepared = PrepareDirectSplit(
-                project,
-                location.Track,
-                location.Segment,
-                selected,
-                plan,
-                frozenFragments,
-                displaced,
-                publishResult,
-                cancellationToken,
-                sourceStamp,
-                sharedAllocator);
-            ReportPreparationProgress(progress, TimelineEditPreparationPhase.Ready, 1, 1);
-            return prepared;
+            return PrepareBoundedDirectSplit(project, location, noteIds, options, publishResult, cancellationToken, progress, sharedAllocator);
         });
 
     public static ITimelineSelectionResultEditCommand SplitTemplateNotes(
@@ -234,47 +193,7 @@ public static partial class ProjectDomainEditCommands
             cancellationToken.ThrowIfCancellationRequested();
             ReportPreparationProgress(progress, TimelineEditPreparationPhase.ResolvingSelection, 0, noteIds.Count);
             MidiSegmentLocation location = FindMidiSegment(project, segmentId);
-            if (noteIds.Count >= BoundedNoteThreshold || location.Segment.Notes.Count >= BoundedNoteThreshold)
-                return PrepareBoundedDirectJoin(project, location, noteIds, options, publishResult, cancellationToken, progress);
-            ProjectTimelineOwnerSourceStamp sourceStamp =
-                ProjectTimelineOwnerSourceStamp.Capture(location.Segment);
-            AdvancedDirectNote[] selected = SelectAdvancedDirectNotes(location.Segment, noteIds);
-            ReportPreparationProgress(progress, TimelineEditPreparationPhase.ResolvingSelection, selected.Length, selected.Length);
-            ReportPreparationProgress(progress, TimelineEditPreparationPhase.Planning, 0, selected.Length);
-            JoinPlan plan = PlanJoin(
-                selected.Select(static value => ToAdvanced(value.Old)).ToArray(),
-                selected.Select(static value => value.FormalOrder).ToArray(),
-                options,
-                cancellationToken);
-            ReportPreparationProgress(progress, TimelineEditPreparationPhase.Planning, selected.Length, selected.Length);
-            ReportPreparationProgress(progress, TimelineEditPreparationPhase.BuildingResult, 0, plan.Runs.Count);
-            AdvancedDirectNoteEdit[] edits = plan.Runs.Select(run =>
-            {
-                DirectNoteValue first = selected[run.FirstSourceIndex].Old;
-                DirectNoteValue last = selected[run.LastSourceIndex].Old;
-                return new AdvancedDirectNoteEdit(
-                    selected[run.FirstSourceIndex],
-                    FromAdvancedDirect(run.Value, first) with
-                    {
-                        NoteOffVelocity = last.NoteOffVelocity,
-                        NoteOffOrder = last.NoteOffOrder
-                    },
-                    discard: false);
-            }).ToArray();
-            DirectMidiNote[] removed = plan.RemovedSourceIndices
-                .Select(index => selected[index].Note).ToArray();
-            IPreparedProjectEdit prepared = PrepareDirectJoin(
-                project,
-                location.Track,
-                location.Segment,
-                selected,
-                edits,
-                removed,
-                publishResult,
-                cancellationToken,
-                sourceStamp);
-            ReportPreparationProgress(progress, TimelineEditPreparationPhase.Ready, 1, 1);
-            return prepared;
+            return PrepareBoundedDirectJoin(project, location, noteIds, options, publishResult, cancellationToken, progress);
         });
 
     public static ITimelineSelectionResultEditCommand JoinTemplateNotes(
@@ -401,61 +320,18 @@ public static partial class ProjectDomainEditCommands
             cancellationToken.ThrowIfCancellationRequested();
             ArgumentNullException.ThrowIfNull(options);
             ReportPreparationProgress(progress, TimelineEditPreparationPhase.ResolvingSelection, 0, noteIds.Count);
-            MidiSegmentLocation location = FindMidiSegment(project, segmentId);
-            if (noteIds.Count > 4096 || location.Segment.Notes.Count > 4096)
+            using var scope = BulkEditPreparationContext.Enter(cancellationToken, progress, project: project,
+                preferredPageRecordCount: noteIds.Count <= 64 ? 64 : null);
+            ulong frozenSeed = ResolveHumanizeSeed(options);
+            return PrepareBoundedDirectMidiNoteTransform(project, segmentId, noteIds, _ => value =>
             {
-                using var scope = BulkEditPreparationContext.Enter(cancellationToken, progress, project: project);
-                ulong frozenSeed = ResolveHumanizeSeed(options);
-                return PrepareBoundedDirectMidiNoteTransform(project, segmentId, noteIds, _ => value =>
-                {
-                    var humanized = HumanizeNote(new(value.StartTick, value.LengthTicks, value.Key, value.NoteOnVelocity),
-                        segmentId, new(value.NoteOnOrder, value.Id), options, frozenSeed, 0, null);
-                    if (humanized.StartTick < 0) return null;
-                    humanized = NormalizeHumanizedGate(humanized, null);
-                    return value with { StartTick = humanized.StartTick, LengthTicks = humanized.LengthTicks,
-                        Key = humanized.Key, NoteOnVelocity = humanized.Velocity };
-                }, formalCollisions: true, publishResult: publishResult);
-            }
-            ProjectTimelineOwnerSourceStamp sourceStamp =
-                ProjectTimelineOwnerSourceStamp.Capture(location.Segment);
-            AdvancedDirectNote[] selected = SelectAdvancedDirectNotes(location.Segment, noteIds);
-            ReportPreparationProgress(progress, TimelineEditPreparationPhase.ResolvingSelection, selected.Length, selected.Length);
-            ulong seed = ResolveHumanizeSeed(options);
-            const long minimumStart = 0;
-            ReportPreparationProgress(progress, TimelineEditPreparationPhase.Planning, 0, selected.Length);
-            AdvancedDirectNoteEdit[] edits = selected.Select((value, index) =>
-            {
-                if ((index & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
-                if ((index & 4095) == 0)
-                    ReportPreparationProgress(progress, TimelineEditPreparationPhase.Planning, index, selected.Length);
-                AdvancedNoteValue replacement = HumanizeNote(
-                    ToAdvanced(value.Old),
-                    segmentId,
-                    value.FormalOrder,
-                    options,
-                    seed,
-                    minimumStart,
-                    exclusiveMaximumStart: null);
-                bool discard = replacement.StartTick < minimumStart;
-                if (!discard)
-                    replacement = NormalizeHumanizedGate(replacement, exclusiveEnd: null);
-                return new AdvancedDirectNoteEdit(value, FromAdvancedDirect(replacement, value.Old), discard);
-            }).ToArray();
-            ReportPreparationProgress(progress, TimelineEditPreparationPhase.Planning, selected.Length, selected.Length);
-            ReportPreparationProgress(progress, TimelineEditPreparationPhase.ResolvingCollisions, 0, edits.Length);
-            ResolveDirectNoteCollisions(location.Segment, edits, cancellationToken);
-            ReportPreparationProgress(progress, TimelineEditPreparationPhase.ResolvingCollisions, edits.Length, edits.Length);
-            ReportPreparationProgress(progress, TimelineEditPreparationPhase.BuildingResult, 0, edits.Length);
-            IPreparedProjectEdit prepared = PrepareDirectAdvancedValueEdit(
-                project,
-                location.Track,
-                location.Segment,
-                edits,
-                publishResult,
-                cancellationToken,
-                sourceStamp);
-            ReportPreparationProgress(progress, TimelineEditPreparationPhase.Ready, 1, 1);
-            return prepared;
+                var humanized = HumanizeNote(new(value.StartTick, value.LengthTicks, value.Key, value.NoteOnVelocity),
+                    segmentId, new(value.NoteOnOrder, value.Id), options, frozenSeed, 0, null);
+                if (humanized.StartTick < 0) return null;
+                humanized = NormalizeHumanizedGate(humanized, null);
+                return value with { StartTick = humanized.StartTick, LengthTicks = humanized.LengthTicks,
+                    Key = humanized.Key, NoteOnVelocity = humanized.Velocity };
+            }, formalCollisions: true, publishResult: publishResult);
         });
 
     public static ITimelineSelectionResultEditCommand HumanizeTemplateNotes(
@@ -888,34 +764,6 @@ public static partial class ProjectDomainEditCommands
             cancellationToken);
     }
 
-    private static DirectMidiNote[] ResolveDirectSplitCollisions(
-        MidiSegment segment,
-        AdvancedDirectNote[] selected,
-        SplitPlan plan,
-        CancellationToken cancellationToken)
-    {
-        HashSet<AdvancedNoteKey> targets = SplitTargets(plan, cancellationToken);
-        if (targets.Count == 0) return [];
-        HashSet<DirectMidiNoteStartKey> query = targets.Select(static value =>
-            new DirectMidiNoteStartKey(value.Tick, value.Key)).ToHashSet();
-        DirectMidiNote[] values = segment.Notes.QueryStartKeys(query).ToArray();
-        var current = segment.Notes.ResolveByIds(values.Select(static value => value.Id).ToArray())
-            .Select(static value => (Item: value.Value, FormalOrder: new AdvancedFormalOrder(
-                    value.Value.NoteOnOrder,
-                    value.Value.Id),
-                Key: new AdvancedNoteKey(value.Value.StartTick, value.Value.Key)))
-            .ToArray();
-        return ResolveSplitCollisionCore(
-            plan,
-            selected.Select(static value => value.Note).ToHashSet(),
-            current,
-            static value => value.Item,
-            static value => value.Key,
-            static value => value.FormalOrder,
-            targets,
-            cancellationToken);
-    }
-
     private static TemplateEvent[] ResolveTemplateSplitCollisions(
         SubVoice voice,
         AdvancedTemplateNote[] selected,
@@ -1043,83 +891,6 @@ public static partial class ProjectDomainEditCommands
         return displaced.ToArray();
     }
 
-    private static DirectNoteValue[][] FreezeDirectSplitFragments(
-        MidiSegment segment,
-        IReadOnlyList<AdvancedDirectNote> selected,
-        SplitPlan plan,
-        CancellationToken cancellationToken)
-    {
-        DirectNoteValue[][] result = new DirectNoteValue[selected.Count][];
-        HashSet<long> cutTicks = [];
-        int visited = 0;
-        foreach (SplitSourcePlan source in plan.Sources)
-        {
-            DirectNoteValue original = selected[source.SourceIndex].Old;
-            DirectNoteValue[] fragments = new DirectNoteValue[source.Fragments.Count];
-            for (int fragmentIndex = 0; fragmentIndex < fragments.Length; fragmentIndex++)
-            {
-                PollAdvancedCancellation(cancellationToken, visited++);
-                fragments[fragmentIndex] = FromAdvancedDirect(
-                    source.Fragments[fragmentIndex],
-                    original);
-                if (fragmentIndex != 0)
-                    cutTicks.Add(source.Fragments[fragmentIndex].StartTick);
-            }
-            result[source.SourceIndex] = fragments;
-        }
-
-        if (cutTicks.Count == 0) return result;
-
-        // Existing same-tick order is immutable source data. Generated split
-        // endpoints are therefore appended after its high-water mark, while
-        // every internal boundary reserves one adjacent Off -> On pair.
-        Dictionary<long, long> nextOrderByTick = cutTicks.ToDictionary(
-            static tick => tick,
-            static _ => -1L);
-        long firstTick = cutTicks.Min();
-        long endTick = checked(cutTicks.Max() + 1);
-
-        void Observe(long tick, long order)
-        {
-            PollAdvancedCancellation(cancellationToken, visited++);
-            if (nextOrderByTick.TryGetValue(tick, out long current) && order > current)
-                nextOrderByTick[tick] = order;
-        }
-
-        foreach (DirectMidiNoteValue value in segment.Notes.QueryStartValues(firstTick, endTick))
-            Observe(value.StartTick, value.NoteOnOrder);
-        foreach (DirectMidiNoteValue value in segment.Notes.QueryEndValues(firstTick, endTick))
-            Observe(checked(value.StartTick + value.LengthTicks), value.NoteOffOrder);
-        foreach (var value in segment.ChannelEvents.QueryValues(firstTick, endTick))
-            Observe(value.Tick, value.Order);
-        foreach (var value in segment.OpaqueEvents.QueryValues(firstTick, endTick))
-            Observe(value.Tick, value.Order);
-
-        foreach (SplitSourcePlan source in plan.Sources
-            .OrderBy(static value => value.Ordinal)
-            .ThenBy(static value => value.SourceIndex))
-        {
-            DirectNoteValue[] fragments = result[source.SourceIndex];
-            for (int fragmentIndex = 1; fragmentIndex < fragments.Length; fragmentIndex++)
-            {
-                PollAdvancedCancellation(cancellationToken, visited++);
-                long tick = source.Fragments[fragmentIndex].StartTick;
-                long noteOffOrder = checked(nextOrderByTick[tick] + 1);
-                long noteOnOrder = checked(noteOffOrder + 1);
-                nextOrderByTick[tick] = noteOnOrder;
-                fragments[fragmentIndex - 1] = fragments[fragmentIndex - 1] with
-                {
-                    NoteOffOrder = noteOffOrder
-                };
-                fragments[fragmentIndex] = fragments[fragmentIndex] with
-                {
-                    NoteOnOrder = noteOnOrder
-                };
-            }
-        }
-        return result;
-    }
-
     private static IPreparedProjectEdit PrepareLogicalSplit(
         MidoraProject project,
         LogicalTrack track,
@@ -1229,108 +1000,6 @@ public static partial class ProjectDomainEditCommands
                 .Concat(displaced.Select(static value => value.Id))
                 .Concat(created.Select(static value => value.Id)));
         IPreparedProjectEdit rootSwap = ProjectTimelineOwnerRootReplacement.PrepareLogicalSegment(
-            project,
-            track,
-            segment,
-            replacementRoot,
-            changes,
-            reservation.ExpectedNextStableId,
-            reservation.ReplacementNextStableId,
-            sourceStamp);
-        return WithSelectionPublication(rootSwap, frozenOriginal, result, publishResult);
-    }
-
-    private static IPreparedProjectEdit PrepareDirectSplit(
-        MidoraProject project,
-        PureMidiTrack track,
-        MidiSegment segment,
-        AdvancedDirectNote[] selected,
-        SplitPlan plan,
-        IReadOnlyList<DirectNoteValue[]> frozenFragments,
-        DirectMidiNote[] displaced,
-        SelectionPublisher publishResult,
-        CancellationToken cancellationToken,
-        ProjectTimelineOwnerSourceStamp sourceStamp,
-        DetachedStableIdAllocator? sharedAllocator)
-    {
-        MidoraId[] original = selected.Select(static value => value.Note.Id).ToArray();
-        DirectMidiNote[] discardedFirst = plan.Sources
-            .Where(static value => value.DiscardedFragmentIndices.Contains(0))
-            .Select(value => selected[value.SourceIndex].Note)
-            .ToArray();
-        DirectMidiNote[] discarded = discardedFirst.Concat(displaced).Distinct().ToArray();
-        bool changed = plan.Sources.Any(static value => value.Fragments.Count > 1)
-            || discarded.Length != 0;
-        IReadOnlyList<MidoraId> frozenOriginal = publishResult(original);
-        if (!changed)
-        {
-            return WithSelectionPublication(
-                ProjectTimelineOwnerRootReplacement.PrepareDirectMidiSegmentRevisionGate(
-                    project,
-                    track,
-                    segment,
-                    PureMidiTrackChange(track.Id),
-                    sourceStamp),
-                frozenOriginal,
-                frozenOriginal,
-                publishResult);
-        }
-
-        int createdCount = plan.Sources.Sum(source => source.Fragments
-            .Select((_, fragmentIndex) => fragmentIndex)
-            .Count(fragmentIndex => fragmentIndex != 0
-                && !source.DiscardedFragmentIndices.Contains(fragmentIndex)));
-        DetachedStableIdReservation reservation = sharedAllocator?.Reserve(createdCount)
-            ?? ReserveDetachedStableIds(project, createdCount);
-        MidiSegment replacementRoot = ProjectTimelineOwnerRootClone.CloneDirectMidiSegment(
-            project,
-            segment,
-            cancellationToken);
-        MidoraId[] affectedIds = selected.Select(static value => value.Note.Id)
-            .Concat(discarded.Select(static value => value.Id)).Distinct().ToArray();
-        Dictionary<MidoraId, DirectMidiNote> cloneById = replacementRoot.Notes
-            .ResolveByIds(affectedIds)
-            .ToDictionary(static value => value.Value.Id, static value => value.Value);
-        DirectMidiNote[] retained = cloneById.Values.ToArray();
-        List<DirectMidiNote> created = new(createdCount);
-        int createdIndex = 0;
-        using (replacementRoot.Notes.BeginBatchChange(retained))
-        {
-            foreach (SplitSourcePlan source in plan.Sources)
-            {
-                if (!source.DiscardedFragmentIndices.Contains(0))
-                {
-                    ApplyDirectNote(
-                        cloneById[selected[source.SourceIndex].Note.Id],
-                        frozenFragments[source.SourceIndex][0]);
-                }
-                for (int fragmentIndex = 1; fragmentIndex < source.Fragments.Count; fragmentIndex++)
-                {
-                    if (source.DiscardedFragmentIndices.Contains(fragmentIndex)) continue;
-                    created.Add(CreateDirectNote(
-                        project,
-                        reservation.Ids[createdIndex++],
-                        frozenFragments[source.SourceIndex][fragmentIndex]));
-                }
-            }
-            if (discarded.Length != 0)
-                _ = replacementRoot.Notes.RemoveRange(discarded.Select(value => cloneById[value.Id]).ToArray());
-            foreach (DirectMidiNote note in created)
-                replacementRoot.Notes.Add(note);
-        }
-        if (createdIndex != createdCount)
-            throw new InvalidOperationException("The detached Direct MIDI Note split ID plan is inconsistent.");
-
-        MidoraId[] result = BuildDirectSplitResultSelection(selected, plan, created);
-        ProjectChangeSet changes = PureMidiTrackChange(track.Id);
-        ProjectTimelineOwnerChangeSetBuilder.AddDirectNotes(
-            changes,
-            segment,
-            replacementRoot,
-            selected.Select(static value => value.Note.Id)
-                .Concat(displaced.Select(static value => value.Id))
-                .Concat(created.Select(static value => value.Id)));
-        IPreparedProjectEdit rootSwap = ProjectTimelineOwnerRootReplacement.PrepareDirectMidiSegment(
             project,
             track,
             segment,
@@ -1477,15 +1146,6 @@ public static partial class ProjectDomainEditCommands
             sourceIndex => selected[sourceIndex].Note.Id,
             created.Select(static value => value.Id).ToArray());
 
-    private static MidoraId[] BuildDirectSplitResultSelection(
-        AdvancedDirectNote[] selected,
-        SplitPlan plan,
-        IReadOnlyList<DirectMidiNote> created) =>
-        BuildSplitResultSelection(
-            plan,
-            sourceIndex => selected[sourceIndex].Note.Id,
-            created.Select(static value => value.Id).ToArray());
-
     private static MidoraId[] BuildTemplateSplitResultSelection(
         AdvancedTemplateNote[] selected,
         SplitPlan plan,
@@ -1573,69 +1233,6 @@ public static partial class ProjectDomainEditCommands
             selected.Select(static value => value.Note.Id)
                 .Concat(removed.Select(static value => value.Id)));
         IPreparedProjectEdit rootSwap = ProjectTimelineOwnerRootReplacement.PrepareLogicalSegment(
-            project,
-            track,
-            segment,
-            replacementRoot,
-            changes,
-            expectedSourceStamp: sourceStamp);
-        return WithSelectionPublication(rootSwap, frozenOriginal, result, publishResult);
-    }
-
-    private static IPreparedProjectEdit PrepareDirectJoin(
-        MidoraProject project,
-        PureMidiTrack track,
-        MidiSegment segment,
-        AdvancedDirectNote[] selected,
-        AdvancedDirectNoteEdit[] edits,
-        DirectMidiNote[] removed,
-        SelectionPublisher publishResult,
-        CancellationToken cancellationToken,
-        ProjectTimelineOwnerSourceStamp sourceStamp)
-    {
-        MidoraId[] original = selected.Select(static value => value.Note.Id).ToArray();
-        MidoraId[] result = edits.Select(static value => value.Selected.Note.Id).ToArray();
-        bool changed = removed.Length != 0;
-        IReadOnlyList<MidoraId> frozenOriginal = publishResult(original);
-        if (!changed)
-        {
-            return WithSelectionPublication(
-                ProjectTimelineOwnerRootReplacement.PrepareDirectMidiSegmentRevisionGate(
-                    project,
-                    track,
-                    segment,
-                    PureMidiTrackChange(track.Id),
-                    sourceStamp),
-                frozenOriginal,
-                result,
-                publishResult);
-        }
-
-        MidiSegment replacementRoot = ProjectTimelineOwnerRootClone.CloneDirectMidiSegment(
-            project,
-            segment,
-            cancellationToken);
-        MidoraId[] affectedIds = selected.Select(static value => value.Note.Id)
-            .Concat(removed.Select(static value => value.Id)).Distinct().ToArray();
-        Dictionary<MidoraId, DirectMidiNote> cloneById = replacementRoot.Notes
-            .ResolveByIds(affectedIds)
-            .ToDictionary(static value => value.Value.Id, static value => value.Value);
-        DirectMidiNote[] retained = cloneById.Values.ToArray();
-        using (replacementRoot.Notes.BeginBatchChange(retained))
-        {
-            foreach (AdvancedDirectNoteEdit edit in edits)
-                ApplyDirectNote(cloneById[edit.Selected.Note.Id], edit.Replacement);
-            _ = replacementRoot.Notes.RemoveRange(
-                removed.Select(value => cloneById[value.Id]).ToArray());
-        }
-        ProjectChangeSet changes = PureMidiTrackChange(track.Id);
-        ProjectTimelineOwnerChangeSetBuilder.AddDirectNotes(
-            changes,
-            segment,
-            replacementRoot,
-            selected.Select(static value => value.Note.Id)
-                .Concat(removed.Select(static value => value.Id)));
-        IPreparedProjectEdit rootSwap = ProjectTimelineOwnerRootReplacement.PrepareDirectMidiSegment(
             project,
             track,
             segment,
@@ -1893,24 +1490,11 @@ public static partial class ProjectDomainEditCommands
     private static AdvancedNoteValue ToAdvanced(LogicalNoteValue value) =>
         new(value.StartTick, value.LengthTicks, value.Note, value.Velocity);
 
-    private static AdvancedNoteValue ToAdvanced(DirectNoteValue value) =>
-        new(value.StartTick, value.LengthTicks, value.Key, value.NoteOnVelocity);
-
     private static AdvancedNoteValue ToAdvanced(TemplateEventValue value) =>
         new(value.Tick, value.LengthTicks, value.Number, value.Value);
 
     private static LogicalNoteValue FromAdvancedLogical(AdvancedNoteValue value) =>
         new(value.StartTick, value.LengthTicks, value.Key, value.Velocity);
-
-    private static DirectNoteValue FromAdvancedDirect(
-        AdvancedNoteValue value,
-        DirectNoteValue source) => source with
-        {
-            StartTick = value.StartTick,
-            LengthTicks = value.LengthTicks,
-            Key = value.Key,
-            NoteOnVelocity = value.Velocity
-        };
 
     private static TemplateEventValue FromAdvancedTemplate(
         AdvancedNoteValue value,
@@ -1940,29 +1524,6 @@ public static partial class ProjectDomainEditCommands
         if (result.Length != requested.Count)
             throw new ArgumentException(
                 "Every selected ID must identify a Logical Note in the target Segment.",
-                nameof(ids));
-        return result;
-    }
-
-    private static AdvancedDirectNote[] SelectAdvancedDirectNotes(
-        MidiSegment segment,
-        IReadOnlyCollection<MidoraId> ids)
-    {
-        IReadOnlySet<MidoraId> requested = ValidateTimelineSelectionIds(
-            ids,
-            nameof(ids),
-            "Direct MIDI Note");
-        AdvancedDirectNote[] result = segment.Notes.ResolveByIds(requested)
-            .OrderBy(static value => value.Value.NoteOnOrder)
-            .ThenBy(static value => value.Value.Id)
-            .Select(static value => new AdvancedDirectNote(
-                value.Value,
-                new AdvancedFormalOrder(value.Value.NoteOnOrder, value.Value.Id),
-                SnapshotDirectNote(value.Value)))
-            .ToArray();
-        if (result.Length != requested.Count)
-            throw new ArgumentException(
-                "Every selected ID must identify a Direct MIDI Note in the target Segment.",
                 nameof(ids));
         return result;
     }
@@ -2022,43 +1583,6 @@ public static partial class ProjectDomainEditCommands
             static value => value.Item,
             static value => value.Key,
             static value => AdvancedFormalOrder.FromCollectionOrdinal(value.Ordinal),
-            static value => value.Discard,
-            static (value, discard) => value.Discard = discard,
-            static (value, displaced) => value.Displaced.Add(displaced),
-            cancellationToken);
-    }
-
-    private static void ResolveDirectNoteCollisions(
-        MidiSegment segment,
-        AdvancedDirectNoteEdit[] edits,
-        CancellationToken cancellationToken)
-    {
-        HashSet<AdvancedNoteKey> targets = edits
-            .Where(static value => !value.Discard)
-            .Select(static value => new AdvancedNoteKey(
-                value.Replacement.StartTick,
-                value.Replacement.Key))
-            .ToHashSet();
-        if (targets.Count == 0) return;
-        HashSet<DirectMidiNoteStartKey> query = targets
-            .Select(static value => new DirectMidiNoteStartKey(value.Tick, value.Key))
-            .ToHashSet();
-        DirectMidiNote[] values = segment.Notes.QueryStartKeys(query).ToArray();
-        var current = segment.Notes.ResolveByIds(values.Select(static value => value.Id).ToArray())
-            .Select(static value => (Item: value.Value, FormalOrder: new AdvancedFormalOrder(
-                    value.Value.NoteOnOrder,
-                    value.Value.Id),
-                Key: new AdvancedNoteKey(value.Value.StartTick, value.Value.Key)))
-            .ToArray();
-        ResolveNoteCollisionCore(
-            edits,
-            static value => value.Selected.Note,
-            static value => new(value.Replacement.StartTick, value.Replacement.Key),
-            static value => value.Selected.FormalOrder,
-            current,
-            static value => value.Item,
-            static value => value.Key,
-            static value => value.FormalOrder,
             static value => value.Discard,
             static (value, discard) => value.Discard = discard,
             static (value, displaced) => value.Displaced.Add(displaced),
@@ -2264,82 +1788,6 @@ public static partial class ProjectDomainEditCommands
             publishResult);
     }
 
-    private static IPreparedProjectEdit PrepareDirectAdvancedValueEdit(
-        MidoraProject project,
-        PureMidiTrack track,
-        MidiSegment segment,
-        AdvancedDirectNoteEdit[] edits,
-        SelectionPublisher publishResult,
-        CancellationToken cancellationToken,
-        ProjectTimelineOwnerSourceStamp sourceStamp)
-    {
-        DirectMidiNote[] discarded = edits.Where(static value => value.Discard)
-            .Select(static value => value.Selected.Note)
-            .Concat(edits.SelectMany(static value => value.Displaced))
-            .Distinct()
-            .ToArray();
-        MidoraId[] originalSelection = edits.Select(static value => value.Selected.Note.Id).ToArray();
-        MidoraId[] resultSelection = edits.Where(static value => !value.Discard)
-            .Select(static value => value.Selected.Note.Id).ToArray();
-        bool changed = discarded.Length != 0 || edits.Any(static value =>
-            value.Selected.Old != value.Replacement);
-        IReadOnlyList<MidoraId> frozenOriginal = publishResult(originalSelection);
-        if (!changed)
-        {
-            return WithSelectionPublication(
-                ProjectTimelineOwnerRootReplacement.PrepareDirectMidiSegmentRevisionGate(
-                    project,
-                    track,
-                    segment,
-                    PureMidiTrackChange(track.Id),
-                    sourceStamp),
-                frozenOriginal,
-                resultSelection,
-                publishResult);
-        }
-
-        MidiSegment replacementRoot = ProjectTimelineOwnerRootClone.CloneDirectMidiSegment(
-            project,
-            segment,
-            cancellationToken);
-        MidoraId[] affectedIds = edits.Select(static value => value.Selected.Note.Id)
-            .Concat(discarded.Select(static value => value.Id)).Distinct().ToArray();
-        Dictionary<MidoraId, DirectMidiNote> cloneById = replacementRoot.Notes
-            .ResolveByIds(affectedIds)
-            .ToDictionary(static value => value.Value.Id, static value => value.Value);
-        DirectMidiNote[] retained = cloneById.Values.ToArray();
-        using (replacementRoot.Notes.BeginBatchChange(retained))
-        {
-            foreach (AdvancedDirectNoteEdit edit in edits)
-            {
-                if (!edit.Discard)
-                    ApplyDirectNote(cloneById[edit.Selected.Note.Id], edit.Replacement);
-            }
-            if (discarded.Length != 0)
-                _ = replacementRoot.Notes.RemoveRange(
-                    discarded.Select(value => cloneById[value.Id]).ToArray());
-        }
-        ProjectChangeSet changes = PureMidiTrackChange(track.Id);
-        ProjectTimelineOwnerChangeSetBuilder.AddDirectNotes(
-            changes,
-            segment,
-            replacementRoot,
-            edits.Select(static value => value.Selected.Note.Id)
-                .Concat(discarded.Select(static value => value.Id)));
-        IPreparedProjectEdit rootSwap = ProjectTimelineOwnerRootReplacement.PrepareDirectMidiSegment(
-            project,
-            track,
-            segment,
-            replacementRoot,
-            changes,
-            expectedSourceStamp: sourceStamp);
-        return WithSelectionPublication(
-            rootSwap,
-            frozenOriginal,
-            resultSelection,
-            publishResult);
-    }
-
     private static IPreparedProjectEdit PrepareTemplateAdvancedValueEdit(
         MidoraProject project,
         EventInstrument instrument,
@@ -2529,20 +1977,6 @@ public static partial class ProjectDomainEditCommands
         public LogicalNoteValue Replacement { get; } = replacement;
         public bool Discard { get; set; } = discard;
         public List<LogicalNote> Displaced { get; } = [];
-    }
-    private readonly record struct AdvancedDirectNote(
-        DirectMidiNote Note,
-        AdvancedFormalOrder FormalOrder,
-        DirectNoteValue Old);
-    private sealed class AdvancedDirectNoteEdit(
-        AdvancedDirectNote selected,
-        DirectNoteValue replacement,
-        bool discard)
-    {
-        public AdvancedDirectNote Selected { get; } = selected;
-        public DirectNoteValue Replacement { get; } = replacement;
-        public bool Discard { get; set; } = discard;
-        public List<DirectMidiNote> Displaced { get; } = [];
     }
     private readonly record struct AdvancedTemplateNote(
         TemplateEvent Event,

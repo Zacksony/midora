@@ -125,7 +125,14 @@ public sealed partial class MusicTimelineTests
         for (int i = 1; i < notes.Length; i++)
         {
             Assert.Equal(10 + i, notes[i].StartTick);
-            Assert.Equal(6000 - (2 * i - 1), notes[i].NoteOnOrder);
+            int source = 2 * i - 1;
+            // Source starts at 1,3,...; release 22 and start 21 first
+            // meet at offset 11. Different ticks: release before attack.
+            long attack = i <= 10 ? 6000 - source : 6500 - (source - 20) + 1;
+            Assert.Equal(attack, notes[i].NoteOnOrder);
+            Assert.Equal(6500 - source, notes[i].NoteOffOrder);
+            Assert.Equal(1 + source % 127, notes[i].NoteOnVelocity);
+            Assert.Equal(10, notes[i].LengthTicks);
             Assert.Equal(97, notes[i].NoteOffVelocity);
         }
         b.Doc.Undo();
@@ -472,12 +479,17 @@ public sealed partial class MusicTimelineTests
         void Check(MidoraProject project)
         {
             var segment = project.PureMidiTracks.Single().Segments.Last();
-            Assert.Equal([12L, 19L, 23L], segment.Notes.Select(n => n.NoteOnOrder).Order());
+            // ORD09: source time 1 precedes source time 2 even though both
+            // now start at 1. Keep both old attacks, then Meta46, CC11 x2,
+            // the raw attack and the later note. No release ticks coalesce.
+            Assert.Equal([19L, 23L, 50L], segment.Notes.Select(n => n.NoteOnOrder).Order());
+            Assert.Equal([46L, 51L], segment.OpaqueEvents.Select(e => e.Order).Order());
+            Assert.Equal([6L, 47L, 48L, 49L], segment.ChannelEvents.Where(e => e.Tick == 1).Select(e => e.Order).Order());
             Assert.All(segment.Notes, n =>
             {
                 Assert.Equal(1, n.StartTick);
                 Assert.Equal(97, n.NoteOffVelocity);
-                Assert.Equal(n.NoteOnOrder + 500, n.NoteOffOrder);
+                Assert.Equal(n.Key == 62 ? 512L : n.NoteOnOrder + 500, n.NoteOffOrder);
             });
             Assert.Equal([22, 55], segment.ChannelEvents.Where(e => e.Data1 == 11).Select(e => e.Data2).Order());
             Assert.Equal(2, segment.ChannelEvents.Count(e => e.Kind == Direct.NoteOn));

@@ -80,11 +80,17 @@ internal sealed partial class MusicProjection
 
     internal MusicRow Row(MusicRow row, bool losesRelease)
     {
-        var start = Scale.Map(row.Tick);
-        long gate = row.Gate == 0 ? 0 : Gate(start, Scale.Map((Int128)row.Tick + row.Gate));
+        (long start, long gate) = Boundaries(row.Tick, row.Gate);
+        if (losesRelease) Sample(MusicAdjustment.Conversion, 0, Landing, start);
+        return row with { Tick = start, Gate = gate };
+    }
+
+    internal (long Start, long Gate) Boundaries(long tick, long duration)
+    {
+        var start = Scale.Map(tick);
+        long gate = duration == 0 ? 0 : Gate(start, Scale.Map((Int128)tick + duration));
         CheckEnd(Landing + start + Math.Max(1, gate));
-        if (losesRelease) Sample(MusicAdjustment.Conversion, 0, Landing, MusicTimeScale.Tick(start));
-        return row with { Tick = MusicTimeScale.Tick(start), Gate = gate };
+        return (MusicTimeScale.Tick(start), gate);
     }
 
     private long Gate(Int128 start, Int128 end)

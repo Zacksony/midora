@@ -313,6 +313,11 @@ public sealed class MemoryStage6CrossOperationTests(ITestOutputHelper output)
                 NoteValue expected = operation < 3 ? old[index] with { Tick = old[index].Tick + 1, Key = old[index].Key + 1 }
                     : operation < 6 ? old[index] with { Tick = old[index].Tick + 1, Gate = old[index].Gate + 1 }
                     : old[index] with { Velocity = current[index].Velocity };
+                // The seeded run first moves CC11 by one tick. Landing on it
+                // must put the attack just behind CC11; the release stays isolated.
+                if (owner == 1 && expected.Tick != old[index].Tick &&
+                    before.DirectEvents[index].Tick == expected.Tick)
+                    expected = expected with { NoteOnOrder = before.DirectEvents[index].Order + 1 };
                 Assert.Equal(expected, current[index]);
                 if (operation >= 6) Assert.InRange(current[index].Velocity - old[index].Velocity, 1, 7);
             }

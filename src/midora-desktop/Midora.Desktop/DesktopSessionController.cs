@@ -3594,12 +3594,15 @@ public sealed partial class DesktopSessionController : ObservableObject, IAsyncD
         ScheduleModelRefresh(ModelRefreshKind.History, sourceContext: context);
     }
 
+    internal event Action<string>? MidiPlacementWarning;
+
     private void OnDocumentContentChanged(
         object? sender,
         ProjectContentChangedEventArgs e)
     {
         ProjectContext? context = _context;
         if (context is null || !ReferenceEquals(sender, context.Document)) return;
+        if (e.MidiPlacementWarning is { } warning) MidiPlacementWarning?.Invoke(warning);
         // Do not coalesce a trim that clears the loop with an immediate Undo.
         if (_uiDispatcher?.CheckAccess() != false)
         {

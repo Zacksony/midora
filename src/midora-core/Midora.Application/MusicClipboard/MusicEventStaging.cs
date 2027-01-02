@@ -49,12 +49,14 @@ internal sealed class MusicEventStaging : MusicStaging, IReadOnlyCollection<Cond
         if (layout.Objects != Descriptor) throw new InvalidDataException("The clipboard selection changed.");
     }
 
+    internal MusicProjection? ReducedMidi => Timing?.Scale.Reduces == true && Descriptor.Family is
+        ProjectObjectClipboardKind.DirectMidiEvents or ProjectObjectClipboardKind.OpaqueMidiEvents ? Timing : null;
     private long _previous = -1;
     internal int Coalesced { get; private set; }
 
     internal void Append(MusicEvent e, CancellationToken token)
     {
-        if (Timing != null && !ProjectPoints)
+        if (Timing != null && !ProjectPoints && ReducedMidi == null)
         {
             e = e with { Tick = Timing.Point(e.Tick) };
             if (e.Tick == _previous && e.Code is Code.Step or Code.Change) Coalesced++;
@@ -106,7 +108,8 @@ internal sealed class MusicEventStaging : MusicStaging, IReadOnlyCollection<Cond
 
     internal IProjectEditCommand PasteOpaque(MidoraId owner, long tick, CancellationToken token)
     {
-        return ProjectDomainEditCommands.PasteOpaqueBlocks(owner, Read);
+        return ProjectDomainEditCommands.PasteOpaqueBlocks(owner, Read, ReducedMidi == null ? null :
+            _events.ReadValues(token).Select(static e => new DirectMidiPlacement.Origin(e.Tick)));
         IEnumerable<DirectMidiChannelEventValue> Read(long firstId, BoundedOpaqueMidiSource.PayloadWriter writer)
         {
             using var data = _data.Read(token).GetEnumerator();
@@ -115,7 +118,7 @@ internal sealed class MusicEventStaging : MusicStaging, IReadOnlyCollection<Cond
             {
                 left = e.A;
                 int payload = writer.AddBlocks(e.A, NextBlock);
-                yield return new(new(checked(firstId++)), checked(tick + e.Tick), (DirectMidiChannelEventKind)e.OpaqueKind,
+                yield return new(new(checked(firstId++)), checked(tick + (ReducedMidi?.Point(e.Tick) ?? e.Tick)), (DirectMidiChannelEventKind)e.OpaqueKind,
                     e.Auxiliary, payload, e.Order);
             }
             if (data.MoveNext()) throw new InvalidDataException("Extra MIDI payload data.");

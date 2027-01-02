@@ -247,12 +247,20 @@ Pure MIDI Segment 的水平 Overview 必须显示 Direct Note 时间密度。对
 
 Logical 与 Pure MIDI Segment Editor 的水平滚动 extent 必须同时覆盖暴露的 Segment content window、Note 范围以及所有 non-Note event / Logical Parameter point 的最晚 tick；专用 Overview source 的 event tick 不得只参与画线而被排除在滚动终点之外。Paged Pure MIDI 必须使用页级范围摘要取得该终点，不得为此全量枚举事件。
 
+Direct MIDI 编辑只按 §23.6.6 安放新落点，坐标盖写与点名改值区分见 §23.14.3。
+
 ### 18.2.8 三种钢琴卷帘的 Timeline 对象列表
 
 Logical Segment、MIDI Segment 与 SubVoice 共享左侧 owner-data 对象列表实现，开关位于 `Lanes` 左侧、默认隐藏。B1 的显隐/宽度按 Track 共享（SubVoice 独立），行位置按 Segment/SubVoice 局部记忆；只捕获标量，不保留 source/factory/分页请求，已批准的布局与行位置按 §20.1.4 保存，不进入音乐源、Undo 或 Modified。
 新建列表状态的默认宽度为 400 DIP；用户已经调整的宽度在同一会话隐藏/重开时保留，不因新默认值被覆盖，继续使用既有 240～700 DIP 范围。
 
 列表按 local tick 和确定性同 tick 顺序合并当前 owner 的所有音符和非音符事件：Logical 包含全部参数 Lane point，MIDI 包含 Channel Event 与 Opaque SysEx/Meta，SubVoice 包含 Template Note/MIDI Event。音符每个对象一行，不拆 NoteOn/NoteOff；展示 Tick、Gate/Length、Key、Velocity，内部 Stable ID 不显示。
+
+以下为本地**源对象**顺序，不是完整执行日志，不展开另一个 Track、隐藏的关音、Loop 或映射结果。首屏、完整分页、筛选、定位及范围选择用同一顺序；筛选不得改变剩余行之间的先后。
+
+- MIDI：起音按 NoteOnOrder，通道与 Opaque 按显式顺序，旧并列按 §23.6.6。完整 Inst. 行在 PC 位置。若成员未连续按 CC0 → CC32 → PC 执行，显示简短标记，悬停说明按 PC 排列、成员未连续按 Bank → PC 执行并列出各成员在该 Tick 的相对位置；依据未筛选源顺序，隐藏中间行不撤标。
+- Logical：先按本段参数 Lane 源序列点（含未绑定或断裂 Lane），再按源序列音符。不是定义面板顺序、Tab 位置或编译后控制器顺序。
+- SubVoice：按模板的 Bank、Program（含完整 Inst. 行）、Pitch Bend Range / RPN / NRPN、普通 CC、Pitch Bend、音符分组；同类沿用模板源序，不按编号、音高或 ID 重排。
 
 完整显式 Instrument Change 在 List 合并为一个特殊行，不再重复列出其 raw 成员。行选择映射到全部实际成员，原始 Lane 仍可独立编辑成员；解组后剩余 raw 恢复普通行。包装数与成员消息数是不同口径，不相加虚增事件总数。混合 Note/Event/Instrument Change 选择使用显式类型子菜单，不能将包装伪装成单 scalar Event 批量编辑。
 Value 列按正式事件类型显示数值，不拼接无意义的 `Number · Value` 前缀；CC、RPN/NRPN、Polyphonic Key Pressure 的目标编号必须在 Type/Target 中保留。Bank 的 MSB/LSB 存在性与 Pitch Bend Range 的复合值不得丢失。指定 CC 的友好显示按 §18.2.9 执行；不改变 Project raw 值域或现行 Program 的显示编号。

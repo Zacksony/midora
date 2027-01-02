@@ -22,8 +22,12 @@ internal sealed class MusicTimelineStaging(BoundedEditResources resources, Music
     {
         bool losesRelease = target.Family == Kind.LogicalNotes && row.Shape == MusicShape.Direct && row.Secondary != 0;
         if (losesRelease) NonzeroReleaseVelocitiesLost++;
-        _rows.Add(ProjectPoints ? row : Timing?.Row(row, losesRelease) ?? row, cancel);
+        // For independent MIDI pastes which can collapse ticks, keep the
+        // existing page in source coordinates until collision planning.
+        _rows.Add(ProjectPoints || ReducedMidi != null ? row : Timing?.Row(row, losesRelease) ?? row, cancel);
     }
+    internal MusicProjection? ReducedMidi => Timing?.Scale.Reduces == true &&
+        target.Family is Kind.DirectMidiNotes or Kind.DirectMidiEvents ? Timing : null;
     internal IEnumerable<MusicRow> OriginalRows(CancellationToken token) => _rows.ReadValues(token);
     internal override void Seal(CancellationToken cancel) => _rows.Seal();
     public override void Dispose() => _rows.Dispose();

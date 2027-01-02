@@ -56,20 +56,36 @@ public static partial class ProjectDomainEditCommands
             return new MidiSegmentWindowTransform(entry, old, next);
         }).ToArray();
         ValidateMidiSegmentTransformWindows(windows);
+        using var staging = new DirectMidiPlacement.Pending(scope);
         List<Func<MidoraProject, IProjectEditCommand>> commands = [];
         foreach (var window in windows)
         {
             MidoraId segmentId = window.Entry.Segment.Id;
             long contentLeft = window.Entry.Segment.ContentOffsetTick;
             long contentRight = window.Entry.Segment.ContentEndTick;
+            bool allKinds = program is null && kind is MidiSegmentContentTransformKind.FlipHorizontal or MidiSegmentContentTransformKind.Scale;
+            var old = window.Entry.Segment;
+            var pending = allKinds && (old.Notes.Count > 0 && old.ChannelEvents.Count > 0 ||
+                old.OpaqueEvents.Count > 0 && (old.Notes.Count > 0 || old.ChannelEvents.Count > 0)) ? staging : null;
             commands.Add(_ => Command(name, draft => PrepareBoundedExposedMidiNotes(draft, segmentId,
-                contentLeft, contentRight, TransformNote)));
-            if (program is null && kind is MidiSegmentContentTransformKind.FlipHorizontal or MidiSegmentContentTransformKind.Scale)
+                contentLeft, contentRight, TransformNote, pending: pending)));
+            if (allKinds)
             {
                 commands.Add(_ => Command(name, draft => PrepareBoundedExposedMidiEvents(draft, segmentId,
-                    contentLeft, contentRight, TransformTick)));
+                    contentLeft, contentRight, TransformTick, pending: pending)));
                 commands.Add(_ => Command(name, draft => PrepareBoundedExposedOpaque(draft, segmentId,
-                    contentLeft, contentRight, TransformTick)));
+                    contentLeft, contentRight, TransformTick, pending: pending)));
+                if (pending is not null)
+                    commands.Add(_ => Command(name, draft =>
+                    {
+                        var location = FindMidiSegment(draft, segmentId);
+                        var changes = PureMidiTrackChange(location.Track.Id);
+                        var ordered = pending.Finish(draft, location.Segment, changes);
+                        return ReferenceEquals(ordered, location.Segment)
+                            ? Prepared(false, changes, _ => { }, _ => { })
+                            : ProjectTimelineOwnerRootReplacement.PrepareDirectMidiSegment(draft,
+                                location.Track, location.Segment, ordered, changes);
+                    }));
             }
             DirectMidiNoteValue? TransformNote(DirectMidiNoteValue value)
             {
@@ -114,7 +130,8 @@ public static partial class ProjectDomainEditCommands
     }
 
     private static IPreparedProjectEdit PrepareBoundedExposedMidiNotes(MidoraProject project, MidoraId segmentId,
-        long start, long end, Func<DirectMidiNoteValue, DirectMidiNoteValue?> transform, bool resolveCollisions = true)
+        long start, long end, Func<DirectMidiNoteValue, DirectMidiNoteValue?> transform, bool resolveCollisions = true,
+        DirectMidiPlacement.Pending? pending = null)
     {
         var location = FindMidiSegment(project, segmentId);
         var stamp = ProjectTimelineOwnerSourceStamp.Capture(location.Segment);
@@ -123,7 +140,8 @@ public static partial class ProjectDomainEditCommands
         using var sorted = BoundedEditSort.Sort(Plan(), BoundedDirectMidiNoteSource.OrdinalComparer, scope.Resources, scope.Token);
         using var plan = new BoundedImmutableValueSource<BoundedDirectNoteDelta>(sorted);
         return PrepareBoundedDirectMidiNotes(project, location, source, plan, scope,
-            resolveCollisions: resolveCollisions, expectedSourceStamp: stamp);
+            resolveCollisions: resolveCollisions, expectedSourceStamp: stamp, preserveExplicitOrder: !resolveCollisions,
+            pending: pending);
         IEnumerable<BoundedDirectNoteDelta> Plan()
         {
             foreach (var resolved in source.ResolveValues(source.QueryNotes(start, end), scope.Token))
@@ -138,7 +156,8 @@ public static partial class ProjectDomainEditCommands
     }
 
     private static IPreparedProjectEdit PrepareBoundedExposedMidiEvents(MidoraProject project, MidoraId segmentId,
-        long start, long end, Func<long, long> transform, bool allContent = false)
+        long start, long end, Func<long, long> transform, bool allContent = false,
+        DirectMidiPlacement.Pending? pending = null)
     {
         var location = FindMidiSegment(project, segmentId);
         var stamp = ProjectTimelineOwnerSourceStamp.Capture(location.Segment);
@@ -148,7 +167,7 @@ public static partial class ProjectDomainEditCommands
         using var plan = new BoundedImmutableValueSource<BoundedDirectEventDelta>(sorted);
         return PublishBoundedDirectMidiEvents(project, location, source, plan, scope,
             allContent ? BoundedEventCollisionMode.None : BoundedEventCollisionMode.Overwrite,
-            expectedSourceStamp: stamp);
+            expectedSourceStamp: stamp, preserveExplicitOrder: allContent, pending: pending);
         IEnumerable<BoundedDirectEventDelta> Plan()
         {
             var values = allContent ? Enumerable.Range(0, source.ChannelEventCount).Select(source.GetChannelEvent)
@@ -165,7 +184,8 @@ public static partial class ProjectDomainEditCommands
     }
 
     private static IPreparedProjectEdit PrepareBoundedExposedOpaque(MidoraProject project, MidoraId segmentId,
-        long start, long end, Func<long, long> transform, bool allContent = false)
+        long start, long end, Func<long, long> transform, bool allContent = false,
+        DirectMidiPlacement.Pending? pending = null)
     {
         var location = FindMidiSegment(project, segmentId);
         var stamp = ProjectTimelineOwnerSourceStamp.Capture(location.Segment);
@@ -173,7 +193,9 @@ public static partial class ProjectDomainEditCommands
         var source = BoundedOpaqueMidiSource.Capture(project, location.Segment.OpaqueEvents);
         using var sorted = BoundedEditSort.Sort(Plan(), BoundedDirectMidiEventSource.OrdinalComparer, scope.Resources, scope.Token);
         using var plan = new BoundedImmutableValueSource<BoundedDirectEventDelta>(sorted);
-        return PublishBoundedOpaqueRoot(project, location, source, plan, scope, null, source.Metadata.FormalExtent, null, stamp);
+        pending?.Append(DirectMidiPlacement.EventArrivals(plan, location.Segment, true));
+        return PublishBoundedOpaqueRoot(project, location, source, plan, scope, null, source.Metadata.FormalExtent, null, stamp,
+            preserveExplicitOrder: allContent || pending is not null);
         IEnumerable<BoundedDirectEventDelta> Plan()
         {
             var values = allContent ? Enumerable.Range(0, source.Metadata.ChannelEventCount).Select(source.Metadata.GetChannelEvent)

@@ -37,6 +37,7 @@ internal sealed class BoundedDirectMidiNoteSource : IPureMidiSegmentContentSourc
             return tick != 0 ? tick : a.Value.Id.CompareTo(b.Value.Id);
         });
     private readonly FrozenBaseline _baseline;
+    internal bool HasOrderedEndpoints => _baseline.Query.EndpointSource is null or IPureMidiPlaybackEndpointSource;
     private readonly BoundedDirectMidiIndex<BoundedDirectNoteDelta> _ordinals;
     private readonly BoundedDirectMidiIndex<BoundedDirectNoteId> _ids;
     private readonly BoundedDirectMidiIndex<BoundedDirectNoteSpatial> _spatial;
@@ -311,6 +312,10 @@ internal sealed class BoundedDirectMidiNoteSource : IPureMidiSegmentContentSourc
         return false;
     }
 
+    internal bool ReadsInOrdinalOrder(IReadOnlyCollection<MidoraId> ids) =>
+        _ordinals.Count == 0 && ids is IReadOnlySet<MidoraId> &&
+        ids.Count >= 4096 && ids.Count >= _baseline.Objects.Count / 8;
+
     internal IEnumerable<BoundedDirectNoteDelta> ResolveIds(IEnumerable<MidoraId> ids, CancellationToken token, bool requireAll = true)
     {
         // Hash-set enumeration is intentionally unordered. Randomly probing two
@@ -344,11 +349,12 @@ internal sealed class BoundedDirectMidiNoteSource : IPureMidiSegmentContentSourc
             {
                 if (selection.Count >= _baseline.Objects.Count / 8)
                 {
-                    for (int ordinal = 0; ordinal < _baseline.Objects.Count; ordinal++)
+                    int ordinal = 0;
+                    foreach (var value in _baseline.Objects.ReadOrdinals(token))
                     {
                         token.ThrowIfCancellationRequested();
-                        var value = _baseline.Objects.GetByOrdinal(ordinal);
                         if (selection.Contains(value.Id)) yield return new(ordinal, value);
+                        ordinal++;
                     }
                 }
                 else
@@ -394,6 +400,32 @@ internal sealed class BoundedDirectMidiNoteSource : IPureMidiSegmentContentSourc
             }
             if (requireAll && found != pending.Count) throw new ArgumentOutOfRangeException(nameof(ids));
             pending.Clear();
+        }
+    }
+
+    // Physical slots are stable across deletes. Scan the overlay once,
+    // only touching baseline rows that have not been replaced.
+    internal IEnumerable<(int Ordinal, DirectMidiNoteValue Value)> LiveByOrdinal(CancellationToken token)
+    {
+        using var edits = _ordinals.Enumerate(token).GetEnumerator();
+        // A dense overlay need not decode the hidden baseline.
+        using var packed = _baseline.Objects.HasOrdinalStream && _ordinals.Count < _baseline.Objects.Count / 2
+            ? _baseline.Objects.ReadOrdinals(token).GetEnumerator() : null;
+        bool more = edits.MoveNext();
+        for (int ordinal = 0; ordinal < _formalExtent; ordinal++)
+        {
+            if ((ordinal & 255) == 0) token.ThrowIfCancellationRequested();
+            if (packed != null && ordinal < _baseline.Objects.Count && !packed.MoveNext())
+                throw new InvalidDataException("The MIDI Note source omitted a slot.");
+            if (more && edits.Current.Ordinal == ordinal)
+            {
+                var edit = edits.Current;
+                if (!edit.Deleted) yield return (ordinal, edit.Value);
+                more = edits.MoveNext();
+            }
+            else if (ordinal >= _baseline.Objects.Count)
+                throw new InvalidDataException("The MIDI Note overlay omitted an appended slot.");
+            else yield return (ordinal, packed is null ? _baseline.Get(ordinal) : packed.Current);
         }
     }
 
@@ -862,14 +894,18 @@ internal sealed class BoundedDirectMidiNoteSource : IPureMidiSegmentContentSourc
         var ordinals = _ordinals.ApplyPatch(Normalize(), resources, token);
         ReportIndex(1);
         var ids = _ids.ApplyPatch(byId, resources, token);
+        byId.Dispose();
         ReportIndex(2);
         var newSpatial = _spatial.ApplyPatch(CoalesceSpatial(spatial, SpatialComparer), resources, token, static value => value.Deleted);
+        spatial.Dispose();
         ReportIndex(3);
         var removedStarts = _removedStarts.ApplyPatch(removed, resources, token);
+        removed.Dispose();
         ReportIndex(4);
         var endComparer = EndpointComparer(false);
         using var startChanges = BoundedEditSort.Sort(SpatialChanges(), startComparer, resources, token);
         var starts = _starts.ApplyPatch(CoalesceSpatial(startChanges, startComparer), resources, token, static value => value.Deleted);
+        startChanges.Dispose();
         ReportIndex(5);
         using var endChanges = BoundedEditSort.Sort(SpatialChanges(), endComparer, resources, token);
         var ends = _ends.ApplyPatch(CoalesceSpatial(endChanges, endComparer), resources, token, static value => value.Deleted);

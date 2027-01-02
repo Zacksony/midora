@@ -6,26 +6,47 @@ namespace Midora.Application.MusicClipboard;
 
 internal sealed class FrozenMusic : FrozenMusicPayload
 {
-    // Tie is private sort scratch (formal source ordinal or template ID). It is
-    // never written to the shared slot; only the resulting within-tick rank is.
-    private readonly record struct Candidate(MusicRow Row, long Tie);
+    // The ordinal still determines collision winners. The original ID is
+    // only used to disambiguate equal MIDI orders *before* it is discarded.
+    // Flatten the scalar scratch row so the two keys fit the old 64 bytes.
+    private readonly record struct Candidate(long Tick, long Gate, long Order, long EndOrder, long Identity,
+        int Ordinal, int Number, int Value, int Secondary, int Flags, MusicShape Shape)
+    {
+        internal Candidate(MusicRow r, int ordinal, long id = 0) : this(r.Tick, r.Gate, r.Order, r.EndOrder, id,
+            ordinal, r.Number, r.Value, r.Secondary, r.Flags, r.Shape) { }
+        internal MusicRow Row => new(Tick, Gate, Order, EndOrder, Shape, Number, Value, Secondary, Flags);
+    }
+
     private static readonly IComparer<Candidate> ByTime = Comparer<Candidate>.Create(static (a, b) =>
     {
-        int tick = a.Row.Tick.CompareTo(b.Row.Tick);
-        return tick != 0 ? tick : a.Tie.CompareTo(b.Tie);
+        int c = a.Tick.CompareTo(b.Tick);
+        if (c == 0) c = a.Ordinal.CompareTo(b.Ordinal);
+        return c != 0 ? c : a.Identity.CompareTo(b.Identity);
     });
     private readonly BoundedEditRecordStore<Candidate> _records;
+    private readonly MidiStructureOrder? _order;
 
-    private FrozenMusic(MusicDescriptor music, BoundedEditRecordStore<Candidate> records) : base(music.Layout) =>
-        _records = records;
+    private FrozenMusic(MusicDescriptor music, BoundedEditRecordStore<Candidate> records, MidiStructureOrder? order)
+        : base(music.Layout) => (_records, _order) = (records, order);
 
     internal override bool IsCurrent(ProjectDocumentSession document) => Layout.Session == document.MusicSessionId
         && document.IsMusicRevision(Layout.Timeline!.Value.Revision) && !_records.IsDisposed;
 
     internal IEnumerable<MusicRow> Rows(CancellationToken cancel) =>
-        _records.ReadValues(cancel).Select(static value => value.Row);
+        ReadRows(_records, _order, Layout.Timeline!.Value.Family == Kind.DirectMidiNotes, cancel);
 
-    public override void Dispose() => _records.Dispose();
+    private static IEnumerable<MusicRow> ReadRows(BoundedEditRecordStore<Candidate> records, MidiStructureOrder? order,
+        bool notes, CancellationToken cancel)
+    {
+        var rows = records.ReadValues(cancel).Select(static value => value.Row);
+        return order?.Rows(rows, notes, cancel) ?? rows;
+    }
+
+    public override void Dispose()
+    {
+        _order?.Dispose();
+        _records.Dispose();
+    }
 
     internal static FrozenMusic Capture(ProjectDocumentSession doc, MusicEndpoint source,
         IReadOnlyCollection<MidoraId> ids, CancellationToken cancel = default,
@@ -45,23 +66,28 @@ internal sealed class FrozenMusic : FrozenMusicPayload
         using var scope = BulkEditPreparationContext.Enter(cancel, progress, project: project);
         long anchor = long.MaxValue, end = 0;
         MusicLane lane = default;
-        bool raw = false;
+        bool raw = false, needsProof = false;
+        long previousId = 0, previousTick = -1;
+        MidiStructureOrder? order = null;
         var sorted = BoundedEditSort.Sort(Validate(), ByTime, scope.Resources, scope.Token,
             scope.ProgressInRange(0.8, 0.2));
         try
         {
             if (sorted.Count != count || !doc.IsMusicRevision(revision))
                 throw new InvalidOperationException("The selection or source project changed during copy.");
+            if (needsProof && source.Family is Kind.DirectMidiEvents or Kind.DirectMidiNotes)
+                order = MidiStructureOrder.ForRows(scope, sorted.ReadValues(scope.Token)
+                    .Select(static c => (c.Row, c.Identity)), source.Family == Kind.DirectMidiNotes, count);
             if (raw)
             {
                 using (sorted)
+                using (order)
                 {
                     var writer = new MusicEventWriter(doc, revision, scope);
                     return writer.Build(MusicType.RawChannel, count, () =>
                     {
-                        foreach (var candidate in sorted.ReadValues(scope.Token))
+                        foreach (var row in ReadRows(sorted, order, false, scope.Token))
                         {
-                            var row = candidate.Row;
                             var e = row.Shape == default
                                 ? new DirectMidiEventClipboardSnapshot(row.Tick, (DirectMidiChannelEventKind)row.Number,
                                     row.Value, row.Secondary, row.Order)
@@ -76,15 +102,18 @@ internal sealed class FrozenMusic : FrozenMusicPayload
                 { Component = source.Component.AppliesTo(lane) ? source.Component : MusicComponent.None };
             music.Validate();
             scope.Token.ThrowIfCancellationRequested();
-            return new FrozenMusic(music, sorted);
+            return new FrozenMusic(music, sorted, order);
         }
-        catch { sorted.Dispose(); throw; }
+        catch { order?.Dispose(); sorted.Dispose(); throw; }
 
         IEnumerable<Candidate> Validate()
         {
             foreach (var candidate in SelectValues())
             {
                 var row = candidate.Row;
+                needsProof |= candidate.Identity < previousId || row.Tick < previousTick;
+                previousId = candidate.Identity;
+                previousTick = row.Tick;
                 if (extended && source.Family == Kind.DirectMidiEvents && row.Shape == default)
                 {
                     if (source.Lane != null) throw new InvalidOperationException("Raw Note messages are not a value lane.");
@@ -104,7 +133,7 @@ internal sealed class FrozenMusic : FrozenMusicPayload
 
         IEnumerable<Candidate> SelectValues()
         {
-            long ordinal = 0;
+            int ordinal = 0;
             var read = scope.ProgressInRange(0, 0.8);
             switch (source.Family)
             {
@@ -112,7 +141,7 @@ internal sealed class FrozenMusic : FrozenMusicPayload
                     foreach (var n in ProjectTimelineReadPreparation.ReadSelectedValues(project,
                         owner.Midi!.Notes.CreateObjectSource(), ids, scope.Token, read))
                         yield return new(new(n.StartTick, n.LengthTicks, n.NoteOnOrder, n.NoteOffOrder,
-                            MusicShape.Direct, n.Key, n.NoteOnVelocity, n.NoteOffVelocity), ordinal++);
+                            MusicShape.Direct, n.Key, n.NoteOnVelocity, n.NoteOffVelocity), ordinal++, n.Id.Value);
                     break;
                 case Kind.LogicalNotes:
                     foreach (var n in ProjectTimelineReadPreparation.ReadSelectedValues(project,
@@ -129,9 +158,9 @@ internal sealed class FrozenMusic : FrozenMusicPayload
                         {
                             ProjectDomainEditCommands.ValidateDirectMidiEvent(e.Tick, e.Kind, e.Data1, e.Data2);
                             if (e.Order < 0) throw new InvalidDataException("Invalid MIDI order.");
-                            yield return new(new(e.Tick, 0, e.Order, 0, default, (int)e.Kind, e.Data1, e.Data2), ordinal++);
+                            yield return new(new(e.Tick, 0, e.Order, 0, default, (int)e.Kind, e.Data1, e.Data2), ordinal++, e.Id.Value);
                         }
-                        else yield return new(FromChannel(e), ordinal++);
+                        else yield return new(FromChannel(e), ordinal++, e.Id.Value);
                     }
                     break;
                 case Kind.SubVoiceTimelineEvents:
@@ -139,7 +168,7 @@ internal sealed class FrozenMusic : FrozenMusicPayload
                         owner.Voice!.Events.CreateQuerySnapshot(), ids, scope.Token, read))
                     {
                         if (!extended) RequireIndependent(owner.Voice.InstrumentChanges, e.Id);
-                        yield return new(FromTemplate(e), e.Id.Value);
+                        yield return new(FromTemplate(e), 0, e.Id.Value);
                     }
                     break;
                 default: throw new NotSupportedException("Unsupported music selection.");

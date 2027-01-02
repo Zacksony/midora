@@ -86,14 +86,18 @@ internal static partial class BulkProbe
             if (events)
             {
                 CheckId(id);
-                CheckPoint(id, tick + 1, 11, 34, tick);
+                // The same-class incumbent stays first. Even neighbors are
+                // overwritten, so only odd arrivals must acquire a later order.
+                CheckPoint(id, tick + 1, 11, 34, i % 2 == 0 ? tick : tick + 2);
                 if (i % 2 != 0) CheckPoint(id + 1, tick + 1, 7, 80, tick + 1);
             }
             else if (split)
             {
                 CheckId(id);
                 CheckId(first + 2L * n + i);
-                CheckNote(id, tick, 1, 60, 90, 73, tick, tick + 2);
+                // At odd cuts a different-key attack survives. Insert the
+                // release before it. Preserve the final release of the source.
+                CheckNote(id, tick, 1, 60, 90, 73, tick, i % 2 == 0 ? tick + 2 : tick);
                 if (i % 2 != 0) CheckNote(id + 1, tick + 1, 1, 61, 88, 59, tick + 1, tick + 3);
             }
             else
@@ -101,7 +105,7 @@ internal static partial class BulkProbe
                 if (i % 2 != 0)
                 {
                     CheckId(id);
-                    CheckNote(id, tick + 1, 2, 60, 90, 73, tick, tick + 2);
+                    CheckNote(id, tick + 1, 2, 60, 90, 73, tick + 2, tick + 2);
                 }
                 CheckNote(id + 1, tick + 1, 1, 60 + i % 2, 88, 59, tick + 1, tick + 3);
             }

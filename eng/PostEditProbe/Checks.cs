@@ -6,21 +6,24 @@ using Midora.Common;
 
 internal static partial class Program
 {
-    // These are source fixture checks, not timings. Frozen with ad4e313 before
-    // the read-path changes. In particular, a note ending one tick late changes
-    // the fingerprint even when its canonical event count stays identical.
+    // 84d2743. GP3 removed 54 synthetic CCs; GP7/8 retained 174 real
+    // events at the original EOT (+120 net). Independent fresh Full and
+    // session compiles agree at each stage; NoteOn totals did not change.
     private readonly record struct Expected(long Fingerprint, long Events, long NoteOns);
-    private static readonly Expected Original = new(-414397712357404648, 36003450, 18000000);
+    private static readonly Expected Original = new(1995395820634235343, 36003570, 18000000);
     private static Expected Golden(string mode, string label) => (mode, label) switch
     {
         (_, "undo") => Original,
-        ("boundary", "boundary0") => new(-4609235051771701125, 35469194, 17732872),
-        ("boundary", "boundary1") => new(406512235633211042, 35469194, 17732872),
-        ("boundary", _) => new(5704826003354498536, 35469192, 17732871),
-        ("edge", _) => new(1930725127405117460, 36003450, 18000000),
-        ("move", _) => new(-3647268512989438092, 35016696, 17506623),
+        ("boundary", "boundary0") => new(8614512521378274103, 35469314, 17732872),
+        ("boundary", "boundary1") => new(5544782838507976240, 35469314, 17732872),
+        ("boundary", _) => new(-5761603790022862163, 35469312, 17732871),
+        ("edge", _) => new(-7532133743306595252, 36003570, 18000000),
+        ("move", _) => new(-4285783509639101742, 35016816, 17506623),
+        // ORD: stationary attacks precede arrivals from +256-tick moves.
+        // All 1,519,818 surviving note IDs, values and times match 84d2743;
+        // only endpoint ordering changes. Keep a single expected digest.
         ("sparse" or "concurrent" or "unselected" or "burst", _) =>
-            new(3704909997788608685, 35373382, 17684966),
+            new(-5777388317910413160, 35373502, 17684966),
         _ => throw new ArgumentException(mode)
     };
 

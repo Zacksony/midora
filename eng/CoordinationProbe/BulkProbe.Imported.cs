@@ -69,11 +69,17 @@ internal static partial class BulkProbe
         Require(selected.Count <= n && result.Notes.Count <= count - (n - selected.Count),
             $"Invalid count {count} -> {result.Notes.Count}, selected {n} -> {selected.Count}");
         using var expected = selected.GetEnumerator();
+        // The canonical hash below still includes both orders and the complete trace.
+        // A second, order-independent projection isolates any change to surviving
+        // identities, source positions, values or selection across order policies.
+        using var values = new Fingerprint();
         string after = Digest(result, id =>
         {
             if (ids.Contains(id)) Require(expected.MoveNext() && expected.Current == id,
                 "Surviving selection differs from source order of live IDs.");
-        });
+        }, values);
+        foreach (var id in selected) values.Add(id.Value);
+        timer.ImportedFields = values.Finish();
         Require(!expected.MoveNext(), "An unselected or deleted note entered the selection");
         Require(after != before, "Edit did not change any imported note");
         timer.History(doc, () => Current().Notes.Count, count, result.Notes.Count,
@@ -84,7 +90,7 @@ internal static partial class BulkProbe
         foreach (var c in after) hash.Add(c);
         return (result.Notes.Count, selected.Count);
 
-        static string Digest(MidiSegment segment, Action<MidoraId>? visit = null)
+        static string Digest(MidiSegment segment, Action<MidoraId>? visit = null, Fingerprint? values = null)
         {
             using var fingerprint = new Fingerprint();
             var notes = segment.Notes.CreateObjectSource();
@@ -93,6 +99,7 @@ internal static partial class BulkProbe
             {
                 var v = notes.GetByOrdinal(index);
                 visit?.Invoke(v.Id);
+                values?.Add(v.Id.Value, v.StartTick, v.LengthTicks, v.Key, v.NoteOnVelocity, v.NoteOffVelocity);
                 fingerprint.Add(v.Id.Value, v.StartTick, v.LengthTicks, v.Key, v.NoteOnVelocity, v.NoteOffVelocity,
                     v.NoteOnOrder, v.NoteOffOrder);
             }

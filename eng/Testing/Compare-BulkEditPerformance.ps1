@@ -73,8 +73,16 @@ function Read-Results([string] $file) {
         foreach ($row in $rows) {
             $key = "$id/$($row.Name)"
             $metadata = "$($run.Cases -join ' ')/$($row.Hash)/$($row.Result)/$($row.Selected)"
-            if (!$series.ContainsKey($key)) { $series[$key] = @{ Info = $metadata; Samples = @{} } }
+            # ORD also records the surviving values without endpoint orders.
+            # This supplements the full result hash; it never replaces it.
+            $fields = $row.PSObject.Properties['ImportedFields']
+            $projection = if ($null -ne $fields) { $fields.Value }
+            if ($null -ne $projection -and ($projection -isnot [string] -or $projection -cnotmatch '^[0-9a-f]{64}$')) {
+                throw "Invalid independent projection: $key"
+            }
+            if (!$series.ContainsKey($key)) { $series[$key] = @{ Info = $metadata; Fields = $projection; Samples = @{} } }
             $item = $series[$key]
+            if ($item.Fields -cne $projection) { throw "Inconsistent independent projection: $key" }
             if ($item.Info -cne $metadata -or $item.Samples.ContainsKey($run.Round)) { throw "Inconsistent baseline or candidate: $key" }
             $item.Samples[$run.Round] = if ($row.Name -eq 'Tree') { $run.Tree } else { $row }
         }
@@ -126,6 +134,9 @@ foreach ($key in ($before.Series.Keys | Sort-Object)) {
     $left = $before.Series[$key]
     $right = $after.Series[$key]
     if (!$right -or $left.Info -cne $right.Info) { throw "Different command order, size, result, selection or change ranges: $key" }
+    if ($null -ne $left.Fields -and $left.Fields -cne $right.Fields) {
+        throw "Missing or different independent projection: $key"
+    }
     $metrics = $limits
     if ($key.EndsWith('/Tree')) {
         $metrics = [ordered]@{} + $treeLimits

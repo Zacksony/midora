@@ -93,19 +93,23 @@ internal static class MusicArrangementProbe
     {
         foreach (var kind in Enum.GetValues<Kind>().Where(k => MusicCapability.Query(k).Adapter == MusicAdapter.ArrangementV3))
         {
-            await using (var source = new Peer(files, 0))
+            foreach (bool copy in kind is Kind.MidiSegments or Kind.MixedTracks
+                ? new[] { false, true } : new[] { false })
             {
-                await source.ReadyAsync();
-                await source.ExpectAsync($"music-arrangement {kind} cut", "Cut");
+                await using (var source = new Peer(files, 0))
+                {
+                    await source.ReadyAsync();
+                    await source.ExpectAsync($"music-arrangement {kind} {(copy ? "copy" : "cut")}", copy ? "Copied" : "Cut");
+                }
+                await using var target = new Peer(files, 1);
+                await target.ReadyAsync();
+                await target.ExpectAsync($"music-arrangement {kind} paste", "Redone");
+                Console.WriteLine($"PASS Arrangement: {kind}, {(copy ? "Copy" : "Cut/Undo/Redo")}, source exit, Paste/Clear/Undo/Redo");
             }
-            await using var target = new Peer(files, 1);
-            await target.ReadyAsync();
-            await target.ExpectAsync($"music-arrangement {kind} paste", "Redone");
-            Console.WriteLine($"PASS Arrangement: {kind}, Cut/Undo/Redo, source exit, Paste/Clear/Undo/Redo");
         }
     }
 
-    internal static string Exchange(MusicSlot slot, string sample, bool send, bool local = false)
+    internal static string Exchange(MusicSlot slot, string sample, bool send, bool local = false, bool copy = false)
     {
         using MidoraProject project = new(480);
         if (!send) EventInstrumentLibrary.Create(project, "Existing");
@@ -135,7 +139,21 @@ internal static class MusicArrangementProbe
         {
             MidiSegment m = new(project) { ProjectStartTick = 180, LengthTicks = 90 };
             midi.Segments.Add(m);
-            m.Notes.Add(new(project) { Key = 65, LengthTicks = 8, NoteOnVelocity = 36, NoteOffVelocity = 80 });
+            // Same data and same explicit order; only the old IDs tell us
+            // which PC was heard. No source process remains at paste time.
+            void ProgramAt(long tick, int program) => m.ChannelEvents.Add(new(project)
+            {
+                Tick = tick, Order = 8, Kind = DirectMidiChannelEventKind.ProgramChange, Data1 = program
+            });
+            void NoteAt(long tick) => m.Notes.Add(new(project)
+            {
+                StartTick = tick, Key = 65, LengthTicks = 8, NoteOnVelocity = 36, NoteOffVelocity = 80,
+                NoteOnOrder = 8, NoteOffOrder = 9
+            });
+            ProgramAt(0, 27);
+            NoteAt(0);
+            NoteAt(12);
+            ProgramAt(12, 48);
             ids.Add(whole ? midi.Id : m.Id);
         }
         using ProjectCompilationSession session = new(project);
@@ -145,8 +163,10 @@ internal static class MusicArrangementProbe
             if (local)
                 return MusicInPlace.Check(slot, doc, new(kind, ids[^1]), ids,
                     whole ? new(kind, default) : new(Kind.ArrangementSegments, hasMidi ? midi.Id : logical.Id));
-            using var receipt = new MusicCopyRequest(doc, new(kind, ids[^1]), ids.ToFrozenSet(), cut: true,
+            using var receipt = new MusicCopyRequest(doc, new(kind, ids[^1]), ids.ToFrozenSet(), cut: !copy,
                 deletionConfirmed: true).Publish(slot);
+            if (copy)
+                return receipt.Complete(doc).Outcome == MusicOutcome.Copied && doc.History.Count == 0 ? "Copied" : "Bad copy";
             if (receipt.Complete(doc).Outcome != MusicOutcome.Cut) throw new InvalidDataException("Cut failed.");
             doc.Undo();
             doc.Redo();
@@ -171,9 +191,18 @@ internal static class MusicArrangementProbe
         if (hasMidi)
         {
             var m = project.PureMidiTracks.Last().Segments.Single();
-            if (m.ProjectStartTick != (whole ? 180 : hasLogical ? 72 : 12) || m.Notes.Single().NoteOffVelocity != 80
+            if (m.ProjectStartTick != (whole ? 180 : hasLogical ? 72 : 12) || m.Notes.Count != 2 || m.ChannelEvents.Count != 2
                 || whole && project.MidiChannelRoots.Last().RoutingMode != MidiChannelRootRoutingMode.Auto)
                 throw new InvalidDataException("MIDI Segment mismatch.");
+            foreach (long tick in new long[] { 0, 12 })
+            {
+                var note = m.Notes.Single(n => n.StartTick == tick);
+                var pc = m.ChannelEvents.Single(e => e.Tick == tick);
+                if (pc.Kind != DirectMidiChannelEventKind.ProgramChange || pc.Data1 != (tick == 0 ? 27 : 48)
+                    || (tick == 0 ? pc.Order >= note.NoteOnOrder : pc.Order <= note.NoteOnOrder)
+                    || note is not { NoteOffVelocity: 80, NoteOnVelocity: 36, NoteOffOrder: 9, LengthTicks: 8, Key: 65 })
+                    throw new InvalidDataException($"Changed old performance at {tick}.");
+            }
         }
         return "Redone";
     }
@@ -254,7 +283,12 @@ internal static class MusicArrangementProbe
             int hits = 0;
             foreach (var item in notes.CreateQuerySnapshot().QueryValues(0, long.MaxValue))
             {
-                int i = checked((int)(item.NoteOnOrder / 2));
+                // Identify by the surviving source coordinate, independently of
+                // the two order numbers we are validating.
+                long row = sparse ? item.StartTick / (timing ? 240 : 480) :
+                    timing && item.StartTick != 0 ? checked(2 * item.StartTick - 1) : item.StartTick;
+                int i = checked((int)(sparse ? row : row * 128 + item.Key));
+                if ((uint)i >= (uint)count) throw new InvalidDataException("Unexpected source row.");
                 Check(item, i);
                 if (seen[i]) throw new InvalidDataException("Duplicate query result.");
                 seen[i] = true;
@@ -264,9 +298,17 @@ internal static class MusicArrangementProbe
 
             void Check(DirectMidiNoteValue item, int index)
             {
+                // 480 -> 240: attacks at source 1 (orders 256, 258, ...,
+                // 510) and releases from row 0 at source 2 both land at 1.
+                // ORD09 preserves source time: all these releases follow the
+                // last surviving attack. Subsequent odd rows release at the
+                // same SOURCE tick as their successors and keep their orders.
+                long release = timing && !sparse && count > 128 && index < 128
+                    ? 2L * Math.Min(256, count) - 1 + index
+                    : index * 2L + 1;
                 if (item.StartTick != (timing ? (Tick(index) + 1) / 2 : Tick(index)) || item.Key != index % 128 || item.NoteOffVelocity != 73
                     || item.NoteOnVelocity != 99 || item.LengthTicks != (timing ? 1 : 2) || item.NoteOnOrder != index * 2L
-                    || item.NoteOffOrder != index * 2L + 1)
+                    || item.NoteOffOrder != release)
                     throw new InvalidDataException($"Segment mismatch at {index}: {item}.");
             }
         }

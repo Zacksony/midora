@@ -71,57 +71,16 @@ public static partial class ProjectDomainEditCommands
             ArgumentNullException.ThrowIfNull(options);
             ReportPreparationProgress(progress, TimelineEditPreparationPhase.ResolvingSelection, 0, noteIds.Count);
             MidiSegmentLocation location = FindMidiSegment(project, segmentId);
-            if (noteIds.Count > 4096 || location.Segment.Notes.Count > 4096)
+            using var scope = BulkEditPreparationContext.Enter(cancellationToken, progress, project: project,
+                preferredPageRecordCount: noteIds.Count <= 64 ? 64 : null);
+            long frozenStep = ResolveQuantizeStep(project, options.Grid);
+            return PrepareBoundedDirectMidiNoteTransform(project, segmentId, noteIds, _ => value =>
             {
-                using var scope = BulkEditPreparationContext.Enter(cancellationToken, progress, project: project);
-                long frozenStep = ResolveQuantizeStep(project, options.Grid);
-                return PrepareBoundedDirectMidiNoteTransform(project, segmentId, noteIds, _ => value =>
-                {
-                    var result = QuantizeSegmentNote(new(value.StartTick, value.LengthTicks, value.Key, value.NoteOnVelocity),
-                        location.Segment.ProjectStartTick, location.Segment.ContentOffsetTick, frozenStep, options.Mode);
-                    return result.Discard ? null : value with { StartTick = result.Value.StartTick,
-                        LengthTicks = result.Value.LengthTicks };
-                }, formalCollisions: true, publishResult: publishResult);
-            }
-            ProjectTimelineOwnerSourceStamp sourceStamp =
-                ProjectTimelineOwnerSourceStamp.Capture(location.Segment);
-            AdvancedDirectNote[] selected = SelectAdvancedDirectNotes(location.Segment, noteIds);
-            ReportPreparationProgress(progress, TimelineEditPreparationPhase.ResolvingSelection, selected.Length, selected.Length);
-            long step = ResolveQuantizeStep(project, options.Grid);
-            ReportPreparationProgress(progress, TimelineEditPreparationPhase.Planning, 0, selected.Length);
-            AdvancedDirectNoteEdit[] edits = new AdvancedDirectNoteEdit[selected.Length];
-            for (int index = 0; index < selected.Length; index++)
-            {
-                PollCancellation(cancellationToken, index);
-                ReportQuantizeLoopProgress(progress, TimelineEditPreparationPhase.Planning, index, selected.Length);
-                AdvancedDirectNote value = selected[index];
-                QuantizedNote quantized = QuantizeSegmentNote(
-                    ToAdvanced(value.Old),
-                    location.Segment.ProjectStartTick,
-                    location.Segment.ContentOffsetTick,
-                    step,
-                    options.Mode);
-                edits[index] = new(
-                    value,
-                    FromAdvancedDirect(quantized.Value, value.Old),
-                    quantized.Discard);
-            }
-            ReportPreparationProgress(progress, TimelineEditPreparationPhase.Planning, selected.Length, selected.Length);
-            ReportPreparationProgress(progress, TimelineEditPreparationPhase.ResolvingCollisions, 0, edits.Length);
-            ResolveDirectNoteCollisions(location.Segment, edits, cancellationToken);
-            cancellationToken.ThrowIfCancellationRequested();
-            ReportPreparationProgress(progress, TimelineEditPreparationPhase.ResolvingCollisions, edits.Length, edits.Length);
-            ReportPreparationProgress(progress, TimelineEditPreparationPhase.BuildingResult, 0, edits.Length);
-            IPreparedProjectEdit prepared = PrepareDirectAdvancedValueEdit(
-                project,
-                location.Track,
-                location.Segment,
-                edits,
-                publishResult,
-                cancellationToken,
-                sourceStamp);
-            ReportPreparationProgress(progress, TimelineEditPreparationPhase.Ready, 1, 1);
-            return prepared;
+                var result = QuantizeSegmentNote(new(value.StartTick, value.LengthTicks, value.Key, value.NoteOnVelocity),
+                    location.Segment.ProjectStartTick, location.Segment.ContentOffsetTick, frozenStep, options.Mode);
+                return result.Discard ? null : value with { StartTick = result.Value.StartTick,
+                    LengthTicks = result.Value.LengthTicks };
+            }, formalCollisions: true, publishResult: publishResult);
         });
 
     public static ITimelineSelectionResultEditCommand QuantizeTemplateNotes(
@@ -333,84 +292,18 @@ public static partial class ProjectDomainEditCommands
         ResultCommand("Quantize Direct MIDI events", (project, publishResult, cancellationToken, progress) =>
         {
             MidiSegmentLocation location = FindMidiSegment(project, segmentId);
-            if (eventIds.Count > 4096 || location.Segment.ChannelEvents.Count > 4096)
+            using var scope = BulkEditPreparationContext.Enter(cancellationToken, progress, project: project,
+                preferredPageRecordCount: eventIds.Count <= 64 ? 64 : null);
+            long frozenStep = ResolveQuantizeStep(project, grid);
+            return PrepareBoundedDirectMidiEventTransform(project, segmentId, eventIds, _ => value =>
             {
-                using var scope = BulkEditPreparationContext.Enter(cancellationToken, progress, project: project);
-                long frozenStep = ResolveQuantizeStep(project, grid);
-                return PrepareBoundedDirectMidiEventTransform(project, segmentId, eventIds, _ => value =>
-                {
-                    if (value.Kind is DirectMidiChannelEventKind.NoteOn or DirectMidiChannelEventKind.NoteOff)
-                        throw new ArgumentException("Select non-note MIDI Events only.", nameof(eventIds));
-                    long absolute = SegmentLocalToAbsolute(value.Tick, location.Segment.ProjectStartTick, location.Segment.ContentOffsetTick);
-                    long tick = SegmentAbsoluteToLocal(SnapProjectAbsolute(absolute, frozenStep),
-                        location.Segment.ProjectStartTick, location.Segment.ContentOffsetTick);
-                    return tick < 0 ? null : value with { Tick = tick };
-                }, BoundedEventCollisionMode.FormalLatest, publishResult);
-            }
-            ProjectTimelineOwnerSourceStamp sourceStamp =
-                ProjectTimelineOwnerSourceStamp.Capture(location.Segment);
-            IReadOnlySet<MidoraId> requested = ValidateTimelineSelectionIds(
-                eventIds,
-                nameof(eventIds),
-                "Direct MIDI Event");
-            ReportPreparationProgress(progress, TimelineEditPreparationPhase.ResolvingSelection, 0, requested.Count);
-            QuantizedDirectEventEdit[] edits = location.Segment.ChannelEvents.ResolveByIds(requested)
-                .OrderBy(static value => value.Value.Order)
-                .ThenBy(static value => value.Value.Id)
-                .Select(static value => new QuantizedDirectEventEdit(
-                    value.Value,
-                    new AdvancedFormalOrder(value.Value.Order, value.Value.Id),
-                    SnapshotDirectEvent(value.Value)))
-                .ToArray();
-            if (edits.Length != requested.Count
-                || edits.Any(static value => value.Old.Kind is
-                    DirectMidiChannelEventKind.NoteOn or DirectMidiChannelEventKind.NoteOff))
-            {
-                throw new ArgumentException(
-                    "Every selected ID must identify a non-note Direct MIDI Event in the target Segment.",
-                    nameof(eventIds));
-            }
-            ReportPreparationProgress(progress, TimelineEditPreparationPhase.ResolvingSelection, edits.Length, requested.Count);
-            long step = ResolveQuantizeStep(project, grid);
-            ReportPreparationProgress(progress, TimelineEditPreparationPhase.Planning, 0, edits.Length);
-            for (int index = 0; index < edits.Length; index++)
-            {
-                PollCancellation(cancellationToken, index);
-                ReportQuantizeLoopProgress(progress, TimelineEditPreparationPhase.Planning, index, edits.Length);
-                DirectMidiEventValue old = edits[index].Old;
-                long absolute = SegmentLocalToAbsolute(
-                    old.Tick,
-                    location.Segment.ProjectStartTick,
-                    location.Segment.ContentOffsetTick);
-                long tick = SegmentAbsoluteToLocal(
-                    SnapProjectAbsolute(absolute, step),
-                    location.Segment.ProjectStartTick,
-                    location.Segment.ContentOffsetTick);
-                if (tick < 0)
-                {
-                    edits[index].Discard = true;
-                    continue;
-                }
-                edits[index].Replacement = old with { Tick = tick };
-            }
-            ReportPreparationProgress(progress, TimelineEditPreparationPhase.Planning, edits.Length, edits.Length);
-            ReportPreparationProgress(progress, TimelineEditPreparationPhase.ResolvingCollisions, 0, edits.Length);
-            ResolveDirectEventQuantizeCollisions(
-                location.Segment.ChannelEvents,
-                edits,
-                cancellationToken);
-            ReportPreparationProgress(progress, TimelineEditPreparationPhase.ResolvingCollisions, edits.Length, edits.Length);
-            ReportPreparationProgress(progress, TimelineEditPreparationPhase.BuildingResult, 0, edits.Length);
-            IPreparedProjectEdit prepared = PrepareDirectEventQuantize(
-                project,
-                location.Track,
-                location.Segment,
-                edits,
-                publishResult,
-                cancellationToken,
-                sourceStamp);
-            ReportPreparationProgress(progress, TimelineEditPreparationPhase.Ready, 1, 1);
-            return prepared;
+                if (value.Kind is DirectMidiChannelEventKind.NoteOn or DirectMidiChannelEventKind.NoteOff)
+                    throw new ArgumentException("Select non-note MIDI Events only.", nameof(eventIds));
+                long absolute = SegmentLocalToAbsolute(value.Tick, location.Segment.ProjectStartTick, location.Segment.ContentOffsetTick);
+                long tick = SegmentAbsoluteToLocal(SnapProjectAbsolute(absolute, frozenStep),
+                    location.Segment.ProjectStartTick, location.Segment.ContentOffsetTick);
+                return tick < 0 ? null : value with { Tick = tick };
+            }, BoundedEventCollisionMode.FormalLatest, publishResult);
         });
 
     public static ITimelineSelectionResultEditCommand QuantizeTemplateEvents(
@@ -635,79 +528,6 @@ public static partial class ProjectDomainEditCommands
         }
     }
 
-    private static void ResolveDirectEventQuantizeCollisions(
-        DirectMidiChannelEventCollection events,
-        QuantizedDirectEventEdit[] edits,
-        CancellationToken cancellationToken)
-    {
-        HashSet<DirectMidiEventStartKey> targets = [];
-        for (int index = 0; index < edits.Length; index++)
-        {
-            PollCancellation(cancellationToken, index);
-            QuantizedDirectEventEdit edit = edits[index];
-            if (!edit.Discard)
-                targets.Add(DirectEventKey(edit.Replacement));
-        }
-        if (targets.Count == 0) return;
-        Dictionary<DirectMidiChannelEvent, QuantizedDirectEventEdit> selected = [];
-        Dictionary<DirectMidiEventStartKey,
-            (AdvancedFormalOrder FormalOrder, QuantizedDirectEventEdit? Edit, DirectMidiChannelEvent? Event)> winners = [];
-        for (int index = 0; index < edits.Length; index++)
-        {
-            PollCancellation(cancellationToken, index);
-            QuantizedDirectEventEdit edit = edits[index];
-            selected.Add(edit.Event, edit);
-            if (edit.Discard) continue;
-            DirectMidiEventStartKey key = DirectEventKey(edit.Replacement);
-            if (!targets.Contains(key)) continue;
-            if (!winners.TryGetValue(key, out var winner)
-                || edit.FormalOrder.CompareTo(winner.FormalOrder) > 0)
-            {
-                winners[key] = (edit.FormalOrder, edit, null);
-            }
-        }
-
-        MidoraId[] currentIds = events.QueryStartKeys(targets)
-            .Select(static value => value.Id)
-            .Distinct()
-            .ToArray();
-        IReadOnlyList<DirectMidiChannelEventMatch> current = events.ResolveByIds(currentIds);
-        for (int index = 0; index < current.Count; index++)
-        {
-            PollCancellation(cancellationToken, index);
-            DirectMidiChannelEventMatch match = current[index];
-            DirectMidiChannelEvent value = match.Value;
-            if (selected.ContainsKey(value)) continue;
-            DirectMidiEventStartKey key = DirectEventKey(SnapshotDirectEvent(value));
-            AdvancedFormalOrder formalOrder = new(value.Order, value.Id);
-            if (!winners.TryGetValue(key, out var winner)
-                || formalOrder.CompareTo(winner.FormalOrder) > 0)
-            {
-                winners[key] = (formalOrder, null, value);
-            }
-        }
-
-        for (int index = 0; index < edits.Length; index++)
-        {
-            PollCancellation(cancellationToken, index);
-            QuantizedDirectEventEdit edit = edits[index];
-            DirectMidiEventStartKey key = DirectEventKey(edit.Replacement);
-            if (edit.Discard || !targets.Contains(key)) continue;
-            if (!ReferenceEquals(winners[key].Edit, edit)) edit.Discard = true;
-        }
-
-        QuantizedDirectEventEdit displacementOwner = edits[0];
-        for (int index = 0; index < current.Count; index++)
-        {
-            PollCancellation(cancellationToken, index);
-            DirectMidiChannelEvent value = current[index].Value;
-            if (selected.ContainsKey(value)) continue;
-            DirectMidiEventStartKey key = DirectEventKey(SnapshotDirectEvent(value));
-            if (!ReferenceEquals(winners[key].Event, value))
-                displacementOwner.Displaced.Add(value);
-        }
-    }
-
     private static void ResolveTemplateEventQuantizeCollisions(
         SubVoice voice,
         QuantizedTemplateEventEdit[] edits,
@@ -913,79 +733,6 @@ public static partial class ProjectDomainEditCommands
             publishResult);
     }
 
-    private static IPreparedProjectEdit PrepareDirectEventQuantize(
-        MidoraProject project,
-        PureMidiTrack track,
-        MidiSegment segment,
-        QuantizedDirectEventEdit[] edits,
-        SelectionPublisher publishResult,
-        CancellationToken cancellationToken,
-        ProjectTimelineOwnerSourceStamp sourceStamp)
-    {
-        DirectMidiChannelEvent[] discarded = edits.Where(static value => value.Discard)
-            .Select(static value => value.Event)
-            .Concat(edits.SelectMany(static value => value.Displaced))
-            .Distinct().ToArray();
-        MidoraId[] original = edits.Select(static value => value.Event.Id).ToArray();
-        MidoraId[] result = edits.Where(static value => !value.Discard)
-            .Select(static value => value.Event.Id).ToArray();
-        bool changed = discarded.Length != 0 || edits.Any(static value => !value.Discard
-            && value.Old != value.Replacement);
-        IReadOnlyList<MidoraId> frozenOriginal = publishResult(original);
-        if (!changed)
-        {
-            return WithSelectionPublication(
-                ProjectTimelineOwnerRootReplacement.PrepareDirectMidiSegmentRevisionGate(
-                    project,
-                    track,
-                    segment,
-                    PureMidiTrackChange(track.Id),
-                    sourceStamp),
-                frozenOriginal,
-                result,
-                publishResult);
-        }
-
-        MidiSegment replacementRoot = ProjectTimelineOwnerRootClone.CloneDirectMidiSegment(
-            project,
-            segment,
-            cancellationToken);
-        MidoraId[] affectedIds = edits.Select(static value => value.Event.Id)
-            .Concat(discarded.Select(static value => value.Id)).Distinct().ToArray();
-        Dictionary<MidoraId, DirectMidiChannelEvent> cloneById = replacementRoot.ChannelEvents
-            .ResolveByIds(affectedIds)
-            .ToDictionary(static value => value.Value.Id, static value => value.Value);
-        DirectMidiChannelEvent[] affected = cloneById.Values.ToArray();
-        using (replacementRoot.ChannelEvents.BeginBatchChange(affected))
-        {
-            foreach (QuantizedDirectEventEdit edit in edits)
-            {
-                if (!edit.Discard)
-                    ApplyDirectEvent(cloneById[edit.Event.Id], edit.Replacement);
-            }
-            if (discarded.Length != 0)
-            {
-                _ = replacementRoot.ChannelEvents.RemoveRange(
-                    discarded.Select(value => cloneById[value.Id]).ToArray());
-            }
-        }
-        ProjectChangeSet changes = PureMidiTrackChange(track.Id);
-        ProjectTimelineOwnerChangeSetBuilder.AddDirectEvents(
-            changes,
-            segment,
-            replacementRoot,
-            edits.Select(static value => value.Event.Id)
-                .Concat(discarded.Select(static value => value.Id)));
-        IPreparedProjectEdit rootSwap = ProjectTimelineOwnerRootReplacement.PrepareDirectMidiSegment(
-            project,
-            track,
-            segment,
-            replacementRoot,
-            changes,
-            expectedSourceStamp: sourceStamp);
-        return WithSelectionPublication(rootSwap, frozenOriginal, result, publishResult);
-    }
-
     private static IPreparedProjectEdit PrepareTemplateEventQuantize(
         MidoraProject project,
         EventInstrument instrument,
@@ -1057,11 +804,6 @@ public static partial class ProjectDomainEditCommands
             expectedSourceStamp: sourceStamp);
         return WithSelectionPublication(rootSwap, frozenOriginal, result, publishResult);
     }
-
-    private static DirectMidiEventStartKey DirectEventKey(DirectMidiEventValue value) => new(
-        value.Tick,
-        value.Kind,
-        DirectMidiEventUsesData1Selector(value.Kind) ? value.Data1 : 0);
 
     private static QuantizedTemplatePointKey[] TemplateEventKeys(TemplateEventValue value) =>
         TemplateEventExactCollision.GetNonNoteDetails(
@@ -1189,19 +931,6 @@ public static partial class ProjectDomainEditCommands
             }
             _points.ReplaceRange(_retainedNew, _retainedOld);
         }
-    }
-
-    private sealed class QuantizedDirectEventEdit(
-        DirectMidiChannelEvent @event,
-        AdvancedFormalOrder formalOrder,
-        DirectMidiEventValue old)
-    {
-        public DirectMidiChannelEvent Event { get; } = @event;
-        public AdvancedFormalOrder FormalOrder { get; } = formalOrder;
-        public DirectMidiEventValue Old { get; } = old;
-        public DirectMidiEventValue Replacement { get; set; } = old;
-        public bool Discard { get; set; }
-        public List<DirectMidiChannelEvent> Displaced { get; } = [];
     }
 
     private sealed class QuantizedTemplateEventEdit(

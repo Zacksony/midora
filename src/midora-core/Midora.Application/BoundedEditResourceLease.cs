@@ -51,6 +51,20 @@ internal sealed class BoundedEditResourceLease : IDisposable
         var values = _values!; _values = null; End();
         return new(values);
     }
+    // Only a standalone Prepare must itself seal and own the providers.
+    // Track already registered each provider on every enclosing matching lease.
+    internal BoundedEditPublicationResources? FinishOrDelegate(CancellationToken token)
+    {
+        for (var parent = _parent; parent is not null; parent = parent._parent)
+        {
+            if (!ReferenceEquals(parent._resources, _resources) || parent._ended) continue;
+            End();
+            _values = null;
+            return null;
+        }
+        return Complete(token);
+    }
+
     private void End()
     {
         if (_ended) return;

@@ -159,8 +159,10 @@ public sealed partial class MusicTimelineTests
         var notes = reopened.PureMidiTracks.Single().Segments.Single().Notes;
         Assert.Equal([first, second], notes.Select(n => n.Id));
         Assert.Equal([0L, 21L], notes.Select(n => n.StartTick));
-        Assert.All(notes, n => Assert.Equal((60, 89, 97, 10L, 510L),
-            (n.Key, n.NoteOnVelocity, n.NoteOffVelocity, n.NoteOnOrder, n.NoteOffOrder)));
+        // Only the second attack meets an existing release (510).
+        Assert.Equal([10L, 511L], notes.Select(n => n.NoteOnOrder));
+        Assert.All(notes, n => Assert.Equal((60, 89, 97, 510L),
+            (n.Key, n.NoteOnVelocity, n.NoteOffVelocity, n.NoteOffOrder)));
     }
 
     [Theory]

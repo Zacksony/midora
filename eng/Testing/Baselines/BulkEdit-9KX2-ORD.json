@@ -1,0 +1,138 @@
+{
+  "Schema": 1,
+  "Complete": true,
+  "Suite": "9KX2",
+  "Repeat": 3,
+  "StartedUtc": "2027-01-01T19:02:11.5725846Z",
+  "ParentCommit": "84d27432bdbec59294b51085ab5311e65f5a8114",
+  "Source": "ORD0-4 working tree; Release",
+  "SDK": "10.0.404",
+  "Runtime": "10.0.16",
+  "OS": "Microsoft Windows NT 10.0.26200.0",
+  "Processor": "Intel64 Family 6 Model 165 Stepping 2, GenuineIntel",
+  "LogicalCores": 12,
+  "ProbeSha256": "392A6D8A69B16FB073247A131D67F3DB7B3712807A8232DCA423677CCB1BC530",
+  "ApplicationSha256": "184541FE73E74FAE2E7CDAA80A7CCD3524D39AB97D521EE708B3E6E90145FDCD",
+  "Runs": [
+    {
+      "Round": 1,
+      "Group": "9KX2",
+      "Count": 1000000,
+      "Cases": [
+        "warm-note:quant",
+        "9kx2:quant",
+        "9kx2:human"
+      ],
+      "Tree": {
+        "samples": 1467,
+        "peakWorking": 1135230976,
+        "peakPrivate": 1073336320,
+        "minAvailable": 19903950848,
+        "handles": 625,
+        "threads": 36,
+        "audioWorkers": 0
+      },
+      "Participants": [
+        {
+          "Fixtures": 3,
+          "LiveProjects": 0,
+          "LiveSessions": 0,
+          "LiveDocuments": 0,
+          "NaturalEditCacheBytes": 0,
+          "RetainedEditCacheBytes": 0,
+          "NaturalManagedBytes": 724538568,
+          "NaturalPrivateBytes": 1044324352,
+          "NaturalCommittedBytes": 922189824,
+          "RetainedManagedBytes": 114701544,
+          "RetainedCommittedBytes": 966586368,
+          "RetainedPrivateBytes": 993329152
+        }
+      ],
+      "WallMs": 73972.8989,
+      "Rows": [
+        {"Name":"9kx2:quant","Count":1000000,"Result":1123412,"Selected":298812,"Hash":"2bb2af4d22993b7d7b5878f7af144c182b1e49782eb36b60e335884735a77512","DoneMs":9788.7366,"PreparationMs":9788.6396,"UndoMs":0.089,"RedoMs":0.0369,"Allocated":1066513832,"PeakWorkingBytes":6794656,"PeakResidentBytes":67105576,"PeakSpillBytes":508615712,"PeakBorrowedPayloadBytes":0,"ImportMs":19260.1373,"SessionMs":44.65990000000238,"SelectMs":910.2744,"ImportedFields":"3e7635d0b2cae6e32f08f47914f1686e6829e8230e1a2691fe54c23fdefe5e3d"},
+        {"Name":"9kx2:human","Count":1000000,"Result":1557507,"Selected":732889,"Hash":"2fe14335cf8532b42d4997da98003d93cf6b2e3a79807755f39cf005f49c7e36","DoneMs":7687.8251,"PreparationMs":7687.7693,"UndoMs":0.0427,"RedoMs":0.0436,"Allocated":650364512,"PeakWorkingBytes":6796312,"PeakResidentBytes":67104228,"PeakSpillBytes":565585092,"PeakBorrowedPayloadBytes":0,"ImportMs":18102.4007,"SessionMs":35.43290000000343,"SelectMs":640.1695,"ImportedFields":"2a81e52b53af94a2aee7ac177950532aaefcdd1e106c99fdcefbb20ce39fde33"}
+      ]
+    },
+    {
+      "Round": 2,
+      "Group": "9KX2",
+      "Count": 1000000,
+      "Cases": [
+        "warm-note:quant",
+        "9kx2:quant",
+        "9kx2:human"
+      ],
+      "Tree": {
+        "samples": 1431,
+        "peakWorking": 1410695168,
+        "peakPrivate": 1361858560,
+        "minAvailable": 19815071744,
+        "handles": 625,
+        "threads": 35,
+        "audioWorkers": 0
+      },
+      "Participants": [
+        {
+          "Fixtures": 3,
+          "LiveProjects": 0,
+          "LiveSessions": 0,
+          "LiveDocuments": 0,
+          "NaturalEditCacheBytes": 0,
+          "RetainedEditCacheBytes": 0,
+          "NaturalManagedBytes": 1298588032,
+          "NaturalPrivateBytes": 1338195968,
+          "NaturalCommittedBytes": 717832192,
+          "RetainedManagedBytes": 126435744,
+          "RetainedCommittedBytes": 1215815680,
+          "RetainedPrivateBytes": 1246875648
+        }
+      ],
+      "WallMs": 72006.831,
+      "Rows": [
+        {"Name":"9kx2:quant","Count":1000000,"Result":1123412,"Selected":298812,"Hash":"2bb2af4d22993b7d7b5878f7af144c182b1e49782eb36b60e335884735a77512","DoneMs":9294.8333,"PreparationMs":9294.754,"UndoMs":0.1377,"RedoMs":0.0448,"Allocated":1066483064,"PeakWorkingBytes":6794656,"PeakResidentBytes":67105576,"PeakSpillBytes":508615712,"PeakBorrowedPayloadBytes":0,"ImportMs":18583.5082,"SessionMs":61.61059999999998,"SelectMs":836.395,"ImportedFields":"3e7635d0b2cae6e32f08f47914f1686e6829e8230e1a2691fe54c23fdefe5e3d"},
+        {"Name":"9kx2:human","Count":1000000,"Result":1557507,"Selected":732889,"Hash":"2fe14335cf8532b42d4997da98003d93cf6b2e3a79807755f39cf005f49c7e36","DoneMs":8272.1664,"PreparationMs":8272.1109,"UndoMs":0.0433,"RedoMs":0.0436,"Allocated":650393624,"PeakWorkingBytes":6796312,"PeakResidentBytes":67104228,"PeakSpillBytes":565585092,"PeakBorrowedPayloadBytes":0,"ImportMs":16754.6975,"SessionMs":39.165500000002794,"SelectMs":742.6394,"ImportedFields":"2a81e52b53af94a2aee7ac177950532aaefcdd1e106c99fdcefbb20ce39fde33"}
+      ]
+    },
+    {
+      "Round": 3,
+      "Group": "9KX2",
+      "Count": 1000000,
+      "Cases": [
+        "warm-note:quant",
+        "9kx2:quant",
+        "9kx2:human"
+      ],
+      "Tree": {
+        "samples": 1428,
+        "peakWorking": 1063239680,
+        "peakPrivate": 1003917312,
+        "minAvailable": 19868717056,
+        "handles": 628,
+        "threads": 35,
+        "audioWorkers": 0
+      },
+      "Participants": [
+        {
+          "Fixtures": 3,
+          "LiveProjects": 0,
+          "LiveSessions": 0,
+          "LiveDocuments": 0,
+          "NaturalEditCacheBytes": 0,
+          "RetainedEditCacheBytes": 0,
+          "NaturalManagedBytes": 896730432,
+          "NaturalPrivateBytes": 941572096,
+          "NaturalCommittedBytes": 731176960,
+          "RetainedManagedBytes": 118765832,
+          "RetainedCommittedBytes": 842899456,
+          "RetainedPrivateBytes": 868753408
+        }
+      ],
+      "WallMs": 71615.7042,
+      "Rows": [
+        {"Name":"9kx2:quant","Count":1000000,"Result":1123412,"Selected":298812,"Hash":"2bb2af4d22993b7d7b5878f7af144c182b1e49782eb36b60e335884735a77512","DoneMs":9721.5417,"PreparationMs":9721.4519,"UndoMs":0.0971,"RedoMs":0.0373,"Allocated":1066427432,"PeakWorkingBytes":6794656,"PeakResidentBytes":67105576,"PeakSpillBytes":508615712,"PeakBorrowedPayloadBytes":0,"ImportMs":17845.792,"SessionMs":42.12799999999697,"SelectMs":839.7015,"ImportedFields":"3e7635d0b2cae6e32f08f47914f1686e6829e8230e1a2691fe54c23fdefe5e3d"},
+        {"Name":"9kx2:human","Count":1000000,"Result":1557507,"Selected":732889,"Hash":"2fe14335cf8532b42d4997da98003d93cf6b2e3a79807755f39cf005f49c7e36","DoneMs":7479.2919,"PreparationMs":7479.239,"UndoMs":0.0438,"RedoMs":0.0417,"Allocated":650378808,"PeakWorkingBytes":6796312,"PeakResidentBytes":67104228,"PeakSpillBytes":565585092,"PeakBorrowedPayloadBytes":0,"ImportMs":17214.8642,"SessionMs":38.46970000000147,"SelectMs":685.5821,"ImportedFields":"2a81e52b53af94a2aee7ac177950532aaefcdd1e106c99fdcefbb20ce39fde33"}
+      ]
+    }
+  ]
+}

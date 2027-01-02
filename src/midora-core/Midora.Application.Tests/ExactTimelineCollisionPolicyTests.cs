@@ -531,8 +531,11 @@ public sealed class ExactTimelineCollisionPolicyTests
         Assert.Equal(source.NoteCount + 1, current.Notes.Count);
         DirectMidiNoteValue created = current.Notes.CreateObjectSource().GetByOrdinal(source.NoteCount);
         Assert.Equal((400L, 20L, 72, 100), (created.StartTick, created.LengthTicks, created.Key, created.NoteOnVelocity));
-        Assert.Single(source.NoteQueries);
-        Assert.All(source.NoteQueries, query => Assert.Equal((400L, 401L, 72, 72), query));
+        // Collision still makes exactly one keyed lookup. ORD also needs
+        // the two local endpoint windows, including releases from prior ticks.
+        Assert.Equal((400L, 401L, 72, 72), Assert.Single(source.NoteQueries, q => q.MinimumKey == 72));
+        Assert.Equal([(400L, 401L, 72, 72), (400L, 401L, 0, 127), (399L, 401L, 0, 127),
+            (420L, 421L, 0, 127), (419L, 421L, 0, 127)], source.NoteQueries);
         var querySnapshot = current.Notes.CreateQuerySnapshot();
         using (TimelineValueReadScope.EnterCacheOnly())
             Assert.Throws<TimelineValueReadPendingException>(() => querySnapshot.MaximumEndTick);

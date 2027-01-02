@@ -76,10 +76,15 @@ public static partial class ProjectObjectClipboard
         IReadOnlySet<MidoraId> requested = ValidateDistinctIds(noteIds, nameof(noteIds));
         if (requested.Count == 0 || requested.Count != noteIds.Count)
             throw new ArgumentException("Direct MIDI Note selections require distinct stable IDs.", nameof(noteIds));
+        var selected = EnumerateClipboardSelection(document.Project, source.Notes.CreateObjectSource(), requested);
+        bool reordered = false;
+        long previous = 0;
         long earliest = long.MaxValue;
         IReadOnlyList<DirectMidiNoteClipboardSnapshot> absolute = ClipboardCaptureScope.Capture(
-            EnumerateClipboardSelection(document.Project, source.Notes.CreateObjectSource(), requested).Select(value =>
+            selected.Select(value =>
             {
+                reordered |= value.Id.Value < previous;
+                previous = value.Id.Value;
                 earliest = Math.Min(earliest, value.StartTick);
                 return new DirectMidiNoteClipboardSnapshot(
                 value.StartTick, value.LengthTicks, value.Key, value.NoteOnVelocity,
@@ -87,6 +92,14 @@ public static partial class ProjectObjectClipboard
             }), requested.Count, reportReadProgress: false);
         if (absolute.Count != requested.Count)
             throw new ArgumentException("Every copied Direct MIDI Note must belong to the source Segment.", nameof(noteIds));
+        if (reordered)
+        {
+            using var order = MidiStructureOrder.Capture(BulkEditPreparationContext.Current!,
+                selected, [], [], 2L * requested.Count, localClone: true);
+            if (order.HasChanges)
+                absolute = ClipboardCaptureScope.Capture(order.Notes(absolute), requested.Count,
+                    reportReadProgress: false, reportStorageProgress: false);
+        }
         IReadOnlyList<DirectMidiNoteClipboardSnapshot> snapshots = new ProjectedClipboardList<DirectMidiNoteClipboardSnapshot, DirectMidiNoteClipboardSnapshot>(
             absolute, value => value with { StartOffset = checked(value.StartOffset - earliest) });
         return new(
@@ -109,15 +122,28 @@ public static partial class ProjectObjectClipboard
         IReadOnlySet<MidoraId> requested = ValidateDistinctIds(eventIds, nameof(eventIds));
         if (requested.Count == 0 || requested.Count != eventIds.Count)
             throw new ArgumentException("Direct MIDI Event selections require distinct stable IDs.", nameof(eventIds));
+        var selected = EnumerateClipboardSelection(document.Project, source.ChannelEvents.CreateObjectSource(), requested);
+        bool reordered = false;
+        long previous = 0;
         long earliest = long.MaxValue;
         IReadOnlyList<DirectMidiEventClipboardSnapshot> absolute = ClipboardCaptureScope.Capture(
-            EnumerateClipboardSelection(document.Project, source.ChannelEvents.CreateObjectSource(), requested).Select(value =>
+            selected.Select(value =>
             {
+                reordered |= value.Id.Value < previous;
+                previous = value.Id.Value;
                 earliest = Math.Min(earliest, value.Tick);
                 return new DirectMidiEventClipboardSnapshot(value.Tick, value.Kind, value.Data1, value.Data2, value.Order);
             }), requested.Count, reportReadProgress: false);
         if (absolute.Count != requested.Count)
             throw new ArgumentException("Every copied Direct MIDI Event must belong to the source Segment.", nameof(eventIds));
+        if (reordered)
+        {
+            using var order = MidiStructureOrder.Capture(BulkEditPreparationContext.Current!,
+                [], selected, [], requested.Count, localClone: true);
+            if (order.HasChanges)
+                absolute = ClipboardCaptureScope.Capture(order.Channels(absolute), requested.Count,
+                    reportReadProgress: false, reportStorageProgress: false);
+        }
         IReadOnlyList<DirectMidiEventClipboardSnapshot> snapshots = new ProjectedClipboardList<DirectMidiEventClipboardSnapshot, DirectMidiEventClipboardSnapshot>(
             absolute, value => value with { Tick = checked(value.Tick - earliest) });
         return new(
@@ -140,8 +166,10 @@ public static partial class ProjectObjectClipboard
         IReadOnlySet<MidoraId> requested = ValidateDistinctIds(eventIds, nameof(eventIds));
         if (requested.Count == 0 || requested.Count != eventIds.Count)
             throw new ArgumentException("Imported MIDI event selections require distinct stable IDs.", nameof(eventIds));
-        OpaqueClipboardList absolute = OpaqueClipboardList.Capture(
-            EnumerateClipboardSelection(document.Project, source.OpaqueEvents.CreateObjectSource(), requested), reportReadProgress: false);
+        var selected = EnumerateClipboardSelection(document.Project, source.OpaqueEvents.CreateObjectSource(), requested);
+        using var order = MidiStructureOrder.Capture(BulkEditPreparationContext.Current!, [], [], selected,
+            requested.Count, localClone: true);
+        OpaqueClipboardList absolute = OpaqueClipboardList.Capture(order.Opaque(selected), reportReadProgress: false);
         if (absolute.Count != requested.Count)
             throw new ArgumentException("Every copied imported MIDI event must belong to the source Segment.", nameof(eventIds));
         long earliest = absolute.MinimumTick;
@@ -282,24 +310,34 @@ public static partial class ProjectObjectClipboard
     private static MidiSegmentClipboardSnapshot SnapshotMidiSegment(
         MidiSegment segment,
         int trackOffset,
-        long startOffset, bool shared = false) => new(
-            trackOffset,
-            startOffset,
-            segment.LengthTicks,
-            segment.ContentOffsetTick,
-            ClipboardCaptureScope.CaptureSeries((shared ? EnumerateClipboardSource(segment.Notes.CreateObjectSource()) :
-                segment.Notes.CreateQuerySnapshot().QueryValues(0, long.MaxValue)).Select(note => new DirectMidiNoteClipboardSnapshot(
+        long startOffset, bool shared = false)
+    {
+        var events = segment.ChannelEvents.CreateObjectSource();
+        var opaque = segment.OpaqueEvents.CreateObjectSource();
+        var notes = shared ? EnumerateClipboardSource(segment.Notes.CreateObjectSource()) :
+            segment.Notes.CreateQuerySnapshot().QueryValues(0, long.MaxValue);
+        var channels = EnumerateClipboardSource(events);
+        var meta = EnumerateClipboardSource(opaque);
+        using var order = MidiStructureOrder.Capture(BulkEditPreparationContext.Current!, notes, channels, meta,
+            2L * segment.Notes.Count + events.Count + opaque.Count);
+        return new(trackOffset, startOffset, segment.LengthTicks, segment.ContentOffsetTick,
+            ClipboardCaptureScope.CaptureSeries(order.Notes(notes).Select(note => new DirectMidiNoteClipboardSnapshot(
                 note.StartTick, note.LengthTicks, note.Key, note.NoteOnVelocity,
                 note.NoteOffVelocity, note.NoteOnOrder, note.NoteOffOrder,
                 PreserveOrders: true)), segment.Notes.Count),
-            ClipboardCaptureScope.CaptureSeries(EnumerateClipboardSource(segment.ChannelEvents.CreateObjectSource()).Select(value => new DirectMidiEventClipboardSnapshot(
-                value.Tick, value.Kind, value.Data1, value.Data2, value.Order)), segment.ChannelEvents.Count),
-            shared ? [] : OpaqueClipboardList.Capture(EnumerateClipboardSource(segment.OpaqueEvents.CreateObjectSource())))
-            {
-                OpaqueSource = shared ? segment.OpaqueEvents.CreateObjectSource() : null,
-                InstrumentChanges = ClipboardCaptureScope.CaptureSeries(InstrumentChangeCopies.Capture(
-                    segment.InstrumentChanges, segment.ChannelEvents.CreateObjectSource()), segment.InstrumentChanges.Count)
-            };
+            ClipboardCaptureScope.CaptureSeries(order.Channels(channels).Select(value => new DirectMidiEventClipboardSnapshot(
+                value.Tick, value.Kind, value.Data1, value.Data2, value.Order)), events.Count),
+            shared ? [] : OpaqueClipboardList.Capture(order.Opaque(meta)))
+        {
+            PreserveImportedDuplicates = true,
+            VerifiedPerformanceOrder = true,
+            OpaqueSource = shared ? opaque : null,
+            OpaqueOrders = shared && opaque.Count != 0 && order.HasChanges
+                ? ClipboardCaptureScope.CaptureSeries(order.Opaque(meta).Select(o => o.Order), opaque.Count) : null,
+            InstrumentChanges = ClipboardCaptureScope.CaptureSeries(InstrumentChangeCopies.Capture(
+                segment.InstrumentChanges, events), segment.InstrumentChanges.Count)
+        };
+    }
 
     private static MidiRouteClipboardSnapshot SnapshotMidiRoute(MidiChannelRoot root) => new(
         root.Name,
@@ -355,7 +393,9 @@ internal sealed record MidiSegmentClipboardSnapshot(
 {
     public IReadOnlyList<InstrumentChangeClipboardRecord> InstrumentChanges { get; init; } = [];
     internal bool PreserveImportedDuplicates { get; init; }
+    internal bool VerifiedPerformanceOrder { get; init; }
     internal OpaqueMidiEventObjectSource? OpaqueSource { get; init; }
+    internal IReadOnlyList<long>? OpaqueOrders { get; init; }
     internal MusicClipboard.MusicOpaqueContent? OpaqueContent { get; init; }
 }
 internal sealed record DirectMidiNoteClipboardData(IReadOnlyList<DirectMidiNoteClipboardSnapshot> Notes) : ProjectObjectClipboardData;
@@ -431,6 +471,7 @@ public static partial class ProjectDomainEditCommands
                     trackIndex = last + 1;
                 }
             }
+            foreach (var segment in snapshot.Segments) VerifyMidiPerformanceOrder(project, segment);
             PureMidiTrack? copy = null;
             MidiChannelRoot? createdRoot = null;
             return Prepared(
@@ -521,10 +562,11 @@ public static partial class ProjectDomainEditCommands
                     checked(value.Start + value.Snapshot.LengthTicks))),
                     group.Key.Segments.Select(static value => value.ProjectRange));
             }
+            foreach (var snapshot in snapshots) VerifyMidiPerformanceOrder(project, snapshot);
             MidiSegment[]? copies = null;
             return WithCreatedClipboardSelection(Prepared(true, EverythingChange(), owner =>
             {
-                copies ??= placements.Select(value => CreateMidiSegmentFromClipboard(owner, value.Snapshot, value.Start)).ToArray();
+                copies ??= placements.Select(value => CreateMidiSegmentFromClipboard(owner, value.Snapshot, value.Start, preflighted: true)).ToArray();
                 foreach (var group in placements.Select((value, index) => (value.Track, Copy: copies[index]))
                     .GroupBy(static value => value.Track))
                     MergeClipboardSegments(group.Key.Segments, group.Select(static value => value.Copy),
@@ -539,26 +581,31 @@ public static partial class ProjectDomainEditCommands
     internal static IProjectEditCommand PasteDirectMidiNoteClipboard(
         IReadOnlyList<DirectMidiNoteClipboardSnapshot> snapshots,
         MidoraId segmentId,
-        long editCursorTick) =>
+        long editCursorTick, MusicClipboard.MusicProjection? projection = null) =>
         Command("Paste Direct MIDI Notes", project =>
         {
             MidiSegmentLocation location = FindMidiSegment(project, segmentId);
             if (snapshots.Count == 0 || editCursorTick < 0) throw new ArgumentOutOfRangeException(nameof(editCursorTick));
-            return PrepareBoundedDirectMidiNoteAppend(project, segmentId, firstId => Values(firstId));
+            return PrepareBoundedDirectMidiNoteAppend(project, segmentId, Values, origins: projection == null ? null :
+                snapshots.Select(static v => new DirectMidiPlacement.Origin(v.StartOffset, v.LengthTicks)),
+                generated: !snapshots[0].PreserveOrders);
             IEnumerable<DirectMidiNoteValue> Values(long firstId)
             {
                 long nextId = firstId;
+                long fresh = DirectMidiPlacement.FreshPairStart(firstId, snapshots.Count);
                 long count = 0;
                 foreach (DirectMidiNoteClipboardSnapshot value in snapshots)
                 {
                     BulkEditPreparationContext.Current?.Checkpoint(++count, snapshots.Count);
-                    long tick = checked(editCursorTick + value.StartOffset);
-                    ValidateDirectMidiNote(tick, value.LengthTicks, value.Key, value.NoteOnVelocity, value.NoteOffVelocity);
+                    var (start, duration) = projection?.Boundaries(value.StartOffset, value.LengthTicks) ??
+                        (value.StartOffset, value.LengthTicks);
+                    long tick = checked(editCursorTick + start);
+                    ValidateDirectMidiNote(tick, duration, value.Key, value.NoteOnVelocity, value.NoteOffVelocity);
                     MidoraId id = new(nextId);
                     nextId = checked(nextId + 1);
-                    long onOrder = value.PreserveOrders ? value.NoteOnOrder : checked(id.Value * 2);
+                    long onOrder = value.PreserveOrders ? value.NoteOnOrder : fresh + 2 * (id.Value - firstId);
                     long offOrder = value.PreserveOrders ? value.NoteOffOrder : checked(onOrder + 1);
-                    yield return new(id, tick, value.LengthTicks, value.Key, value.NoteOnVelocity,
+                    yield return new(id, tick, duration, value.Key, value.NoteOnVelocity,
                         value.NoteOffVelocity, onOrder, offOrder);
                 }
             }
@@ -571,18 +618,20 @@ public static partial class ProjectDomainEditCommands
     internal static IProjectEditCommand PasteDirectMidiEventClipboard(
         IReadOnlyList<DirectMidiEventClipboardSnapshot> snapshots,
         MidoraId segmentId,
-        long editCursorTick, bool preserveRawNotes = false) =>
+        long editCursorTick, bool preserveRawNotes = false,
+        MusicClipboard.MusicProjection? projection = null) =>
         Command("Paste Direct MIDI Events", project =>
         {
             MidiSegmentLocation location = FindMidiSegment(project, segmentId);
             if (snapshots.Count == 0 || editCursorTick < 0) throw new ArgumentOutOfRangeException(nameof(editCursorTick));
-            return PrepareBoundedDirectMidiEventAppend(project, segmentId, Values, preserveRawNotes: preserveRawNotes);
+            return PrepareBoundedDirectMidiEventAppend(project, segmentId, Values, preserveRawNotes: preserveRawNotes,
+                origins: projection == null ? null : snapshots.Select(static e => new DirectMidiPlacement.Origin(e.Tick)));
             IEnumerable<DirectMidiChannelEventValue> Values(long nextId)
             {
                 foreach (DirectMidiEventClipboardSnapshot value in snapshots)
                 {
                     BulkEditPreparationContext.Current?.Token.ThrowIfCancellationRequested();
-                    long tick = checked(editCursorTick + value.Tick);
+                    long tick = checked(editCursorTick + (projection?.Point(value.Tick) ?? value.Tick));
                     ValidateDirectMidiEvent(tick, value.Kind, value.Data1, value.Data2);
                     yield return new(new MidoraId(checked(nextId++)), tick, value.Kind, value.Data1, value.Data2, value.Order);
                 }
@@ -626,16 +675,28 @@ public static partial class ProjectDomainEditCommands
             Color = snapshot.Color
         };
         MergeClipboardSegments(track.Segments, snapshot.Segments.Select(segment =>
-            CreateMidiSegmentFromClipboard(project, segment, segment.StartOffset)),
+            CreateMidiSegmentFromClipboard(project, segment, segment.StartOffset, preflighted: true)),
             static value => value.ProjectStartTick, static value => value.Id);
         return track;
+    }
+
+    // Resolve legacy ambiguity before any stable ID is allocated. Selection and
+    // track commands also use this path without a disposable staging project.
+    private static void VerifyMidiPerformanceOrder(MidoraProject project, MidiSegmentClipboardSnapshot snapshot)
+    {
+        if (!snapshot.PreserveImportedDuplicates || snapshot.VerifiedPerformanceOrder) return;
+        using var scope = BulkEditPreparationContext.Enter(BulkEditPreparationContext.Current?.Token ?? default, project: project);
+        var headers = snapshot.OpaqueContent?.Headers ?? [];
+        using var verified = MidiStructureOrder.Project(scope, snapshot.Notes, snapshot.Events, headers,
+            2L * snapshot.Notes.Count + snapshot.Events.Count + headers.Count, map: null);
     }
 
     private static MidiSegment CreateMidiSegmentFromClipboard(
         MidoraProject project,
         MidiSegmentClipboardSnapshot snapshot,
-        long start)
+        long start, bool preflighted = false)
     {
+        if (!preflighted) VerifyMidiPerformanceOrder(project, snapshot);
         MidiSegment segment = new(project)
         {
             ProjectStartTick = start,
@@ -643,14 +704,16 @@ public static partial class ProjectDomainEditCommands
             ContentOffsetTick = snapshot.ContentOffsetTick
         };
         using var scope = BulkEditPreparationContext.Enter(BulkEditPreparationContext.Current?.Token ?? default, project: project);
-        // A complete, validated shared MIDI Segment is a copy, not a note edit.
-        // Imported duplicates (and both independent order columns) must survive.
+        // A complete MIDI Segment is a copy, not a note edit. Imported
+        // duplicates (and both independent order columns) must survive.
         var notes = snapshot.PreserveImportedDuplicates ? snapshot.Notes : FirstClipboardValues(snapshot.Notes,
             static note => note.StartOffset, static note => note.Key);
+        long firstNoteId = project.NextStableId;
+        long fresh = DirectMidiPlacement.FreshPairStart(firstNoteId, snapshot.Notes.Count);
         AdoptBoundedDirectMidiNotes(project, segment, notes.Select(note =>
         {
             MidoraId id = project.AllocateStableId();
-            long onOrder = note.PreserveOrders ? note.NoteOnOrder : checked(id.Value * 2);
+            long onOrder = note.PreserveOrders ? note.NoteOnOrder : fresh + 2 * (id.Value - firstNoteId);
             long offOrder = note.PreserveOrders ? note.NoteOffOrder : checked(onOrder + 1);
             return new DirectMidiNoteValue(id, note.StartOffset, note.LengthTicks, note.Key,
                 note.NoteOnVelocity, note.NoteOffVelocity, onOrder, offOrder);

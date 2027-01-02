@@ -6,7 +6,7 @@
 
 ## ORD：纯 MIDI 同 Tick 编辑顺序与三种钢琴卷帘 List
 
-[方案 C 与 CW 前置条件](Midora-Same-Tick-Order-2027-01-01/README.md) · [ORD0～4 与静态核对](Midora-Same-Tick-Order-2027-01-01/01-Plan.md#steps) · [Q-ORD01～12 原答](Midora-Same-Tick-Order-2027-01-01/02-Decisions.md#round1) · [Q-ORD13～16 原答](Midora-Same-Tick-Order-2027-01-01/02-Decisions.md#round2) · [Tick 768 复现、工程门与 UAT-ORD-01～02](Midora-Same-Tick-Order-2027-01-01/03-Verification.md)。16 项均已确认，尚未实施；ORD 独立阻塞 CW 的实施，不改变 CW 自己的任务编号和取舍。
+[方案 C 与 CW 前置条件](Midora-Same-Tick-Order-2027-01-01/README.md) · [ORD0～4 与静态核对](Midora-Same-Tick-Order-2027-01-01/01-Plan.md#steps) · [Q-ORD01～12 原答](Midora-Same-Tick-Order-2027-01-01/02-Decisions.md#round1) · [Q-ORD13～16 原答](Midora-Same-Tick-Order-2027-01-01/02-Decisions.md#round2) · [Tick 768 复现、工程门与 UAT-ORD-01～02](Midora-Same-Tick-Order-2027-01-01/03-Verification.md)。[分步实测与复核](Midora-Same-Tick-Order-2027-01-01/04-Implementation.md)。含[补问 17](Midora-Same-Tick-Order-2027-01-01/02-Decisions.md#q-ord17)在内的 17 项均已确认，ORD0～4 已实施，2027-01-02 用户确认[两组 8 项验收全部通过](Midora-Same-Tick-Order-2027-01-01/03-Verification.md#uat-results)，对 CW 的前置阻塞已解除。
 
 ## CW：编曲工作流与项目管理
 

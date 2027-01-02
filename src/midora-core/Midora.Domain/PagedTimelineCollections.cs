@@ -322,6 +322,8 @@ public sealed class LogicalNoteQuerySnapshot : ITimelineObjectSource<LogicalNote
     /// It is deliberately unordered and must not be used as a sorted formal sequence.</summary>
     public IEnumerable<LogicalNoteSnapshotValue> EnumerateListCandidates(long endTick, CancellationToken token = default) =>
         _values.EnumerateListCandidates(endTick, token);
+    public IEnumerable<(int Ordinal, LogicalNoteSnapshotValue Value)> EnumerateListEntries(long endTick, CancellationToken token = default) =>
+        _values.EnumerateListEntries(endTick, token);
     public LogicalNoteSnapshotValue GetByOrdinal(int ordinal) => _values.GetByOrdinal(ordinal);
     public void PrepareOrdinalLookup(CancellationToken token = default) => _values.PrepareOrdinalLookup(token);
     public void PrepareOrdinalLookup(IImmutableTimelineOrdinalIndexBuilder builder, CancellationToken token = default) => _values.PrepareOrdinalLookup(builder, token);
@@ -401,6 +403,8 @@ public sealed class TemplateEventQuerySnapshot : ITimelineObjectSource<TemplateE
     /// <summary>Unordered, bounded-block object-list candidates; no all-match array.</summary>
     public IEnumerable<TemplateEventSnapshotValue> EnumerateListCandidates(long endTick, CancellationToken token = default) =>
         _values.EnumerateListCandidates(endTick, token);
+    public IEnumerable<(int Ordinal, TemplateEventSnapshotValue Value)> EnumerateListEntries(long endTick, CancellationToken token = default) =>
+        _values.EnumerateListEntries(endTick, token);
     private const ulong NoteCategory = 1UL;
     private const ulong EventCategory = 2UL;
     private readonly PagedTimelineValueSnapshot<TemplateEventSnapshotValue> _values;
@@ -568,6 +572,8 @@ public sealed class CurvePointQuerySnapshot : ITimelineObjectSource<CurvePointSn
     /// <summary>Unordered, bounded-block object-list candidates; no all-match array.</summary>
     public IEnumerable<CurvePointSnapshotValue> EnumerateListCandidates(long endTick, CancellationToken token = default) =>
         _values.EnumerateListCandidates(endTick, token);
+    public IEnumerable<(int Ordinal, CurvePointSnapshotValue Value)> EnumerateListEntries(long endTick, CancellationToken token = default) =>
+        _values.EnumerateListEntries(endTick, token);
     public CurvePointSnapshotValue GetByOrdinal(int ordinal) => _values.GetByOrdinal(ordinal);
     public void PrepareOrdinalLookup(CancellationToken token = default) => _values.PrepareOrdinalLookup(token);
     public void PrepareOrdinalLookup(IImmutableTimelineOrdinalIndexBuilder builder, CancellationToken token = default) => _values.PrepareOrdinalLookup(builder, token);
@@ -3538,6 +3544,43 @@ internal sealed partial class PagedTimelineValueSnapshot<TValue>
         return result;
     }
 
+    // Spatial blocks may be reordered or overlaid. Use the immutable sequence's
+    // positions, skipping only the identical base buffer whose bounds we know.
+    internal IEnumerable<(int Ordinal, TValue Value)> EnumerateListEntries(long endTick, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (endTick <= 0 || (_spatialIndex.MinimumStartTick >= endTick &&
+            _spatialOverlayIndex.MinimumStartTick >= endTick)) yield break;
+        var pages = EditableRoot as ITimelinePrefixPages<TValue>;
+        int first = 0;
+        foreach (var leaf in _sequence.EnumerateLeaves())
+        {
+            token.ThrowIfCancellationRequested();
+            if (pages?.BaseStartsAfterPrefix(leaf, endTick) == true)
+            {
+                foreach (var change in leaf.Replacements)
+                    if (_getStart(change.Value) < endTick) yield return (first + change.Index, change.Value);
+            }
+            else
+            {
+                int replacement = 0;
+                for (int offset = 0; offset < leaf.Count;)
+                {
+                    var run = leaf.BaseValues.ReadRun(offset);
+                    for (int i = 0; i < run.Length; i++)
+                    {
+                        int index = offset + i;
+                        var value = replacement < leaf.Replacements.Count && leaf.Replacements[replacement].Index == index
+                            ? leaf.Replacements[replacement++].Value : run.Span[i];
+                        if (_getStart(value) < endTick) yield return (first + index, value);
+                    }
+                    offset += run.Length;
+                }
+            }
+            first += leaf.Count;
+        }
+    }
+
     internal IEnumerable<TValue> EnumerateListCandidates(long endTick, CancellationToken token)
     {
         List<PagedTimelineOrderedValue<TValue>> buffer = [];
@@ -3817,6 +3860,7 @@ internal sealed partial class PagedTimelineSpatialBlockIndex<TValue>
 
     public static PagedTimelineSpatialBlockIndex<TValue> Empty { get; } = new(root: null);
 
+    public long MinimumStartTick => _root?.MinimumStartTick ?? long.MaxValue;
     public long MaximumEndTick => _root?.MaximumEndTick ?? 0;
 
     public long GetMaximumEndTickExcluding(

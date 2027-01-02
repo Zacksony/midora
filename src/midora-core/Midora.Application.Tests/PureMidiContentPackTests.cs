@@ -82,6 +82,83 @@ public sealed class PureMidiContentPackTests
     }
 
     [Fact]
+    public void UnsortedEventClocksKeepSelectorsOrdinalsAndWarmHitsAcrossPages()
+    {
+        using var project = new MidoraProject(480);
+        var segment = new MidiSegment(project);
+        string directory = Path.Combine(AppContext.BaseDirectory, ".tmp");
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, $"event-start-{Guid.NewGuid():N}.mpk");
+        try
+        {
+            using var writer = new PureMidiContentPackWriter(path);
+            const int page = PureMidiContentPackWriter.MaximumPageRecordCount;
+            const DirectMidiChannelEventKind cc = DirectMidiChannelEventKind.ControlChange;
+            const DirectMidiChannelEventKind pc = DirectMidiChannelEventKind.ProgramChange;
+            List<(int, MidoraId)> expected = [];
+            for (int i = 0; i < page + 103; i++)
+            {
+                var id = project.AllocateStableId();
+                int tick = i % 8;
+                bool program = i % 11 == 0;
+                int key = 71 + i % 3;
+                writer.AddChannelEvent(segment.Id, new(id, tick, program ? pc : cc, key, program ? 0 : 80, i));
+                if (program ? tick == 5 : tick == 2 && key != 72 || tick == 0 && key == 73)
+                    expected.Add((i, id));
+            }
+            using var pack = writer.Complete();
+            var source = pack.GetSegmentSource(segment.Id);
+            var keys = new HashSet<DirectMidiEventStartKey>
+            {
+                new(2, cc, 71), new(2, cc, 77), new(5, pc, 0), new(0, cc, 73),
+                new(2, cc, 73), new(long.MaxValue, cc, 71)
+            };
+            Assert.Equal(expected, source.QueryChannelEventsAtStarts(keys).Select(v => (v.Index, v.Value.Id)));
+            Assert.Empty(source.QueryChannelEventsAtStarts(new HashSet<DirectMidiEventStartKey>()));
+            _ = source.GetChannelEvent(page);
+            long hits = pack.PageCacheHitCount;
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            int sum = 0;
+            for (int i = 0; i < 32768; i++) sum += source.GetChannelEvent(page + i % 32).Data1;
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+            Assert.True(sum > 0);
+            Assert.Equal(hits + 32768, pack.PageCacheHitCount);
+            Assert.True(allocated < 32768, $"Warm page access allocated {allocated} bytes.");
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void UnsortedStartKeysFindEveryUnisonAcrossEndpointPagesExactlyOnce()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, ".tmp", $"start-order-{Guid.NewGuid():N}.mpk");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        try
+        {
+            using var project = new MidoraProject(192);
+            MidiSegment segment = new(project);
+            using var writer = new PureMidiContentPackWriter(path);
+            const int size = PureMidiContentPackWriter.MaximumEndpointPageRecordCount;
+            List<MidoraId> wanted = [];
+            for (int i = 0; i < size * 2 + 7; i++)
+            {
+                long tick = i % 3 == 0 ? 0 : i % 3 == 1 ? 71 : 207;
+                int key = i % 7;
+                var id = project.AllocateStableId();
+                if ((tick == 71 && (key == 1 || key == 4)) || (tick == 0 && key == 2)) wanted.Add(id);
+                writer.AddNote(segment.Id, new(id, tick, 12, key, 100, 40, i, i));
+            }
+            using var pack = writer.Complete();
+            var source = pack.GetSegmentSource(segment.Id);
+            HashSet<DirectMidiNoteStartKey> keys = [new(71, 1), new(207, 127), new(0, 2),
+                new(71, 4), new(71, 12), new(0, 10), new(long.MaxValue, 5)];
+            Assert.Equal(wanted, source.QueryNotesAtStarts(keys).Select(m => m.Value.Id).Order());
+            Assert.Empty(source.QueryNotesAtStarts(new HashSet<DirectMidiNoteStartKey>()));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public void NoteOrdinalExclusionsRemainExactAcrossEndpointPageRuns()
     {
         string directory = System.IO.Path.Combine(
@@ -952,8 +1029,10 @@ public sealed class PureMidiContentPackTests
             var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             using ManualResetEventSlim release = new(false);
             byte[] value = [23];
-            var reader = Task.Run(() => cache.GetOrAdd(closing, 0, value.Length, () =>
+            var reader = Task.Run(() => cache.GetOrAdd(closing, 0, value.Length, (producer, index) =>
             {
+                Assert.Same(closing, producer);
+                Assert.Equal(0, index);
                 started.SetResult();
                 Assert.True(release.Wait(TimeSpan.FromSeconds(10)));
                 return value;
@@ -966,7 +1045,7 @@ public sealed class PureMidiContentPackTests
             finally { release.Set(); }
             Assert.Same(value, await reader.WaitAsync(TimeSpan.FromSeconds(10)));
             Assert.Equal(resident, cache.ByteCount);
-            Assert.Throws<ObjectDisposedException>(() => cache.GetOrAdd(closing, 0, 1, () => value, out _));
+            Assert.Throws<ObjectDisposedException>(() => cache.GetOrAdd(closing, 0, 1, (_, _) => value, out _));
             Assert.Throws<ObjectDisposedException>(() => cache.TryGetMany(closing, [0], out _));
             _ = remainingSource.GetOpaqueEvent(0);
             Assert.Equal(1, survivor.PageCacheMissCount);

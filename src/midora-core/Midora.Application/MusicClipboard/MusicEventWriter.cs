@@ -39,13 +39,13 @@ internal sealed partial class MusicEventWriter(ProjectDocumentSession document, 
         else MusicCodec.AppendText(_cells, ++_key, relative, name, Token);
     }
 
-    private readonly record struct Address(long Tick, int Kind, int Index);
+    private readonly record struct Address(long Tick, long Sequence, int Index);
 
     private BoundedEditRecordStore<Address> Order(IEnumerable<Address> values) =>
         BoundedEditSort.Sort(values, Comparer<Address>.Create(static (a, b) =>
         {
             int tick = a.Tick.CompareTo(b.Tick);
-            return tick != 0 ? tick : a.Kind != b.Kind ? a.Kind.CompareTo(b.Kind) : a.Index.CompareTo(b.Index);
+            return tick != 0 ? tick : a.Sequence != b.Sequence ? a.Sequence.CompareTo(b.Sequence) : a.Index.CompareTo(b.Index);
         }), scope.Resources, Token, scope.ProgressInRange(0, .5));
 
     internal FrozenObjects Conductor(IReadOnlySet<MidoraId> ids, bool cut)
@@ -66,7 +66,7 @@ internal sealed partial class MusicEventWriter(ProjectDocumentSession document, 
         {
             foreach (var row in order.ReadValues(Token))
             {
-                Code kind = (Code)row.Kind;
+                Code kind = (Code)row.Sequence;
                 if (cut && row.Tick == 0 && kind is Code.Tempo or Code.Time)
                     throw new InvalidOperationException("The initial Tempo and Time Signature cannot be cut.");
                 switch (kind)
@@ -144,7 +144,7 @@ internal sealed partial class MusicEventWriter(ProjectDocumentSession document, 
                 {
                     Token.ThrowIfCancellationRequested();
                     if (source.TryFindOrdinalById(id, out int i))
-                        yield return new(source.GetByOrdinal(i).Tick, 0, i);
+                        yield return new(source.GetByOrdinal(i).Tick, id.Value, i);
                 }
                 yield break;
             }
@@ -152,7 +152,7 @@ internal sealed partial class MusicEventWriter(ProjectDocumentSession document, 
             {
                 Token.ThrowIfCancellationRequested();
                 var value = source.GetByOrdinal(i);
-                if (ids.Contains(value.Id)) yield return new(value.Tick, 0, i);
+                if (ids.Contains(value.Id)) yield return new(value.Tick, value.Id.Value, i);
             }
         }
     }

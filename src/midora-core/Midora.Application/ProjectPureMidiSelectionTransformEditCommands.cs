@@ -56,7 +56,7 @@ public static partial class ProjectDomainEditCommands
         IReadOnlyCollection<MidoraId> eventIds) =>
         Command("Flip Direct MIDI Event points horizontally", project =>
         {
-            if (FindMidiSegment(project, segmentId).Segment.ChannelEvents.Count <= 4096)
+            if (!DirectMidiPlacement.Large(FindMidiSegment(project, segmentId).Segment))
                 return TransformDirectMidiEventPoints("Flip Direct MIDI Event points horizontally", segmentId, eventIds,
                     values => { long left = values.Min(static x => x.Tick), right = values.Max(static x => x.Tick);
                         return values.Select(value => value with { Tick = checked(left + right - value.Tick) }).ToArray(); }).Prepare(project);
@@ -74,7 +74,7 @@ public static partial class ProjectDomainEditCommands
         double factor) =>
         Command("Scale Direct MIDI Event points", project =>
         {
-            if (FindMidiSegment(project, segmentId).Segment.ChannelEvents.Count <= 4096)
+            if (!DirectMidiPlacement.Large(FindMidiSegment(project, segmentId).Segment))
                 return TransformDirectMidiEventPoints("Scale Direct MIDI Event points", segmentId, eventIds,
                     values => { ValidateScaleFactor(factor); long start = values.Min(static x => x.Tick);
                         return values.Select(value => value with { Tick = ScaleTick(start, value.Tick, factor) }).ToArray(); }).Prepare(project);
@@ -95,7 +95,7 @@ public static partial class ProjectDomainEditCommands
         {
             ArgumentNullException.ThrowIfNull(program);
             ValidateNoteBatchProgram(program);
-            if (noteIds.Count > 4096 || FindMidiSegment(project, segmentId).Segment.Notes.Count > 4096)
+            if (noteIds.Count > 4096 || DirectMidiPlacement.Large(FindMidiSegment(project, segmentId).Segment))
                 return ChangeBoundedDirectMidiNotes("Batch edit Direct MIDI Notes", segmentId, noteIds, bounds =>
                 {
                     Stopwatch clock = Stopwatch.StartNew();
@@ -156,26 +156,9 @@ public static partial class ProjectDomainEditCommands
                 return new DirectNoteBatchResult(result, discard);
             }).ToArray();
             bool[] discarded = replacement.Select(value => value.Discard).ToArray();
-            Dictionary<(long Tick, int Key), (long Tick, int Key)> occupied = [];
-            for (int index = 0; index < replacement.Length; index++)
-            {
-                if (!discarded[index])
-                {
-                    (long Tick, int Key) source = (old[index].StartTick, old[index].Key);
-                    (long Tick, int Key) target = (
-                        replacement[index].Value.StartTick,
-                        replacement[index].Value.Key);
-                    if (occupied.TryGetValue(target, out var incumbentSource)
-                        && incumbentSource != source)
-                    {
-                        discarded[index] = true;
-                    }
-                    else
-                    {
-                        occupied[target] = source;
-                    }
-                }
-            }
+            // Keep every valid candidate until exact collision resolution. An
+            // unmodified selected occupant beats newcomers, regardless of the
+            // order in which the UI supplied the selected identities.
             DirectMidiNote[] discardedNotes = selected
                 .Where((_, index) => discarded[index])
                 .Select(static value => value.Note)
@@ -209,12 +192,9 @@ public static partial class ProjectDomainEditCommands
                         restoreDiscarded = null;
                     }
                 }),
-                noteTargets: replacement
-                    .Where((_, index) => !discarded[index])
-                    .Select(value => new DirectMidiNoteCollisionTarget(
-                        location.Segment,
-                        value.Value.StartTick,
-                        value.Value.Key)));
+                noteTargets: replacement.Select((value, i) => new DirectMidiNoteCollisionTarget(
+                    location.Segment, value.Value.StartTick, value.Value.Key, selected[i].Note))
+                    .Where((_, i) => !discarded[i]));
         });
 
     public static IProjectEditCommand BatchEditDirectMidiEventPoints(
@@ -225,7 +205,7 @@ public static partial class ProjectDomainEditCommands
         {
             ArgumentNullException.ThrowIfNull(program);
             ValidatePointBatchProgram(program);
-            if (eventIds.Count > 4096 || FindMidiSegment(project, segmentId).Segment.ChannelEvents.Count > 4096)
+            if (eventIds.Count > 4096 || DirectMidiPlacement.Large(FindMidiSegment(project, segmentId).Segment))
                 return PrepareBoundedDirectMidiEventTransform(project, segmentId, eventIds, values =>
                 {
                     int maximum = ValidateBoundedDirectEventLane(values);
@@ -312,13 +292,9 @@ public static partial class ProjectDomainEditCommands
                         restoreDiscarded = null;
                     }
                 }),
-                eventTargets: replacement
-                    .Where(value => !value.Discard)
-                    .Select(value => new DirectMidiEventCollisionTarget(
-                        location.Segment,
-                        value.Value.Tick,
-                        value.Value.Kind,
-                        value.Value.Data1)));
+                eventTargets: replacement.Select((value, i) => new DirectMidiEventCollisionTarget(
+                    location.Segment, value.Value.Tick, value.Value.Kind, value.Value.Data1, Source: selected[i].Event))
+                    .Where((_, i) => !replacement[i].Discard));
         });
 
     public static IProjectEditCommand FlipMidiSegmentsHorizontal(
@@ -680,19 +656,20 @@ public static partial class ProjectDomainEditCommands
                     && (value.Old.StartTick != value.Replacement.StartTick
                         || value.Old.Key != value.Replacement.Key))
                 .Select(value => new DirectMidiNoteCollisionTarget(
-                    value.Segment,
-                    value.Replacement.StartTick,
-                    value.Replacement.Key)),
+                    value.Segment, value.Replacement.StartTick, value.Replacement.Key, value.Note)),
             eventTargets: events
                 .Where(value => value.Old.Tick != value.Replacement.Tick
                     || value.Old.Kind != value.Replacement.Kind
                     || DirectMidiEventUsesData1Selector(value.Old.Kind)
                         && value.Old.Data1 != value.Replacement.Data1)
                 .Select(value => new DirectMidiEventCollisionTarget(
-                    value.Segment,
-                    value.Replacement.Tick,
-                    value.Replacement.Kind,
-                    value.Replacement.Data1)));
+                    value.Segment, value.Replacement.Tick, value.Replacement.Kind,
+                    value.Replacement.Data1, Source: value.Event)),
+            // A Gate-only edit has no attack collision key. It still moves
+            // the release, even when the other touched owners have targets.
+            retimedReleases: notes
+                .Where(value => !value.Discard && value.Old.LengthTicks != value.Replacement.LengthTicks)
+                .Select(static value => value.Segment));
     }
 
     private static void ValidateMidiSegmentTransformWindows(
@@ -778,11 +755,8 @@ public static partial class ProjectDomainEditCommands
                     for (int index = 0; index < selected.Length; index++)
                         ApplyDirectEvent(selected[index].Event, old[index]);
                 }),
-                eventTargets: replacement.Select(value => new DirectMidiEventCollisionTarget(
-                    location.Segment,
-                    value.Tick,
-                    value.Kind,
-                    value.Data1)));
+                eventTargets: replacement.Select((value, i) => new DirectMidiEventCollisionTarget(
+                    location.Segment, value.Tick, value.Kind, value.Data1, Source: selected[i].Event)));
         });
 
     private static void EnsureSameDirectMidiEventLane(IReadOnlyList<DirectEventSelection> selected)

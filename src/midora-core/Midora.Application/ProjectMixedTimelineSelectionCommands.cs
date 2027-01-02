@@ -21,7 +21,13 @@ public static class ProjectTimelineObjectSelection
     public static IEnumerable<TimelineObjectSelectionMember> ReadMembers(
         MidoraProject project, TimelineObjectOwner owner, IReadOnlyCollection<MidoraId> ids,
         CancellationToken token = default, IProgress<TimelineEditPreparationProgress>? progress = null,
-        bool requireAll = true)
+        bool requireAll = true) =>
+        ReadOnRoot(project, owner, ids, token, progress, requireAll, null);
+
+    internal static IEnumerable<TimelineObjectSelectionMember> ReadOnRoot(
+        MidoraProject project, TimelineObjectOwner owner, IReadOnlyCollection<MidoraId> ids,
+        CancellationToken token, IProgress<TimelineEditPreparationProgress>? progress,
+        bool requireAll, MidiSegment? preparedRoot)
     {
         ArgumentNullException.ThrowIfNull(project);
         ArgumentNullException.ThrowIfNull(ids);
@@ -51,7 +57,7 @@ public static class ProjectTimelineObjectSelection
             }
             case ProjectTimelineOwnerKind.DirectMidiSegment:
             {
-                MidiSegment segment = project.PureMidiTracks.SelectMany(static t => t.Segments)
+                MidiSegment segment = preparedRoot ?? project.PureMidiTracks.SelectMany(static t => t.Segments)
                     .FirstOrDefault(s => s.Id == owner.OwnerId) ?? throw UnknownOwner();
                 var notes = segment.Notes.CreateObjectSource();
                 var events = segment.ChannelEvents.CreateObjectSource();
@@ -112,38 +118,51 @@ public static partial class ProjectDomainEditCommands
         {
             ArgumentNullException.ThrowIfNull(ids);
             using var scope = BulkEditPreparationContext.Enter(token, progress, project: project);
-            IPreparedProjectEdit? prepared = PrepareOn(project);
-            if (prepared is IPreparedTimelineSelectionEdit { HasPreparedSelection: true } selected)
+            long warningStart = scope.PlacementWarnings.Count;
+            IPreparedProjectEdit? prepared;
+            using (var trial = scope.Resources.BeginResourceLease())
             {
+                prepared = PrepareOn(project);
                 try
                 {
-                    return WithSelectionPublication(prepared, selected.PreparedSelection.OriginalSelectionIds,
-                        selected.PreparedSelection.ResultSelectionIds, publish);
+                    if (prepared is IPreparedTimelineSelectionEdit { HasPreparedSelection: true } selected)
+                    {
+                        var selection = selected.PreparedSelection;
+                        return Forward(selection.OriginalSelectionIds, selection.ResultSelectionIds);
+                    }
+                    if (owner.Kind == ProjectTimelineOwnerKind.DirectMidiSegment &&
+                        ProjectTimelineOwnerRootReplacement.SelectionTarget(prepared, owner.OwnerId) is { } target)
+                    {
+                        // Reuse this exact frozen swap. Project membership on both sides
+                        // (not just transformed CCs) in the original physical read order.
+                        return Forward(ReadIds(project, requireAll: true), ReadIds(project, requireAll: false, target));
+                    }
+
+                    IPreparedProjectEdit Forward(IReadOnlyList<MidoraId> original, IReadOnlyList<MidoraId> result)
+                    {
+                        if (trial.FinishOrDelegate(scope.Token) is { } resources)
+                            prepared = new MixedTimelineOwnedEdit(prepared, resources);
+                        return WithSelectionPublication(prepared, original, result, publish);
+                    }
                 }
                 catch { (prepared as IDisposable)?.Dispose(); throw; }
+                (prepared as IDisposable)?.Dispose();
+                scope.PlacementWarnings.Rewind(warningStart);
+                prepared = null;
             }
-            (prepared as IDisposable)?.Dispose(); prepared = null;
             using var lease = scope.Resources.BeginResourceLease();
             IDisposable? metadata = null;
             MidoraProject? draft = null;
             try
             {
                 metadata = BoundedProjectDirectoryBudget.Reserve(project, scope);
-                var beforeStore = new BoundedEditRecordStore<MidoraId>(scope.Resources);
-                foreach (var member in ProjectTimelineObjectSelection.ReadMembers(project, owner, ids, scope.Token))
-                    beforeStore.Add(member.Id);
-                beforeStore.Seal();
-                var before = new BoundedImmutableValueSource<MidoraId>(beforeStore);
+                var before = ReadIds(project, requireAll: true);
                 draft = ProjectCompilationSnapshot.Create(project, scope.Token);
                 prepared = ExactTimelineCollisionPolicy.Wrap(draft, PrepareOn(draft));
                 prepared.Apply(draft);
                 if (draft.NextStableId != project.NextStableId)
                     throw new InvalidOperationException("An allocating edit must provide its exact newly-created selection.");
-                var afterStore = new BoundedEditRecordStore<MidoraId>(scope.Resources);
-                foreach (var member in ProjectTimelineObjectSelection.ReadMembers(draft, owner, ids,
-                    scope.Token, requireAll: false)) afterStore.Add(member.Id);
-                afterStore.Seal();
-                var after = new BoundedImmutableValueSource<MidoraId>(afterStore);
+                var after = ReadIds(draft, requireAll: false);
                 prepared = DetachedProjectRootPreparedEdit.Create(project, draft, prepared.HasChanges,
                     prepared.Changes, [prepared], metadata);
                 metadata = null; draft = null;
@@ -156,6 +175,20 @@ public static partial class ProjectDomainEditCommands
             }
             catch { (prepared as IDisposable)?.Dispose(); draft?.Dispose(); throw; }
             finally { metadata?.Dispose(); }
+
+            BoundedImmutableValueSource<MidoraId> ReadIds(MidoraProject input, bool requireAll, MidiSegment? target = null)
+            {
+                var store = new BoundedEditRecordStore<MidoraId>(scope.Resources);
+                try
+                {
+                    foreach (var member in ProjectTimelineObjectSelection.ReadOnRoot(input, owner, ids,
+                        scope.Token, null, requireAll, target))
+                        store.Add(member.Id, scope.Token);
+                    store.Seal();
+                    return new(store);
+                }
+                catch { store.Dispose(); throw; }
+            }
 
             IPreparedProjectEdit PrepareOn(MidoraProject target)
             {
@@ -286,7 +319,12 @@ public static partial class ProjectDomainEditCommands
         public ProjectChangeSet Changes => source.Changes;
         public void ValidateForPublication(MidoraProject project)
         { if (source is IPreparedProjectEditPublicationGate gate) gate.ValidateForPublication(project); }
-        public void Apply(MidoraProject project) => source.Apply(project);
+        public void Apply(MidoraProject project)
+        {
+            source.Apply(project);
+            // Live pages and frozen selections can outlive a history entry.
+            resources.MarkPublished();
+        }
         public void Undo(MidoraProject project) => source.Undo(project);
         public void Dispose() { (source as IDisposable)?.Dispose(); resources.Dispose(); }
     }

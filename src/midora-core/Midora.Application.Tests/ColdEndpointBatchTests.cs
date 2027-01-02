@@ -190,8 +190,10 @@ public sealed class ColdEndpointBatchTests
             using var cancel = new CancellationTokenSource();
             var timeout = TimeSpan.FromSeconds(15);
             var external = Task.Factory.StartNew(() => cache.GetOrAdd(pack, pageIndex, 52 * original.Length,
-                () =>
+                (producer, index) =>
                 {
+                    Assert.Same(pack, producer);
+                    Assert.Equal(pageIndex, index);
                     started.SetResult();
                     Assert.True(release.Wait(timeout + timeout));
                     return original;

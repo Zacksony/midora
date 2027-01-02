@@ -99,6 +99,7 @@ public sealed class TimelineObjectListPane : Grid
         _rows.MouseLeftButtonDown += OnPointerDown;
         _rows.MouseLeftButtonUp += OnPointerUp;
         _rows.MouseMove += OnPointerMove;
+        _rows.MouseLeave += (_, _) => ClearRowHint();
         _rows.MouseRightButtonDown += OnRightDown;
         _rows.MouseRightButtonUp += OnRightUp;
         _rows.LostMouseCapture += (_, _) => CancelDrag();
@@ -142,6 +143,7 @@ public sealed class TimelineObjectListPane : Grid
         _restoreId = DataContext is WorkspaceViewModel host && ReferenceEquals(host.ObjectList.Source, Source)
             && Source?.View.Filter != null ? host.ObjectList.TopRowId : null;
         CancelPendingInteraction(); _anchor = -1; _rightDown = null; CancelDrag(); _visible = [];
+        ClearRowHint();
         _highlight.Stop(); _flash = null; _navigation++;
         _rows.InvalidateVisual();
         RefreshCount();
@@ -152,6 +154,7 @@ public sealed class TimelineObjectListPane : Grid
     {
         _request.Cancel(); CancelPendingInteraction(); CancelDrag(); _rightDown = null;
         _counts.Cancel(); _navigation++; _highlight.Stop(); _flash = null;
+        ClearRowHint();
         _visible = []; _message = ""; _rows.InvalidateVisual();
         Source?.Cancel();
     }
@@ -212,7 +215,7 @@ public sealed class TimelineObjectListPane : Grid
         if (view?.Count != null && IsActive && FirstRow != first) { SetCurrentValue(FirstRowProperty, first); return; }
         // Retain the previous page while refreshing exactly the same location;
         // scrolling elsewhere must never display old rows at new ordinals.
-        if (first != _first) _visible = [];
+        if (first != _first) { _visible = []; ClearRowHint(); }
         _first = first;
         if (source is null || !IsActive || !IsLoaded || !IsVisible || ActualWidth <= 0 || ActualHeight <= 0 || source.IsDisposed)
         { _visible = []; _message = ""; _rows.InvalidateVisual(); return; }
@@ -222,6 +225,8 @@ public sealed class TimelineObjectListPane : Grid
             var rows = await view!.ReadRowsAsync(first, Math.Min(capacity, count - first), token);
             if (token.IsCancellationRequested || !view.Current || !ReferenceEquals(Source, source) || !IsActive || !IsVisible) return;
             _visible = rows; _message = rows.Length == 0 ? view.Filter != null ? "No matches" : "No objects" : "";
+            // A page or filter can change under a stationary pointer.
+            if (_rows.IsMouseOver) UpdateRowHint(Hit(Mouse.GetPosition(_rows)));
             if (DataContext is WorkspaceViewModel owner && ReferenceEquals(owner.ObjectList.Source, source))
                 owner.ObjectList.TopRowId = rows.Length == 0 ? null : rows[0].Id;
             _rows.InvalidateVisual();
@@ -231,6 +236,7 @@ public sealed class TimelineObjectListPane : Grid
         {
             if (token.IsCancellationRequested || !ReferenceEquals(Source, source)) return;
             _visible = []; _message = "Unable to load objects"; _rows.InvalidateVisual();
+            ClearRowHint();
             ReadFailed?.Invoke(this, ex);
         }
     }
@@ -330,14 +336,28 @@ public sealed class TimelineObjectListPane : Grid
         else { _rows.CaptureMouse(); _dragScroll.Start(); }
         e.Handled = true;
     }
+    private int _hintOrdinal = -1;
+    private void ClearRowHint()
+    {
+        _hintOrdinal = -1;
+        ToolTip = null;
+    }
+
+    private void UpdateRowHint(int ordinal)
+    {
+        if (ordinal == _hintOrdinal) return;
+        if (VisibleRow(ordinal) is not { } row) { ClearRowHint(); return; }
+        _hintOrdinal = ordinal;
+        ToolTip = Source?.GetRowToolTip(row);
+    }
+
     private void OnPointerMove(object sender, MouseEventArgs e)
     {
         Point point = e.GetPosition(_rows);
         if (_rightDown is { } right && (Math.Abs(right.X - point.X) >= SystemParameters.MinimumHorizontalDragDistance
             || Math.Abs(right.Y - point.Y) >= SystemParameters.MinimumVerticalDragDistance)) _rightDragged = true;
         int index = Hit(point, _down >= 0);
-        ToolTip = VisibleRow(index) is { } row
-            ? $"{row.Tick} · {Source?.GetRowTypeLabel(row) ?? TimelineObjectListSource.GetTypeLabel(row)}\n{TimelineObjectListSource.GetValueLabel(row)}" : null;
+        UpdateRowHint(_down >= 0 ? -1 : index);
         if (_down >= 0 && e.LeftButton == MouseButtonState.Pressed) { _dragEnd = index; _rows.InvalidateVisual(); }
     }
     private void OnPointerUp(object sender, MouseButtonEventArgs e)

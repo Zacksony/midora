@@ -436,10 +436,10 @@ public static partial class ProjectDomainEditCommands
             foreach (var note in notes) yield return Convert(note, ordinal++);
         }
         System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
-        private static DirectMidiNoteClipboardSnapshot Convert(LogicalNoteClipboardSnapshot note, int ordinal)
+        private DirectMidiNoteClipboardSnapshot Convert(LogicalNoteClipboardSnapshot note, int ordinal)
         {
             ValidateDirectMidiNote(note.StartOffset, note.LengthTicks, note.Note, note.Velocity, 0);
-            return new(note.StartOffset, note.LengthTicks, note.Note, note.Velocity, 0, ordinal * 2L, ordinal * 2L + 1, true);
+            return new(note.StartOffset, note.LengthTicks, note.Note, note.Velocity, 0, (long)Count + ordinal, ordinal, true);
         }
     }
 

@@ -45,6 +45,7 @@ public sealed class DirectMidiChannelEventQuerySnapshot
     public int Count { get; }
     public long Generation { get; }
 
+    internal bool HasOrderedEndpoints => _source is null or IPureMidiPlaybackEndpointSource;
     internal TimelineLaneRevisions<DirectMidiLaneKey> LaneRevisions { get; init; } = new();
     public TimelineLaneRevision GetLaneRevision(DirectMidiLaneKey key) => LaneRevisions[key];
 

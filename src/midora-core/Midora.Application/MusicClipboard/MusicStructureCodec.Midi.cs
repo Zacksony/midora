@@ -38,7 +38,7 @@ internal sealed partial class MusicStructureCodec
                     : row.Kind == Channel.ControlChange && row.Data1 == (part == MemberPart.Bank ? 0 : 32));
                 return row.Tick;
             });
-        var opaque = OpaqueContent(input?.OpaqueSource);
+        var opaque = OpaqueContent(input?.OpaqueSource, input?.OpaqueOrders);
         return new(offset, start, length, crop, notes, events, [])
         {
             InstrumentChanges = groups, OpaqueContent = opaque, PreserveImportedDuplicates = true
@@ -47,13 +47,14 @@ internal sealed partial class MusicStructureCodec
 
     // Stream each message, including empty ones, without allocating an untrusted
     // length or retaining a view into the source project's content pages.
-    private MusicOpaqueContent? OpaqueContent(OpaqueMidiEventObjectSource? source)
+    private MusicOpaqueContent? OpaqueContent(OpaqueMidiEventObjectSource? source, IReadOnlyList<long>? explicitOrders)
     {
         int count = Count(source?.Count ?? 0, 22);
         if (count == 0) return null;
         var resources = BulkEditPreparationContext.Current!.Resources;
         if (Writing)
         {
+            using var orders = explicitOrders?.GetEnumerator();
             for (int i = 0; i < count; i++)
             {
                 _token.ThrowIfCancellationRequested();
@@ -68,7 +69,8 @@ internal sealed partial class MusicStructureCodec
                     _ => throw new InvalidDataException("Invalid opaque MIDI type.")
                 }));
                 Byte(e.MetaType);
-                L(e.Order);
+                if (orders != null) Require(orders.MoveNext());
+                L(orders?.Current ?? e.Order);
                 int size = I(e.Payload.Length);
                 Require(e.Tick >= 0 && e.Order >= 0 && size <= 0x0FFF_FFFF);
                 for (int pos = 0; pos < size; pos += 64)

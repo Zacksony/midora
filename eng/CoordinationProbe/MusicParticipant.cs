@@ -49,7 +49,8 @@ internal sealed class MusicParticipant(string root, EventWaitHandle barrier) : I
                     Checkpoint = state => { if (state == pauseAt) Pause(); }
                 }, parts[1], parts[2]);
             case "arrangement":
-                return MusicArrangementProbe.Exchange(new MusicSlot(_paths), parts[1], parts[2] == "cut");
+                return MusicArrangementProbe.Exchange(new MusicSlot(_paths), parts[1],
+                    parts[2] is "cut" or "copy", copy: parts[2] == "copy");
             case "logical-load":
                 Pause();
                 return LogicalTimingProbe.Measure(_paths, parts[1], int.Parse(parts[2]), parts[3] == "sparse");

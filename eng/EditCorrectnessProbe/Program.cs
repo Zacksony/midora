@@ -31,6 +31,44 @@ internal static class Program
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
     }
 
+    // Only this fixed fixture has four consecutive, dense destination ticks.
+    // Each starts with 24 releases then 24 attacks, with no spare labels.
+    // The arrivals are earlier in the file and already release before attack.
+    // Preserve each run's order: old releases, new releases, old attacks, new
+    // attacks. The only room for the new labels is by shifting the suffix.
+    private static DirectMidiNoteValue[] ExpectedLanding(DirectMidiNoteValue[] residents, DirectMidiNoteValue[] moved, long tick)
+    {
+        if (moved.Any(n => n.StartTick < tick || n.StartTick + n.LengthTicks >= tick + 4))
+            throw new InvalidDataException("Expected all moved endpoints inside the four-tick landing.");
+        var result = residents.Concat(moved).ToDictionary(n => n.Id);
+        for (int i = 0; i < 4; i++)
+        {
+            long t = tick + i;
+            long first = 897065 + 48L * i;
+            var old = Ends(residents, t);
+            var arrivals = Ends(moved, t);
+            int releases = new[] { 0, 32, 32, 20 }[i];
+            int attacks = new[] { 32, 32, 20, 0 }[i];
+            if (old.Length != 48 || arrivals.Length != releases + attacks ||
+                old.Where((x, j) => x.Order != first + j || x.On != (j >= 24)).Any() ||
+                arrivals.Where((x, j) => x.Order >= first || x.On != (j >= releases)).Any())
+                throw new InvalidDataException($"Unexpected source sequence at {t}.");
+            long label = first;
+            foreach (var e in old.Take(24).Concat(arrivals.Take(releases)).Concat(old.Skip(24)).Concat(arrivals.Skip(releases)))
+            {
+                var n = result[e.Id];
+                result[e.Id] = e.On ? n with { NoteOnOrder = label } : n with { NoteOffOrder = label };
+                label++;
+            }
+        }
+        return result.Values.OrderBy(n => n.Id).ToArray();
+
+        static (MidoraId Id, bool On, long Order)[] Ends(DirectMidiNoteValue[] area, long tick) =>
+            area.Where(n => n.StartTick == tick).Select(n => (n.Id, On: true, Order: n.NoteOnOrder))
+                .Concat(area.Where(n => n.StartTick + n.LengthTicks == tick).Select(n => (n.Id, On: false, Order: n.NoteOffOrder)))
+                .OrderBy(e => e.Order).ThenBy(e => e.Id).ToArray();
+    }
+
     private static async Task Run(string file)
     {
         await using var session = new DesktopSessionController(ApplicationPreferences.Default);
@@ -51,6 +89,9 @@ internal static class Program
             new(WorkspaceTimelineSelectionKind.DirectMidiNote, segment.Id));
         session.RefreshWorkspaceSelection(workspace);
         Check("original", ids.ToHashSet());
+        const long landing = start + 256;
+        DirectMidiNoteValue[] Area() => Current().Notes.QueryValues(landing - 1, landing + 5).OrderBy(n => n.Id).ToArray();
+        var before = Area();
         Move(30000);
         Check("empty", ids.ToHashSet());
         Move(256 - 30000);
@@ -59,8 +100,11 @@ internal static class Program
             throw new InvalidOperationException("Unexpected fixture or collision baseline.");
         var survivors = notes.Where(n => expected.Contains(n.Id))
             .Select(n => n with { StartTick = n.StartTick + 256 }).OrderBy(n => n.Id).ToArray();
+        var exact = ExpectedLanding(before, survivors, landing);
         VerifyNotes();
         session.Undo();
+        if (!before.SequenceEqual(Area()))
+            throw new InvalidOperationException("Undo did not restore the destination's original endpoint orders.");
         Check("undo", ids.ToHashSet());
         session.Redo();
         Check("redo", expected);
@@ -194,9 +238,8 @@ internal static class Program
 
         void VerifyNotes()
         {
-            if (Current().Notes.Count != 1_824_592 || !survivors.SequenceEqual(Current().Notes
-                .QueryValues(start + 256, start + 384).Where(n => expected.Contains(n.Id)).OrderBy(n => n.Id)))
-                throw new InvalidOperationException("Unexpected surviving note values or track count.");
+            if (Current().Notes.Count != 1_824_592 || !exact.SequenceEqual(Area()))
+                throw new InvalidOperationException("Unexpected destination, endpoint order, surviving note values or track count.");
         }
 
         void Move(long delta)

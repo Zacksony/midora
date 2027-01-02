@@ -6,7 +6,8 @@ namespace Midora.Application;
 internal readonly record struct DirectMidiNoteCollisionTarget(
     MidiSegment Segment,
     long Tick,
-    int Key);
+    int Key,
+    DirectMidiNote? Source = null);
 
 internal readonly record struct LogicalNoteCollisionTarget(
     Segment Segment,
@@ -22,7 +23,9 @@ internal readonly record struct DirectMidiEventCollisionTarget(
     MidiSegment Segment,
     long Tick,
     DirectMidiChannelEventKind Kind,
-    int Data1);
+    int Data1,
+    bool PreserveExplicitOrder = false,
+    DirectMidiChannelEvent? Source = null);
 
 internal readonly record struct LogicalParameterPointCollisionTarget(
     LogicalParameterLane Lane,
@@ -61,7 +64,8 @@ internal static class ExactTimelineCollisionPolicy
         IEnumerable<DirectMidiEventCollisionTarget>? directMidiEventTargets = null,
         IEnumerable<LogicalParameterPointCollisionTarget>? logicalParameterPointTargets = null,
         IEnumerable<TemplateEventPointCollisionTarget>? templateEventPointTargets = null,
-        IEnumerable<ValueCurvePointCollisionTarget>? valueCurvePointTargets = null)
+        IEnumerable<ValueCurvePointCollisionTarget>? valueCurvePointTargets = null,
+        IEnumerable<MidiSegment>? retimedReleases = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         CollisionScopeSet additions = new(
@@ -76,7 +80,8 @@ internal static class ExactTimelineCollisionPolicy
             (directMidiEventTargets ?? []).Distinct().ToArray(),
             (logicalParameterPointTargets ?? []).Distinct().ToArray(),
             (templateEventPointTargets ?? []).Distinct().ToArray(),
-            (valueCurvePointTargets ?? []).Distinct().ToArray());
+            (valueCurvePointTargets ?? []).Distinct().ToArray(),
+            (retimedReleases ?? []).Distinct().ToArray());
         if (additions.IsEmpty) return source;
         if (source is CollisionScopedPreparedEdit existing)
         {
@@ -100,7 +105,7 @@ internal static class ExactTimelineCollisionPolicy
 
         if (scoped.Scopes.HasOnlyTargets)
         {
-            return new TargetedCollisionPreparedEdit(
+            return DirectMidiPlacement.Wrap(new TargetedCollisionPreparedEdit(
                 scoped.Source,
                 CaptureTargetedLogicalNoteBaseline(scoped.Scopes.LogicalNoteTargets),
                 CaptureTargetedTemplateNoteBaseline(scoped.Scopes.TemplateNoteTargets),
@@ -108,7 +113,11 @@ internal static class ExactTimelineCollisionPolicy
                 CaptureTargetedLogicalParameterPointBaseline(scoped.Scopes.LogicalParameterPointTargets),
                 CaptureTargetedTemplateEventPointBaseline(scoped.Scopes.TemplateEventPointTargets),
                 CaptureTargetedDirectMidiEventBaseline(scoped.Scopes.DirectMidiEventTargets),
-                CaptureTargetedValueCurvePointBaseline(scoped.Scopes.ValueCurvePointTargets));
+                CaptureTargetedValueCurvePointBaseline(scoped.Scopes.ValueCurvePointTargets)),
+                scoped.Scopes.DirectMidiNoteTargets.Select(static t => t.Segment)
+                    .Concat(scoped.Scopes.DirectMidiEventTargets.Where(static t => !t.PreserveExplicitOrder)
+                        .Select(static t => t.Segment))
+                    .Concat(scoped.Scopes.RetimedReleases));
         }
 
         CollisionBaseline baseline = CaptureBaseline(scoped.Scopes);
@@ -159,7 +168,12 @@ internal static class ExactTimelineCollisionPolicy
             Dictionary<DirectMidiNoteStartKey, MidoraId[]> occupants = group.Key.Notes.QueryStartKeys(keys)
                 .GroupBy(static note => new DirectMidiNoteStartKey(note.StartTick, note.Key))
                 .ToDictionary(static group => group.Key, static group => group.Select(static note => note.Id).ToArray());
-            return new TargetedDirectMidiNoteBaseline(group.Key, keys, occupants);
+            var winners = group.Where(static t => t.Source is { } n && (n.StartTick != t.Tick || n.Key != t.Key))
+                .GroupBy(static t => new DirectMidiNoteStartKey(t.Tick, t.Key))
+                .Where(static candidates => candidates.Skip(1).Any())
+                .ToDictionary(static g => g.Key, static g => g.Select(t => t.Source!)
+                    .MinBy(n => (n.StartTick, n.NoteOnOrder, n.Id))!.Id);
+            return new TargetedDirectMidiNoteBaseline(group.Key, keys, occupants, winners);
         })
         .ToArray();
 
@@ -219,7 +233,14 @@ internal static class ExactTimelineCollisionPolicy
                     value.Kind,
                     DirectMidiEventUsesData1Selector(value.Kind) ? value.Data1 : 0))
                 .ToDictionary(static values => values.Key, static values => values.Select(static value => value.Id).ToArray());
-            return new TargetedDirectMidiEventBaseline(group.Key, keys, occupants);
+            var winners = group.Where(static t => t.Source is { } e && (e.Tick != t.Tick || e.Kind != t.Kind
+                    || DirectMidiEventUsesData1Selector(e.Kind) && e.Data1 != t.Data1))
+                .GroupBy(static t => new DirectMidiEventStartKey(t.Tick, t.Kind,
+                    DirectMidiEventUsesData1Selector(t.Kind) ? t.Data1 : 0))
+                .Where(static candidates => candidates.Skip(1).Any())
+                .ToDictionary(static g => g.Key, static g => g.Select(t => t.Source!)
+                    .MaxBy(e => (e.Tick, e.Order, !DirectMidiPlacement.Item.IsRawOff(DirectMidiPlacement.Value(e)), e.Id))!.Id);
+            return new TargetedDirectMidiEventBaseline(group.Key, keys, occupants, winners);
         })
         .ToArray();
 
@@ -351,7 +372,8 @@ internal static class ExactTimelineCollisionPolicy
                     order += current.Length;
                     continue;
                 }
-                DirectMidiChannelEvent winner = newcomers[^1];
+                DirectMidiChannelEvent winner = baseline.Winners.TryGetValue(group.Key, out var chosen)
+                    ? newcomers.Single(v => v.Id == chosen) : newcomers[^1];
                 foreach (DirectMidiChannelEvent value in current)
                 {
                     if (!ReferenceEquals(value, winner))
@@ -460,7 +482,8 @@ internal static class ExactTimelineCollisionPolicy
                 }
                 else if (duplicateValues is not null)
                 {
-                    discarded.AddRange(duplicateValues.Skip(1));
+                    var winner = baseline.Winners.GetValueOrDefault(key, first.Note.Id);
+                    discarded.AddRange(duplicateValues.Where(value => value.Note.Id != winner));
                 }
             }
         }
@@ -1168,7 +1191,8 @@ internal static class ExactTimelineCollisionPolicy
         IReadOnlyCollection<DirectMidiEventCollisionTarget> DirectMidiEventTargets,
         IReadOnlyCollection<LogicalParameterPointCollisionTarget> LogicalParameterPointTargets,
         IReadOnlyCollection<TemplateEventPointCollisionTarget> TemplateEventPointTargets,
-        IReadOnlyCollection<ValueCurvePointCollisionTarget> ValueCurvePointTargets)
+        IReadOnlyCollection<ValueCurvePointCollisionTarget> ValueCurvePointTargets,
+        IReadOnlyCollection<MidiSegment> RetimedReleases)
     {
         public bool IsEmpty => LogicalNoteSegments.Count == 0
             && LogicalParameterLanes.Count == 0
@@ -1181,7 +1205,8 @@ internal static class ExactTimelineCollisionPolicy
             && DirectMidiEventTargets.Count == 0
             && LogicalParameterPointTargets.Count == 0
             && TemplateEventPointTargets.Count == 0
-            && ValueCurvePointTargets.Count == 0;
+            && ValueCurvePointTargets.Count == 0
+            && RetimedReleases.Count == 0;
 
         public bool HasOnlyTargets =>
             LogicalNoteTargets.Count
@@ -1190,7 +1215,8 @@ internal static class ExactTimelineCollisionPolicy
                 + DirectMidiEventTargets.Count
                 + LogicalParameterPointTargets.Count
                 + TemplateEventPointTargets.Count
-                + ValueCurvePointTargets.Count != 0
+                + ValueCurvePointTargets.Count
+                + RetimedReleases.Count != 0
             && LogicalNoteSegments.Count == 0
             && LogicalParameterLanes.Count == 0
             && SubVoices.Count == 0
@@ -1210,7 +1236,8 @@ internal static class ExactTimelineCollisionPolicy
                 left.DirectMidiEventTargets.Concat(right.DirectMidiEventTargets).Distinct().ToArray(),
                 left.LogicalParameterPointTargets.Concat(right.LogicalParameterPointTargets).Distinct().ToArray(),
                 left.TemplateEventPointTargets.Concat(right.TemplateEventPointTargets).Distinct().ToArray(),
-                left.ValueCurvePointTargets.Concat(right.ValueCurvePointTargets).Distinct().ToArray());
+                left.ValueCurvePointTargets.Concat(right.ValueCurvePointTargets).Distinct().ToArray(),
+                left.RetimedReleases.Concat(right.RetimedReleases).Distinct().ToArray());
     }
 
     private sealed record CollisionBaseline(
@@ -1308,7 +1335,8 @@ internal static class ExactTimelineCollisionPolicy
     private sealed record TargetedDirectMidiNoteBaseline(
         MidiSegment Segment,
         IReadOnlySet<DirectMidiNoteStartKey> Keys,
-        IReadOnlyDictionary<DirectMidiNoteStartKey, MidoraId[]> Occupants);
+        IReadOnlyDictionary<DirectMidiNoteStartKey, MidoraId[]> Occupants,
+        IReadOnlyDictionary<DirectMidiNoteStartKey, MidoraId> Winners);
 
     private sealed record TargetedLogicalNoteBaseline(
         Segment Segment,
@@ -1333,7 +1361,8 @@ internal static class ExactTimelineCollisionPolicy
     private sealed record TargetedDirectMidiEventBaseline(
         MidiSegment Segment,
         IReadOnlySet<DirectMidiEventStartKey> Keys,
-        IReadOnlyDictionary<DirectMidiEventStartKey, MidoraId[]> Occupants);
+        IReadOnlyDictionary<DirectMidiEventStartKey, MidoraId[]> Occupants,
+        IReadOnlyDictionary<DirectMidiEventStartKey, MidoraId> Winners);
 
     private sealed record TargetedValueCurvePointBaseline(
         ValueCurve Curve,

@@ -883,6 +883,13 @@ internal interface IPureMidiNoteSelectionSource
         Func<DirectMidiNoteValue, bool> receive, CancellationToken token);
 }
 
+// Formal pages in physical slot order, not endpoint/display order.
+// A dense read must not look up and pin the page again for every key.
+internal interface IPureMidiNoteOrdinalSource
+{
+    IEnumerable<DirectMidiNoteValue> ReadNoteOrdinals(CancellationToken token);
+}
+
 // A half-open cut in the note-on endpoint order. ID 0 is the position
 // before all real IDs; no successor arithmetic on Order or ID is needed.
 internal readonly record struct NoteStartCut(long Tick, long Order = 0, long Id = 0)
@@ -1100,6 +1107,9 @@ internal interface IPureMidiContentPackSegmentSource
 /// </summary>
 public sealed class DirectMidiNoteQuerySnapshot
 {
+    // Raw spatial-only providers do not promise ordering within a viewport.
+    internal IPureMidiSegmentContentSource? EndpointSource => _source;
+
     private const ulong FingerprintOffset = 14695981039346656037UL;
     private const ulong FingerprintPrime = 1099511628211UL;
     private readonly IPureMidiSegmentContentSource? _source;
@@ -1557,7 +1567,9 @@ public sealed class DirectMidiNoteQuerySnapshot
             {
                 source = noteOn
                     ? _source.QueryNotes(startTick, endTick)
-                    : _source.QueryNotes(0, endTick);
+                    // A positive-length note ending at startTick intersects the
+                    // preceding tick. No prefix scan is needed for its release.
+                    : _source.QueryNotes(startTick > 0 ? startTick - 1 : 0, endTick);
             }
         }
         IEnumerable<DirectMidiNoteValue> filteredSource = source.Where(value =>
@@ -2984,7 +2996,9 @@ public sealed class DirectMidiNoteCollection : IList<DirectMidiNote>, IReadOnlyL
             {
                 source = noteOn
                     ? _source.QueryNotes(startTick, endTick)
-                    : _source.QueryNotes(0, endTick);
+                    // A positive-length note ending at startTick intersects the
+                    // preceding tick. No prefix scan is needed for its release.
+                    : _source.QueryNotes(startTick > 0 ? startTick - 1 : 0, endTick);
             }
         }
 

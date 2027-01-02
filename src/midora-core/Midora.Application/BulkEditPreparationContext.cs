@@ -36,6 +36,7 @@ internal sealed class BulkEditPreparationContext : IDisposable
             ? Math.Min(preferredPageRecordCount.Value, Resources.Budget.PageRecordCount)
             : ReferenceEquals(Resources, _previous?.Resources)
                 ? _previous!.PreferredPageRecordCount : Resources.Budget.PageRecordCount;
+        PlacementWarnings = _previous?.PlacementWarnings ?? new();
         Project = _previous?.Project ?? project;
         Slot.Value = this;
     }
@@ -43,6 +44,7 @@ internal sealed class BulkEditPreparationContext : IDisposable
     public static BulkEditPreparationContext? Current => Slot.Value;
     public CancellationToken Token { get; }
     public BoundedEditResources Resources { get; }
+    internal DirectMidiPlacement.Warnings PlacementWarnings { get; set; }
     internal int PreferredPageRecordCount { get; }
     public Midora.Domain.MidoraProject? Project { get; }
 

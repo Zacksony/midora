@@ -1,4 +1,6 @@
 using Midora.Domain;
+using OrderItem = Midora.Application.DirectMidiPlacement.Item;
+using Position = Midora.Application.DirectMidiPlacement.Placement;
 
 namespace Midora.Application;
 
@@ -53,7 +55,8 @@ public static partial class ProjectDomainEditCommands
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentOutOfRangeException.ThrowIfNegative(options.MaximumGapTicks);
-        using var scope = BulkEditPreparationContext.Enter(token, progress, project: project);
+        using var scope = BulkEditPreparationContext.Enter(token, progress, project: project,
+            preferredPageRecordCount: ids.Count <= 64 ? 64 : null);
         var stamp = ProjectTimelineOwnerSourceStamp.Capture(location.Segment);
         var source = BoundedDirectMidiNoteSource.Capture(location.Segment.Notes);
         using var selected = SelectBoundedDirectNotes(source, ids, scope);
@@ -66,7 +69,8 @@ public static partial class ProjectDomainEditCommands
         using var changes = new BoundedEditRecordStore<BoundedDirectNoteDelta>(scope.Resources);
         using var retained = new BoundedEditRecordStore<BoundedDirectNoteDelta>(scope.Resources);
         BoundedDirectNoteDelta? first = null;
-        DirectMidiNoteValue last = default;
+        DirectMidiNoteValue last = default, terminal = default;
+        using var endpoints = new BoundedEditRecordStore<OrderItem>(scope.Resources);
         long end = 0;
         foreach (var item in ordered.ReadValues(token))
         {
@@ -74,19 +78,20 @@ public static partial class ProjectDomainEditCommands
                 && checked(item.Value.StartTick - end) <= options.MaximumGapTicks)
             {
                 changes.Add(item with { Deleted = true }, token);
-                end = Math.Max(end, checked(item.Value.StartTick + item.Value.LengthTicks));
+                long nextEnd = checked(item.Value.StartTick + item.Value.LengthTicks);
+                if (nextEnd > end) { terminal = item.Value; end = nextEnd; }
                 last = item.Value;
             }
-            else { Finish(); first = item; last = item.Value; end = checked(item.Value.StartTick + item.Value.LengthTicks); }
+            else { Finish(); first = item; last = terminal = item.Value; end = checked(item.Value.StartTick + item.Value.LengthTicks); }
         }
-        Finish(); changes.Seal(); retained.Seal();
+        Finish(); changes.Seal(); retained.Seal(); endpoints.Seal();
         using var plannedStore = BoundedEditSort.Sort(changes.ReadValues(token), BoundedDirectMidiNoteSource.OrdinalComparer, scope.Resources, token);
         using var planned = new BoundedImmutableValueSource<BoundedDirectNoteDelta>(plannedStore);
         IPreparedProjectEdit prepared = planned.Count == 0
             ? ProjectTimelineOwnerRootReplacement.PrepareDirectMidiSegmentRevisionGate(project, location.Track, location.Segment,
                 PureMidiTrackChange(location.Track.Id), stamp)
             : PrepareBoundedDirectMidiNotes(project, location, source, planned, scope,
-                resolveCollisions: false, expectedSourceStamp: stamp);
+                resolveCollisions: false, expectedSourceStamp: stamp, endpoints: endpoints);
         using var before = BoundedEditSort.Sort(selected, Comparer<BoundedDirectNoteDelta>.Create((a, b) => DirectFormalCompare(a.Value, b.Value)), scope.Resources, token);
         using var after = BoundedEditSort.Sort(retained.ReadValues(token), Comparer<BoundedDirectNoteDelta>.Create((a, b) => DirectFormalCompare(a.Value, b.Value)), scope.Resources, token);
         return PublishBoundedNoteSelection(prepared, before.Select(v => v.Value.Id), after.Select(v => v.Value.Id), publisher, scope);
@@ -94,10 +99,78 @@ public static partial class ProjectDomainEditCommands
         {
             if (first is not { } value) return;
             var result = value.Value with { LengthTicks = checked(end - value.Value.StartTick),
-                NoteOffVelocity = last.NoteOffVelocity, NoteOffOrder = last.NoteOffOrder };
+                NoteOffVelocity = last.NoteOffVelocity, NoteOffOrder = terminal.NoteOffOrder };
             retained.Add(value with { Value = result }, token);
-            if (result != value.Original) changes.Add(value with { Value = result }, token);
+            if (result == value.Original) return;
+            changes.Add(value with { Value = result }, token);
+            endpoints.Add(OrderItem.Note(result, true, result.StartTick, Position.Stay) with { Slot = value.Ordinal }, token);
+            endpoints.Add(OrderItem.Note(result, false, end, Position.Stay, terminal.Id.Value) with { Slot = value.Ordinal }, token);
         }
+    }
+
+    // Strictly separated intervals, no other messages and all notes selected
+    // imply that each internal knife hits exactly one note and nothing else.
+    // Require physical order == time order == the formal ID allocation order.
+    // Then the general sweep would reserve (0,1) at every cut and never lose
+    // a candidate. Emit the two ordered slot streams directly, not an entire
+    // external-sort pipeline for fragments that cannot meet.
+    private static IPreparedProjectEdit SplitIsolatedRun(
+        MidoraProject project, MidiSegmentLocation location, BoundedDirectMidiNoteSource source,
+        BoundedImmutableValueSource<BoundedDirectNoteDelta> selected, BoundedImmutableValueSource<long> knives,
+        NoteSplitOptions options, SelectionPublisher publisher, DetachedStableIdAllocator? allocator,
+        ProjectTimelineOwnerSourceStamp stamp, BulkEditPreparationContext scope)
+    {
+        var token = scope.Token;
+        using var existing = new BoundedEditRecordStore<BoundedDirectNoteDelta>(scope.Resources);
+        using var appended = new BoundedEditRecordStore<BoundedDirectNoteDelta>(scope.Resources);
+        using var result = new BoundedEditRecordStore<MidoraId>(scope.Resources);
+        int nextOrdinal = source.FormalExtent;
+        long nextId = project.NextStableId;
+        using var cuts = knives.GetEnumerator();
+        bool more = cuts.MoveNext();
+        foreach (var item in selected)
+        {
+            DirectMidiNoteValue v = item.Value;
+            long end = checked(v.StartTick + v.LengthTicks);
+            while (more && cuts.Current <= v.StartTick) more = cuts.MoveNext();
+            bool first = true;
+            long start = v.StartTick;
+            while (true)
+            {
+                if (result.Count >= options.MaximumResultObjects)
+                    throw new InvalidOperationException("Note Split exceeds the configured maximum result-object count.");
+                bool last = !more || cuts.Current >= end;
+                long stop = last ? end : cuts.Current;
+                MidoraId id = first ? v.Id : allocator is null ? MidoraId.FromSequence(nextId) : allocator.ReserveNext();
+                var value = v with { Id = id, StartTick = start, LengthTicks = stop - start,
+                    NoteOnOrder = first ? v.NoteOnOrder : 1, NoteOffOrder = last ? v.NoteOffOrder : 0 };
+                if (first) existing.Add(item with { Value = value }, token);
+                else
+                {
+                    appended.Add(new(nextOrdinal, false, default, value), token);
+                    nextOrdinal = checked(nextOrdinal + 1);
+                    if (allocator is null) nextId = checked(nextId + 1);
+                }
+                result.Add(id, token);
+                if (last) break;
+                first = false;
+                start = stop;
+                more = cuts.MoveNext();
+            }
+        }
+        result.Seal();
+        appended.Seal();
+        existing.AddRange(appended.ReadValues(token), token);
+        existing.Seal();
+        appended.Dispose();
+        using var plan = new BoundedImmutableValueSource<BoundedDirectNoteDelta>(existing);
+        var prepared = nextOrdinal == source.FormalExtent
+            ? ProjectTimelineOwnerRootReplacement.PrepareDirectMidiSegmentRevisionGate(project, location.Track,
+                location.Segment, PureMidiTrackChange(location.Track.Id), stamp)
+            : PrepareBoundedDirectMidiNotes(project, location, source, plan, scope, nextOrdinal,
+                allocator is null ? nextId : null, resolveCollisions: false, expectedSourceStamp: stamp,
+                preserveExplicitOrder: true);
+        return PublishBoundedNoteSelection(prepared, selected.Select(v => v.Value.Id), result.ReadValues(token), publisher, scope);
     }
 
     private static IPreparedProjectEdit PrepareBoundedDirectSplit(MidoraProject project, MidiSegmentLocation location,
@@ -108,8 +181,22 @@ public static partial class ProjectDomainEditCommands
         var stamp = ProjectTimelineOwnerSourceStamp.Capture(location.Segment);
         var source = BoundedDirectMidiNoteSource.Capture(location.Segment.Notes);
         using var selected = SelectBoundedDirectNotes(source, ids, scope);
-        long left = selected.Min(v => v.Value.StartTick), right = selected.Max(v => checked(v.Value.StartTick + v.Value.LengthTicks));
+        long left = long.MaxValue, right = -1;
+        bool disjoint = selected.Count == source.NoteCount && location.Segment.ChannelEvents.Count == 0 &&
+            location.Segment.OpaqueEvents.Count == 0;
+        DirectMidiNoteValue previous = default;
+        foreach (var row in selected)
+        {
+            var v = row.Value;
+            if (v.StartTick <= right || previous.Id != default && DirectFormalCompare(previous, v) >= 0)
+                disjoint = false;
+            previous = v;
+            left = Math.Min(left, v.StartTick);
+            right = Math.Max(right, checked(v.StartTick + v.LengthTicks));
+        }
         using var knives = CreateBoundedSplitKnives(left, checked(right - left), options, scope);
+        if (disjoint)
+            return SplitIsolatedRun(project, location, source, selected, knives, options, publisher, allocator, stamp, scope);
         using var boundaries = new BoundedEditRecordStore<DirectSplitBoundary>(scope.Resources);
         static int CompareFragments(DirectSplitFragment a, DirectSplitFragment b)
         {
@@ -159,6 +246,7 @@ public static partial class ProjectDomainEditCommands
         foreach (var boundary in orderedBoundaries.ReadValues(token))
             if (boundary.Tick != previousCut) { cutTicks.Add(boundary.Tick, token); previousCut = boundary.Tick; }
         cutTicks.Seal();
+        bool checkTransfers = !source.HasOrderedEndpoints || right == long.MaxValue;
         using var endpointHighWater = BoundedEditSort.Sort(OriginalEndpointOrders(), Comparer<DirectSplitTickOrder>.Create((a, b) =>
         { int order = a.Tick.CompareTo(b.Tick); return order != 0 ? order : b.Order.CompareTo(a.Order); }), scope.Resources, token);
         using var highWater = endpointHighWater.ReadValues(token).GetEnumerator();
@@ -172,6 +260,9 @@ public static partial class ProjectDomainEditCommands
                 priorTick = boundary.Tick;
                 while (hasHighWater && highWater.Current.Tick < boundary.Tick) hasHighWater = highWater.MoveNext();
                 nextOrder = hasHighWater && highWater.Current.Tick == boundary.Tick ? highWater.Current.Order : -1;
+                // These are seed values, not the allocated positions. Even a
+                // saturated tick can be split by making room after reduction.
+                if (nextOrder > long.MaxValue - 2L * int.MaxValue) nextOrder = -1;
             }
             long off = checked(nextOrder + 1), on = checked(off + 1); nextOrder = on;
             endpointStore.Add(new(boundary.Ordinal, boundary.RightFragment - 1, false, off), token);
@@ -223,9 +314,36 @@ public static partial class ProjectDomainEditCommands
         IPreparedProjectEdit prepared = boundaries.Count == 0 && displaced.Count == 0 && resultIds.Count == selected.Count
             ? ProjectTimelineOwnerRootReplacement.PrepareDirectMidiSegmentRevisionGate(project, location.Track, location.Segment, PureMidiTrackChange(location.Track.Id), stamp)
             : PrepareBoundedDirectMidiNotes(project, location, source, plan, scope, nextOrdinal,
-                allocator is null ? nextId : null, resolveCollisions: false, expectedSourceStamp: stamp);
+                allocator is null ? nextId : null, resolveCollisions: false, expectedSourceStamp: stamp,
+                // The cut scan proves exactly one new Off/On pair and no
+                // existing messages at each cut. No second sort is needed.
+                preserveExplicitOrder: cutTicks.Count == boundaries.Count && endpointHighWater.Count == 0 && !checkTransfers,
+                endpoints: SplitEndpoints());
         return PublishBoundedNoteSelection(prepared, formalSelection.Select(v => v.Value.Id), resultIds.ReadValues(token), publisher, scope);
 
+        // The final fragments and live output rows are in the same formal order.
+        // Old outer endpoints are not new arrivals when identity transfers.
+        // Cut pairs use the same surviving source sequence but are *new* edges.
+        IEnumerable<OrderItem> SplitEndpoints()
+        {
+            using var cursor = finalFragments.ReadValues(token).GetEnumerator();
+            foreach (var delta in output.ReadValues(token))
+            {
+                if (delta.Deleted) continue;
+                if (!cursor.MoveNext()) throw new InvalidOperationException("Missing MIDI split source.");
+                var original = cursor.Current.Original;
+                var v = delta.Value;
+                if (v == original) continue;
+                bool incoming = cursor.Current.FragmentIndex != 0;
+                long end = checked(v.StartTick + v.LengthTicks);
+                bool cut = end != checked(original.StartTick + original.LengthTicks);
+                yield return OrderItem.Note(v, true, v.StartTick, incoming ? Position.Fresh : Position.Stay,
+                    original.Id.Value) with { Slot = delta.Ordinal };
+                yield return OrderItem.Note(v, false, end, cut ? Position.Fresh : Position.Stay,
+                    original.Id.Value) with { Slot = delta.Ordinal };
+            }
+            if (cursor.MoveNext()) throw new InvalidOperationException("Missing MIDI split result.");
+        }
         bool IsSelected(int ordinal)
         {
             int low = 0, high = selected.Count - 1;
@@ -297,10 +415,26 @@ public static partial class ProjectDomainEditCommands
             long first = cuts.First, endTick = checked(cuts.Last + 1);
             foreach (var value in source.QueryNoteStarts(first, endTick))
             { token.ThrowIfCancellationRequested(); if (cuts.Contains(value.StartTick)) yield return new(value.StartTick, value.NoteOnOrder); }
-            foreach (var value in source.QueryNoteEnds(first, endTick))
-            { token.ThrowIfCancellationRequested(); long tick = checked(value.StartTick + value.LengthTicks); if (cuts.Contains(tick)) yield return new(tick, value.NoteOffOrder); }
-            foreach (var value in location.Segment.ChannelEvents.QueryValues(first, endTick))
-            { token.ThrowIfCancellationRequested(); if (cuts.Contains(value.Tick)) yield return new(value.Tick, value.Order); }
+            // Reuse the release scan for the identity-transfer proof. Equal
+            // release orders and raw key-ups can make identity observable.
+            long previousEnd = -1, previousOrder = -1;
+            long stop = right == long.MaxValue ? right : right + 1;
+            foreach (var value in source.QueryNoteEnds(first, stop))
+            {
+                token.ThrowIfCancellationRequested();
+                long tick = checked(value.StartTick + value.LengthTicks);
+                if (previousEnd == tick && previousOrder == value.NoteOffOrder) checkTransfers = true;
+                previousEnd = tick;
+                previousOrder = value.NoteOffOrder;
+                if (tick < endTick && cuts.Contains(tick)) yield return new(tick, value.NoteOffOrder);
+            }
+            foreach (var value in location.Segment.ChannelEvents.QueryValues(first, stop))
+            {
+                token.ThrowIfCancellationRequested();
+                if (value.Kind == DirectMidiChannelEventKind.NoteOff ||
+                    value.Kind == DirectMidiChannelEventKind.NoteOn && value.Data2 == 0) checkTransfers = true;
+                if (value.Tick < endTick && cuts.Contains(value.Tick)) yield return new(value.Tick, value.Order);
+            }
             foreach (var value in location.Segment.OpaqueEvents.QueryValues(first, endTick))
             { token.ThrowIfCancellationRequested(); if (cuts.Contains(value.Tick)) yield return new(value.Tick, value.Order); }
         }

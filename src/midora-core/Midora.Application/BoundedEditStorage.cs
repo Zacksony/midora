@@ -23,6 +23,59 @@ internal sealed class BoundedEditResources
             throw new ArgumentException("The edit storage root must be absolute.", nameof(temporaryRoot));
     }
 
+    // A single direct MIDI root change can patch both note and channel
+    // indexes. Only their directory lease is shared, never the file, budget
+    // charge or lifetime of a page. Older roots may outlive the edit.
+    private readonly object _indexGate = new();
+    private MidoraOwnedTemporaryDirectoryLease? _indexDirectory;
+    private int _openIndexFiles;
+    private long _indexSequence;
+
+    internal FileStream OpenIndexFile()
+    {
+        lock (_indexGate)
+        {
+            _indexDirectory ??= MidoraOwnedTemporaryDirectoryLease.Create(TemporaryRoot, "bulk-edit");
+            try
+            {
+                long number = checked(++_indexSequence);
+                string name = FormattableString.Invariant($"values-{number}.pages");
+                var stream = new FileStream(Path.Combine(_indexDirectory.DirectoryPath, name),
+                    FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read | FileShare.Delete,
+                    bufferSize: 1, FileOptions.RandomAccess | FileOptions.DeleteOnClose);
+                _openIndexFiles++;
+                return stream;
+            }
+            catch
+            {
+                if (_openIndexFiles == 0)
+                {
+                    _indexDirectory.Dispose();
+                    _indexDirectory = null;
+                }
+                throw;
+            }
+        }
+    }
+
+    internal void CloseIndexFile(FileStream file)
+    {
+        try { file.Dispose(); }
+        finally
+        {
+            MidoraOwnedTemporaryDirectoryLease? directory = null;
+            lock (_indexGate)
+            {
+                if (--_openIndexFiles == 0)
+                {
+                    directory = _indexDirectory;
+                    _indexDirectory = null;
+                }
+            }
+            directory?.Dispose();
+        }
+    }
+
     public PagedEditResourceBudget Budget { get; }
     public string TemporaryRoot { get; }
     public long PeakResidentBytes { get; private set; }
@@ -146,10 +199,29 @@ internal sealed class BoundedEditRecordStore<T> : IReadOnlyList<T>, IDisposable 
     private MidoraOwnedTemporaryDirectoryLease? _directory;
     private FileStream? _file;
     private bool _sealed;
-    private bool _disposed;
+    private int _disposed;
 
-    public BoundedEditRecordStore(BoundedEditResources resources)
+    private readonly bool _indexFile;
+
+    public BoundedEditRecordStore(BoundedEditResources resources, bool indexFile = false)
+        : this(resources, indexFile, int.MaxValue) { }
+
+    internal static BoundedEditRecordStore<T> FromSortedRun(
+        BoundedEditResources resources, ReadOnlySpan<T> run, CancellationToken cancellationToken)
     {
+        var output = new BoundedEditRecordStore<T>(resources, false, run.Length);
+        try
+        {
+            foreach (ref readonly var value in run) output.Add(value, cancellationToken);
+            output.Seal();
+            return output;
+        }
+        catch { output.Dispose(); throw; }
+    }
+
+    private BoundedEditRecordStore(BoundedEditResources resources, bool indexFile, int sortedRunCount)
+    {
+        _indexFile = indexFile;
         _resources = resources ?? throw new ArgumentNullException(nameof(resources));
         // Tiny, known-size edits may select smaller pages without creating a
         // separate budget. Normal/large commands keep the standard page size.
@@ -157,12 +229,15 @@ internal sealed class BoundedEditRecordStore<T> : IReadOnlyList<T>, IDisposable 
         _pageCapacity = context is not null && ReferenceEquals(context.Resources, resources)
             ? context.PreferredPageRecordCount : resources.Budget.PageRecordCount;
         _pendingLease = resources.ReserveWorking(checked((long)_pageCapacity * _recordBytes));
-        try { _pending = new T[_pageCapacity]; }
+        // An output run already knows its exact final length. It is sealed
+        // before exposure and may have just a single short page. Keep full
+        // working reservation and the regular page stride in either case.
+        try { _pending = new T[Math.Min(_pageCapacity, sortedRunCount)]; }
         catch { _pendingLease.Dispose(); throw; }
     }
 
     public int Count => _count;
-    internal bool IsDisposed => _disposed;
+    internal bool IsDisposed => Volatile.Read(ref _disposed) != 0;
     public int PageCapacity => _pageCapacity;
     public bool IsSealed => _sealed;
     public int PageCount => _pages.Count;
@@ -171,7 +246,7 @@ internal sealed class BoundedEditRecordStore<T> : IReadOnlyList<T>, IDisposable 
 
     public void Add(T value, CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
         if (_sealed) throw new InvalidOperationException("The edit record store is sealed.");
         if (_count >= _resources.Budget.MaximumRecordCount)
             throw new InvalidOperationException("The edit exceeds its result-record limit.");
@@ -179,7 +254,7 @@ internal sealed class BoundedEditRecordStore<T> : IReadOnlyList<T>, IDisposable 
             cancellationToken.ThrowIfCancellationRequested();
         _pending[_pendingCount++] = value;
         _count++;
-        if (_pendingCount == _pending.Length) FlushPage();
+        if (_pendingCount == _pageCapacity) FlushPage();
     }
 
     public void AddRange(IEnumerable<T> values, CancellationToken cancellationToken = default)
@@ -189,7 +264,7 @@ internal sealed class BoundedEditRecordStore<T> : IReadOnlyList<T>, IDisposable 
 
     public void Seal()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
         if (_sealed) return;
         FlushPage();
         _file?.Flush();
@@ -233,6 +308,11 @@ internal sealed class BoundedEditRecordStore<T> : IReadOnlyList<T>, IDisposable 
     private void EnsureFile()
     {
         if (_file is not null) return;
+        if (_indexFile)
+        {
+            _file = _resources.OpenIndexFile();
+            return;
+        }
         _directory = MidoraOwnedTemporaryDirectoryLease.Create(_resources.TemporaryRoot, "bulk-edit");
         _file = new FileStream(Path.Combine(_directory.DirectoryPath, "records.pages"),
             FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read | FileShare.Delete,
@@ -263,7 +343,7 @@ internal sealed class BoundedEditRecordStore<T> : IReadOnlyList<T>, IDisposable 
         if (owner is not null) ObjectDisposedException.ThrowIf(owner.IsClosed, owner);
         EnsureReadable();
         using IDisposable working = _resources.ReserveWorking(checked((long)_pageCapacity * _recordBytes));
-        T[] buffer = new T[_pageCapacity];
+        T[] buffer = new T[Math.Min(_pageCapacity, _count)];
         for (int p = 0; p < pageCount; p++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -361,25 +441,34 @@ internal sealed class BoundedEditRecordStore<T> : IReadOnlyList<T>, IDisposable 
 
     private void EnsureReadable()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
         if (!_sealed) throw new InvalidOperationException("Seal the edit record store before reading.");
     }
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _pending = [];
         _pendingLease?.Dispose();
         _pendingLease = null;
-        _file?.Dispose();
-        _file = null;
-        _directory?.Dispose();
-        _directory = null;
-        _pages.Clear();
-        _resources.ReleaseResident(_residentBytes);
-        _resources.ReleaseSpill(_spillBytes);
-        _residentBytes = _spillBytes = 0;
+        try
+        {
+            if (_file is { } file)
+            {
+                _file = null;
+                if (_indexFile) _resources.CloseIndexFile(file);
+                else file.Dispose();
+            }
+        }
+        finally
+        {
+            _directory?.Dispose();
+            _directory = null;
+            _pages.Clear();
+            _resources.ReleaseResident(_residentBytes);
+            _resources.ReleaseSpill(_spillBytes);
+            _residentBytes = _spillBytes = 0;
+        }
     }
 
     private readonly record struct Page(T[]? Values, long FileOffset, int Count);
@@ -503,10 +592,7 @@ internal static class BoundedEditSort
             cancellationToken.ThrowIfCancellationRequested();
             Array.Sort(buffer, 0, count, comparer);
             cancellationToken.ThrowIfCancellationRequested();
-            var run = new BoundedEditRecordStore<T>(resources);
-            runs.Add(run);
-            for (int index = 0; index < count; index++) run.Add(buffer[index], cancellationToken);
-            run.Seal();
+            runs.Add(BoundedEditRecordStore<T>.FromSortedRun(resources, buffer.AsSpan(0, count), cancellationToken));
         }
     }
 
@@ -515,23 +601,38 @@ internal static class BoundedEditSort
         CancellationToken cancellationToken, Action<long>? progress = null) where T : unmanaged
     {
         var readers = new IEnumerator<T>?[count];
-        var queue = new PriorityQueue<int, (T Value, int Run)>(Comparer<(T Value, int Run)>.Create((x, y) =>
+        int firstLeaf = 1;
+        while (firstLeaf < count) firstLeaf *= 2;
+        Span<int> tree = stackalloc int[2 * MaximumMergeInputs];
+        tree.Fill(-1);
+        // Winners are run indices, not copies of records. A tie always goes
+        // left, matching the original run-ordinal tie break.
+        int Winner(int i, int j)
         {
-            int order = comparer.Compare(x.Value, y.Value);
-            return order != 0 ? order : x.Run.CompareTo(y.Run);
-        }));
+            if (i < 0) return j;
+            if (j < 0) return i;
+            return comparer.Compare(readers[i]!.Current, readers[j]!.Current) <= 0 ? i : j;
+        }
         try
         {
             for (int index = 0; index < count; index++)
             {
-                readers[index] = runs[first + index].ReadValues(cancellationToken).GetEnumerator();
-                if (readers[index]!.MoveNext()) queue.Enqueue(index, (readers[index]!.Current, index));
+                var reader = runs[first + index].ReadValues(cancellationToken).GetEnumerator();
+                readers[index] = reader;
+                if (!reader.MoveNext()) continue;
+                tree[firstLeaf + index] = index;
             }
+            for (int i = firstLeaf - 1; i > 0; --i)
+                tree[i] = Winner(tree[i * 2], tree[i * 2 + 1]);
             int pending = 0;
-            while (queue.TryDequeue(out int index, out var priority))
+            while (tree[1] >= 0)
             {
-                result.Add(priority.Value, cancellationToken);
-                if (readers[index]!.MoveNext()) queue.Enqueue(index, (readers[index]!.Current, index));
+                int index = tree[1];
+                var reader = readers[index]!;
+                result.Add(reader.Current, cancellationToken);
+                if (!reader.MoveNext()) tree[firstLeaf + index] = -1;
+                for (int k = (firstLeaf + index) >> 1; k > 0; k >>= 1)
+                    tree[k] = Winner(tree[k * 2], tree[k * 2 + 1]);
                 if (++pending == 4096) { progress?.Invoke(pending); pending = 0; }
             }
             if (pending != 0) progress?.Invoke(pending);

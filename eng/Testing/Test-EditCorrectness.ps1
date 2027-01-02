@@ -40,6 +40,8 @@ $groups = @(
     @{
         Name = 'Desktop'; Project = 'src/midora-desktop/Midora.Desktop.Tests'
         Required = @('EditSelectionCorrectnessTests','SegmentStripCommandTests',
+            'TimelineObjectListTests.SameTickDirectListDistinguishesInterleavedAndRebuiltOnsets',
+            'TimelineObjectListTests.SameTickListVisibilityAndFilteringDoNotChangeEditingOrRestoreOldOrder',
             'SegmentStripPersistenceTests.ActiveSiblingAndColdCopyRetainPerTrackAndPerSegmentValues',
             'ClipboardSelectionRoutingTests.StripClipboardUsesOnlyItsOwnTrackSelectionAndUnsnappedPlacement',
             'ClipboardSelectionRoutingTests.StripClipboardAcrossProjectsReviewsLossAndRechecksFrozenDestination',
@@ -51,13 +53,25 @@ $groups = @(
             'OverviewAxisTests','TimelineLoopTests','SegmentStripTests.LocatePianoOnlyCentersTheCurrentCroppedSegmentOnce',
             'WpfInteractionRegressionTests','PureMidiPagedPresentationTests','SelectionUiFailureReproductionTests',
             'ClipboardSelectionRoutingTests','Stage4DesktopSelectionIntegrationTests',
-            'TimelineObjectListTests','WorkspaceStateB1Tests',
+            'TimelineObjectListTests','InstrumentChangeListTests','WorkspaceStateB1Tests',
+            'EditingFeedbackTests.MidiOrderFeedbackOnlyForPublishedChanges',
+            # TimelineObjectFilterTests.cs shares the TimelineObjectListTests partial class.
+            'TimelineObjectListTests.InvalidTermsRejectTheWholeFilter',
+            'TimelineObjectListTests.RangesAreInclusiveStartOnlyAndDoNotReduceLargeTicksToDoubles',
+            'TimelineObjectListTests.BendListLabelAndFilterUseTheSameSignedScale',
+            'TimelineObjectListTests.TypedFilterFollowsDisplayDomainsAndRequiresRealFields',
+            'TimelineObjectListTests.FilterMatchesReferenceSortThroughSparseAndDensePagesAndLocatesByIdentity',
+            'TimelineObjectListTests.FilteringMillionRowsSupportsDeepSeekSelectionAndCancellationWithBoundedIndex',
             'TimelineGenerationIntegrationTests','TimelineTypedSelectionSourceMappingTests',
             'SelectionReadOptimizationTests','TimelineCommandTargetTests','InstrumentChangeSelectionStateTests')
     }
     @{
         Name = 'Application'; Project = 'src/midora-core/Midora.Application.Tests'
         Required = @('ExactTimelineCollisionPolicyTests','MixedTimelineSelectionCommandsTests',
+            'DirectMidiOrderTests.NewProgramAndBankAlwaysReachFirstOnset',
+            'DirectMidiOrderTests.ExistingInterleaveSurvivesVelocityAndGateChangesAndRangeStarts',
+            'DirectMidiOrderTests.TwoProgramChangesMustNotMoveAheadOfBothNotes',
+            'DirectMidiOrderTests.QuantizationWinnerUsesPublishedOrderNotNewOrOriginalOrder',
             'PagedTimelineCacheConcurrencyTests')
         Full = @(
             'BoundedDirectMidiNoteEditTests','BoundedDirectMidiEventEditTests','BoundedDirectMidiAppendTests',
@@ -69,7 +83,42 @@ $groups = @(
             'ProjectTimelineSelectionReaderTests','ProjectTimelineReadPreparationTests',
             'ProjectTimelineOwnerRevisionGateTests','ProjectStage4TimelineChangeSetTests',
             'ProjectSelectionTransformEditCommandsTests','ProjectMultiOwnerAdvancedEditCommandsTests',
-            'DirectBulkEditTests','TimelineGenerationCommandTests','TimelineGenerationRoundTripTests',
+            'DirectBulkEditTests','DirectMidiOrderTests','DirectMidiPlacementScaleTests','DirectMidiOrderLocalityTests',
+            'MusicTimelineTests.SameTickWholeTrackRoundingKeepsEarlierChordBeforeLaterReleases',
+            'DirectMidiOrderTests.SameIdentityAndValuesNewOrderInvalidatesRangeAudioAndExportButNotOldLeases',
+            'DirectMidiOrderTests.PresetIndexLosesOnlySupersededOnsetsAndKeepsPendingBankAcrossRanges',
+            'DirectMidiOrderTests.GlobalTrackOrderBeatsLocalOrderAcrossEveryConsumer',
+            'DirectMidiOrderTests.AcceptanceFixturesCompileAndPreserveSourceOrderAcrossPackageLoad',
+            'DirectMidiOrderTests.LaterEditsUsePublishedOrdersEvenAfterSavingAndReopening',
+            'DirectMidiOrderTests.UnsafeSecondReleaseDoesNotPublishFirstOwnerOrLeakFallback',
+            'DirectMidiOrderTests.UnsafeInstrumentLandingIsAtomicEvenAfterOverwritingProgram',
+            'DirectMidiOrderTests.DuplicateWinnersPrecedePlacementAndIgnoreSelectionEnumeration',
+            'DirectMidiOrderTests.DirectCompetitionDenseBitmapAndSpillAgreeOnFirstAttack',
+            'DirectMidiOrderTests.DirectCompetitionDoesNotDependOnOtherKindsOfPadding',
+            'DirectMidiOrderTests.DirectCompetitionKeepsLaneTotalsThroughRetargetAndSameLaneCorrection',
+            'DirectMidiOrderTests.DirectCompetitionUsesOriginalClockBeforeExplicitOrder',
+            'DirectMidiOrderTests.DirectCompetitionUsesOriginalRawOffTieNotNewVelocity',
+            'DirectMidiOrderTests.DirectCompetitionUsesSourceIdentityAtTheOrderLimitAcrossRuns',
+            'DirectMidiOrderTests.SelectionProbeCannotContributeASecondWarningOrRetainProvisionalPages',
+            'DirectMidiOrderTests.OrdinaryCreationPermutationsAgreeAtFirstAttackNotJustEndOfTick',
+            'DirectMidiOrderTests.SelectionProbeRewindsOnlyTheDiscardedPlanAndKeepsPublishedPages',
+            'DirectMidiOrderTests.ChannelPatchVerifiesEveryOrderedIndexIndependently',
+            'DirectMidiOrderTests.CompetitionAndPlacementDoNotDependOnIrrelevantContentOrSelectionOrder',
+            'PureMidiContentPackTests.UnsortedStartKeysFindEveryUnisonAcrossEndpointPagesExactlyOnce',
+            'PureMidiContentPackTests.UnsortedEventClocksKeepSelectorsOrdinalsAndWarmHitsAcrossPages',
+            'DirectMidiOrderTests.CancellingResidentOutputStopsWithinOneBlockEvenWithEqualOrders',
+            'DirectMidiOrderTests.UnindexedEventQueriesUseTheTransactionBudget',
+            'DirectMidiOrderTests.RawChordRetainsOriginalOffPriorityWhenDraggedAndRaised',
+            'DirectMidiOrderTests.RawNoteVelocityCrossingZeroDoesNotMoveItsExistingSlot',
+            'DirectMidiOrderTests.EqualOrderRawPairsStayInSourceOrderAcrossSpilledPages',
+            'DirectMidiOrderTests.OpaqueArrivalKeepsBytesAndSourceOrderEvenAtTheOrderLimit',
+            'DirectMidiOrderTests.OrderIsIndependentOfPageCutAndEnumerationEvenAtTheLongLimit',
+            'BoundedEditStorageTests.MidiIndexesShareOnlyOneEditsLeaseAndIndependentlyReleaseFilesAndQuota',
+            'BoundedEditStorageTests.ParallelIndexDisposalsCannotRetireTheNextGenerationsLease',
+            'BoundedEditStorageTests.IndexOpenFailureKeepsTheActiveOwnerAndUnwindsSpillBudget',
+            'DirectBulkEditTests.DenseLandingPreservesHolesTiedResidentsAndSurvivingSelection',
+            'BoundedEditSortAdaptiveBufferTests',
+            'TimelineGenerationCommandTests','TimelineGenerationRoundTripTests',
             'ProjectMixedArrangementSegmentEditCommandsTests','SegmentConversionPlacementAndHistoryTests',
             'ProjectDocumentSessionTests','PagedSelectionAndEditTransactionTests','ProjectClipboardStorageTests',
             'ProjectObjectClipboardPureMidiTests','ProjectObjectClipboardTests','MusicTimelineTests',
@@ -79,11 +128,45 @@ $groups = @(
 if ($Suite -eq 'Full') {
     $groups += @{
         Name = 'Compiler'; Project = 'src/midora-core/Midora.Compiler.Tests'
-        Required = @('PureMidiSegmentDirectoryTests'); Full = @()
+        Required = @('PureMidiSegmentDirectoryTests'); Full = @('TimelineObjectListCandidateTests')
     }
 }
 # A suite may grow. Removing a release case or a complete group needs review.
 $minimums = @{
+    'TimelineObjectListTests.SameTickDirectListDistinguishesInterleavedAndRebuiltOnsets' = 2
+    'EditingFeedbackTests.MidiOrderFeedbackOnlyForPublishedChanges' = 2
+    'TimelineObjectListTests.InvalidTermsRejectTheWholeFilter' = 8
+    'TimelineObjectListTests.BendListLabelAndFilterUseTheSameSignedScale' = 4
+    'DirectMidiOrderTests.NewProgramAndBankAlwaysReachFirstOnset' = 4
+    'DirectMidiOrderTests.QuantizationWinnerUsesPublishedOrderNotNewOrOriginalOrder' = 3
+    'DirectMidiPlacementScaleTests' = 7
+    'DirectMidiOrderLocalityTests' = 1
+    'MusicTimelineTests.SameTickWholeTrackRoundingKeepsEarlierChordBeforeLaterReleases' = 1
+    'DirectMidiOrderTests.GlobalTrackOrderBeatsLocalOrderAcrossEveryConsumer' = 2
+    'DirectMidiOrderTests.LaterEditsUsePublishedOrdersEvenAfterSavingAndReopening' = 4
+    'DirectMidiOrderTests.UnsafeSecondReleaseDoesNotPublishFirstOwnerOrLeakFallback' = 2
+    'DirectMidiOrderTests.UnsafeInstrumentLandingIsAtomicEvenAfterOverwritingProgram' = 6
+    'DirectMidiOrderTests.DuplicateWinnersPrecedePlacementAndIgnoreSelectionEnumeration' = 4
+    'DirectMidiOrderTests.DirectCompetitionDenseBitmapAndSpillAgreeOnFirstAttack' = 2
+    'DirectMidiOrderTests.DirectCompetitionDoesNotDependOnOtherKindsOfPadding' = 4
+    'DirectMidiOrderTests.DirectCompetitionKeepsLaneTotalsThroughRetargetAndSameLaneCorrection' = 1
+    'DirectMidiOrderTests.DirectCompetitionUsesOriginalClockBeforeExplicitOrder' = 4
+    'DirectMidiOrderTests.DirectCompetitionUsesOriginalRawOffTieNotNewVelocity' = 2
+    'DirectMidiOrderTests.DirectCompetitionUsesSourceIdentityAtTheOrderLimitAcrossRuns' = 2
+    'DirectMidiOrderTests.CompetitionAndPlacementDoNotDependOnIrrelevantContentOrSelectionOrder' = 12
+    'DirectMidiOrderTests.SelectionProbeCannotContributeASecondWarningOrRetainProvisionalPages' = 2
+    'DirectMidiOrderTests.OrdinaryCreationPermutationsAgreeAtFirstAttackNotJustEndOfTick' = 2
+    'DirectMidiOrderTests.SelectionProbeRewindsOnlyTheDiscardedPlanAndKeepsPublishedPages' = 4
+    'DirectMidiOrderTests.ChannelPatchVerifiesEveryOrderedIndexIndependently' = 8
+    'DirectMidiOrderTests.CancellingResidentOutputStopsWithinOneBlockEvenWithEqualOrders' = 2
+    'DirectMidiOrderTests.UnindexedEventQueriesUseTheTransactionBudget' = 2
+    'DirectMidiOrderTests.RawChordRetainsOriginalOffPriorityWhenDraggedAndRaised' = 4
+    'DirectMidiOrderTests.RawNoteVelocityCrossingZeroDoesNotMoveItsExistingSlot' = 4
+    'DirectMidiOrderTests.EqualOrderRawPairsStayInSourceOrderAcrossSpilledPages' = 2
+    'DirectMidiOrderTests.OpaqueArrivalKeepsBytesAndSourceOrderEvenAtTheOrderLimit' = 2
+    'DirectBulkEditTests.DenseLandingPreservesHolesTiedResidentsAndSurvivingSelection' = 2
+    'BoundedEditSortAdaptiveBufferTests' = 15
+    'TimelineObjectListCandidateTests' = 4
     'EditSelectionCorrectnessTests' = 37
     'PureMidiSegmentDirectoryTests' = 6
     'SegmentStripCommandTests' = 11

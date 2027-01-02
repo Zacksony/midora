@@ -269,6 +269,11 @@ internal enum ProjectTimelineOwnerRootKind
 /// </summary>
 internal static class ProjectTimelineOwnerRootReplacement
 {
+    // Only reuse a *single*, allocator-neutral direct owner swap. A
+    // structural edit or an allocating edit must publish its own selection.
+    internal static MidiSegment? SelectionTarget(IPreparedProjectEdit edit, MidoraId owner) =>
+        edit is PreparedMultipleOwnerRootReplacement replacement ? replacement.SelectionTarget(owner) : null;
+
     public static IPreparedProjectEdit PrepareLogicalSegmentRevisionGate(
         MidoraProject project,
         LogicalTrack owner,
@@ -966,6 +971,10 @@ internal static class ProjectTimelineOwnerRootReplacement
             _expectedNextStableId = expectedNextStableId;
             _replacementNextStableId = replacementNextStableId;
         }
+
+        internal MidiSegment? SelectionTarget(MidoraId owner) =>
+            _expectedNextStableId is null && _slots is [{ OldRoot: MidiSegment old, NewRoot: MidiSegment next }] &&
+            old.Id == owner && next.Id == owner ? next : null;
 
         public bool HasChanges => true;
         public ProjectChangeSet Changes { get; }

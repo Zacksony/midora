@@ -5,7 +5,7 @@
 ```powershell
 # 仓库根目录，按实际路径替换；一轮仅为初筛，一旦有信号请复测
 $midi = 'D:\MIDI\Huge MIDIs\9KX2 18 Million Notes.mid'
-pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformance.ps1 -Suite PostEdit -Midi $midi -Repeat 3 -Baseline eng/Testing/Baselines/PostEdit-R1-R5.json
+pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformance.ps1 -Suite PostEdit -Midi $midi -Repeat 3 -Baseline eng/Testing/Baselines/PostEdit-ORD.json
 
 # 复核已有结果，无需重复导入
 pwsh -NoProfile -File eng/Testing/Compare-PostEditPerformance.ps1 -Candidate <新results.json> -Baseline <旧results.json或摘要> -FailOnRegression
@@ -16,6 +16,8 @@ pwsh -NoProfile -File eng/Testing/Test-PostEditPerformanceComparison.ps1 -Report
 - 可对**本地可信**的普通 Release 冻结构建做同机对照：单独运行 `./eng/Testing/Test-PostEditPerformance.ps1 -Midi $midi -Repeat 3 -ReferenceDirectory $subject`，其中 `$subject` 是 [New-PlaybackBaseline](PlaybackBaseline.md) 生成且含 subject.json 的目录。不能与 `-NoBuild` 混用。先核对构建种类、SDK 和根目录全部 DLL 清单，再用当前探针源码生成独立的中间文件与输出，复核探针旁复制的每个 DLL。此校验防止混用产物，不是验证第三方包可信度。原始报告区分产品和探针的提交、改动、身份；摘要仍沿用现有 6 个产品哈希及探针哈希。
 - 冻结对照也运行全部 9 个模式、原守护和同一比较器。先保留对历史基线的原判，再比较同机同环境下两份完整报告。若两版本同向偏离历史画面指纹，只能说明当前对照不能把差异归因于本次改动，不能据此覆盖原基线或宣称历史检查通过。
 - 每个模式重开独立子进程，Windows Job 6 GiB 私有提交上限；约 100 ms 检查进程树私有字节、工作集和系统可用内存（至少 3 GiB）。这不是逐瞬间峰值。输出在 `.tmp/BulkEditPerformance/PostEdit-<随机值>`：每次保留 guard 和子进程 stdout/stderr；总表 `results.json` 每个模式后更新，有缺失时不可比较。原始日志含本地路径，不要提交；进程被强杀后可保留现场，不清理其他会话。
+
+本轮起同机显式对照使用 [PostEdit-ORD](Baselines/PostEdit-ORD.json)。[早期 R1～R5 参照](Baselines/PostEdit-R1-R5.json)仅用于历史回查。ORD 使稀疏移入后的显式顺序及相应 canonical 摘要改变，不能将这些差异当作测量噪声或删掉校验。见[独立预期与前后对照](../../misc/Midora-Same-Tick-Order-2027-01-01/04-Implementation.md)。
 
 ## 场景口径
 

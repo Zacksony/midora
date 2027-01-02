@@ -4,7 +4,7 @@
 
 **2027-01-01 · 需求分析，未批准开工。** 31 条草稿中，[CW8、CW9 已取消](06-Decisions.md#cw-cancelled)，其余 29 条分为 CW1～CW7 七批。建议先处理 CW1 的选择和反馈；只要先确定 [Q-CW01、02.a、02.b](06-Decisions.md#q-cw01)，就能明确第一批全部范围。其它题可分批回答。
 
-**实施前置：** 先完成独立的 [ORD 同 Tick 顺序与三种 List](../Midora-Same-Tick-Order-2027-01-01/README.md#order)，解除阻塞后再按下表推进 CW。此依赖不改变 CW 内部批次、原答或取消项。
+**2027-01-02 · 实施前置已满足。** 独立的 [ORD 同 Tick 顺序与三种 List 已通过全部 8 项人工验收](../Midora-Same-Tick-Order-2027-01-01/03-Verification.md#uat-results)。CW 仍待自身决策及开工确认，内部批次、原答和取消项不变。
 
 <a id="scope"></a>
 

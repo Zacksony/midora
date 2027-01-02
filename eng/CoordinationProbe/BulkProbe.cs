@@ -131,6 +131,7 @@ internal static partial class BulkProbe
         private readonly Dictionary<string, double> _checkpoints = [];
         internal double PreparationMs, DoneMs, UndoMs, RedoMs;
         internal double ImportMs, SessionMs, SelectMs;
+        internal string? ImportedFields;
         internal long Allocated;
         internal double Elapsed => _watch.Elapsed.TotalMilliseconds;
         internal void Start()
@@ -170,7 +171,7 @@ internal static partial class BulkProbe
                 DoneMs, PreparationMs, UndoMs, RedoMs, Allocated, resources.PeakWorkingBytes,
                 resources.PeakResidentBytes, resources.PeakSpillBytes, resources.PeakBorrowedPayloadBytes,
                 FirstMs = _checkpoints,
-                ImportMs, SessionMs, SelectMs,
+                ImportMs, SessionMs, SelectMs, ImportedFields,
                 Closed = new
                 {
                     ManagedBytes = GC.GetTotalMemory(false), CommittedBytes = GC.GetGCMemoryInfo().TotalCommittedBytes,

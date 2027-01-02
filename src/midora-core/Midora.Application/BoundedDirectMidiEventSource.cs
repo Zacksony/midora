@@ -106,6 +106,24 @@ internal sealed class BoundedDirectMidiEventSource : IPureMidiSegmentContentSour
         int order = a.Order.CompareTo(b.Order);
         return order != 0 ? order : a.Id.CompareTo(b.Id);
     }
+    private static readonly IComparer<DirectMidiChannelEventValue> ByEndpoint =
+        Comparer<DirectMidiChannelEventValue>.Create(Compare);
+
+    // The general playback API can adapt legacy sources via an in-memory
+    // OrderBy. During an edit that would bypass the transaction's limits.
+    internal static IEnumerable<DirectMidiChannelEventValue> OrderedForEdit(
+        DirectMidiChannelEventQuerySnapshot query, long start, long end, BulkEditPreparationContext scope)
+    {
+        if (query.HasOrderedEndpoints) return query.QueryOrderedValues(start, end);
+        return Sorted();
+
+        IEnumerable<DirectMidiChannelEventValue> Sorted()
+        {
+            using var rows = BoundedEditSort.Sort(query.QueryValues(start, end), ByEndpoint, scope.Resources, scope.Token);
+            foreach (var row in rows.ReadValues(scope.Token)) yield return row;
+        }
+    }
+
     private static ulong Hash(DirectMidiChannelEventValue value)
     {
         ulong hash = unchecked((ulong)value.Id.Value * 1099511628211UL);
@@ -294,7 +312,10 @@ internal sealed class BoundedDirectMidiEventSource : IPureMidiSegmentContentSour
             foreach (var value in QuerySpatial(startTick, endTick)) yield return value.Value;
             yield break;
         }
-        using var left = _baseline.Query.QueryOrderedValues(startTick, endTick).Where(value => !Changed(value.Id)).GetEnumerator();
+        var baseline = BulkEditPreparationContext.Current is { } edit
+            ? OrderedForEdit(_baseline.Query, startTick, endTick, edit)
+            : _baseline.Query.QueryOrderedValues(startTick, endTick);
+        using var left = baseline.Where(value => !Changed(value.Id)).GetEnumerator();
         using var right = QuerySpatial(startTick, endTick).GetEnumerator();
         bool a = left.MoveNext(), b = right.MoveNext();
         while (a || b)
@@ -352,28 +373,91 @@ internal sealed class BoundedDirectMidiEventSource : IPureMidiSegmentContentSour
     internal BoundedDirectMidiEventSource Apply(BoundedImmutableValueSource<BoundedDirectEventDelta> patch,
         BoundedEditResources resources, CancellationToken token, int? extent = null)
     {
+        // A new overlay may arrive already ordered by ID, by executed
+        // destination, by original endpoint, or by none of them. Prove each
+        // independently while counting lanes. Never infer order from ordinal.
+        bool pristine = _ordinals.Count == 0;
+        bool checkOrder = pristine && patch.Count >= 4096 && patch.Count <= resources.Budget.MaximumRecordCount;
+        bool orderedIds = checkOrder, orderedLive = checkOrder, orderedRemoved = checkOrder;
+        MidoraId previousId = default;
+        DirectMidiChannelEventValue previousLive = default, previousRemoved = default;
+        bool sawId = false, sawLive = false, sawRemoved = false;
+        // Only the finite set of channel selectors can grow here. Replacing
+        // an immutable hash bucket for every deletion in a bulk overwrite
+        // would allocate in proportion to the entire edit.
+        Dictionary<DirectMidiLaneKey, int>? changedCounts = null;
+        foreach (var change in patch)
+        {
+            token.ThrowIfCancellationRequested();
+            if (orderedIds)
+            {
+                if (sawId && previousId.CompareTo(change.Value.Id) >= 0) orderedIds = false;
+                previousId = change.Value.Id;
+                sawId = true;
+            }
+            if (orderedLive && !change.Deleted)
+            {
+                if (sawLive && Compare(previousLive, change.Value) >= 0) orderedLive = false;
+                previousLive = change.Value;
+                sawLive = true;
+            }
+            if (orderedRemoved && change.Ordinal < _baseline.Objects.Count)
+            {
+                if (sawRemoved && Compare(previousRemoved, change.Original) >= 0) orderedRemoved = false;
+                previousRemoved = change.Original;
+                sawRemoved = true;
+            }
+            var from = DirectMidiLaneKey.From(change.Original);
+            var to = DirectMidiLaneKey.From(change.Value);
+            // An order correction, a value change or a move within one
+            // lane has zero net effect, even with a previous overlay.
+            if (change.Original.Id != default)
+            {
+                if (!change.Deleted && from == to) continue;
+                AddCount(from, -1);
+            }
+            if (!change.Deleted) AddCount(to, 1);
+        }
+        void AddCount(DirectMidiLaneKey key, int delta)
+        {
+            changedCounts ??= [];
+            if (!changedCounts.TryGetValue(key, out int count)) count = _targetCountDelta.GetValueOrDefault(key);
+            changedCounts[key] = checked(count + delta);
+        }
+        var finalCounts = _targetCountDelta;
+        if (changedCounts is not null)
+        {
+            var counts = finalCounts.ToBuilder();
+            foreach (var (key, count) in changedCounts)
+            {
+                if (count == 0) counts.Remove(key); else counts[key] = count;
+            }
+            finalCounts = counts.ToImmutable();
+        }
+
         IEnumerable<BoundedDirectEventDelta> Normalize()
         {
             foreach (var value in patch)
             {
                 token.ThrowIfCancellationRequested();
-                yield return _ordinals.TryGet(value, out var old) ? value with { Original = old.Original } : value;
+                yield return !pristine && _ordinals.TryGet(value, out var old) ? value with { Original = old.Original } : value;
             }
         }
-        using var byId = BoundedEditSort.Sort(patch.Select(static value => new BoundedDirectNoteId(value.Value.Id,
-            value.Ordinal, value.Deleted)), IdComparer, resources, token);
+        var ids = patch.Select(static value => new BoundedDirectNoteId(value.Value.Id, value.Ordinal, value.Deleted));
+        using var byId = orderedIds ? null : BoundedEditSort.Sort(ids, IdComparer, resources, token);
         IEnumerable<BoundedDirectEventSpatial> Edits()
         {
             foreach (var value in patch)
             {
-                if (_ordinals.TryGet(value, out var old) && !old.Deleted) yield return new(old.Value, true);
+                token.ThrowIfCancellationRequested();
+                if (!pristine && _ordinals.TryGet(value, out var old) && !old.Deleted) yield return new(old.Value, true);
                 if (!value.Deleted) yield return new(value.Value, false);
             }
         }
-        using var spatial = BoundedEditSort.Sort(Edits(), SpatialComparer, resources, token);
+        using var spatial = orderedLive ? null : BoundedEditSort.Sort(Edits(), SpatialComparer, resources, token);
         IEnumerable<BoundedDirectEventSpatial> Coalesced()
         {
-            using var values = spatial.GetEnumerator();
+            using var values = spatial!.GetEnumerator();
             if (!values.MoveNext()) yield break;
             var previous = values.Current;
             while (values.MoveNext())
@@ -383,25 +467,13 @@ internal sealed class BoundedDirectMidiEventSource : IPureMidiSegmentContentSour
             }
             yield return previous;
         }
-        using var removed = BoundedEditSort.Sort(Normalize().Where(value => value.Ordinal < _baseline.Objects.Count)
-            .Select(static value => new BoundedDirectEventSpatial(value.Original, false)), SpatialComparer, resources, token);
-        var counts = _targetCountDelta.ToBuilder();
-        foreach (var change in patch)
-        {
-            token.ThrowIfCancellationRequested();
-            if (change.Original.Id != default) AddCount(change.Original, -1);
-            if (!change.Deleted) AddCount(change.Value, 1);
-        }
-        void AddCount(DirectMidiChannelEventValue value, int delta)
-        {
-            var key = DirectMidiLaneKey.From(value);
-            int count = checked(counts.GetValueOrDefault(key) + delta);
-            if (count == 0) counts.Remove(key); else counts[key] = count;
-        }
-        return new(_baseline, _ordinals.ApplyPatch(Normalize(), resources, token), _ids.ApplyPatch(byId, resources, token),
-            _spatial.ApplyPatch(Coalesced(), resources, token, static value => value.Deleted),
-            _removedSpatial.ApplyPatch(removed, resources, token), extent ?? FormalExtent)
-        { _targetCountDelta = counts.ToImmutable() };
+        var originals = Normalize().Where(value => value.Ordinal < _baseline.Objects.Count)
+            .Select(static value => new BoundedDirectEventSpatial(value.Original, false));
+        using var removed = orderedRemoved ? null : BoundedEditSort.Sort(originals, SpatialComparer, resources, token);
+        return new(_baseline, _ordinals.ApplyPatch(Normalize(), resources, token), _ids.ApplyPatch(byId ?? ids, resources, token),
+            _spatial.ApplyPatch(orderedLive ? Edits() : Coalesced(), resources, token, static value => value.Deleted),
+            _removedSpatial.ApplyPatch(removed ?? originals, resources, token), extent ?? FormalExtent)
+        { _targetCountDelta = finalCounts };
     }
 
     public ulong GetChannelEventRangeFingerprint(long startTick, long endTick) => unchecked(

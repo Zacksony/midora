@@ -6,12 +6,14 @@
 
 ## 运行
 
+本轮起建议用 `-Baseline` 显式指定 ORD 三轮 [Full](Baselines/BulkEdit-Full-ORD.json)、[PointPaste](Baselines/BulkEdit-PointPaste-ORD.json) 和 [9KX2](Baselines/BulkEdit-9KX2-ORD.json)。Quick 仍沿用原 16 项对照。Full 的 Partial 三项会检查未选邻居、ID 和起止顺序；9KX2 另核对逐字段摘要 ImportedFields，不能代替完整指纹。原始先后、腾位与旧指纹的差异见[ORD 复核](../../misc/Midora-Same-Tick-Order-2027-01-01/04-Implementation.md)。同一对照不能混用新旧顺序语义。
+
 已留存 [Quick 三轮](Baselines/BulkEdit-Quick-P3-P5.json)、[Full 单轮](Baselines/BulkEdit-Full-P3-P5.json)、[9KX2 三轮](Baselines/BulkEdit-9KX2-P3-P5.json) 的 P3～P5 参照。只保留比较需要的数据，不依赖个人绝对路径；ParentCommit 是实现前的父提交，实际测量的是改动后的 Release DLL，以 ApplicationSha256 标识。后续新增的弱引用诊断不在前两份记录内。9KX2 汇总三次独立测试（逐轮 ProbeBuilds，后两轮额外清理异常退出的输入副本）。单轮只做初筛，尤其是 GC、磁盘和进程峰值。不默认阻断构建、不自动覆盖参照。实测口径、历史与复核见 [P3～P5 记录](../../misc/editing/Midora-Bulk-Edit-P3-P5-2026-12-17.md)。
 
 ```powershell
 # 直接对照仓库样本
 pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformance.ps1 -Repeat 3 -Baseline eng/Testing/Baselines/BulkEdit-Quick-P3-P5.json
-pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformance.ps1 -Suite Full -Baseline eng/Testing/Baselines/BulkEdit-Full-P3-P5.json
+pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformance.ps1 -Suite Full -Repeat 3 -Baseline eng/Testing/Baselines/BulkEdit-Full-ORD.json
 
 # 改动前保存一个基线，改动后用相同条件复跑并比较
 pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformance.ps1 -Repeat 3
@@ -19,14 +21,14 @@ pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformance.ps1 -Repeat 3 -Baseli
 
 # 专项、规模曲线与大改动后的整体验证
 pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformance.ps1 -Suite CC -Count 100000
-pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformance.ps1 -Suite CC -Repeat 3 -Baseline eng/Testing/Baselines/BulkEdit-Full-P3-P5.json
+pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformance.ps1 -Suite CC -Repeat 3 -Baseline eng/Testing/Baselines/BulkEdit-Full-ORD.json
 # EP-02 数值点跨 Lane，使用同一 PointPaste 套件的 results.json 对照
-pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformance.ps1 -Suite PointPaste -Repeat 3
+pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformance.ps1 -Suite PointPaste -Repeat 3 -Baseline eng/Testing/Baselines/BulkEdit-PointPaste-ORD.json
 pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformance.ps1 -Suite SplitCurve
 pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformance.ps1 -Suite Full -Repeat 3
 
 # 可选：只读本地已知样本，在新夹具副本中测试，不属于 Full
-pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformance.ps1 -Suite 9KX2 -Midi 'D:\MIDI\Huge MIDIs\9KX2 18 Million Notes.mid' -Repeat 3 -Baseline eng/Testing/Baselines/BulkEdit-9KX2-P3-P5.json
+pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformance.ps1 -Suite 9KX2 -Midi 'D:\MIDI\Huge MIDIs\9KX2 18 Million Notes.mid' -Repeat 3 -Baseline eng/Testing/Baselines/BulkEdit-9KX2-ORD.json
 
 # 编辑后显示和后台编译（见 PostEditPerformance.md，真实 WPF 离屏，不属于 Full）
 pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformance.ps1 -Suite PostEdit -Midi 'D:\MIDI\Huge MIDIs\9KX2 18 Million Notes.mid' -Repeat 3
@@ -70,6 +72,7 @@ pwsh -NoProfile -File eng/Testing/Test-BulkEditPerformanceComparison.ps1
 - 每轮每组在新进程开始；组内固定操作顺序，每个操作独立项目和命令历史。`warm-` 用 8,192 预热，不计报告。Direct 走真实 .mpk 分页。默认排列为每 4 Tick 一个对象，音符 Key 循环 12～107、NoteOn 90、NoteOff 73；结合用成对相接音符。检查数据在计时之外，反映的是生产命令路径，不是窗口、冷启动、渲染首帧、编译完成或各轨道共享项目的总耗时。
 - `DoneMs` 从命令/请求开始到提交完成，含 `PreparationMs`。不含造数据、初始编译、选区输入构造、表达式编译、结果逐项校验和 Undo/Redo。跨实例拆成 `cross*` 发送端和 `receive*` 接收端，后缀 cut 包含源删除、replace 表示全部旧点被覆盖；`same` 为同文档共享槽、`local` 为进程内原入口，二者均只计粘贴。未暴露准备时点的请求 PreparationMs 为 0。`FirstMs` 是首次收到各阶段进度回调的时刻，不是精确分段，受节流影响。
 - 对每个操作核对数量、可撤销命令 Undo/Redo 数量、编辑资源释放、选区及正式范围指纹；粘贴另核对完整对象字段。Hash 表示依次写入确定的对象值、顺序、选区及范围字段后的 SHA-256，不包含动态 generation、目录、进程和耗时。未发布选区的指令 Selected 为 -1，不代表 UI 清空了选择。哈希只能发现不同，不能替代独立正确性断言与专项测试。
+- 9KX2 另记 `ImportedFields`：按正式源列表写入全部幸存音符的 ID、起点、长度、音高、两种力度，再按命令结果写入选中的 ID；刻意不写两端的同 Tick 序号。三轮必须一致，基线有此项时缺失或不同均拒绝。仅供区分“先后改变”和“赢家或数值改变”；即使该项相同，完整 `Hash` 不同仍失败。旧报告没有该项时仍严格比完整指纹。
 
 - `Allocated` 仅为该进程在操作期间累计 GC 分配（含并行工作）；不等于存活堆。`Peak*Bytes` 是该次编辑预算的高水位，Tree 是各组控制器和自建参与端合计约 40 ms 采样峰值，含预热、装配、校验、释放阶段。预算与进程数值不可相加。每组校验共享槽已释放。会先运行保护自检；触发 6 GiB 工作集或私有字节、系统可用低于 2 GiB、持续异常增长时立即停测并保留失败信息。单命令父端等待上限 600 秒，含准备与验证。
 - 默认同样本中位数超过旧值 20% 且绝对增加超过以下阈值才提示：命令/准备 100 ms、Undo/Redo 40 ms、累计分配 16 MiB、编辑工作/驻留/借用各 4 MiB、临时页 32 MiB、整树工作集或私有字节 128 MiB、句柄 50、线程 10。仅为复查触发器，不是产品 SLA；比较脚本可用 `-TolerancePercent` 调整相对阈值，`-FailOnRegression` 把提示升级为失败。不匹配的用例、操作顺序、结果与指纹，或探针失败，始终失败。至少 3 轮，异常在相同机器和电源/磁盘条件下隔离复跑；大幅改变用例、语义或环境时重新留基线。

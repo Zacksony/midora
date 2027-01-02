@@ -539,11 +539,13 @@ public static partial class ProjectDomainEditCommands
     private static IPreparedProjectEdit ResolveTargetedExactDirectMidiCollisions(
         IPreparedProjectEdit source,
         IEnumerable<DirectMidiNoteCollisionTarget>? noteTargets = null,
-        IEnumerable<DirectMidiEventCollisionTarget>? eventTargets = null) =>
+        IEnumerable<DirectMidiEventCollisionTarget>? eventTargets = null,
+        IEnumerable<MidiSegment>? retimedReleases = null) =>
         ExactTimelineCollisionPolicy.Scope(
             source,
             directMidiNoteTargets: noteTargets,
-            directMidiEventTargets: eventTargets);
+            directMidiEventTargets: eventTargets,
+            retimedReleases: retimedReleases);
 
     private static IPreparedProjectEdit DeferredCreate<T>(
         ProjectChangeSet changes,

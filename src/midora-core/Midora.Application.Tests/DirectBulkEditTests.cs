@@ -176,7 +176,8 @@ public sealed partial class DirectBulkEditTests
         var counted = new CountEventPrepares(AdjustDirectMidiEventPoints(owner, ids, 1, 0, 0, false));
         var wrapped = WithTimelineObjectSelection(counted, new(ProjectTimelineOwnerKind.DirectMidiSegment, owner), request);
         using var ready = f.Document.PrepareEdit(wrapped);
-        if (!includeNote) Assert.Equal(1, counted.PrepareCount);
+        Assert.Equal(1, counted.PrepareCount);
+        Assert.Empty(wrapped.ResultSelectionIds);
         var expected = includeNote ? selected.Prepend(note) : selected;
         Assert.Equal(expected, ready.PreparedSelection!.OriginalSelectionIds);
         Assert.Equal(expected, ready.PreparedSelection.ResultSelectionIds);

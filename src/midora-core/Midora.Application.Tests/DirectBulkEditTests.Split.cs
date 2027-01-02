@@ -88,9 +88,12 @@ public sealed partial class DirectBulkEditTests
         var after = f.Current;
         var values = after.Notes.QueryValues(10, 12).Where(v => v.Key >= 60).ToArray();
         Assert.Equal(4, values.Length);
-        Assert.Equal(91, values.Single(v => v.Id == a).NoteOffOrder);
-        Assert.Equal(1, values.Single(v => v.Id == blocker).NoteOnOrder);
-        Assert.Equal(93, values.Single(v => v.Id == b).NoteOffOrder);
+        // ORD05: releases precede the incumbent attack, not the old
+        // high-water mark. The unrelated late release keeps its number.
+        Assert.Equal(0, values.Single(v => v.Id == a).NoteOffOrder);
+        Assert.Equal(2, values.Single(v => v.Id == blocker).NoteOnOrder);
+        Assert.Equal(1, values.Single(v => v.Id == b).NoteOffOrder);
+        Assert.Equal(Max(1), after.Notes.QueryValues(9, 10).Single().NoteOffOrder);
         var half = values.Single(v => v.Key == 61 && v.StartTick == 11);
         Assert.Equal((94L, 23L, 73), (half.NoteOnOrder, half.NoteOffOrder, (int)half.NoteOffVelocity));
         Assert.Equal([a, b, half.Id], split.ResultSelectionIds.Take(3));
@@ -126,7 +129,7 @@ public sealed partial class DirectBulkEditTests
     }
 
     [Fact]
-    public void SplitOrderOverflowLeavesNoOwnerOrAllocationBehind()
+    public void SplitMakesRoomAtSaturatedOrderAndDisposesUncommittedPreparation()
     {
         using var f = new Fixture();
         var ids = Enumerable.Range(0, 4097).Select(i => f.Add(false, i * 3, i * 2)).ToArray();
@@ -137,7 +140,11 @@ public sealed partial class DirectBulkEditTests
         var resources = new BoundedEditResources(new PagedEditResourceBudget(maximumResidentBytes: 0));
         using var scope = BulkEditPreparationContext.Enter(resources: resources);
         var split = SplitDirectMidiNotes(original.Id, ids, new() { Mode = NoteSplitMode.FixedPieceLength, FixedPieceLengthTicks = 1 });
-        Assert.Throws<OverflowException>(() => f.Document.PrepareEdit(split));
+        using (var ready = f.Document.PrepareEdit(split))
+        {
+            Assert.Same(original, f.Current);
+            Assert.Equal(first, f.Project.NextStableId);
+        }
         Assert.Same(original, f.Current);
         Assert.Equal(first, f.Project.NextStableId);
         Assert.Empty(f.Document.History);

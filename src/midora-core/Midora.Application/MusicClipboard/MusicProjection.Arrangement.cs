@@ -171,13 +171,25 @@ internal sealed partial class MusicProjection
 
         internal MidiSegmentClipboardSnapshot Midi(MidiSegmentClipboardSnapshot value, bool direct, BulkEditPreparationContext scope)
         {
-            var notes = MidiNotes(value.Notes, direct, scope);
+            var input = value.Notes;
+            using var removedNotes = direct && _plan.Scale.Reduces && input.Count > 1
+                ? Rejected(input, n => new(Local(n.StartOffset), n.StartOffset, n.Key), Collision.Midi, scope) : null;
+            _plan._notes += removedNotes?.Count ?? 0;
             var events = value.Events;
             using var removed = direct && _plan.Scale.Reduces && events.Count > 1
                 ? Rejected(events, EventTarget, Collision.Channel, scope) : null;
             _plan._events += removed?.Count ?? 0;
-            var channels = Store(Survivors(events, removed, scope.Token)
-                .Select(e => e with { Tick = Point(e.Tick) }), events.Count - (removed?.Count ?? 0));
+            int noteCount = input.Count - (removedNotes?.Count ?? 0);
+            int eventCount = events.Count - (removed?.Count ?? 0);
+            var savedNotes = Survivors(input, removedNotes, scope.Token);
+            var savedEvents = Survivors(events, removed, scope.Token);
+            var headers = value.OpaqueContent?.Headers ?? [];
+            using var order = direct && _plan.Scale.Reduces
+                ? MidiStructureOrder.Project(scope, savedNotes, savedEvents, headers,
+                    2L * noteCount + eventCount + headers.Count, Local) : null;
+            var notes = MidiNotes(input, direct, scope, order?.Notes(savedNotes) ?? savedNotes, noteCount);
+            var channels = Store((order?.Channels(savedEvents) ?? savedEvents)
+                .Select(e => e with { Tick = Point(e.Tick) }), eventCount);
             var groups = value.InstrumentChanges;
             if (removed is { Count: > 0 } && groups.Count > 0)
             {
@@ -191,9 +203,10 @@ internal sealed partial class MusicProjection
             }
             var opaque = value.OpaqueContent;
             if (opaque != null)
-                opaque = opaque with { Headers = Store(opaque.Headers.Select(h =>
+                opaque = opaque with { Headers = Store((order?.Headers(headers) ?? headers).Select(h =>
                     h with { Tick = Point(h.Tick) }), opaque.Headers.Count) };
             return value with { StartOffset = Start, LengthTicks = Length, ContentOffsetTick = _crop,
+                VerifiedPerformanceOrder = order != null,
                 Notes = notes, Events = channels, InstrumentChanges = groups, OpaqueContent = opaque };
         }
 
@@ -205,22 +218,20 @@ internal sealed partial class MusicProjection
         }
 
         private IReadOnlyList<DirectMidiNoteClipboardSnapshot> MidiNotes(
-            IReadOnlyList<DirectMidiNoteClipboardSnapshot> input, bool direct, BulkEditPreparationContext scope)
+            IReadOnlyList<DirectMidiNoteClipboardSnapshot> input, bool direct, BulkEditPreparationContext scope,
+            IEnumerable<DirectMidiNoteClipboardSnapshot> survivors, int count)
         {
             using var ordered = !direct && _plan.Scale.Reduces && input.Count > 1
                 ? Ordered(input, static n => n.StartOffset, static n => n.NoteOnOrder, scope) : null;
-            using var removed = direct && _plan.Scale.Reduces && input.Count > 1
-                ? Rejected(input, n => new(Local(n.StartOffset), n.StartOffset, n.Key), Collision.Midi, scope) : null;
-            _plan._notes += removed?.Count ?? 0;
-            var notes = ordered != null ? ordered.Select(n => n.Item) : Survivors(input, removed, scope.Token);
+            var notes = ordered != null ? ordered.Select(n => n.Item) : survivors;
             return Store(notes.Select((n, i) =>
             {
                 var (tick, length) = Note(n.StartOffset, n.LengthTicks);
                 // Conversion to logical sorts again on the *new* Tick. Give it
-                // the source rank as tie-breaker; direct copies keep both orders.
+                // the source rank as tie-breaker; direct copies use the merged orders.
                 return n with { StartOffset = tick, LengthTicks = length,
                     NoteOnOrder = ordered == null ? n.NoteOnOrder : i };
-            }), input.Count - (removed?.Count ?? 0));
+            }), count);
         }
     }
 }

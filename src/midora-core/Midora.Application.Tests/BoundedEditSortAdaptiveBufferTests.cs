@@ -15,8 +15,10 @@ public sealed class BoundedEditSortAdaptiveBufferTests
         using (var result = BoundedEditSort.Sort(source, Comparer<long>.Default, resources))
         {
             long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-            // Includes the unchanged 4K-record output page, but not a 65K run.
-            Assert.InRange(allocated, 1, 96 * 1024);
+            // The short result must allocate neither a full 4K-record
+            // scratch page nor a 65K run. Do not change the logical stride.
+            Assert.Equal(resources.Budget.PageRecordCount, result.PageCapacity);
+            Assert.InRange(allocated, 1, 24 * 1024);
             Assert.Equal(3, result.Count);
             Assert.True(result[0] <= result[1] && result[1] <= result[2]);
             Assert.InRange(resources.PeakWorkingBytes, 1, (4096 + 64) * sizeof(long));
@@ -115,10 +117,12 @@ public sealed class BoundedEditSortAdaptiveBufferTests
         });
     }
 
-    [Fact]
-    public void AdaptiveGrowthPreservesPreviousRunBoundariesAndEqualKeyMergeOrder()
+    [Theory]
+    [InlineData(150_000)]
+    [InlineData(16 * 65_536 + 23)]
+    [InlineData(18 * 65_536 + 11)]
+    public void AdaptiveGrowthPreservesPreviousRunBoundariesAndEqualKeyMergeOrder(int count)
     {
-        const int count = 150_000;
         var comparer = Comparer<Item>.Create(static (left, right) => left.Key.CompareTo(right.Key));
         Item[] input = Enumerable.Range(0, count).Select(static value => new Item(value % 13, value)).ToArray();
         List<Item[]> expectedRuns = [];

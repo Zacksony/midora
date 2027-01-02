@@ -127,6 +127,7 @@ public partial class MainWindow : Window
         DataContext = _session;
         _session.TryLocateProject = TryLocateProject;
         _session.PropertyChanged += OnSessionStateChanged;
+        _session.MidiPlacementWarning += OnMidiPlacementWarning;
         SourceInitialized += OnSourceInitialized;
         StateChanged += OnWindowStateChanged;
         PreviewKeyDown += OnPreviewKeyDown;
@@ -258,6 +259,7 @@ public partial class MainWindow : Window
     {
         _session.TryLocateProject = null;
         _session.PropertyChanged -= OnSessionStateChanged;
+        _session.MidiPlacementWarning -= OnMidiPlacementWarning;
         ClearTimelineCommandTargets();
         ResetRegion();
         if (_windowSource is not null)
@@ -9572,6 +9574,15 @@ public partial class MainWindow : Window
     {
         try { await ExecuteWorkspaceEditAsync(command, afterPublication); }
         catch (Exception exception) { ShowError(command.Name, exception.Message); }
+    }
+
+    private void OnMidiPlacementWarning(string warning)
+    {
+        // Never enter a modal loop inside history publication.
+        Dispatcher.InvokeAsync(() =>
+        {
+            if (IsLoaded) MessageDialog.Show(this, warning, "MIDI Event Order", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }, System.Windows.Threading.DispatcherPriority.Background);
     }
 
     private void OnSessionStateChanged(object? sender, PropertyChangedEventArgs e)

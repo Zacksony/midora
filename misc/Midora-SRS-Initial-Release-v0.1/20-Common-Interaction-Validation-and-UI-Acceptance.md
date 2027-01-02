@@ -443,6 +443,8 @@ Event Batch／Generator 当前 profile 与 numeric contract 均为 v2；变量�
 
 Humanize 只对 Logical Note、Direct MIDI Note 和 Template Note 的 Tick、Gate、Velocity 生效，不包含 Key。Seed 支持 `Auto` 与显式整数值；命令提交时冻结实际 seed 和已生成结果，Undo/Redo 不重新抽样。
 
+Direct MIDI 本笔的遍历、抽样和碰撞比较依据在顺序维护前冻结。§23.6.6 必要的腾位可影响下一独立命令的正式序号输入（含固定种子、量化等），不另存原排名。
+
 每个字段独立选择：
 
 ```text
@@ -488,7 +490,7 @@ Segment Note 必须先将 content-local tick 经 `ProjectStartTick` / `ContentOf
 
 Note 必须提供 `Start only`（默认）与 `Start and End`。后者分别吸附 start/end；若 `end <= start`，将 end 饱和为 `start+1`。Gate 最终至少 1 tick。同 start+key 的命中 Note 按冻结的原 formal order later-loses；未被命中的导入重复保持原样。
 
-Event Quantize 只改 Tick，不改 Value、lane target、formal payload 或其他属性。初版范围仅包含 Direct MIDI Channel Event、Logical Parameter Point 和 SubVoice MIDI Event；不包含 opaque SysEx/Meta 或 Conductor 事件。不同 lane 可以在一个命令中处理，但碰撞键必须按各自正式 lane target 隔离。同 tick+同 target 的被命中事件按冻结原 formal order later-wins；该 exact key 中被命中的既有导入重复全部进入本次 reducer，未命中的重复保留。全部 tick 算术必须 checked。
+Event Quantize 只改 Tick，不改 Value、lane target、formal payload 或其他属性。初版范围仅包含 Direct MIDI Channel Event、Logical Parameter Point 和 SubVoice MIDI Event；不包含 opaque SysEx/Meta 或 Conductor 事件。不同 lane 可以在一个命令中处理，但碰撞键必须按各自正式 lane target 隔离。同 tick+同 target 的被命中事件按冻结原 formal order later-wins；该 exact key 中被命中的既有导入重复全部进入本次 reducer，未命中的重复保留。全部 tick 算术必须 checked。 “只改 Tick”不排除 §23.6.6 对实际换位后幸存对象的顺序安放及必要的局部腾位；不能据新序号反选本次赢家。
 
 ### 20.4.18 命令、取消与选择结果
 
@@ -568,7 +570,7 @@ SubVoice Note body Ctrl+Drag      -> copy selected Template Notes
 ```
 Segment 副本及其拥有的内容对象、三类 Note 副本均按各自规则分配新稳定 ID。复制 Template Note 不复制 SubVoice 的共享 Mapping Chain / Step。跨 Track 不按名称重绑或删除 Lane；跨类型转换另按 §20.6.14。Note 副本使用共同时间和音高 delta，保留相对时间、音程、长度和 velocity。成功后只选择幸存副本，一次手势只形成一个 Project Undo。
 
-复制意图在 Draw 模式的主体拖动越过阈值时确认；未越过阈值的 `Ctrl+Click` 仍按选择切换处理，边缘 `Ctrl+Drag` 仍是 Resize。时间与 Track 越界请求使用选择集共同 clamp；Logical/Direct/Template Note 的目标 key 越过 0–127 时，只丢弃该副本，保留源对象，不报错、不 clamp 音高。合法副本仍按同 tick+key 后来者丢弃规则归并，只选择幸存副本；全部越界或碰撞时清空选择且无新增。普通直接操作和浮动工具的 Ctrl / Ctrl+Alt 行为一致，小集合与有界批量路径一致。Escape、Pointer Capture 丢失、Segment overlap、选择集不兼容或其他非法结果时整体取消；越界副本丢弃属于明确编辑规则，而不是失败后的部分提交。
+复制意图在 Draw 模式的主体拖动越过阈值时确认；未越过阈值的 `Ctrl+Click` 仍按选择切换处理，边缘 `Ctrl+Drag` 仍是 Resize。时间与 Track 越界请求使用选择集共同 clamp；Logical/Direct/Template Note 的目标 key 越过 0–127 时，只丢弃该副本，保留源对象，不报错、不 clamp 音高。合法副本仍按同 tick+key 后来者丢弃规则归并，只选择幸存副本；全部越界或碰撞时清空选择且无新增。普通直接操作和浮动工具的 Ctrl / Ctrl+Alt 行为一致，小集合与有界批量路径一致。Direct MIDI 中多个新来者相撞按 §23.14.3 判先后。Escape、Pointer Capture 丢失、Segment overlap、选择集不兼容或其他非法结果时整体取消；越界副本丢弃属于明确编辑规则，而不是失败后的部分提交。
 
 在上述 Segment 与三类 Note 上，`Alt+Left Drag` 无视 Body / Resize 边界命中分区并强制 Move；`Ctrl+Alt+Left Drag` 强制 Copy+Move。操作类型、修饰键及复制意图在 Pointer Down 时冻结，拖动途中按下或松开修饰键不得切换语义。强制手势仍按当前 Snap 执行；Resize 继续通过不按 Alt 的普通边界拖动访问。
 #### 20.5.6.2 Event Instrument Definition Browser
@@ -697,7 +699,7 @@ Cut + Paste 是 snapshot + Delete + Create，不保持对象身份；Definition/
 Cut 和 Paste 分别形成独立 Undo；Clipboard 本身不受 Undo 影响。
 ### 20.6.11 Timeline 对齐
 Timeline Payload 最早 tick 对齐 Edit Cursor；`Paste Here` 使用右键位置。
-Paste 后 Clipboard 保留；不自动增加 Grid Step 偏移。
+Paste 后 Clipboard 保留；不自动增加 Grid Step 偏移。 独立对象在目标按 §23.6.6 安排存活端点，整体结构换算按原时间及原执行序保留交错。剪切或跨项目重分身份不改变此区别。
 
 基础音符、可表达事件、Segment（含空参数 Lane 和混合选择）、Pure MIDI／Logical 整轨、独立 Event Instrument、SubVoice、参数定义与映射、Mapping Chain／Step／Function、曲线内容及 Envelope 均可按其原入口跨 TPQN。原有配对、目标、依赖、覆盖、缺失引用与跨类型损失审查不变；完整核验后才可按 §20.6.14 舍弃非共同字段。完整轨带入必要的共享子集及其 Definition（含未使用的自有资源），同一快照内按来源身份投影一次；独立片段不迁入整个乐器。
 

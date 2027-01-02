@@ -56,12 +56,14 @@ public static partial class ProjectDomainEditCommands
             createValues(first).Select(value => source.Encode(value, payloads)));
 
     internal static IProjectEditCommand PasteOpaqueBlocks(MidoraId segmentId,
-        Func<long, BoundedOpaqueMidiSource.PayloadWriter, IEnumerable<DirectMidiChannelEventValue>> values) =>
+        Func<long, BoundedOpaqueMidiSource.PayloadWriter, IEnumerable<DirectMidiChannelEventValue>> values,
+        IEnumerable<DirectMidiPlacement.Origin>? origins = null) =>
         Command("Paste imported MIDI events", project =>
-            PrepareOpaqueAppend(project, segmentId, (first, _, writer) => values(first, writer)));
+            PrepareOpaqueAppend(project, segmentId, (first, _, writer) => values(first, writer), origins));
 
     private static IPreparedProjectEdit PrepareOpaqueAppend(MidoraProject project, MidoraId segmentId,
-        Func<long, BoundedOpaqueMidiSource, BoundedOpaqueMidiSource.PayloadWriter, IEnumerable<DirectMidiChannelEventValue>> createValues)
+        Func<long, BoundedOpaqueMidiSource, BoundedOpaqueMidiSource.PayloadWriter, IEnumerable<DirectMidiChannelEventValue>> createValues,
+        IEnumerable<DirectMidiPlacement.Origin>? origins = null)
     {
         var location = FindMidiSegment(project, segmentId);
         var stamp = ProjectTimelineOwnerSourceStamp.Capture(location.Segment);
@@ -81,7 +83,7 @@ public static partial class ProjectDomainEditCommands
         }
         store.Seal();
         using var plan = new BoundedImmutableValueSource<BoundedDirectEventDelta>(store);
-        return PublishBoundedOpaqueRoot(project, location, source, plan, scope, payloads, extent, nextId, stamp);
+        return PublishBoundedOpaqueRoot(project, location, source, plan, scope, payloads, extent, nextId, stamp, origins: origins);
     }
 
     private static void AdoptBoundedOpaqueMidiEvents(MidoraProject project, MidiSegment target,
@@ -111,7 +113,8 @@ public static partial class ProjectDomainEditCommands
     private static IPreparedProjectEdit PublishBoundedOpaqueRoot(MidoraProject project, MidiSegmentLocation location,
         BoundedOpaqueMidiSource source, BoundedImmutableValueSource<BoundedDirectEventDelta> plan,
         BulkEditPreparationContext scope, BoundedOpaqueMidiSource.PayloadWriter? payloads, int extent,
-        long? nextStableId, ProjectTimelineOwnerSourceStamp stamp, IEnumerable<MidoraId>? originalSelection = null)
+        long? nextStableId, ProjectTimelineOwnerSourceStamp stamp, IEnumerable<MidoraId>? originalSelection = null,
+        bool preserveExplicitOrder = false, IEnumerable<DirectMidiPlacement.Origin>? origins = null)
     {
         if (plan.Count == 0) return Prepared(false, PureMidiTrackChange(location.Track.Id), _ => { }, _ => { });
         var revised = source.Apply(plan, scope, payloads, extent);
@@ -121,8 +124,11 @@ public static partial class ProjectDomainEditCommands
         replacement.OpaqueEvents.AdoptContentSource(revised, location.Segment.OpaqueEvents.Generation + 1);
         location.Segment.Notes.CloneTo(replacement.Notes, scope.Token);
         location.Segment.ChannelEvents.CloneTo(replacement.ChannelEvents, scope.Token);
+        var changes = PureMidiTrackChange(location.Track.Id);
+        replacement = DirectMidiPlacement.Arrange(project, location.Segment, replacement, changes, scope,
+            preserveExplicitOrder ? [] : DirectMidiPlacement.EventArrivals(plan, replacement, true, origins: origins));
         var prepared = ProjectTimelineOwnerRootReplacement.PrepareDirectMidiSegment(project, location.Track, location.Segment,
-            replacement, PureMidiTrackChange(location.Track.Id), nextStableId.HasValue ? project.NextStableId : null,
+            replacement, changes, nextStableId.HasValue ? project.NextStableId : null,
             nextStableId, stamp);
         return nextStableId.HasValue ? PublishBoundedNoteSelection(prepared, originalSelection ?? [],
             plan.Where(static item => !item.Deleted).Select(static item => item.Value.Id), static ids => ids, scope) : prepared;

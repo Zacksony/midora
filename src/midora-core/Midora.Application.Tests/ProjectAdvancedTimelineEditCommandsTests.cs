@@ -328,9 +328,9 @@ public sealed class ProjectAdvancedTimelineEditCommandsTests
             .OrderBy(static value => value.StartTick).ToArray();
         DirectMidiNote[] secondPieces = Active(project, segment).Notes.Where(value => value.Key == 61)
             .OrderBy(static value => value.StartTick).ToArray();
-        Assert.Equal((11L, 51L), (firstPieces[0].NoteOnOrder, firstPieces[0].NoteOffOrder));
+        Assert.Equal((11L, 48L), (firstPieces[0].NoteOnOrder, firstPieces[0].NoteOffOrder));
         Assert.Equal((52L, 12L), (firstPieces[1].NoteOnOrder, firstPieces[1].NoteOffOrder));
-        Assert.Equal((13L, 53L), (secondPieces[0].NoteOnOrder, secondPieces[0].NoteOffOrder));
+        Assert.Equal((13L, 49L), (secondPieces[0].NoteOnOrder, secondPieces[0].NoteOffOrder));
         Assert.Equal((54L, 14L), (secondPieces[1].NoteOnOrder, secondPieces[1].NoteOffOrder));
         Assert.Equal(beforePrepare + 2, project.NextStableId);
         MidoraId[] frozenIds = Active(project, segment).Notes.Select(static value => value.Id).ToArray();
@@ -345,7 +345,7 @@ public sealed class ProjectAdvancedTimelineEditCommandsTests
     }
 
     [Fact]
-    public void DirectSplitOrderOverflowFailsBeforePublishingAnyChange()
+    public void DirectSplitMakesSpaceAtMaximumOrderAndRejectsActualIdExhaustion()
     {
         (MidoraProject project, _, MidiSegment segment) = CreateMidiSegment();
         DirectMidiNote source = AddDirectNote(project, segment, 0, 10, 60, 90, 17, 11, 12);
@@ -355,7 +355,19 @@ public sealed class ProjectAdvancedTimelineEditCommandsTests
             [source.Id],
             new() { Mode = NoteSplitMode.FixedPieceLength, FixedPieceLengthTicks = 5 });
 
+        IPreparedProjectEdit prepared = command.Prepare(project);
+        prepared.Apply(project);
+        MidiSegment current = Active(project, segment);
+        Assert.Equal(2, current.Notes.Count);
+        long controller = Assert.Single(current.ChannelEvents).Order;
+        Assert.True(current.Notes.Single(n => n.StartTick == 0).NoteOffOrder < controller);
+        Assert.True(current.Notes.Single(n => n.StartTick == 5).NoteOnOrder > controller);
+        prepared.Undo(project);
+        Assert.Equal(long.MaxValue, Assert.Single(Active(project, segment).ChannelEvents).Order);
+
+        project.AdvanceNextStableId(long.MaxValue);
         Assert.Throws<OverflowException>(() => command.Prepare(project));
+        Assert.Equal(long.MaxValue, project.NextStableId);
         Assert.Same(source, Assert.Single(Active(project, segment).Notes));
         Assert.Equal((0L, 10L, 11L, 12L), (
             source.StartTick,
@@ -2085,8 +2097,8 @@ public sealed class ProjectAdvancedTimelineEditCommandsTests
         DirectMidiNote earlierRight = Active(project, segment).Notes.Single(value => value.Id == result[1]);
         DirectMidiNote laterLeft = Active(project, segment).Notes.Single(value => value.Id == result[2]);
         DirectMidiNote laterRight = Active(project, segment).Notes.Single(value => value.Id == result[3]);
-        Assert.Equal((0L, 1L), (earlierLeft.NoteOffOrder, earlierRight.NoteOnOrder));
-        Assert.Equal((2L, 3L), (laterLeft.NoteOffOrder, laterRight.NoteOnOrder));
+        Assert.Equal((0L, 3L), (earlierLeft.NoteOffOrder, earlierRight.NoteOnOrder));
+        Assert.Equal((2L, 4L), (laterLeft.NoteOffOrder, laterRight.NoteOnOrder));
         prepared.Undo(project);
         Assert.Equal(
             [collectionFirst.Id, formallyEarlier.Id],

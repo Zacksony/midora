@@ -232,7 +232,7 @@ internal sealed class MusicPasteRequest
             case Kind.DirectMidiEvents:
                 var channels = events.Channels;
                 return new(ProjectDomainEditCommands.PasteDirectMidiEventClipboard(channels, owner, _tick,
-                    preserveRawNotes: events.Timing != null),
+                    preserveRawNotes: events.Timing != null, projection: events.ReducedMidi),
                     new(kind, owner, TargetIsDirectMidi: true), ProjectObjectClipboard.DescribePasteSelection(
                         new DirectMidiEventClipboardData(channels), null, token));
             case Kind.OpaqueMidiEvents:
@@ -262,14 +262,14 @@ internal sealed class MusicPasteRequest
         switch (_target.Family)
         {
             case Kind.DirectMidiNotes:
-                return new(ProjectDomainEditCommands.PasteDirectMidiNoteClipboard(data.DirectNotes, owner, _tick),
+                return new(ProjectDomainEditCommands.PasteDirectMidiNoteClipboard(data.DirectNotes, owner, _tick, data.ReducedMidi),
                     new(kind, owner, TargetIsDirectMidi: true), new(OnlyNotes: true));
             case Kind.LogicalNotes:
                 return new(ProjectDomainEditCommands.PasteLogicalNoteClipboard(data.LogicalNotes, owner, _tick),
                     new(kind, owner), new(OnlyNotes: true));
             case Kind.DirectMidiEvents:
                 var events = data.DirectEvents;
-                return new(ProjectDomainEditCommands.PasteDirectMidiEventClipboard(events, owner, _tick),
+                return new(ProjectDomainEditCommands.PasteDirectMidiEventClipboard(events, owner, _tick, projection: data.ReducedMidi),
                     new(kind, owner, TargetIsDirectMidi: true), ProjectObjectClipboard.DescribePasteSelection(
                         new DirectMidiEventClipboardData(events), null, cancel));
             case Kind.SubVoiceTimelineEvents:

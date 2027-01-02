@@ -118,6 +118,87 @@ public sealed class BoundedEditStorageTests
     }
 
     [Fact]
+    public void MidiIndexesShareOnlyOneEditsLeaseAndIndependentlyReleaseFilesAndQuota()
+    {
+        using var temp = IndexRoot.Create();
+        var a = new BoundedEditResources(new PagedEditResourceBudget(maximumResidentBytes: 0), temp.Path);
+        var b = new BoundedEditResources(a.Budget, temp.Path);
+        using var one = new BoundedEditRecordStore<int>(a, indexFile: true);
+        using var two = new BoundedEditRecordStore<long>(a, indexFile: true);
+        using var other = new BoundedEditRecordStore<int>(b, indexFile: true);
+        one.Add(10); one.Seal();
+        two.Add(11); two.Seal();
+        string first = Assert.Single(Directory.EnumerateDirectories(temp.Path));
+        Assert.Equal(2, Directory.EnumerateFiles(first, "values-*.pages").Count());
+        other.Add(12); other.Seal();
+        Assert.Equal(2, Directory.EnumerateDirectories(temp.Path).Count());
+        Assert.Equal(0, Midora.Common.MidoraOwnedTemporaryDirectoryLease.ClearInactiveDirectories(temp.Path));
+        one.Dispose();
+        Assert.Single(Directory.EnumerateFiles(first, "values-*.pages"));
+        Assert.Equal(sizeof(long), a.SpillBytes);
+        Assert.Equal(sizeof(int), b.SpillBytes);
+        Assert.Equal(11, two[0]);
+        two.Dispose();
+        Assert.False(Directory.Exists(first));
+        Assert.Equal(0, a.SpillBytes);
+        Assert.Equal(12, other[0]);
+        Assert.Single(Directory.EnumerateDirectories(temp.Path));
+        other.Dispose();
+        Assert.Empty(Directory.EnumerateFileSystemEntries(temp.Path));
+    }
+
+    [Fact]
+    public void IndexOpenFailureKeepsTheActiveOwnerAndUnwindsSpillBudget()
+    {
+        using var temp = IndexRoot.Create();
+        var resources = new BoundedEditResources(new PagedEditResourceBudget(maximumResidentBytes: 0), temp.Path);
+        using var old = new BoundedEditRecordStore<int>(resources, indexFile: true);
+        old.Add(4); old.Seal();
+        string path = Path.Combine(Assert.Single(Directory.EnumerateDirectories(temp.Path)), "values-2.pages");
+        // Simulate a name collision with a held file. CreateNew must not truncate it.
+        using (var held = new FileStream(path, FileMode.CreateNew, FileAccess.Write,
+                   FileShare.None, 1, FileOptions.DeleteOnClose))
+        using (var rejected = new BoundedEditRecordStore<int>(resources, indexFile: true))
+        {
+            rejected.Add(5);
+            Assert.Throws<IOException>(rejected.Seal);
+            Assert.Equal(sizeof(int), resources.SpillBytes);
+            Assert.Equal(4, old[0]);
+        }
+        using var next = new BoundedEditRecordStore<int>(resources, indexFile: true);
+        next.Add(6); next.Seal();
+        old.Dispose();
+        Assert.Equal(6, next[0]);
+        next.Dispose();
+        Assert.Equal(0, resources.SpillBytes);
+        Assert.Equal(0, resources.WorkingBytes);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(temp.Path));
+    }
+
+    [Fact]
+    public void ParallelIndexDisposalsCannotRetireTheNextGenerationsLease()
+    {
+        using var temp = IndexRoot.Create();
+        var resources = new BoundedEditResources(new PagedEditResourceBudget(maximumResidentBytes: 0), temp.Path);
+        Parallel.For(0, 96, new ParallelOptions { MaxDegreeOfParallelism = 4 }, i =>
+        {
+            using var store = new BoundedEditRecordStore<int>(resources, indexFile: true);
+            store.Add(i); store.Seal();
+            Assert.Equal(i, store.ReadValues().Single());
+        });
+        Assert.Equal(0, resources.SpillBytes);
+        Assert.Equal(0, resources.WorkingBytes);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(temp.Path));
+    }
+
+    private sealed record IndexRoot(string Path) : IDisposable
+    {
+        public static IndexRoot Create() => new(Directory.CreateDirectory(System.IO.Path.Combine(
+            AppContext.BaseDirectory, ".tmp", "ord-index-" + Guid.NewGuid().ToString("N"))).FullName);
+        public void Dispose() => Directory.Delete(Path);
+    }
+
+    [Fact]
     public void DefaultBudgetIsInitializedRatherThanAZeroedStruct()
     {
         PagedEditResourceBudget budget = new();

@@ -2,11 +2,11 @@
 
 [文档入口](README.md) · [按需求查证](workstreams.md) · [规格衔接](alignment.md)
 
-核对至 **2027-01-01，先处理 ORD，再进入 CW；GP1～GP8 工程复验及五批人工验收均已通过**。这里只写影响接续的变化。实际开工范围、实窗、实时音频、外部样本及发布仍需当次明确授权。
+核对至 **2027-01-02，ORD 已验收，CW 待决策；GP1～GP8 工程复验及五批人工验收均已通过**。这里只写影响接续的变化。实际开工范围、实窗、实时音频、外部样本及发布仍需当次明确授权。
 
-## ORD 同 Tick 顺序与三种钢琴卷帘 List · 阻塞 CW
+## ORD 同 Tick 顺序与三种钢琴卷帘 List · 已验收
 
-[方案 C](Midora-Same-Tick-Order-2027-01-01/README.md#confirmed) 与 [Q-ORD01～16](Midora-Same-Tick-Order-2027-01-01/02-Decisions.md#start) 全部确认，当前无待答项。下一步收到实施指令后从 [ORD0](Midora-Same-Tick-Order-2027-01-01/01-Plan.md#ord0) 开始，先固定[联合反例](Midora-Same-Tick-Order-2027-01-01/03-Verification.md#cases)并同步[规格与设计](alignment.md#srs-pending)。[ORD0～4 与解除条件](Midora-Same-Tick-Order-2027-01-01/README.md#order)独立于 CW；未实施、未[验收](Midora-Same-Tick-Order-2027-01-01/03-Verification.md#uat)。
+[方案 C 与 17 项原答](Midora-Same-Tick-Order-2027-01-01/02-Decisions.md#start)已确认。ORD0～4 已按顺序实施并完成静默复测，[SRS 与 ADR 已同步](alignment.md#srs-pending)，见[分步实测、复审与失败复测](Midora-Same-Tick-Order-2027-01-01/04-Implementation.md)。既有音色次序不随打开和保存改变；新编辑调整真正落入该刻的端点，三种 List 按源对象显示。用户确认 [UAT-ORD-01.a～d、02.a～d](Midora-Same-Tick-Order-2027-01-01/03-Verification.md#uat-results) 全部通过，已满足[解除条件](Midora-Same-Tick-Order-2027-01-01/README.md#order)。CW 尚未开工。
 
 ## CW 编曲工作流 · 规划待答
 

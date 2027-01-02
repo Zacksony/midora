@@ -33,6 +33,8 @@ public sealed class PreparedProjectHistoryTransition
 
 public sealed class ProjectContentChangedEventArgs : EventArgs
 {
+    public string? MidiPlacementWarning { get; internal init; }
+
     public ProjectContentChangedEventArgs(ProjectChangeSet changes)
     {
         ArgumentNullException.ThrowIfNull(changes);
@@ -396,6 +398,7 @@ public sealed class ProjectDocumentSession : IDisposable
             var presentationClone = (command as ProjectPresentationCloneCommand)?.Capture(Project);
             using BulkEditPreparationContext preparationContext = BulkEditPreparationContext.Enter(
                 BulkEditPreparationContext.Current?.Token ?? default, project: Project);
+            preparationContext.PlacementWarnings = new();
             using BoundedEditResourceLease resourceLease = preparationContext.Resources.BeginResourceLease();
             IPreparedProjectEdit? sourcePrepared = null;
             FrozenPreparedProjectEdit? prepared = null;
@@ -460,6 +463,7 @@ public sealed class ProjectDocumentSession : IDisposable
         var preparationProgress = progress is null ? null : new BulkEditProgressRange(progress, 0, 0.95);
         using BulkEditPreparationContext preparationContext =
             BulkEditPreparationContext.Enter(cancellationToken, preparationProgress, project: project);
+        preparationContext.PlacementWarnings = new();
         using BoundedEditResourceLease resourceLease = preparationContext.Resources.BeginResourceLease();
         IPreparedProjectEdit? sourcePrepared = null;
         FrozenPreparedProjectEdit? frozen = null;
@@ -762,7 +766,8 @@ public sealed class ProjectDocumentSession : IDisposable
     private void NotifyEditChanged(IPreparedProjectEdit prepared, bool undo = false)
     {
         NotifyHistoryChanged(compilationChanged: true, prepared.Changes,
-            (prepared as IPreparedSegmentIdentityTransfers)?.SegmentIdentityTransfers, undo);
+            (prepared as IPreparedSegmentIdentityTransfers)?.SegmentIdentityTransfers, undo,
+            undo ? null : (prepared as FrozenPreparedProjectEdit)?.Warnings.Message);
     }
 
     public long CurrentStateId
@@ -780,7 +785,7 @@ public sealed class ProjectDocumentSession : IDisposable
         bool compilationChanged,
         ProjectChangeSet? changes = null,
         IReadOnlyList<SegmentIdentityTransfer>? transfers = null,
-        bool undo = false)
+        bool undo = false, string? placementWarning = null)
     {
         _notifying = true;
         try
@@ -790,7 +795,7 @@ public sealed class ProjectDocumentSession : IDisposable
                 if (transfers is { Count: > 0 }) SegmentIdentitiesTransferred?.Invoke(transfers, undo);
                 _compilation.NotifyCompilationChanged();
                 ContentChanged?.Invoke(this, new ProjectContentChangedEventArgs(
-                    changes ?? ProjectChangeSet.Everything));
+                    changes ?? ProjectChangeSet.Everything) { MidiPlacementWarning = placementWarning });
             }
             HistoryChanged?.Invoke(this, EventArgs.Empty);
         }
@@ -848,6 +853,7 @@ public sealed class ProjectDocumentSession : IDisposable
         : IPreparedProjectEdit, IPreparedSegmentIdentityTransfers, IDisposable
     {
         private IPreparedProjectEdit? _source = source;
+        internal DirectMidiPlacement.Warnings Warnings { get; } = BulkEditPreparationContext.Current?.PlacementWarnings ?? new();
         private BoundedEditPublicationResources? _resources;
 
         public bool HasChanges { get; } = source.HasChanges;

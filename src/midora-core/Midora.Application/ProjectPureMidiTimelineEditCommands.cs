@@ -583,10 +583,16 @@ public static partial class ProjectDomainEditCommands
         int keyDelta) =>
         Command("Duplicate Direct MIDI Notes", project =>
         {
-            if (noteIds.Count > 4096 || FindMidiSegment(project, segmentId).Segment.Notes.Count > 4096)
-                return PrepareBoundedDirectMidiNoteAppend(project, segmentId, firstId => ReadCopies(firstId), noteIds);
+            if (noteIds.Count > 4096 || DirectMidiPlacement.Large(FindMidiSegment(project, segmentId).Segment))
+                return PrepareBoundedDirectMidiNoteAppend(project, segmentId, firstId => ReadCopies(firstId), noteIds,
+                    copiedBy: tickDelta);
             MidiSegmentLocation location = FindMidiSegment(project, segmentId);
             DirectNoteSelection[] selected = SelectDirectNotes(location.Segment, noteIds);
+            // Duplicate occupants need the same frozen-source reducer as
+            // paged edits. Do not decide a winner by the new IDs.
+            if (selected.Length > 1 && selected.DistinctBy(s => (s.Note.StartTick, s.Note.Key)).Count() != selected.Length)
+                return PrepareBoundedDirectMidiNoteAppend(project, segmentId, ReadCopies, noteIds, copiedBy: tickDelta);
+            Array.Sort(selected, static (a, b) => a.Note.Id.CompareTo(b.Note.Id));
             DirectNoteValue[] values = selected
                 .Where(value => (long)value.Note.Key + keyDelta is >= 0 and <= 127)
                 .Select(value => SnapshotDirectNote(value.Note) with
@@ -745,19 +751,15 @@ public static partial class ProjectDomainEditCommands
                     }
                 });
             DirectMidiNoteCollisionTarget[] collisionTargets = replacement
-                    .Where((value, index) => value.Key is >= 0 and <= 127
-                        && (value.StartTick != old[index].StartTick
-                            || value.Key != old[index].Key))
-                    .Select(value => new DirectMidiNoteCollisionTarget(
-                        location.Segment,
-                        value.StartTick,
-                        value.Key))
-                    .ToArray();
-            return collisionTargets.Length == 0
-                ? prepared
-                : ResolveTargetedExactDirectMidiCollisions(
-                    prepared,
-                    noteTargets: collisionTargets);
+                .Select((value, i) => new DirectMidiNoteCollisionTarget(
+                    location.Segment, value.StartTick, value.Key, selectedNotes[i]))
+                .Where(static t => t.Key is >= 0 and <= 127
+                    && (t.Tick != t.Source!.StartTick || t.Key != t.Source.Key)).ToArray();
+            return ResolveTargetedExactDirectMidiCollisions(prepared,
+                noteTargets: collisionTargets,
+                retimedReleases: collisionTargets.Length == 0 &&
+                    replacement.Where((v, i) => v.LengthTicks != old[i].LengthTicks).Any()
+                    ? [location.Segment] : null);
         });
 
     public static IProjectEditCommand UpsertDirectMidiEventPoints(
@@ -767,12 +769,13 @@ public static partial class ProjectDomainEditCommands
         IReadOnlyCollection<DirectMidiEventPointEdit> points) =>
         Command("Draw Direct MIDI Event points", project =>
         {
-            if (points.Count > 4096 || FindMidiSegment(project, segmentId).Segment.ChannelEvents.Count > 4096)
+            if (points.Count > 4096 || DirectMidiPlacement.Large(FindMidiSegment(project, segmentId).Segment))
                 return PrepareBoundedDirectMidiEventLine(project, segmentId, kind, laneData1, points);
             MidiSegmentLocation location = FindMidiSegment(project, segmentId);
             DirectMidiEventPointEdit[] edits = points.OrderBy(value => value.Tick).ToArray();
             if (edits.Length == 0 || edits.Select(value => value.Tick).Distinct().Count() != edits.Length)
                 throw new ArgumentException("Direct MIDI Event point ticks must be distinct.", nameof(points));
+            ValidateNewPointFootprint(edits[^1].Tick);
             HashSet<DirectMidiEventStartKey> editedKeys = edits.Select(edit => new DirectMidiEventStartKey(
                     edit.Tick,
                     kind,
@@ -780,7 +783,10 @@ public static partial class ProjectDomainEditCommands
                 .ToHashSet();
             Dictionary<long, DirectMidiChannelEvent> existingByTick = [];
             foreach (DirectMidiChannelEvent value in location.Segment.ChannelEvents.QueryStartKeys(editedKeys))
-                existingByTick.TryAdd(value.Tick, value);
+                if (!existingByTick.TryAdd(value.Tick, value))
+                    // Duplicate imported targets require a winner even if the
+                    // first value did not change. Use the same reducer as a large line.
+                    return PrepareBoundedDirectMidiEventLine(project, segmentId, kind, laneData1, points);
             DirectMidiChannelEvent[] existing = edits
                 .Where(edit => existingByTick.ContainsKey(edit.Tick))
                 .Select(edit => existingByTick[edit.Tick])
@@ -852,14 +858,22 @@ public static partial class ProjectDomainEditCommands
         int data1Delta, int data2Delta, bool duplicate, int? scalarValueDelta) =>
         Command(duplicate ? "Duplicate Direct MIDI Event points" : "Move Direct MIDI Event points", project =>
         {
-            if (eventIds.Count > 4096 || FindMidiSegment(project, segmentId).Segment.ChannelEvents.Count > 4096)
+            int rawDelta = scalarValueDelta ?? data2Delta;
+            if (eventIds.Count > 4096 || DirectMidiPlacement.Large(FindMidiSegment(project, segmentId).Segment))
             {
                 if (!duplicate)
                     return PrepareBoundedDirectMidiEventTransform(project, segmentId, eventIds, _ => value => ShiftRecord(value));
-                return PrepareBoundedDirectMidiEventAppend(project, segmentId, firstId => ReadCopies(firstId), eventIds);
+                return CopyWithOrigins();
             }
             MidiSegmentLocation location = FindMidiSegment(project, segmentId);
             DirectEventSelection[] selected = SelectDirectEvents(location.Segment, eventIds);
+            if (duplicate && selected.Length > 1 && selected.DistinctBy(s =>
+                    BoundedDirectMidiEventSource.Key(DirectMidiPlacement.Value(s.Event))).Count() != selected.Length)
+                return CopyWithOrigins();
+            if (duplicate && rawDelta != 0 && selected.Any(p => p.Original.Kind == DirectMidiChannelEventKind.NoteOn &&
+                (p.Original.Data2 == 0 || p.Original.Data2 + (long)rawDelta == 0)))
+                return CopyWithOrigins();
+            if (duplicate) Array.Sort(selected, static (a, b) => a.Event.Id.CompareTo(b.Event.Id));
             DirectMidiEventValue[] values = selected.Select(value => Shift(SnapshotDirectEvent(value.Event))).ToArray();
             foreach (DirectMidiEventValue value in values)
                 ValidateDirectMidiEvent(value.Tick, value.Kind, value.Data1, value.Data2);
@@ -895,11 +909,13 @@ public static partial class ProjectDomainEditCommands
                         for (int index = 0; index < selected.Length; index++) ApplyDirectEvent(selected[index].Event, selected[index].Original);
                     }
                 }),
-                eventTargets: values.Select(value => new DirectMidiEventCollisionTarget(
-                    location.Segment,
-                    value.Tick,
-                    value.Kind,
-                    value.Data1)));
+                eventTargets: values.Select((value, i) => new DirectMidiEventCollisionTarget(
+                    location.Segment, value.Tick, value.Kind, value.Data1,
+                    Source: duplicate ? null : selected[i].Event)));
+            IPreparedProjectEdit CopyWithOrigins() =>
+                PrepareBoundedDirectMidiEventAppend(project, segmentId, ReadCopies, eventIds,
+                    copiedBy: tickDelta, rawVelocityDelta: rawDelta);
+
             IEnumerable<DirectMidiChannelEventValue> ReadCopies(long nextId)
             {
                 var source = BoundedDirectMidiEventSource.Capture(FindMidiSegment(project, segmentId).Segment.ChannelEvents);
@@ -952,7 +968,7 @@ public static partial class ProjectDomainEditCommands
                     throw new ArgumentException("A display value requires a CC target and cannot be combined with a raw value.", nameof(controllerDisplayValue));
                 return MidiEditingValueDomain.ControllerRaw(controller, display);
             }
-            if (eventIds.Count > 4096 || FindMidiSegment(project, segmentId).Segment.ChannelEvents.Count > 4096)
+            if (eventIds.Count > 4096 || DirectMidiPlacement.Large(FindMidiSegment(project, segmentId).Segment))
                 return PrepareBoundedDirectMidiEventTransform(project, segmentId, eventIds, _ => value => value with
                 { Tick = tick ?? value.Tick, Kind = kind ?? value.Kind, Data1 = data1 ?? value.Data1,
                     Data2 = controllerDisplayValue is int display
@@ -996,11 +1012,8 @@ public static partial class ProjectDomainEditCommands
                         ApplyDirectEvent(selected[index].Event, selected[index].Original);
                     }
                 }),
-                eventTargets: replacement.Select(value => new DirectMidiEventCollisionTarget(
-                    location.Segment,
-                    value.Tick,
-                    value.Kind,
-                    value.Data1)));
+                eventTargets: replacement.Select((value, i) => new DirectMidiEventCollisionTarget(
+                    location.Segment, value.Tick, value.Kind, value.Data1, Source: selected[i].Event)));
         });
 
     public static IProjectEditCommand DeleteDirectMidiEvents(
@@ -1155,17 +1168,25 @@ public static partial class ProjectDomainEditCommands
         var events = source.ChannelEvents.CreateObjectSource();
         var opaque = source.OpaqueEvents.CreateObjectSource();
         progress ??= new(DirectContentRecordCount(source));
-        AdoptBoundedDirectMidiNotes(project, result, progress.Read(notes)
+        using var scope = BulkEditPreparationContext.Enter(project: project);
+        using var order = MidiStructureOrder.Capture(scope, Read(notes), Read(events), Read(opaque),
+            2L * notes.Count + events.Count + opaque.Count, localClone: true);
+        AdoptBoundedDirectMidiNotes(project, result, order.Notes(progress.Read(notes))
             .Select(value => value with { Id = project.AllocateStableId() }));
         long firstEventId = project.NextStableId;
-        AdoptBoundedDirectMidiEvents(project, result, progress.Read(events)
+        AdoptBoundedDirectMidiEvents(project, result, order.Channels(progress.Read(events))
             .Select(value => value with { Id = project.AllocateStableId() }));
         result.InstrumentChanges = InstrumentChangeCopies.Restore(project,
             InstrumentChangeCopies.Capture(source.InstrumentChanges, events), firstEventId, true,
             group => InstrumentChangeResolver.TryRead(result, group, out _));
-        AdoptBoundedOpaqueMidiEvents(project, result, progress.Read(opaque)
+        AdoptBoundedOpaqueMidiEvents(project, result, order.Opaque(progress.Read(opaque))
             .Select(value => value with { Id = project.AllocateStableId() }));
         return result;
+
+        static IEnumerable<T> Read<T>(ITimelineObjectSource<T> values) where T : struct
+        {
+            for (int i = 0; i < values.Count; i++) yield return values.GetByOrdinal(i);
+        }
     }
 
     private static void ShiftMidiSegmentContent(MidiSegment segment, long delta)

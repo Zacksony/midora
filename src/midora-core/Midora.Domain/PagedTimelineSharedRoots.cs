@@ -11,6 +11,11 @@ internal interface ITimelineOrdinalLookup
     void Prepare(IImmutableTimelineOrdinalIndexBuilder builder, CancellationToken token = default) => Prepare(token);
 }
 
+internal interface ITimelinePrefixPages<TValue>
+{
+    bool BaseStartsAfterPrefix(PersistentTimelineSequence<TValue>.Leaf leaf, long end);
+}
+
 internal sealed partial class PagedTimelineObjectList<T, TValue> where T : class
 {
     private SharedStore? _shared;
@@ -29,8 +34,12 @@ internal sealed partial class PagedTimelineObjectList<T, TValue> where T : class
         PagedTimelineSpatialBlockIndex<TValue> SpatialIndex,
         PagedTimelineSpatialBlockIndex<TValue> OverlayIndex,
         ImmutableDictionary<long, int> DiscoveryCounts,
-        ITimelineOrdinalLookup Ordinals) : ITimelineOrdinalLookup
+        ITimelineOrdinalLookup Ordinals) : ITimelineOrdinalLookup, ITimelinePrefixPages<TValue>
     {
+        public bool BaseStartsAfterPrefix(PersistentTimelineSequence<TValue>.Leaf leaf, long end) =>
+            LeafPages.TryGetValue(leaf, out var page) && page.MinimumStartTick >= end &&
+            ReferenceEquals(page.Values, leaf.BaseValues);
+
         public int Find(MidoraId id) => Ordinals.Find(id);
         public int StructuralDepth => Ordinals.StructuralDepth;
         public void Prepare(CancellationToken token = default) => Ordinals.Prepare(token);

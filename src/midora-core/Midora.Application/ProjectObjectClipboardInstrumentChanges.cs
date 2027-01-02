@@ -83,12 +83,11 @@ public static partial class ProjectDomainEditCommands
         long firstId = 0;
         using var resultIds = new BoundedEditRecordStore<MidoraId>(scope.Resources);
         var commands = new List<Func<MidoraProject, IProjectEditCommand>>();
-        if (owner.IsDirectMidi) commands.Add(_ => ReserveInstrumentChangeOrders(owner.OwnerId, rows.Select(static value => value.Tick)));
         commands.Add(_ => Command("Append Instrument Change messages", target =>
         {
             firstId = target.NextStableId;
             if (owner.IsDirectMidi)
-                return PrepareBoundedDirectMidiEventAppend(target, owner.OwnerId, start => Direct(start));
+                return PrepareBoundedDirectMidiEventAppend(target, owner.OwnerId, Direct, instrument: true);
             var instrument = FindEventInstrument(target, owner.InstrumentId!.Value);
             var voice = FindSubVoice(instrument, owner.OwnerId);
             var stamp = ProjectTimelineOwnerSourceStamp.Capture(instrument, voice);

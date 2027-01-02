@@ -18,7 +18,12 @@ public sealed class TimelineReadOnlySortedStore<T> : IDisposable where T : unman
     public static TimelineReadOnlySortedStore<T> Create(IEnumerable<T> values, IComparer<T> comparer,
         CancellationToken cancellationToken = default)
     {
-        BoundedEditResources resources = new();
+        return Create(values, comparer, new BoundedEditResources(), cancellationToken);
+    }
+
+    internal static TimelineReadOnlySortedStore<T> Create(IEnumerable<T> values, IComparer<T> comparer,
+        BoundedEditResources resources, CancellationToken cancellationToken)
+    {
         var store = BoundedEditSort.Sort(values, comparer, resources, cancellationToken);
         try
         {

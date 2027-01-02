@@ -1,6 +1,8 @@
 using System.IO;
 using Midora.Application;
 using Midora.Application.MusicClipboard;
+using Midora.Domain;
+using static Midora.Application.ProjectDomainEditCommands;
 using Xunit;
 
 namespace Midora.Desktop.Tests;
@@ -128,6 +130,52 @@ public sealed class EditingFeedbackTests
         session.CompleteTask(second, "Failed", "Cannot apply");
         Assert.False(session.IsMainWindowTaskLocked);
         Assert.True(session.StatusMessageIsError);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MidiOrderFeedbackOnlyForPublishedChanges(bool staged)
+    {
+        await using var session = new DesktopSessionController(ApplicationPreferences.Default);
+        await session.CreateProjectAsync(new NewProjectCreationRequest
+            { ProjectName = "Order feedback", PersistenceMode = NewProjectPersistenceMode.CreateUnsaved });
+        Assert.False(session.HasEnabledSoundFonts);
+        var project = session.Project!;
+        session.Execute(CreatePureMidiTrackWithNewRoot("MIDI"));
+        session.Execute(CreateMidiSegment(project.PureMidiTracks.Single().Id, 0, 1920));
+        var segment = project.PureMidiTracks.Single().Segments.Single();
+        // Legacy attack before another key's release: no safe slot for CC64.
+        foreach (long tick in new long[] { 192, 768 })
+        {
+            segment.Notes.Add(new(project) { StartTick = tick, LengthTicks = 48, Key = 61,
+                NoteOnVelocity = 100, NoteOnOrder = 1, NoteOffOrder = 3 });
+            segment.Notes.Add(new(project) { StartTick = tick - 1, LengthTicks = 1, Key = 62,
+                NoteOnVelocity = 100, NoteOnOrder = 0, NoteOffOrder = 2 });
+        }
+        var workspace = session.OpenSegment(segment.Id);
+        var warnings = new List<string>();
+        session.MidiPlacementWarning += warnings.Add;
+        IProjectEditCommand Draw() => UpsertDirectMidiEventPoints(segment.Id, DirectMidiChannelEventKind.ControlChange,
+            64, [new(192, 64, 127), new(768, 64, 0)]);
+        using (session.Document!.PrepareEdit(Draw())) { }
+        Assert.Empty(warnings);
+        Assert.Empty(segment.ChannelEvents);
+        if (staged)
+        {
+            using var edit = session.Document.PrepareEdit(Draw());
+            Assert.Empty(warnings);
+            session.ExecutePreparedPreservingWorkspaceSelection(edit, workspace);
+        }
+        else session.Execute(Draw());
+        var warning = Assert.Single(warnings);
+        Assert.Contains("2 position", warning);
+        Assert.Contains("tick 192", warning);
+        Assert.Contains("tick 768", warning);
+        session.Undo();
+        Assert.Single(warnings);
+        session.Redo();
+        Assert.Equal([warning, warning], warnings);
     }
 
     [Fact]

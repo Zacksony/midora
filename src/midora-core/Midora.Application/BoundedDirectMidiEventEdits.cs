@@ -6,7 +6,8 @@ public static partial class ProjectDomainEditCommands
 {
     private readonly record struct BoundedDrawEventPoint(long Tick, int Data1, int Data2);
     private static IPreparedProjectEdit PrepareBoundedDirectMidiEventLine(MidoraProject project, MidoraId segmentId,
-        DirectMidiChannelEventKind kind, int laneData1, IReadOnlyCollection<DirectMidiEventPointEdit> points)
+        DirectMidiChannelEventKind kind, int laneData1, IReadOnlyCollection<DirectMidiEventPointEdit> points,
+        bool deferToInstrument = false)
     {
         var location = FindMidiSegment(project, segmentId);
         var stamp = ProjectTimelineOwnerSourceStamp.Capture(location.Segment);
@@ -17,14 +18,15 @@ public static partial class ProjectDomainEditCommands
         using var incumbents = BoundedEditSort.Sort(ReadIncumbents(), Comparer<BoundedDirectEventDelta>.Create(static (a, b) =>
         {
             int order = a.Value.Tick.CompareTo(b.Value.Tick);
-            return order != 0 ? order : a.Ordinal.CompareTo(b.Ordinal);
+            return order != 0 ? order : DirectMidiPlacement.CompareEvents(a.Value, b.Value);
         }), scope.Resources, scope.Token);
         int extent = source.FormalExtent;
         long nextId = project.NextStableId;
         using var planStore = BoundedEditSort.Sort(Plan(), BoundedDirectMidiEventSource.OrdinalComparer, scope.Resources, scope.Token);
         using var plan = new BoundedImmutableValueSource<BoundedDirectEventDelta>(planStore);
         return PublishBoundedDirectMidiEvents(project, location, source, plan, scope,
-            BoundedEventCollisionMode.Overwrite, extent: extent, nextStableId: nextId, expectedSourceStamp: stamp);
+            BoundedEventCollisionMode.Draw, extent: extent, nextStableId: nextId, expectedSourceStamp: stamp,
+            preserveExplicitOrder: deferToInstrument);
         IEnumerable<BoundedDirectEventDelta> Plan()
         {
             long previous = -1;
@@ -65,7 +67,7 @@ public static partial class ProjectDomainEditCommands
         }
     }
 
-    private enum BoundedEventCollisionMode { Overwrite, Reject, FormalLatest, None }
+    private enum BoundedEventCollisionMode { Overwrite, Reject, FormalLatest, None, Draw }
     private static int ValidateBoundedDirectEventLane(IReadOnlyList<BoundedDirectEventDelta> values)
     {
         var expected = BoundedDirectMidiEventSource.Key(values[0].Value) with { Tick = 0 };
@@ -74,20 +76,38 @@ public static partial class ProjectDomainEditCommands
                 throw new InvalidOperationException("Selected Direct MIDI Event points must belong to one lane.");
         return expected.Kind == DirectMidiChannelEventKind.PitchBend ? 16383 : 127;
     }
-    private readonly record struct BoundedDirectEventCollision(DirectMidiEventStartKey Key,
-        int Ordinal, bool Edited, long Order, MidoraId Id);
+    // One validated channel selector and kind fit next to the two flags.
+    // Keep the original 40-byte sort row, including the source clock.
+    private readonly struct BoundedDirectEventCollision(
+        DirectMidiEventStartKey key, int ordinal, bool edited, long order, MidoraId id,
+        long sourceTick = 0, bool release = false)
+    {
+        public readonly long SourceTick = sourceTick;
+        public readonly long Order = order;
+        public readonly MidoraId Id = id;
+        private readonly long _tick = key.Tick;
+        public readonly int Ordinal = ordinal;
+        public readonly bool Edited = edited;
+        public readonly bool Release = release;
+        private readonly byte _kind = checked((byte)key.Kind);
+        private readonly byte _selector = checked((byte)key.Data1);
+        public DirectMidiEventStartKey Key => new(_tick, (DirectMidiChannelEventKind)_kind, _selector);
+    }
+
     private static int CompareEventKeys(DirectMidiEventStartKey a, DirectMidiEventStartKey b)
     {
         int tick = a.Tick.CompareTo(b.Tick);
         if (tick != 0) return tick;
-        int kind = a.Kind.CompareTo(b.Kind);
+        int kind = ((int)a.Kind).CompareTo((int)b.Kind);
         return kind != 0 ? kind : a.Data1.CompareTo(b.Data1);
     }
 
     private static IPreparedProjectEdit PrepareBoundedDirectMidiEventAppend(MidoraProject project,
         MidoraId segmentId, Func<long, IEnumerable<DirectMidiChannelEventValue>> createValues,
         IEnumerable<MidoraId>? originalSelection = null, bool preserveRawNotes = false,
-        MusicClipboard.MusicPointPaste? points = null)
+        MusicClipboard.MusicPointPaste? points = null, bool preserveExplicitOrder = false, bool instrument = false,
+        IEnumerable<DirectMidiPlacement.Origin>? origins = null, long? copiedBy = null,
+        int rawVelocityDelta = 0)
     {
         var location = FindMidiSegment(project, segmentId);
         var stamp = ProjectTimelineOwnerSourceStamp.Capture(location.Segment);
@@ -96,20 +116,34 @@ public static partial class ProjectDomainEditCommands
         using var store = new BoundedEditRecordStore<BoundedDirectEventDelta>(scope.Resources);
         long nextId = project.NextStableId;
         int ordinal = source.FormalExtent;
+        bool tieChanged = false;
         foreach (var value in createValues(nextId))
         {
             scope.Token.ThrowIfCancellationRequested();
             if (value.Id.Value != nextId) throw new InvalidOperationException("Direct MIDI append IDs must be consecutive.");
             ValidateDirectMidiEvent(value.Tick, value.Kind, value.Data1, value.Data2);
+            tieChanged |= ChangesClass(value);
             store.Add(new(ordinal++, false, default, value), scope.Token);
             nextId = checked(nextId + 1);
         }
         store.Seal();
         using var plan = new BoundedImmutableValueSource<BoundedDirectEventDelta>(store);
+        // A direct Ctrl-drag shifts every selected value by the same
+        // validated (unclamped) delta. Reuse its sealed plan only when
+        // a raw NoteOn crosses zero. No second ID lookup or copy table.
+        if (tieChanged)
+            origins = plan.Select(d => new DirectMidiPlacement.Origin(
+                checked(d.Value.Tick - copiedBy!.Value), TieChanged: ChangesClass(d.Value)));
         return PublishBoundedDirectMidiEvents(project, location, source, plan, scope,
             BoundedEventCollisionMode.Overwrite, publisher: static ids => ids, extent: ordinal, nextStableId: nextId,
             expectedSourceStamp: stamp, selectionBefore: originalSelection ?? [], preserveRawNotes: preserveRawNotes,
-            appendOnly: true, points: points);
+            appendOnly: true, points: points, preserveExplicitOrder: preserveExplicitOrder, instrument: instrument, origins: origins,
+            fullCopyDelta: plan.Count == source.ChannelEventCount ? copiedBy : null,
+            copyVelocityDelta: copiedBy.HasValue ? rawVelocityDelta : null);
+
+        bool ChangesClass(in DirectMidiChannelEventValue v) =>
+            copiedBy.HasValue && rawVelocityDelta != 0 && v.Kind == DirectMidiChannelEventKind.NoteOn &&
+            (v.Data2 == 0 || v.Data2 == rawVelocityDelta);
     }
 
     private static IPreparedProjectEdit PrepareBoundedDirectMidiEventTransform(MidoraProject project,
@@ -177,8 +211,12 @@ public static partial class ProjectDomainEditCommands
         BoundedEventCollisionMode mode, SelectionPublisher? publisher = null, int? extent = null, long? nextStableId = null,
         ProjectTimelineOwnerSourceStamp? expectedSourceStamp = null, IEnumerable<MidoraId>? selectionBefore = null,
         bool preserveRawNotes = false, bool appendOnly = false, bool allExistingSelected = false,
-        MusicClipboard.MusicPointPaste? points = null)
+        MusicClipboard.MusicPointPaste? points = null, bool preserveExplicitOrder = false, bool instrument = false,
+        DirectMidiPlacement.Pending? pending = null, IEnumerable<DirectMidiPlacement.Origin>? origins = null,
+        long? fullCopyDelta = null, int? copyVelocityDelta = null)
     {
+        bool compareNewcomers = mode == BoundedEventCollisionMode.Overwrite &&
+            (!appendOnly || copyVelocityDelta.HasValue);
         var candidateComparer = Comparer<BoundedDirectEventCollision>.Create((a, b) =>
         {
             int key = CompareEventKeys(a.Key, b.Key);
@@ -187,6 +225,9 @@ public static partial class ProjectDomainEditCommands
             {
                 int edited = b.Edited.CompareTo(a.Edited);
                 if (edited != 0) return edited;
+                if (compareNewcomers && a.Edited)
+                    return DirectMidiPlacement.CompareSource(b.SourceTick, b.Order, b.Release, b.Id,
+                        a.SourceTick, a.Order, a.Release, a.Id);
                 return b.Ordinal.CompareTo(a.Ordinal);
             }
             int order = b.Order.CompareTo(a.Order);
@@ -199,9 +240,10 @@ public static partial class ProjectDomainEditCommands
             Comparer<int>.Default, scope.Resources, scope.Token,
             scope.ProgressInRange(0.70, 0.025));
         using var patchStore = new BoundedEditRecordStore<BoundedDirectEventDelta>(scope.Resources);
+        using var isolation = new DirectMidiPlacement.Isolation(scope.Resources, planned.Count, fullCopyDelta);
         using var removals = removed.GetEnumerator();
         bool hasRemoval = removals.MoveNext();
-        int patched = 0;
+        int patched = 0, live = source.ChannelEventCount;
         foreach (var item in planned)
         {
             scope.Token.ThrowIfCancellationRequested();
@@ -209,9 +251,13 @@ public static partial class ProjectDomainEditCommands
             {
                 var old = source.GetPhysical(removals.Current);
                 patchStore.Add(new(removals.Current, true, old, old), scope.Token);
+                live--;
                 hasRemoval = removals.MoveNext();
             }
             bool deleted = item.Deleted || hasRemoval && removals.Current == item.Ordinal;
+            if (deleted) { if (item.Ordinal < source.FormalExtent) live--; }
+            else if (item.Ordinal >= source.FormalExtent) live++;
+            if (!preserveExplicitOrder && !deleted) isolation.Observe(item.Original, item.Value);
             if (deleted || item.Value != item.Original) patchStore.Add(item with { Deleted = deleted }, scope.Token);
             if (hasRemoval && removals.Current == item.Ordinal) hasRemoval = removals.MoveNext();
             if ((++patched & 255) == 0)
@@ -221,6 +267,7 @@ public static partial class ProjectDomainEditCommands
         {
             var old = source.GetPhysical(removals.Current);
             patchStore.Add(new(removals.Current, true, old, old), scope.Token);
+            live--;
             hasRemoval = removals.MoveNext();
         }
         patchStore.Seal();
@@ -231,20 +278,32 @@ public static partial class ProjectDomainEditCommands
             return publisher is null ? unchanged : PublishBoundedNoteSelection(unchanged,
                 selectionBefore ?? planned.Select(static value => value.Value.Id), planned.Select(static value => value.Value.Id), publisher, scope);
         }
-        using var patch = new BoundedImmutableValueSource<BoundedDirectEventDelta>(patchStore);
+        using var raw = new BoundedImmutableValueSource<BoundedDirectEventDelta>(patchStore);
+        preserveExplicitOrder |= pending is not null || isolation.CanSkip(live,
+            location.Segment.Notes.Count != 0 || location.Segment.OpaqueEvents.Count != 0);
+        isolation.Dispose();
+        BoundedImmutableValueSource<BoundedDirectEventDelta>? ordered = null;
+        preserveExplicitOrder = preserveExplicitOrder || !instrument && DirectMidiPlacement.TryPlaceEvents(
+            location.Segment, source, raw, scope, out ordered, origins);
+        using var placed = ordered;
+        var patch = placed ?? raw;
+        if (placed is not null) raw.Dispose();
         scope.Checkpoint(0, 2, TimelineEditPreparationPhase.BuildingResult);
         var revised = source.Apply(patch, scope.Resources, scope.Token, extent);
         scope.Checkpoint(1, 2, TimelineEditPreparationPhase.BuildingResult);
         MidiSegment replacement = new(project, location.Segment.Id)
         {
             ProjectStartTick = location.Segment.ProjectStartTick, ContentOffsetTick = location.Segment.ContentOffsetTick,
-            LengthTicks = location.Segment.LengthTicks
+            LengthTicks = location.Segment.LengthTicks, InstrumentChanges = location.Segment.InstrumentChanges
         };
         replacement.ChannelEvents.AdoptContentSource(revised, checked(location.Segment.ChannelEvents.Generation + 1));
         location.Segment.Notes.CloneTo(replacement.Notes, scope.Token);
         location.Segment.OpaqueEvents.CloneTo(replacement.OpaqueEvents, scope.Token);
+        pending?.Append(DirectMidiPlacement.EventArrivals(patch, replacement, false));
         var changes = PureMidiTrackChange(location.Track.Id);
-        ProjectTimelineOwnerChangeSetBuilder.AddDirectEventPatch(changes, location.Segment, replacement, source, patch);
+        replacement = DirectMidiPlacement.Arrange(project, location.Segment, replacement, changes, scope,
+            preserveExplicitOrder ? [] : DirectMidiPlacement.EventArrivals(patch, replacement, false, instrument: instrument, origins: origins),
+            eventPatch: patch);
         points?.Detached(location.Segment.InstrumentChanges.Count - replacement.InstrumentChanges.Count);
         var prepared = ProjectTimelineOwnerRootReplacement.PrepareDirectMidiSegment(project, location.Track,
             location.Segment, replacement, changes, nextStableId.HasValue ? project.NextStableId : null, nextStableId,
@@ -255,14 +314,30 @@ public static partial class ProjectDomainEditCommands
             DirectSelectionSurvivors(planned, removed, scope.Token,
                 static item => (item.Ordinal, item.Deleted, item.Value.Id)), publisher, scope);
 
-        IEnumerable<BoundedDirectEventCollision> Targets() => planned.Where(value => !value.Deleted &&
-            (!preserveRawNotes || value.Value.Kind is not (DirectMidiChannelEventKind.NoteOn or DirectMidiChannelEventKind.NoteOff)))
-            .Select(static value => new BoundedDirectEventCollision(BoundedDirectMidiEventSource.Key(value.Value),
-                value.Ordinal, true, value.Value.Order, value.Value.Id));
+        IEnumerable<BoundedDirectEventCollision> Targets()
+        {
+            foreach (var d in planned)
+            {
+                scope.Token.ThrowIfCancellationRequested();
+                var value = d.Value;
+                if (d.Deleted || preserveRawNotes &&
+                    value.Kind is DirectMidiChannelEventKind.NoteOn or DirectMidiChannelEventKind.NoteOff) continue;
+                var key = BoundedDirectMidiEventSource.Key(value);
+                bool created = d.Original.Id == default;
+                bool edited = mode != BoundedEventCollisionMode.Overwrite || created ||
+                    BoundedDirectMidiEventSource.Key(d.Original) != key;
+                var original = compareNewcomers && !created ? d.Original : value;
+                // A copy has one common Tick offset, and copy slots are assigned
+                // by source ID. Undo any velocity shift for the original tie.
+                bool release = copyVelocityDelta is int delta && value.Kind == DirectMidiChannelEventKind.NoteOn
+                    ? value.Data2 == delta : DirectMidiPlacement.Item.IsRawOff(original);
+                yield return new(key, d.Ordinal, edited, original.Order, original.Id, original.Tick, release);
+            }
+        }
 
-        // Appending never updates an existing slot. For each key the largest
-        // planned ordinal wins, and ALL previous occupants lose. Resolve once
-        // per distinct key; keep the same candidate limit as the merged sort.
+        // Appending never updates an existing slot. The first sorted candidate
+        // wins (source execution for direct copies, iteration for generation).
+        // Resolve once per key, with the candidate limit of the merged sort.
         IEnumerable<int> AppendLosers()
         {
             using var targets = BoundedEditSort.Sort(Targets(), candidateComparer, scope.Resources, scope.Token,
@@ -348,12 +423,14 @@ public static partial class ProjectDomainEditCommands
         IEnumerable<int> Removed(BoundedEditRecordStore<BoundedDirectEventCollision> candidates)
         {
             DirectMidiEventStartKey? previous = null;
+            bool changedTarget = false;
             int examined = 0;
             foreach (var item in candidates)
             {
                 if ((++examined & 255) == 0)
                     scope.Checkpoint(examined, candidates.Count, TimelineEditPreparationPhase.ResolvingCollisions, 0.675, 0.025);
-                if (previous == item.Key)
+                if (previous != item.Key) changedTarget = item.Edited;
+                else if (changedTarget || mode != BoundedEventCollisionMode.Overwrite)
                 {
                     if (mode == BoundedEventCollisionMode.Reject)
                         throw new InvalidOperationException("The Direct MIDI Event transform would create overlapping points.");

@@ -800,10 +800,15 @@ public static partial class ProjectDomainEditCommands
         {
             MidiSegmentLocation location = FindMidiSegment(project, segmentId);
             ValidateDirectMidiNote(startTick, lengthTicks, key, noteOnVelocity, noteOffVelocity);
-            if (location.Segment.Notes.Count > 4096)
+            if (project.NextStableId == long.MaxValue)
+                throw new OverflowException("No stable ID is available for a MIDI note.");
+            if (DirectMidiPlacement.Large(location.Segment))
                 return PrepareBoundedDirectMidiNoteAppend(project, segmentId, firstId =>
-                    [new DirectMidiNoteValue(new(firstId), startTick, lengthTicks, key, noteOnVelocity,
-                        noteOffVelocity, checked(firstId * 2), checked(firstId * 2 + 1))]);
+                {
+                    long start = DirectMidiPlacement.FreshPairStart(firstId, 1);
+                    return [new DirectMidiNoteValue(new(firstId), startTick, lengthTicks, key, noteOnVelocity,
+                        noteOffVelocity, start, start + 1)];
+                });
             return ResolveTargetedExactDirectMidiCollisions(DeferredCreate(
                 PureMidiTrackChange(location.Track.Id),
                 value =>
@@ -816,7 +821,7 @@ public static partial class ProjectDomainEditCommands
                         NoteOnVelocity = noteOnVelocity,
                         NoteOffVelocity = noteOffVelocity
                     };
-                    note.NoteOnOrder = note.Id.Value * 2;
+                    note.NoteOnOrder = DirectMidiPlacement.FreshPairStart(note.Id.Value, 1);
                     note.NoteOffOrder = checked(note.NoteOnOrder + 1);
                     location.Segment.Notes.Add(note);
                     return note;
@@ -837,9 +842,11 @@ public static partial class ProjectDomainEditCommands
         {
             MidiSegmentLocation location = FindMidiSegment(project, segmentId);
             ValidateDirectMidiEvent(tick, kind, data1, data2);
-            if (location.Segment.ChannelEvents.Count > 4096)
+            ValidateNewPointFootprint(tick);
+            if (DirectMidiPlacement.Large(location.Segment))
                 return PrepareBoundedDirectMidiEventAppend(project, segmentId, firstId =>
-                    [new DirectMidiChannelEventValue(new(firstId), tick, kind, data1, data2, order ?? checked(firstId + 1))]);
+                    [new DirectMidiChannelEventValue(new(firstId), tick, kind, data1, data2, order ?? checked(firstId + 1))],
+                    preserveExplicitOrder: order.HasValue);
             return ResolveTargetedExactDirectMidiCollisions(DeferredCreate(
                 PureMidiTrackChange(location.Track.Id),
                 value =>
@@ -860,7 +867,7 @@ public static partial class ProjectDomainEditCommands
                     location.Segment.ChannelEvents,
                     directEvent,
                     "Direct MIDI Event")),
-                eventTargets: [new(location.Segment, tick, kind, data1)]);
+                eventTargets: [new(location.Segment, tick, kind, data1, PreserveExplicitOrder: order.HasValue)]);
         });
 
     private static MidiChannelRoot FindMidiChannelRoot(MidoraProject project, MidoraId rootId) =>
@@ -967,6 +974,12 @@ public static partial class ProjectDomainEditCommands
         if (key is < 0 or > 127) throw new ArgumentOutOfRangeException(nameof(key));
         if (noteOnVelocity is < 1 or > 127) throw new ArgumentOutOfRangeException(nameof(noteOnVelocity));
         if (noteOffVelocity is < 0 or > 127) throw new ArgumentOutOfRangeException(nameof(noteOffVelocity));
+    }
+
+    private static void ValidateNewPointFootprint(long tick)
+    {
+        if (tick == long.MaxValue)
+            throw new InvalidOperationException("A timeline point at Int64.MaxValue has no representable half-open footprint.");
     }
 
     internal static void ValidateDirectMidiEvent(

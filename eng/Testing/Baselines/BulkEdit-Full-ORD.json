@@ -1,0 +1,1290 @@
+{
+  "Schema": 1,
+  "Complete": true,
+  "Suite": "Full",
+  "Repeat": 3,
+  "StartedUtc": "2027-01-01T18:25:08.0876255Z",
+  "ParentCommit": "84d27432bdbec59294b51085ab5311e65f5a8114",
+  "Source": "ORD0-4 working tree; Release",
+  "SDK": "10.0.404",
+  "Runtime": "10.0.16",
+  "OS": "Microsoft Windows NT 10.0.26200.0",
+  "Processor": "Intel64 Family 6 Model 165 Stepping 2, GenuineIntel",
+  "LogicalCores": 12,
+  "ProbeSha256": "392A6D8A69B16FB073247A131D67F3DB7B3712807A8232DCA423677CCB1BC530",
+  "ApplicationSha256": "184541FE73E74FAE2E7CDAA80A7CCD3524D39AB97D521EE708B3E6E90145FDCD",
+  "Runs": [
+    {
+      "Round": 1,
+      "Group": "P3",
+      "Count": 1000000,
+      "Cases": [
+        "warm-note:quant",
+        "warm-cc:quant",
+        "note:quant",
+        "cc:quant",
+        "note:human",
+        "cc:collapse"
+      ],
+      "Tree": {
+        "samples": 515,
+        "peakWorking": 1140817920,
+        "peakPrivate": 1096728576,
+        "minAvailable": 16567468032,
+        "handles": 584,
+        "threads": 36,
+        "audioWorkers": 0
+      },
+      "Participants": [
+        {
+          "Fixtures": 6,
+          "LiveProjects": 0,
+          "LiveSessions": 0,
+          "LiveDocuments": 0,
+          "NaturalEditCacheBytes": 0,
+          "RetainedEditCacheBytes": 0,
+          "NaturalManagedBytes": 979495176,
+          "NaturalPrivateBytes": 1082867712,
+          "NaturalCommittedBytes": 1050316800,
+          "RetainedManagedBytes": 123615736,
+          "RetainedCommittedBytes": 980799488,
+          "RetainedPrivateBytes": 1013039104
+        }
+      ],
+      "WallMs": 31489.7364,
+      "Rows": [
+        {"Name":"note:quant","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"7404eb04f9f168c456eb045cca4e40a08cbf91b285862dca2498bba25d528ae4","DoneMs":6710.0926,"PreparationMs":6710.0385,"UndoMs":0.0089,"RedoMs":0.0048,"Allocated":444201120,"PeakWorkingBytes":6792848,"PeakResidentBytes":67102720,"PeakSpillBytes":479577360,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:quant","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"1f017dddc946604f31676cd977b796c74935b8a3580d16c614ad58beb553ccfe","DoneMs":3227.6687,"PreparationMs":3227.625,"UndoMs":0.0923,"RedoMs":0.0181,"Allocated":261748952,"PeakWorkingBytes":8650752,"PeakResidentBytes":67106472,"PeakSpillBytes":426239040,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:human","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"6bf356c93c90debf0c25d54a48d2eb2b823498b93eb3895fea6c98d9303fa966","DoneMs":6533.1164,"PreparationMs":6532.9663,"UndoMs":0.0083,"RedoMs":0.0032,"Allocated":517486536,"PeakWorkingBytes":6796152,"PeakResidentBytes":67102720,"PeakSpillBytes":607031120,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:collapse","Count":1000000,"Result":500000,"Selected":500000,"Hash":"63c385eddfbcfc6641ba671a6fdf520fde6496461ad0e2c3b4fa3d72d2609ed2","DoneMs":3706.7005,"PreparationMs":3706.6522,"UndoMs":0.0093,"RedoMs":0.006,"Allocated":262811928,"PeakWorkingBytes":8650752,"PeakResidentBytes":67104384,"PeakSpillBytes":512897920,"PeakBorrowedPayloadBytes":0}
+      ]
+    },
+    {
+      "Round": 1,
+      "Group": "P4",
+      "Count": 1000000,
+      "Cases": [
+        "warm-note:split",
+        "note:split"
+      ],
+      "Tree": {
+        "samples": 325,
+        "peakWorking": 708481024,
+        "peakPrivate": 668545024,
+        "minAvailable": 16970043392,
+        "handles": 613,
+        "threads": 35,
+        "audioWorkers": 0
+      },
+      "Participants": [
+        {
+          "Fixtures": 2,
+          "LiveProjects": 0,
+          "LiveSessions": 0,
+          "LiveDocuments": 0,
+          "NaturalEditCacheBytes": 0,
+          "RetainedEditCacheBytes": 0,
+          "NaturalManagedBytes": 619237952,
+          "NaturalPrivateBytes": 656539648,
+          "NaturalCommittedBytes": 418852864,
+          "RetainedManagedBytes": 91917464,
+          "RetainedCommittedBytes": 548671488,
+          "RetainedPrivateBytes": 569827328
+        }
+      ],
+      "WallMs": 20088.5437,
+      "Rows": [
+        {"Name":"note:split","Count":1000000,"Result":2000000,"Selected":2000000,"Hash":"3179f696be1cc2927347b8dacf26520591478a873752f8c5bda46ab502a64997","DoneMs":14499.5512,"PreparationMs":14499.4595,"UndoMs":0.0383,"RedoMs":0.016,"Allocated":407809848,"PeakWorkingBytes":11796480,"PeakResidentBytes":67107304,"PeakSpillBytes":1492892672,"PeakBorrowedPayloadBytes":0}
+      ]
+    },
+    {
+      "Round": 1,
+      "Group": "P5",
+      "Count": 1000000,
+      "Cases": [
+        "warm-note:move",
+        "warm-cc:move",
+        "note:move",
+        "cc:move",
+        "note:right",
+        "note:props",
+        "cc:props",
+        "note:flip",
+        "note:delete",
+        "cc:delete",
+        "note:join"
+      ],
+      "Tree": {
+        "samples": 1335,
+        "peakWorking": 1437904896,
+        "peakPrivate": 1410715648,
+        "minAvailable": 16646156288,
+        "handles": 591,
+        "threads": 35,
+        "audioWorkers": 0
+      },
+      "Participants": [
+        {
+          "Fixtures": 11,
+          "LiveProjects": 0,
+          "LiveSessions": 0,
+          "LiveDocuments": 0,
+          "NaturalEditCacheBytes": 0,
+          "RetainedEditCacheBytes": 0,
+          "NaturalManagedBytes": 269358936,
+          "NaturalPrivateBytes": 935456768,
+          "NaturalCommittedBytes": 906600448,
+          "RetainedManagedBytes": 107612256,
+          "RetainedCommittedBytes": 905482240,
+          "RetainedPrivateBytes": 934072320
+        }
+      ],
+      "WallMs": 80008.0608,
+      "Rows": [
+        {"Name":"note:move","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"c339934d742e29be7962de6d76f7b540a34129412ecb0b5187ca8a4b5957dff2","DoneMs":9787.3334,"PreparationMs":9787.2621,"UndoMs":0.0112,"RedoMs":0.0097,"Allocated":531641056,"PeakWorkingBytes":6797440,"PeakResidentBytes":67104768,"PeakSpillBytes":684902912,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:move","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"8470c484e432f83b717fd3b2f346aee0fe2adc623a28e2c5bad18d2976ff9738","DoneMs":4042.0116,"PreparationMs":4041.8507,"UndoMs":0.017,"RedoMs":0.0111,"Allocated":260916200,"PeakWorkingBytes":8650752,"PeakResidentBytes":67107840,"PeakSpillBytes":556892160,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:right","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"3ce81f340f25df0cd0affe1e01312a9e13d62dd29098e19b35dfbbb7419e5484","DoneMs":7409.475,"PreparationMs":7409.4257,"UndoMs":0.0123,"RedoMs":0.0075,"Allocated":301612696,"PeakWorkingBytes":6797440,"PeakResidentBytes":67104768,"PeakSpillBytes":684902912,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:props","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"c1e83e048c879db8ea25cd8c8603244cfe30f0a8eff620dde8bebee794bf1ec6","DoneMs":7104.2426,"PreparationMs":7104.1874,"UndoMs":0.0137,"RedoMs":0.0857,"Allocated":294204224,"PeakWorkingBytes":6797440,"PeakResidentBytes":67104768,"PeakSpillBytes":660889088,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:props","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"1c34ee172fd196deaa78544e3431e2ea33e006e41550fe6c0f49cc6ee2eab129","DoneMs":3387.5708,"PreparationMs":3387.5135,"UndoMs":0.0069,"RedoMs":0.0093,"Allocated":260370664,"PeakWorkingBytes":8650752,"PeakResidentBytes":67107840,"PeakSpillBytes":508878336,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:flip","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"adb558e5c416cb40169c29157070a029a029b7e47a7eb13dbbf0123232cadfde","DoneMs":8679.5544,"PreparationMs":8679.4444,"UndoMs":0.0069,"RedoMs":0.0063,"Allocated":531557888,"PeakWorkingBytes":6797440,"PeakResidentBytes":67104768,"PeakSpillBytes":708902912,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:delete","Count":1000000,"Result":0,"Selected":-1,"Hash":"10d3cc45b558cb4c3dcf12d84489be0b851bd863e694cfb6afd4d82c88ed3269","DoneMs":4495.5631,"PreparationMs":4495.5089,"UndoMs":0.009,"RedoMs":0.0045,"Allocated":237524560,"PeakWorkingBytes":6782976,"PeakResidentBytes":67105792,"PeakSpillBytes":448902912,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:delete","Count":1000000,"Result":0,"Selected":-1,"Hash":"9a501eaa322a31185dbe8245a9f85fb1d642c416977b5bd64d835d501a33d384","DoneMs":3321.1457,"PreparationMs":3321.0372,"UndoMs":0.0142,"RedoMs":0.0046,"Allocated":246439600,"PeakWorkingBytes":8650752,"PeakResidentBytes":67107840,"PeakSpillBytes":400892160,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:join","Count":1000000,"Result":500000,"Selected":500000,"Hash":"dca4b956de5763ce6eb67e1945e2ea8e99e03d42d29737efffc5a631df94be39","DoneMs":10067.456,"PreparationMs":10067.2794,"UndoMs":0.1308,"RedoMs":0.0109,"Allocated":524580800,"PeakWorkingBytes":12302616,"PeakResidentBytes":67108864,"PeakSpillBytes":1102916736,"PeakBorrowedPayloadBytes":0}
+      ]
+    },
+    {
+      "Round": 1,
+      "Group": "CC",
+      "Count": 1000000,
+      "Cases": [
+        "warm-cc:cross",
+        "cc:cross",
+        "cc:crossreplace",
+        "cc:crosscut",
+        "cc:same",
+        "cc:local"
+      ],
+      "Tree": {
+        "samples": 873,
+        "peakWorking": 1419141120,
+        "peakPrivate": 1388494848,
+        "minAvailable": 18847883264,
+        "handles": 868,
+        "threads": 51,
+        "audioWorkers": 0
+      },
+      "Participants": [
+        {
+          "Fixtures": 6,
+          "LiveProjects": 0,
+          "LiveSessions": 0,
+          "LiveDocuments": 0,
+          "NaturalEditCacheBytes": 0,
+          "RetainedEditCacheBytes": 0,
+          "NaturalManagedBytes": 957636936,
+          "NaturalPrivateBytes": 989204480,
+          "NaturalCommittedBytes": 866205696,
+          "RetainedManagedBytes": 78385152,
+          "RetainedCommittedBytes": 873066496,
+          "RetainedPrivateBytes": 898228224
+        },
+        {
+          "Fixtures": 4,
+          "LiveProjects": 0,
+          "LiveSessions": 0,
+          "LiveDocuments": 0,
+          "NaturalEditCacheBytes": 0,
+          "RetainedEditCacheBytes": 0,
+          "NaturalManagedBytes": 105149384,
+          "NaturalPrivateBytes": 331702272,
+          "NaturalCommittedBytes": 303972352,
+          "RetainedManagedBytes": 17903432,
+          "RetainedCommittedBytes": 294240256,
+          "RetainedPrivateBytes": 309866496
+        }
+      ],
+      "WallMs": 49492.6303,
+      "Rows": [
+        {"Name":"cc:cross","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"8e5dccd5ede58120f5ce679ab9eab89d0a6737cfa6c4a994912501fa143bf7ca","DoneMs":1714.3127,"PreparationMs":0,"UndoMs":0,"RedoMs":0,"Allocated":207474440,"PeakWorkingBytes":6455296,"PeakResidentBytes":66920448,"PeakSpillBytes":61079552,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:receive","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"618da232b88e56ba7253cab5f9ee9cca70da162b7816487dbe82b811ab7800f5","DoneMs":3776.8981,"PreparationMs":3776.8064,"UndoMs":0.0345,"RedoMs":0.0064,"Allocated":87381384,"PeakWorkingBytes":4292864,"PeakResidentBytes":67083264,"PeakSpillBytes":364973056,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:crossreplace","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"8e5dccd5ede58120f5ce679ab9eab89d0a6737cfa6c4a994912501fa143bf7ca","DoneMs":1597.4485,"PreparationMs":0,"UndoMs":0,"RedoMs":0,"Allocated":207468208,"PeakWorkingBytes":6455296,"PeakResidentBytes":66920448,"PeakSpillBytes":61079552,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:receivereplace","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"4ae68855d7d8c072cce53fd4c355353439ce55b345a4f98ed8920d21847d6fda","DoneMs":6712.1245,"PreparationMs":6712.0515,"UndoMs":0.0221,"RedoMs":0.0131,"Allocated":180149752,"PeakWorkingBytes":4292864,"PeakResidentBytes":67107584,"PeakSpillBytes":684906240,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:crosscut","Count":1000000,"Result":0,"Selected":-1,"Hash":"44a5f7891570e5631e8c91c85186e6633f4ab5364f644040b2a00126a07985b6","DoneMs":5139.1661,"PreparationMs":0,"UndoMs":0.6686,"RedoMs":0.3449,"Allocated":365251608,"PeakWorkingBytes":8650752,"PeakResidentBytes":67107840,"PeakSpillBytes":464905984,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:receivecut","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"618da232b88e56ba7253cab5f9ee9cca70da162b7816487dbe82b811ab7800f5","DoneMs":3229.9299,"PreparationMs":3229.8606,"UndoMs":0.0479,"RedoMs":0.0096,"Allocated":87367072,"PeakWorkingBytes":4292864,"PeakResidentBytes":67083264,"PeakSpillBytes":364973056,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:same","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"bac64de923970b296479bd475248f97098f3a865f8d1fd0cf56d134c2fdc3236","DoneMs":3658.8983,"PreparationMs":3658.5669,"UndoMs":0.1447,"RedoMs":0.0125,"Allocated":87400424,"PeakWorkingBytes":6455296,"PeakResidentBytes":67083264,"PeakSpillBytes":364973056,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:local","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"bac64de923970b296479bd475248f97098f3a865f8d1fd0cf56d134c2fdc3236","DoneMs":2564.7008,"PreparationMs":2562.4204,"UndoMs":0.3936,"RedoMs":0.0168,"Allocated":86349400,"PeakWorkingBytes":4308288,"PeakResidentBytes":67107840,"PeakSpillBytes":340892160,"PeakBorrowedPayloadBytes":0}
+      ]
+    },
+    {
+      "Round": 1,
+      "Group": "Extras",
+      "Count": 1000000,
+      "Cases": [
+        "warm-note:scale",
+        "warm-cc:scale",
+        "note:scale",
+        "cc:scale",
+        "note:vflip",
+        "note:transpose",
+        "note:left",
+        "note:batch",
+        "cc:batch",
+        "cc:flip",
+        "note:duplicate",
+        "cc:duplicate"
+      ],
+      "Tree": {
+        "samples": 1822,
+        "peakWorking": 1357561856,
+        "peakPrivate": 1304866816,
+        "minAvailable": 18967134208,
+        "handles": 594,
+        "threads": 35,
+        "audioWorkers": 0
+      },
+      "Participants": [
+        {
+          "Fixtures": 12,
+          "LiveProjects": 0,
+          "LiveSessions": 0,
+          "LiveDocuments": 0,
+          "NaturalEditCacheBytes": 0,
+          "RetainedEditCacheBytes": 0,
+          "NaturalManagedBytes": 387005360,
+          "NaturalPrivateBytes": 1146200064,
+          "NaturalCommittedBytes": 1114652672,
+          "RetainedManagedBytes": 115050736,
+          "RetainedCommittedBytes": 1114296320,
+          "RetainedPrivateBytes": 1145806848
+        }
+      ],
+      "WallMs": 90440.2263,
+      "Rows": [
+        {"Name":"note:scale","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"812ca6f79a282f0883a461865968b19c81751984753c4823aa9b8500dfa73257","DoneMs":9581.2798,"PreparationMs":9581.2128,"UndoMs":0.0117,"RedoMs":0.0056,"Allocated":588905592,"PeakWorkingBytes":6797440,"PeakResidentBytes":67104768,"PeakSpillBytes":708652904,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:scale","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"1f314f1add34975d031a6d23f9c0e3af4f74ff5b5c20412a8153d9792eb6b255","DoneMs":3806.75,"PreparationMs":3806.6321,"UndoMs":0.0147,"RedoMs":0.0085,"Allocated":262001088,"PeakWorkingBytes":8650752,"PeakResidentBytes":67107816,"PeakSpillBytes":568891776,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:vflip","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"bf8548cd0a446f77ba071c006ff29d6dce8c6e70fa67489eb5dfbce1232431b5","DoneMs":7665.6023,"PreparationMs":7665.5462,"UndoMs":0.0092,"RedoMs":0.0117,"Allocated":531563840,"PeakWorkingBytes":6797440,"PeakResidentBytes":67104768,"PeakSpillBytes":708902912,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:transpose","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"166eda9d6e773a0b64a3e29906f75908439a60d6b603a219964de38f0ed27013","DoneMs":7708.4475,"PreparationMs":7708.3901,"UndoMs":0.0139,"RedoMs":0.1117,"Allocated":531566368,"PeakWorkingBytes":6797440,"PeakResidentBytes":67104768,"PeakSpillBytes":708902912,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:left","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"e79b5ef206a7d6480828508b7dc728cf0af5d6a782103178afe0fc3904f8e533","DoneMs":7527.6916,"PreparationMs":7527.6227,"UndoMs":0.0117,"RedoMs":0.0151,"Allocated":531545288,"PeakWorkingBytes":6797440,"PeakResidentBytes":67104768,"PeakSpillBytes":684902912,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:batch","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"1ead84189f1e98b4a13f652488962049a30153cfdff7b0a7375f1b6f35303f44","DoneMs":6820.1975,"PreparationMs":6820.1379,"UndoMs":0.0125,"RedoMs":0.0081,"Allocated":462214792,"PeakWorkingBytes":6797440,"PeakResidentBytes":67104768,"PeakSpillBytes":660889088,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:batch","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"18c3f5f6dab637527ed38164237c01ca7097e565695dd2ca4c77a0c2aa243111","DoneMs":3652.7024,"PreparationMs":3652.6612,"UndoMs":0.0089,"RedoMs":0.0066,"Allocated":365845416,"PeakWorkingBytes":8650752,"PeakResidentBytes":67107840,"PeakSpillBytes":508878336,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:flip","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"232bde17509bcf87aa1b2a4ee40314ffd2f24198377e36072eb5d0feaac80d96","DoneMs":4945.4122,"PreparationMs":4945.2938,"UndoMs":0.0145,"RedoMs":0.0068,"Allocated":282601784,"PeakWorkingBytes":8650752,"PeakResidentBytes":67107840,"PeakSpillBytes":556892160,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:duplicate","Count":1000000,"Result":2000000,"Selected":1000000,"Hash":"33bc87a5db5df82bfc9687d3ba954bd8d764c9f7663accf9cb2b6e0f7cd83596","DoneMs":7440.8319,"PreparationMs":7440.4637,"UndoMs":0.172,"RedoMs":0.0119,"Allocated":404752128,"PeakWorkingBytes":12288000,"PeakResidentBytes":67105792,"PeakSpillBytes":564978176,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:duplicate","Count":1000000,"Result":2000000,"Selected":1000000,"Hash":"229ba0849ef7d54527d1979fdf6ded08dd7348433f6a35bd706051f19354f2a4","DoneMs":3998.2671,"PreparationMs":3998.2185,"UndoMs":0.0184,"RedoMs":0.014,"Allocated":268244696,"PeakWorkingBytes":9011200,"PeakResidentBytes":67107840,"PeakSpillBytes":308892160,"PeakBorrowedPayloadBytes":0}
+      ]
+    },
+    {
+      "Round": 1,
+      "Group": "P1P2",
+      "Count": 1000000,
+      "Cases": [
+        "warm-note:cross",
+        "note:cross",
+        "note:local",
+        "note:same",
+        "dense-cc:cross",
+        "sparse-cc:cross"
+      ],
+      "Tree": {
+        "samples": 1039,
+        "peakWorking": 1130385408,
+        "peakPrivate": 1059622912,
+        "minAvailable": 19184893952,
+        "handles": 864,
+        "threads": 49,
+        "audioWorkers": 0
+      },
+      "Participants": [
+        {
+          "Fixtures": 6,
+          "LiveProjects": 0,
+          "LiveSessions": 0,
+          "LiveDocuments": 0,
+          "NaturalEditCacheBytes": 0,
+          "RetainedEditCacheBytes": 0,
+          "NaturalManagedBytes": 329533936,
+          "NaturalPrivateBytes": 639524864,
+          "NaturalCommittedBytes": 616947712,
+          "RetainedManagedBytes": 105160544,
+          "RetainedCommittedBytes": 616402944,
+          "RetainedPrivateBytes": 638976000
+        },
+        {
+          "Fixtures": 4,
+          "LiveProjects": 0,
+          "LiveSessions": 0,
+          "LiveDocuments": 0,
+          "NaturalEditCacheBytes": 0,
+          "RetainedEditCacheBytes": 0,
+          "NaturalManagedBytes": 174623264,
+          "NaturalPrivateBytes": 221265920,
+          "NaturalCommittedBytes": 207056896,
+          "RetainedManagedBytes": 1001120,
+          "RetainedCommittedBytes": 174215168,
+          "RetainedPrivateBytes": 188428288
+        }
+      ],
+      "WallMs": 57009.2241,
+      "Rows": [
+        {"Name":"note:cross","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"3e16c1c72d5b5c01246e8461149ef91e18f60367fc4d544e1d031df1067ec5c9","DoneMs":2181.3649,"PreparationMs":0,"UndoMs":0,"RedoMs":0,"Allocated":204844568,"PeakWorkingBytes":6520832,"PeakResidentBytes":66920448,"PeakSpillBytes":61079552,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:receive","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"b202284f4b3fce4fcbd5458da8a94dd0e0443c8ce73e8b37bbb942b9b78a1646","DoneMs":7374.1871,"PreparationMs":7374.0247,"UndoMs":0.0397,"RedoMs":0.0153,"Allocated":168997560,"PeakWorkingBytes":6793352,"PeakResidentBytes":67101184,"PeakSpillBytes":621011456,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:local","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"f2f581945a17aab10650029df9e17d9a796194319c0fef2bd284c7945b1a5885","DoneMs":8603.6615,"PreparationMs":8579.9195,"UndoMs":1.1305,"RedoMs":0.4445,"Allocated":168562504,"PeakWorkingBytes":6793352,"PeakResidentBytes":67105792,"PeakSpillBytes":620978176,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:same","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"f2f581945a17aab10650029df9e17d9a796194319c0fef2bd284c7945b1a5885","DoneMs":6627.7774,"PreparationMs":6627.6008,"UndoMs":0.0235,"RedoMs":0.0058,"Allocated":169014264,"PeakWorkingBytes":6793352,"PeakResidentBytes":67101184,"PeakSpillBytes":621011456,"PeakBorrowedPayloadBytes":0},
+        {"Name":"dense-cc:cross","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"6dba901a9f2a05cc2e575571c7873bd95899acd1d480ce66435d901c8c90a17d","DoneMs":1772.7113,"PreparationMs":0,"UndoMs":0,"RedoMs":0,"Allocated":208188648,"PeakWorkingBytes":6455296,"PeakResidentBytes":66920448,"PeakSpillBytes":61079552,"PeakBorrowedPayloadBytes":0},
+        {"Name":"dense-cc:receive","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"0991b259999eb737e136632f32adbadb76a9ca79d1032b5b92e93b0e2de464a2","DoneMs":4237.4049,"PreparationMs":4237.3412,"UndoMs":0.0207,"RedoMs":0.0105,"Allocated":87344208,"PeakWorkingBytes":4292864,"PeakResidentBytes":67083264,"PeakSpillBytes":340973056,"PeakBorrowedPayloadBytes":0},
+        {"Name":"sparse-cc:cross","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"1db6fbfeec9feb2bed011a71e4e6ee8cade5e298b89b159297a9c7bf5f09ca3b","DoneMs":2131.8261,"PreparationMs":0,"UndoMs":0,"RedoMs":0,"Allocated":208627600,"PeakWorkingBytes":6455296,"PeakResidentBytes":66920448,"PeakSpillBytes":61079552,"PeakBorrowedPayloadBytes":0},
+        {"Name":"sparse-cc:receive","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"770bb6d1ab9fa3afbf94a6b5702dc19a4114803f4f738c0b2a8aa33a38ca101c","DoneMs":3326.1405,"PreparationMs":3326.0704,"UndoMs":0.0134,"RedoMs":0.0064,"Allocated":87381744,"PeakWorkingBytes":4292864,"PeakResidentBytes":67083264,"PeakSpillBytes":364973056,"PeakBorrowedPayloadBytes":0}
+      ]
+    },
+    {
+      "Round": 1,
+      "Group": "Controls",
+      "Count": 1000000,
+      "Cases": [
+        "warm-logical:move",
+        "logical:move",
+        "logical:quant",
+        "parameter:move",
+        "parameter:quant",
+        "template:move",
+        "template:quant",
+        "template-cc:move",
+        "template-cc:quant",
+        "logical:delete",
+        "parameter:delete",
+        "template:delete",
+        "template-cc:delete"
+      ],
+      "Tree": {
+        "samples": 6252,
+        "peakWorking": 3269279744,
+        "peakPrivate": 3278491648,
+        "minAvailable": 17338925056,
+        "handles": 603,
+        "threads": 29,
+        "audioWorkers": 0
+      },
+      "Participants": [
+        {
+          "Fixtures": 13,
+          "LiveProjects": 0,
+          "LiveSessions": 0,
+          "LiveDocuments": 0,
+          "NaturalEditCacheBytes": 0,
+          "RetainedEditCacheBytes": 0,
+          "NaturalManagedBytes": 551780520,
+          "NaturalPrivateBytes": 1665257472,
+          "NaturalCommittedBytes": 1232134144,
+          "RetainedManagedBytes": 58002776,
+          "RetainedCommittedBytes": 605581312,
+          "RetainedPrivateBytes": 1396568064
+        }
+      ],
+      "WallMs": 311221.4327,
+      "Rows": [
+        {"Name":"logical:move","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"0fe771b85cfcfb95b45c695847a70f9658d478c918c3f8757e09941c4e4ae204","DoneMs":13478.515,"PreparationMs":13478.4304,"UndoMs":0.0252,"RedoMs":0.0094,"Allocated":2244531224,"PeakWorkingBytes":8355840,"PeakResidentBytes":67108360,"PeakSpillBytes":268897280,"PeakBorrowedPayloadBytes":0},
+        {"Name":"logical:quant","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"cfddb8e0a4d90af55d176229198b93f4b20cf9c56b060b06c4a440ca09df5f53","DoneMs":14002.373,"PreparationMs":14002.1616,"UndoMs":0.1702,"RedoMs":0.0134,"Allocated":3483298848,"PeakWorkingBytes":8355840,"PeakResidentBytes":67107664,"PeakSpillBytes":228920320,"PeakBorrowedPayloadBytes":0},
+        {"Name":"parameter:move","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"b88250c9e0ad06b5d896bdbf2674214ca6a58a6adfb9431d43fec7c1a14fc743","DoneMs":14965.8429,"PreparationMs":14965.716,"UndoMs":0.1564,"RedoMs":0.0178,"Allocated":2343345864,"PeakWorkingBytes":8388608,"PeakResidentBytes":67108608,"PeakSpillBytes":492891648,"PeakBorrowedPayloadBytes":0},
+        {"Name":"parameter:quant","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"dffe792d358873804511e1ebd835337795c7db1fcbc0d21fc49aa75dab120c80","DoneMs":14663.7548,"PreparationMs":14663.6904,"UndoMs":0.0177,"RedoMs":0.0058,"Allocated":3767005816,"PeakWorkingBytes":8388608,"PeakResidentBytes":67108352,"PeakSpillBytes":452891568,"PeakBorrowedPayloadBytes":0},
+        {"Name":"template:move","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"4e77fac6a15c2b5c733302b21d44fec6cdace4267e2d4887e79afdf749921972","DoneMs":12292.5181,"PreparationMs":12292.3761,"UndoMs":0.1209,"RedoMs":0.0169,"Allocated":2647406192,"PeakWorkingBytes":11698176,"PeakResidentBytes":67106816,"PeakSpillBytes":396893184,"PeakBorrowedPayloadBytes":0},
+        {"Name":"template:quant","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"5208d7d454956d22d9b46875d7bd05923a5ab5a7245652da893c6ce6c1a64827","DoneMs":15192.0332,"PreparationMs":15191.9624,"UndoMs":0.0225,"RedoMs":0.0075,"Allocated":4047613904,"PeakWorkingBytes":11698176,"PeakResidentBytes":67105872,"PeakSpillBytes":340925440,"PeakBorrowedPayloadBytes":0},
+        {"Name":"template-cc:move","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"c3d8f747c863d0f1b5098121ec199f2858fa95f91843f59f88e9d93ba94b13af","DoneMs":14205.1369,"PreparationMs":14205.0792,"UndoMs":0.012,"RedoMs":0.0052,"Allocated":3420391816,"PeakWorkingBytes":13041664,"PeakResidentBytes":67108608,"PeakSpillBytes":956891648,"PeakBorrowedPayloadBytes":0},
+        {"Name":"template-cc:quant","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"fc70cbfd5b11ff8ea7863c70ec7f83adcc989145bbb737035eb5b52ebef37902","DoneMs":13866.7875,"PreparationMs":13866.7056,"UndoMs":0.0132,"RedoMs":0.0037,"Allocated":3410223176,"PeakWorkingBytes":13041664,"PeakResidentBytes":67108352,"PeakSpillBytes":900891536,"PeakBorrowedPayloadBytes":0},
+        {"Name":"logical:delete","Count":1000000,"Result":0,"Selected":-1,"Hash":"020992590f98eaa9ab9e1168e1e80f99c6a432ed0b1ec3c9377f567d4ed10416","DoneMs":8490.7092,"PreparationMs":8490.6565,"UndoMs":0.0077,"RedoMs":0.0058,"Allocated":657078024,"PeakWorkingBytes":3932160,"PeakResidentBytes":67108096,"PeakSpillBytes":144943360,"PeakBorrowedPayloadBytes":0},
+        {"Name":"parameter:delete","Count":1000000,"Result":0,"Selected":0,"Hash":"c71da9d2799b01285bfcb495f25c8be04da6b7f8d191a6878177571415dbd0ae","DoneMs":9548.2155,"PreparationMs":9548.1607,"UndoMs":0.0104,"RedoMs":0.025,"Allocated":766911408,"PeakWorkingBytes":4096000,"PeakResidentBytes":67108352,"PeakSpillBytes":180891648,"PeakBorrowedPayloadBytes":0},
+        {"Name":"template:delete","Count":1000000,"Result":0,"Selected":0,"Hash":"f9a59f73be0978b8173c4f3c89e469c124d30b0b4631741dc0030993c1d3b725","DoneMs":9735.6239,"PreparationMs":9735.5505,"UndoMs":0.0147,"RedoMs":0.0064,"Allocated":876751632,"PeakWorkingBytes":5734400,"PeakResidentBytes":67108352,"PeakSpillBytes":260891648,"PeakBorrowedPayloadBytes":0},
+        {"Name":"template-cc:delete","Count":1000000,"Result":0,"Selected":0,"Hash":"b950c986b5c89c2bf333d400d3bb7dd4422c96e6949f8024449ed51b6ef3b6b4","DoneMs":9484.9242,"PreparationMs":9484.8722,"UndoMs":0.01,"RedoMs":0.0095,"Allocated":1060730744,"PeakWorkingBytes":5734400,"PeakResidentBytes":67108352,"PeakSpillBytes":260891648,"PeakBorrowedPayloadBytes":0}
+      ]
+    },
+    {
+      "Round": 1,
+      "Group": "Partial",
+      "Count": 1000000,
+      "Cases": [
+        "warm-partial-note:move",
+        "warm-partial-cc:move",
+        "partial-note:move",
+        "partial-cc:move",
+        "partial-note:split"
+      ],
+      "Tree": {
+        "samples": 1724,
+        "peakWorking": 1584836608,
+        "peakPrivate": 1541971968,
+        "minAvailable": 18714832896,
+        "handles": 643,
+        "threads": 36,
+        "audioWorkers": 0
+      },
+      "Participants": [
+        {
+          "Fixtures": 5,
+          "LiveProjects": 0,
+          "LiveSessions": 0,
+          "LiveDocuments": 0,
+          "NaturalEditCacheBytes": 0,
+          "RetainedEditCacheBytes": 0,
+          "NaturalManagedBytes": 531914496,
+          "NaturalPrivateBytes": 750551040,
+          "NaturalCommittedBytes": 687104000,
+          "RetainedManagedBytes": 31087064,
+          "RetainedCommittedBytes": 665792512,
+          "RetainedPrivateBytes": 689823744
+        }
+      ],
+      "WallMs": 84396.0699,
+      "Rows": [
+        {"Name":"partial-note:move","Count":1000000,"Result":1500000,"Selected":500000,"Hash":"fe868a09b299fa39015a43568816fb74993bbd72c9dc58a09792c69f3ce0f666","DoneMs":12951.8148,"PreparationMs":12951.7458,"UndoMs":0.0111,"RedoMs":0.0225,"Allocated":2056674840,"PeakWorkingBytes":6796472,"PeakResidentBytes":67108480,"PeakSpillBytes":621930880,"PeakBorrowedPayloadBytes":0},
+        {"Name":"partial-cc:move","Count":1000000,"Result":1500000,"Selected":1000000,"Hash":"efd34a64bbb27e87f31ed5ed86f3572358204a1f956b7576326fa861b95408c9","DoneMs":10357.3258,"PreparationMs":10357.2628,"UndoMs":0.0135,"RedoMs":0.0085,"Allocated":953925184,"PeakWorkingBytes":8650752,"PeakResidentBytes":67099776,"PeakSpillBytes":720904832,"PeakBorrowedPayloadBytes":0},
+        {"Name":"partial-note:split","Count":1000000,"Result":2500000,"Selected":2000000,"Hash":"606b363bb1bcff49a212a857bd00327e8c2e2280bb31da5ee8b5f10663b7590f","DoneMs":40886.8982,"PreparationMs":40886.4033,"UndoMs":0.0151,"RedoMs":0.0081,"Allocated":1863639192,"PeakWorkingBytes":14319616,"PeakResidentBytes":67108584,"PeakSpillBytes":3678891400,"PeakBorrowedPayloadBytes":0}
+      ]
+    },
+    {
+      "Round": 2,
+      "Group": "P3",
+      "Count": 1000000,
+      "Cases": [
+        "warm-note:quant",
+        "warm-cc:quant",
+        "note:quant",
+        "cc:quant",
+        "note:human",
+        "cc:collapse"
+      ],
+      "Tree": {
+        "samples": 669,
+        "peakWorking": 1109319680,
+        "peakPrivate": 1062490112,
+        "minAvailable": 19837972480,
+        "handles": 581,
+        "threads": 35,
+        "audioWorkers": 0
+      },
+      "Participants": [
+        {
+          "Fixtures": 6,
+          "LiveProjects": 0,
+          "LiveSessions": 0,
+          "LiveDocuments": 0,
+          "NaturalEditCacheBytes": 0,
+          "RetainedEditCacheBytes": 0,
+          "NaturalManagedBytes": 949314968,
+          "NaturalPrivateBytes": 1047937024,
+          "NaturalCommittedBytes": 1016766464,
+          "RetainedManagedBytes": 118500624,
+          "RetainedCommittedBytes": 957943808,
+          "RetainedPrivateBytes": 988823552
+        }
+      ],
+      "WallMs": 33135.1924,
+      "Rows": [
+        {"Name":"note:quant","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"7404eb04f9f168c456eb045cca4e40a08cbf91b285862dca2498bba25d528ae4","DoneMs":6961.8468,"PreparationMs":6961.7772,"UndoMs":0.0121,"RedoMs":0.0067,"Allocated":444263976,"PeakWorkingBytes":6792848,"PeakResidentBytes":67102720,"PeakSpillBytes":479577360,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:quant","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"1f017dddc946604f31676cd977b796c74935b8a3580d16c614ad58beb553ccfe","DoneMs":3273.4251,"PreparationMs":3273.367,"UndoMs":0.016,"RedoMs":0.0131,"Allocated":261748976,"PeakWorkingBytes":8650752,"PeakResidentBytes":67106472,"PeakSpillBytes":426239040,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:human","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"6bf356c93c90debf0c25d54a48d2eb2b823498b93eb3895fea6c98d9303fa966","DoneMs":6540.7773,"PreparationMs":6540.7161,"UndoMs":0.0136,"RedoMs":0.0051,"Allocated":517487224,"PeakWorkingBytes":6796152,"PeakResidentBytes":67102720,"PeakSpillBytes":607031120,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:collapse","Count":1000000,"Result":500000,"Selected":500000,"Hash":"63c385eddfbcfc6641ba671a6fdf520fde6496461ad0e2c3b4fa3d72d2609ed2","DoneMs":3881.5551,"PreparationMs":3881.504,"UndoMs":0.0141,"RedoMs":0.0091,"Allocated":262812024,"PeakWorkingBytes":8650752,"PeakResidentBytes":67104384,"PeakSpillBytes":512897920,"PeakBorrowedPayloadBytes":0}
+      ]
+    },
+    {
+      "Round": 2,
+      "Group": "P4",
+      "Count": 1000000,
+      "Cases": [
+        "warm-note:split",
+        "note:split"
+      ],
+      "Tree": {
+        "samples": 417,
+        "peakWorking": 704794624,
+        "peakPrivate": 663797760,
+        "minAvailable": 19843547136,
+        "handles": 613,
+        "threads": 35,
+        "audioWorkers": 0
+      },
+      "Participants": [
+        {
+          "Fixtures": 2,
+          "LiveProjects": 0,
+          "LiveSessions": 0,
+          "LiveDocuments": 0,
+          "NaturalEditCacheBytes": 0,
+          "RetainedEditCacheBytes": 0,
+          "NaturalManagedBytes": 614187776,
+          "NaturalPrivateBytes": 650985472,
+          "NaturalCommittedBytes": 413622272,
+          "RetainedManagedBytes": 86868320,
+          "RetainedCommittedBytes": 537784320,
+          "RetainedPrivateBytes": 558489600
+        }
+      ],
+      "WallMs": 20540.8345,
+      "Rows": [
+        {"Name":"note:split","Count":1000000,"Result":2000000,"Selected":2000000,"Hash":"3179f696be1cc2927347b8dacf26520591478a873752f8c5bda46ab502a64997","DoneMs":14990.4336,"PreparationMs":14990.3482,"UndoMs":0.0384,"RedoMs":0.0127,"Allocated":407796240,"PeakWorkingBytes":11796480,"PeakResidentBytes":67107304,"PeakSpillBytes":1492892672,"PeakBorrowedPayloadBytes":0}
+      ]
+    },
+    {
+      "Round": 2,
+      "Group": "P5",
+      "Count": 1000000,
+      "Cases": [
+        "warm-note:move",
+        "warm-cc:move",
+        "note:move",
+        "cc:move",
+        "note:right",
+        "note:props",
+        "cc:props",
+        "note:flip",
+        "note:delete",
+        "cc:delete",
+        "note:join"
+      ],
+      "Tree": {
+        "samples": 1505,
+        "peakWorking": 1402728448,
+        "peakPrivate": 1381724160,
+        "minAvailable": 19419586560,
+        "handles": 591,
+        "threads": 35,
+        "audioWorkers": 0
+      },
+      "Participants": [
+        {
+          "Fixtures": 11,
+          "LiveProjects": 0,
+          "LiveSessions": 0,
+          "LiveDocuments": 0,
+          "NaturalEditCacheBytes": 0,
+          "RetainedEditCacheBytes": 0,
+          "NaturalManagedBytes": 668848424,
+          "NaturalPrivateBytes": 844906496,
+          "NaturalCommittedBytes": 765804544,
+          "RetainedManagedBytes": 120085664,
+          "RetainedCommittedBytes": 738545664,
+          "RetainedPrivateBytes": 765603840
+        }
+      ],
+      "WallMs": 73402.494,
+      "Rows": [
+        {"Name":"note:move","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"c339934d742e29be7962de6d76f7b540a34129412ecb0b5187ca8a4b5957dff2","DoneMs":8784.1875,"PreparationMs":8784.1138,"UndoMs":0.0157,"RedoMs":0.0104,"Allocated":531583232,"PeakWorkingBytes":6797440,"PeakResidentBytes":67104768,"PeakSpillBytes":684902912,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:move","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"8470c484e432f83b717fd3b2f346aee0fe2adc623a28e2c5bad18d2976ff9738","DoneMs":3731.328,"PreparationMs":3731.1989,"UndoMs":0.0174,"RedoMs":0.0123,"Allocated":260906352,"PeakWorkingBytes":8650752,"PeakResidentBytes":67107840,"PeakSpillBytes":556892160,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:right","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"3ce81f340f25df0cd0affe1e01312a9e13d62dd29098e19b35dfbbb7419e5484","DoneMs":6551.1167,"PreparationMs":6551.0587,"UndoMs":0.0121,"RedoMs":0.0076,"Allocated":301633104,"PeakWorkingBytes":6797440,"PeakResidentBytes":67104768,"PeakSpillBytes":684902912,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:props","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"c1e83e048c879db8ea25cd8c8603244cfe30f0a8eff620dde8bebee794bf1ec6","DoneMs":6689.2146,"PreparationMs":6689.1623,"UndoMs":0.0571,"RedoMs":0.007,"Allocated":294194832,"PeakWorkingBytes":6797440,"PeakResidentBytes":67104768,"PeakSpillBytes":660889088,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:props","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"1c34ee172fd196deaa78544e3431e2ea33e006e41550fe6c0f49cc6ee2eab129","DoneMs":3177.6117,"PreparationMs":3177.5566,"UndoMs":0.0081,"RedoMs":0.01,"Allocated":260387912,"PeakWorkingBytes":8650752,"PeakResidentBytes":67107840,"PeakSpillBytes":508878336,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:flip","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"adb558e5c416cb40169c29157070a029a029b7e47a7eb13dbbf0123232cadfde","DoneMs":7777.4281,"PreparationMs":7777.3648,"UndoMs":0.0106,"RedoMs":0.0115,"Allocated":531545240,"PeakWorkingBytes":6797440,"PeakResidentBytes":67104768,"PeakSpillBytes":708902912,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:delete","Count":1000000,"Result":0,"Selected":-1,"Hash":"10d3cc45b558cb4c3dcf12d84489be0b851bd863e694cfb6afd4d82c88ed3269","DoneMs":4160.7862,"PreparationMs":4160.7363,"UndoMs":0.0092,"RedoMs":0.004,"Allocated":237535480,"PeakWorkingBytes":6782976,"PeakResidentBytes":67105792,"PeakSpillBytes":448902912,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:delete","Count":1000000,"Result":0,"Selected":-1,"Hash":"9a501eaa322a31185dbe8245a9f85fb1d642c416977b5bd64d835d501a33d384","DoneMs":2882.2385,"PreparationMs":2882.1798,"UndoMs":0.0119,"RedoMs":0.0043,"Allocated":246439504,"PeakWorkingBytes":8650752,"PeakResidentBytes":67107840,"PeakSpillBytes":400892160,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:join","Count":1000000,"Result":500000,"Selected":500000,"Hash":"dca4b956de5763ce6eb67e1945e2ea8e99e03d42d29737efffc5a631df94be39","DoneMs":9503.5558,"PreparationMs":9503.3318,"UndoMs":0.1716,"RedoMs":0.0143,"Allocated":524589192,"PeakWorkingBytes":12302616,"PeakResidentBytes":67108864,"PeakSpillBytes":1102916736,"PeakBorrowedPayloadBytes":0}
+      ]
+    },
+    {
+      "Round": 2,
+      "Group": "CC",
+      "Count": 1000000,
+      "Cases": [
+        "warm-cc:cross",
+        "cc:cross",
+        "cc:crossreplace",
+        "cc:crosscut",
+        "cc:same",
+        "cc:local"
+      ],
+      "Tree": {
+        "samples": 917,
+        "peakWorking": 1409384448,
+        "peakPrivate": 1376768000,
+        "minAvailable": 19734855680,
+        "handles": 873,
+        "threads": 52,
+        "audioWorkers": 0
+      },
+      "Participants": [
+        {
+          "Fixtures": 6,
+          "LiveProjects": 0,
+          "LiveSessions": 0,
+          "LiveDocuments": 0,
+          "NaturalEditCacheBytes": 0,
+          "RetainedEditCacheBytes": 0,
+          "NaturalManagedBytes": 951529792,
+          "NaturalPrivateBytes": 982237184,
+          "NaturalCommittedBytes": 888303616,
+          "RetainedManagedBytes": 72216832,
+          "RetainedCommittedBytes": 871288832,
+          "RetainedPrivateBytes": 895438848
+        },
+        {
+          "Fixtures": 4,
+          "LiveProjects": 0,
+          "LiveSessions": 0,
+          "LiveDocuments": 0,
+          "NaturalEditCacheBytes": 0,
+          "RetainedEditCacheBytes": 0,
+          "NaturalManagedBytes": 114346912,
+          "NaturalPrivateBytes": 336482304,
+          "NaturalCommittedBytes": 308916224,
+          "RetainedManagedBytes": 17249688,
+          "RetainedCommittedBytes": 297381888,
+          "RetainedPrivateBytes": 312582144
+        }
+      ],
+      "WallMs": 48183.3137,
+      "Rows": [
+        {"Name":"cc:cross","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"8e5dccd5ede58120f5ce679ab9eab89d0a6737cfa6c4a994912501fa143bf7ca","DoneMs":1813.4113,"PreparationMs":0,"UndoMs":0,"RedoMs":0,"Allocated":207481968,"PeakWorkingBytes":6455296,"PeakResidentBytes":66920448,"PeakSpillBytes":61079552,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:receive","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"618da232b88e56ba7253cab5f9ee9cca70da162b7816487dbe82b811ab7800f5","DoneMs":3897.4076,"PreparationMs":3897.3188,"UndoMs":0.0354,"RedoMs":0.0088,"Allocated":87381480,"PeakWorkingBytes":4292864,"PeakResidentBytes":67083264,"PeakSpillBytes":364973056,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:crossreplace","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"8e5dccd5ede58120f5ce679ab9eab89d0a6737cfa6c4a994912501fa143bf7ca","DoneMs":1368.7554,"PreparationMs":0,"UndoMs":0,"RedoMs":0,"Allocated":207468208,"PeakWorkingBytes":6455296,"PeakResidentBytes":66920448,"PeakSpillBytes":61079552,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:receivereplace","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"4ae68855d7d8c072cce53fd4c355353439ce55b345a4f98ed8920d21847d6fda","DoneMs":6406.4868,"PreparationMs":6406.4125,"UndoMs":0.0243,"RedoMs":0.015,"Allocated":180147608,"PeakWorkingBytes":4292864,"PeakResidentBytes":67107584,"PeakSpillBytes":684906240,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:crosscut","Count":1000000,"Result":0,"Selected":-1,"Hash":"44a5f7891570e5631e8c91c85186e6633f4ab5364f644040b2a00126a07985b6","DoneMs":5022.7154,"PreparationMs":0,"UndoMs":0.6639,"RedoMs":0.3402,"Allocated":365251608,"PeakWorkingBytes":8650752,"PeakResidentBytes":67107840,"PeakSpillBytes":464905984,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:receivecut","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"618da232b88e56ba7253cab5f9ee9cca70da162b7816487dbe82b811ab7800f5","DoneMs":2920.6204,"PreparationMs":2920.5592,"UndoMs":0.0171,"RedoMs":0.0077,"Allocated":87365800,"PeakWorkingBytes":4292864,"PeakResidentBytes":67083264,"PeakSpillBytes":364973056,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:same","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"bac64de923970b296479bd475248f97098f3a865f8d1fd0cf56d134c2fdc3236","DoneMs":3551.7043,"PreparationMs":3551.2447,"UndoMs":0.1819,"RedoMs":0.0115,"Allocated":87400464,"PeakWorkingBytes":6455296,"PeakResidentBytes":67083264,"PeakSpillBytes":364973056,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:local","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"bac64de923970b296479bd475248f97098f3a865f8d1fd0cf56d134c2fdc3236","DoneMs":2733.2845,"PreparationMs":2731.302,"UndoMs":0.354,"RedoMs":0.0127,"Allocated":86349424,"PeakWorkingBytes":4308288,"PeakResidentBytes":67107840,"PeakSpillBytes":340892160,"PeakBorrowedPayloadBytes":0}
+      ]
+    },
+    {
+      "Round": 2,
+      "Group": "Extras",
+      "Count": 1000000,
+      "Cases": [
+        "warm-note:scale",
+        "warm-cc:scale",
+        "note:scale",
+        "cc:scale",
+        "note:vflip",
+        "note:transpose",
+        "note:left",
+        "note:batch",
+        "cc:batch",
+        "cc:flip",
+        "note:duplicate",
+        "cc:duplicate"
+      ],
+      "Tree": {
+        "samples": 1862,
+        "peakWorking": 1257742336,
+        "peakPrivate": 1239302144,
+        "minAvailable": 19573182464,
+        "handles": 591,
+        "threads": 35,
+        "audioWorkers": 0
+      },
+      "Participants": [
+        {
+          "Fixtures": 12,
+          "LiveProjects": 0,
+          "LiveSessions": 0,
+          "LiveDocuments": 0,
+          "NaturalEditCacheBytes": 0,
+          "RetainedEditCacheBytes": 0,
+          "NaturalManagedBytes": 495316800,
+          "NaturalPrivateBytes": 1019355136,
+          "NaturalCommittedBytes": 897445888,
+          "RetainedManagedBytes": 103614392,
+          "RetainedCommittedBytes": 904470528,
+          "RetainedPrivateBytes": 933859328
+        }
+      ],
+      "WallMs": 90833.0899,
+      "Rows": [
+        {"Name":"note:scale","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"812ca6f79a282f0883a461865968b19c81751984753c4823aa9b8500dfa73257","DoneMs":9683.6858,"PreparationMs":9683.6221,"UndoMs":0.0154,"RedoMs":0.0076,"Allocated":588908752,"PeakWorkingBytes":6797440,"PeakResidentBytes":67104768,"PeakSpillBytes":708652904,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:scale","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"1f314f1add34975d031a6d23f9c0e3af4f74ff5b5c20412a8153d9792eb6b255","DoneMs":3809.5734,"PreparationMs":3809.4579,"UndoMs":0.0131,"RedoMs":0.0056,"Allocated":262001088,"PeakWorkingBytes":8650752,"PeakResidentBytes":67107816,"PeakSpillBytes":568891776,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:vflip","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"bf8548cd0a446f77ba071c006ff29d6dce8c6e70fa67489eb5dfbce1232431b5","DoneMs":7933.4711,"PreparationMs":7933.422,"UndoMs":0.0143,"RedoMs":0.0134,"Allocated":531569912,"PeakWorkingBytes":6797440,"PeakResidentBytes":67104768,"PeakSpillBytes":708902912,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:transpose","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"166eda9d6e773a0b64a3e29906f75908439a60d6b603a219964de38f0ed27013","DoneMs":7547.1692,"PreparationMs":7547.0434,"UndoMs":0.0154,"RedoMs":0.0104,"Allocated":531565712,"PeakWorkingBytes":6797440,"PeakResidentBytes":67104768,"PeakSpillBytes":708902912,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:left","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"e79b5ef206a7d6480828508b7dc728cf0af5d6a782103178afe0fc3904f8e533","DoneMs":7920.3511,"PreparationMs":7920.2667,"UndoMs":0.0081,"RedoMs":0.0106,"Allocated":531552224,"PeakWorkingBytes":6797440,"PeakResidentBytes":67104768,"PeakSpillBytes":684902912,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:batch","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"1ead84189f1e98b4a13f652488962049a30153cfdff7b0a7375f1b6f35303f44","DoneMs":6674.2789,"PreparationMs":6674.231,"UndoMs":0.0126,"RedoMs":0.0067,"Allocated":462225656,"PeakWorkingBytes":6797440,"PeakResidentBytes":67104768,"PeakSpillBytes":660889088,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:batch","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"18c3f5f6dab637527ed38164237c01ca7097e565695dd2ca4c77a0c2aa243111","DoneMs":3480.3273,"PreparationMs":3480.2845,"UndoMs":0.009,"RedoMs":0.0063,"Allocated":365827824,"PeakWorkingBytes":8650752,"PeakResidentBytes":67107840,"PeakSpillBytes":508878336,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:flip","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"232bde17509bcf87aa1b2a4ee40314ffd2f24198377e36072eb5d0feaac80d96","DoneMs":4734.1673,"PreparationMs":4734.1087,"UndoMs":0.0122,"RedoMs":0.0068,"Allocated":282613960,"PeakWorkingBytes":8650752,"PeakResidentBytes":67107840,"PeakSpillBytes":556892160,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:duplicate","Count":1000000,"Result":2000000,"Selected":1000000,"Hash":"33bc87a5db5df82bfc9687d3ba954bd8d764c9f7663accf9cb2b6e0f7cd83596","DoneMs":7518.7142,"PreparationMs":7518.4034,"UndoMs":0.172,"RedoMs":0.0092,"Allocated":404733704,"PeakWorkingBytes":12288000,"PeakResidentBytes":67105792,"PeakSpillBytes":564978176,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:duplicate","Count":1000000,"Result":2000000,"Selected":1000000,"Hash":"229ba0849ef7d54527d1979fdf6ded08dd7348433f6a35bd706051f19354f2a4","DoneMs":3924.1604,"PreparationMs":3924.1147,"UndoMs":0.0165,"RedoMs":0.0167,"Allocated":268237024,"PeakWorkingBytes":9011200,"PeakResidentBytes":67107840,"PeakSpillBytes":308892160,"PeakBorrowedPayloadBytes":0}
+      ]
+    },
+    {
+      "Round": 2,
+      "Group": "P1P2",
+      "Count": 1000000,
+      "Cases": [
+        "warm-note:cross",
+        "note:cross",
+        "note:local",
+        "note:same",
+        "dense-cc:cross",
+        "sparse-cc:cross"
+      ],
+      "Tree": {
+        "samples": 968,
+        "peakWorking": 1311522816,
+        "peakPrivate": 1240788992,
+        "minAvailable": 19890507776,
+        "handles": 864,
+        "threads": 49,
+        "audioWorkers": 0
+      },
+      "Participants": [
+        {
+          "Fixtures": 6,
+          "LiveProjects": 0,
+          "LiveSessions": 0,
+          "LiveDocuments": 0,
+          "NaturalEditCacheBytes": 0,
+          "RetainedEditCacheBytes": 0,
+          "NaturalManagedBytes": 452102360,
+          "NaturalPrivateBytes": 973230080,
+          "NaturalCommittedBytes": 856834048,
+          "RetainedManagedBytes": 105068400,
+          "RetainedCommittedBytes": 885133312,
+          "RetainedPrivateBytes": 909836288
+        },
+        {
+          "Fixtures": 4,
+          "LiveProjects": 0,
+          "LiveSessions": 0,
+          "LiveDocuments": 0,
+          "NaturalEditCacheBytes": 0,
+          "RetainedEditCacheBytes": 0,
+          "NaturalManagedBytes": 174617760,
+          "NaturalPrivateBytes": 220590080,
+          "NaturalCommittedBytes": 206876672,
+          "RetainedManagedBytes": 999336,
+          "RetainedCommittedBytes": 173969408,
+          "RetainedPrivateBytes": 187674624
+        }
+      ],
+      "WallMs": 51056.7064,
+      "Rows": [
+        {"Name":"note:cross","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"3e16c1c72d5b5c01246e8461149ef91e18f60367fc4d544e1d031df1067ec5c9","DoneMs":2038.5554,"PreparationMs":0,"UndoMs":0,"RedoMs":0,"Allocated":204844568,"PeakWorkingBytes":6520832,"PeakResidentBytes":66920448,"PeakSpillBytes":61079552,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:receive","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"b202284f4b3fce4fcbd5458da8a94dd0e0443c8ce73e8b37bbb942b9b78a1646","DoneMs":7872.7436,"PreparationMs":7872.6399,"UndoMs":0.031,"RedoMs":0.0099,"Allocated":168996208,"PeakWorkingBytes":6793352,"PeakResidentBytes":67101184,"PeakSpillBytes":621011456,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:local","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"f2f581945a17aab10650029df9e17d9a796194319c0fef2bd284c7945b1a5885","DoneMs":7753.0137,"PreparationMs":7731.5905,"UndoMs":1.1153,"RedoMs":0.4531,"Allocated":168568960,"PeakWorkingBytes":6793352,"PeakResidentBytes":67105792,"PeakSpillBytes":620978176,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:same","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"f2f581945a17aab10650029df9e17d9a796194319c0fef2bd284c7945b1a5885","DoneMs":5965.7303,"PreparationMs":5965.5345,"UndoMs":0.0235,"RedoMs":0.0072,"Allocated":169022080,"PeakWorkingBytes":6793352,"PeakResidentBytes":67101184,"PeakSpillBytes":621011456,"PeakBorrowedPayloadBytes":0},
+        {"Name":"dense-cc:cross","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"6dba901a9f2a05cc2e575571c7873bd95899acd1d480ce66435d901c8c90a17d","DoneMs":1498.0606,"PreparationMs":0,"UndoMs":0,"RedoMs":0,"Allocated":208188776,"PeakWorkingBytes":6455296,"PeakResidentBytes":66920448,"PeakSpillBytes":61079552,"PeakBorrowedPayloadBytes":0},
+        {"Name":"dense-cc:receive","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"0991b259999eb737e136632f32adbadb76a9ca79d1032b5b92e93b0e2de464a2","DoneMs":3735.0444,"PreparationMs":3734.9781,"UndoMs":0.0185,"RedoMs":0.0101,"Allocated":87344184,"PeakWorkingBytes":4292864,"PeakResidentBytes":67083264,"PeakSpillBytes":340973056,"PeakBorrowedPayloadBytes":0},
+        {"Name":"sparse-cc:cross","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"1db6fbfeec9feb2bed011a71e4e6ee8cade5e298b89b159297a9c7bf5f09ca3b","DoneMs":1674.9711,"PreparationMs":0,"UndoMs":0,"RedoMs":0,"Allocated":208611864,"PeakWorkingBytes":6455296,"PeakResidentBytes":66920448,"PeakSpillBytes":61079552,"PeakBorrowedPayloadBytes":0},
+        {"Name":"sparse-cc:receive","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"770bb6d1ab9fa3afbf94a6b5702dc19a4114803f4f738c0b2a8aa33a38ca101c","DoneMs":2735.175,"PreparationMs":2735.1086,"UndoMs":0.017,"RedoMs":0.0081,"Allocated":87374160,"PeakWorkingBytes":4292864,"PeakResidentBytes":67083264,"PeakSpillBytes":364973056,"PeakBorrowedPayloadBytes":0}
+      ]
+    },
+    {
+      "Round": 2,
+      "Group": "Controls",
+      "Count": 1000000,
+      "Cases": [
+        "warm-logical:move",
+        "logical:move",
+        "logical:quant",
+        "parameter:move",
+        "parameter:quant",
+        "template:move",
+        "template:quant",
+        "template-cc:move",
+        "template-cc:quant",
+        "logical:delete",
+        "parameter:delete",
+        "template:delete",
+        "template-cc:delete"
+      ],
+      "Tree": {
+        "samples": 6189,
+        "peakWorking": 2198872064,
+        "peakPrivate": 2167234560,
+        "minAvailable": 18598531072,
+        "handles": 602,
+        "threads": 28,
+        "audioWorkers": 0
+      },
+      "Participants": [
+        {
+          "Fixtures": 13,
+          "LiveProjects": 0,
+          "LiveSessions": 0,
+          "LiveDocuments": 0,
+          "NaturalEditCacheBytes": 0,
+          "RetainedEditCacheBytes": 0,
+          "NaturalManagedBytes": 383384608,
+          "NaturalPrivateBytes": 806834176,
+          "NaturalCommittedBytes": 712331264,
+          "RetainedManagedBytes": 23450416,
+          "RetainedCommittedBytes": 293392384,
+          "RetainedPrivateBytes": 480366592
+        }
+      ],
+      "WallMs": 298842.6603,
+      "Rows": [
+        {"Name":"logical:move","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"0fe771b85cfcfb95b45c695847a70f9658d478c918c3f8757e09941c4e4ae204","DoneMs":11982.0189,"PreparationMs":11981.9245,"UndoMs":0.0198,"RedoMs":0.0082,"Allocated":2244585008,"PeakWorkingBytes":8355840,"PeakResidentBytes":67108360,"PeakSpillBytes":268897280,"PeakBorrowedPayloadBytes":0},
+        {"Name":"logical:quant","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"cfddb8e0a4d90af55d176229198b93f4b20cf9c56b060b06c4a440ca09df5f53","DoneMs":13795.2449,"PreparationMs":13795.0605,"UndoMs":0.2297,"RedoMs":0.0159,"Allocated":3482325392,"PeakWorkingBytes":8355840,"PeakResidentBytes":67107664,"PeakSpillBytes":228920320,"PeakBorrowedPayloadBytes":0},
+        {"Name":"parameter:move","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"b88250c9e0ad06b5d896bdbf2674214ca6a58a6adfb9431d43fec7c1a14fc743","DoneMs":12462.0657,"PreparationMs":12461.9516,"UndoMs":0.1053,"RedoMs":0.0112,"Allocated":2343345656,"PeakWorkingBytes":8388608,"PeakResidentBytes":67108608,"PeakSpillBytes":492891648,"PeakBorrowedPayloadBytes":0},
+        {"Name":"parameter:quant","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"dffe792d358873804511e1ebd835337795c7db1fcbc0d21fc49aa75dab120c80","DoneMs":13578.6943,"PreparationMs":13578.634,"UndoMs":0.0216,"RedoMs":0.0078,"Allocated":3766994720,"PeakWorkingBytes":8388608,"PeakResidentBytes":67108352,"PeakSpillBytes":452891568,"PeakBorrowedPayloadBytes":0},
+        {"Name":"template:move","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"4e77fac6a15c2b5c733302b21d44fec6cdace4267e2d4887e79afdf749921972","DoneMs":12273.2136,"PreparationMs":12273.0762,"UndoMs":0.0938,"RedoMs":0.0134,"Allocated":2645018504,"PeakWorkingBytes":11698176,"PeakResidentBytes":67106816,"PeakSpillBytes":396893184,"PeakBorrowedPayloadBytes":0},
+        {"Name":"template:quant","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"5208d7d454956d22d9b46875d7bd05923a5ab5a7245652da893c6ce6c1a64827","DoneMs":14132.3295,"PreparationMs":14132.2591,"UndoMs":0.0221,"RedoMs":0.0077,"Allocated":4047614896,"PeakWorkingBytes":11698176,"PeakResidentBytes":67105872,"PeakSpillBytes":340925440,"PeakBorrowedPayloadBytes":0},
+        {"Name":"template-cc:move","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"c3d8f747c863d0f1b5098121ec199f2858fa95f91843f59f88e9d93ba94b13af","DoneMs":15298.9017,"PreparationMs":15298.8444,"UndoMs":0.0139,"RedoMs":0.0058,"Allocated":3420416024,"PeakWorkingBytes":13041664,"PeakResidentBytes":67108608,"PeakSpillBytes":956891648,"PeakBorrowedPayloadBytes":0},
+        {"Name":"template-cc:quant","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"fc70cbfd5b11ff8ea7863c70ec7f83adcc989145bbb737035eb5b52ebef37902","DoneMs":15770.6405,"PreparationMs":15770.5826,"UndoMs":0.0142,"RedoMs":0.0038,"Allocated":3410220040,"PeakWorkingBytes":13041664,"PeakResidentBytes":67108352,"PeakSpillBytes":900891536,"PeakBorrowedPayloadBytes":0},
+        {"Name":"logical:delete","Count":1000000,"Result":0,"Selected":-1,"Hash":"020992590f98eaa9ab9e1168e1e80f99c6a432ed0b1ec3c9377f567d4ed10416","DoneMs":8951.9623,"PreparationMs":8951.9129,"UndoMs":0.0072,"RedoMs":0.0046,"Allocated":657095320,"PeakWorkingBytes":3932160,"PeakResidentBytes":67108096,"PeakSpillBytes":144943360,"PeakBorrowedPayloadBytes":0},
+        {"Name":"parameter:delete","Count":1000000,"Result":0,"Selected":0,"Hash":"c71da9d2799b01285bfcb495f25c8be04da6b7f8d191a6878177571415dbd0ae","DoneMs":9475.0467,"PreparationMs":9474.9938,"UndoMs":0.0104,"RedoMs":0.0153,"Allocated":766935744,"PeakWorkingBytes":4096000,"PeakResidentBytes":67108352,"PeakSpillBytes":180891648,"PeakBorrowedPayloadBytes":0},
+        {"Name":"template:delete","Count":1000000,"Result":0,"Selected":0,"Hash":"f9a59f73be0978b8173c4f3c89e469c124d30b0b4631741dc0030993c1d3b725","DoneMs":10191.8787,"PreparationMs":10191.8181,"UndoMs":0.0142,"RedoMs":0.0078,"Allocated":876756640,"PeakWorkingBytes":5734400,"PeakResidentBytes":67108352,"PeakSpillBytes":260891648,"PeakBorrowedPayloadBytes":0},
+        {"Name":"template-cc:delete","Count":1000000,"Result":0,"Selected":0,"Hash":"b950c986b5c89c2bf333d400d3bb7dd4422c96e6949f8024449ed51b6ef3b6b4","DoneMs":9885.8441,"PreparationMs":9885.785,"UndoMs":0.0102,"RedoMs":0.0139,"Allocated":1060759240,"PeakWorkingBytes":5734400,"PeakResidentBytes":67108352,"PeakSpillBytes":260891648,"PeakBorrowedPayloadBytes":0}
+      ]
+    },
+    {
+      "Round": 2,
+      "Group": "Partial",
+      "Count": 1000000,
+      "Cases": [
+        "warm-partial-note:move",
+        "warm-partial-cc:move",
+        "partial-note:move",
+        "partial-cc:move",
+        "partial-note:split"
+      ],
+      "Tree": {
+        "samples": 1757,
+        "peakWorking": 1270116352,
+        "peakPrivate": 1219665920,
+        "minAvailable": 19383173120,
+        "handles": 647,
+        "threads": 35,
+        "audioWorkers": 0
+      },
+      "Participants": [
+        {
+          "Fixtures": 5,
+          "LiveProjects": 0,
+          "LiveSessions": 0,
+          "LiveDocuments": 0,
+          "NaturalEditCacheBytes": 0,
+          "RetainedEditCacheBytes": 0,
+          "NaturalManagedBytes": 460729936,
+          "NaturalPrivateBytes": 1044684800,
+          "NaturalCommittedBytes": 931291136,
+          "RetainedManagedBytes": 27824416,
+          "RetainedCommittedBytes": 953688064,
+          "RetainedPrivateBytes": 978550784
+        }
+      ],
+      "WallMs": 85985.9907,
+      "Rows": [
+        {"Name":"partial-note:move","Count":1000000,"Result":1500000,"Selected":500000,"Hash":"fe868a09b299fa39015a43568816fb74993bbd72c9dc58a09792c69f3ce0f666","DoneMs":13199.2107,"PreparationMs":13199.1492,"UndoMs":0.012,"RedoMs":0.0064,"Allocated":2056731160,"PeakWorkingBytes":6796472,"PeakResidentBytes":67108480,"PeakSpillBytes":621930880,"PeakBorrowedPayloadBytes":0},
+        {"Name":"partial-cc:move","Count":1000000,"Result":1500000,"Selected":1000000,"Hash":"efd34a64bbb27e87f31ed5ed86f3572358204a1f956b7576326fa861b95408c9","DoneMs":11031.6332,"PreparationMs":11031.564,"UndoMs":0.0129,"RedoMs":0.0102,"Allocated":953939384,"PeakWorkingBytes":8650752,"PeakResidentBytes":67099776,"PeakSpillBytes":720904832,"PeakBorrowedPayloadBytes":0},
+        {"Name":"partial-note:split","Count":1000000,"Result":2500000,"Selected":2000000,"Hash":"606b363bb1bcff49a212a857bd00327e8c2e2280bb31da5ee8b5f10663b7590f","DoneMs":41366.4207,"PreparationMs":41365.8976,"UndoMs":0.0126,"RedoMs":0.0068,"Allocated":1863603400,"PeakWorkingBytes":14319616,"PeakResidentBytes":67108584,"PeakSpillBytes":3678891400,"PeakBorrowedPayloadBytes":0}
+      ]
+    },
+    {
+      "Round": 3,
+      "Group": "P3",
+      "Count": 1000000,
+      "Cases": [
+        "warm-note:quant",
+        "warm-cc:quant",
+        "note:quant",
+        "cc:quant",
+        "note:human",
+        "cc:collapse"
+      ],
+      "Tree": {
+        "samples": 676,
+        "peakWorking": 983064576,
+        "peakPrivate": 947597312,
+        "minAvailable": 19865833472,
+        "handles": 581,
+        "threads": 35,
+        "audioWorkers": 0
+      },
+      "Participants": [
+        {
+          "Fixtures": 6,
+          "LiveProjects": 0,
+          "LiveSessions": 0,
+          "LiveDocuments": 0,
+          "NaturalEditCacheBytes": 0,
+          "RetainedEditCacheBytes": 0,
+          "NaturalManagedBytes": 408176824,
+          "NaturalPrivateBytes": 845053952,
+          "NaturalCommittedBytes": 814931968,
+          "RetainedManagedBytes": 126965312,
+          "RetainedCommittedBytes": 802500608,
+          "RetainedPrivateBytes": 832667648
+        }
+      ],
+      "WallMs": 33049.7359,
+      "Rows": [
+        {"Name":"note:quant","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"7404eb04f9f168c456eb045cca4e40a08cbf91b285862dca2498bba25d528ae4","DoneMs":7414.4483,"PreparationMs":7414.38,"UndoMs":0.0123,"RedoMs":0.0071,"Allocated":444208240,"PeakWorkingBytes":6792848,"PeakResidentBytes":67102720,"PeakSpillBytes":479577360,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:quant","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"1f017dddc946604f31676cd977b796c74935b8a3580d16c614ad58beb553ccfe","DoneMs":3324.0453,"PreparationMs":3323.9844,"UndoMs":0.0161,"RedoMs":0.015,"Allocated":261748976,"PeakWorkingBytes":8650752,"PeakResidentBytes":67106472,"PeakSpillBytes":426239040,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:human","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"6bf356c93c90debf0c25d54a48d2eb2b823498b93eb3895fea6c98d9303fa966","DoneMs":6366.9006,"PreparationMs":6366.7636,"UndoMs":0.0135,"RedoMs":0.0054,"Allocated":517482440,"PeakWorkingBytes":6796152,"PeakResidentBytes":67102720,"PeakSpillBytes":607031120,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:collapse","Count":1000000,"Result":500000,"Selected":500000,"Hash":"63c385eddfbcfc6641ba671a6fdf520fde6496461ad0e2c3b4fa3d72d2609ed2","DoneMs":4200.7474,"PreparationMs":4200.6933,"UndoMs":0.0383,"RedoMs":0.0116,"Allocated":262822344,"PeakWorkingBytes":8650752,"PeakResidentBytes":67104384,"PeakSpillBytes":512897920,"PeakBorrowedPayloadBytes":0}
+      ]
+    },
+    {
+      "Round": 3,
+      "Group": "P4",
+      "Count": 1000000,
+      "Cases": [
+        "warm-note:split",
+        "note:split"
+      ],
+      "Tree": {
+        "samples": 409,
+        "peakWorking": 712593408,
+        "peakPrivate": 673669120,
+        "minAvailable": 19743428608,
+        "handles": 613,
+        "threads": 35,
+        "audioWorkers": 0
+      },
+      "Participants": [
+        {
+          "Fixtures": 2,
+          "LiveProjects": 0,
+          "LiveSessions": 0,
+          "LiveDocuments": 0,
+          "NaturalEditCacheBytes": 0,
+          "RetainedEditCacheBytes": 0,
+          "NaturalManagedBytes": 623296648,
+          "NaturalPrivateBytes": 660828160,
+          "NaturalCommittedBytes": 422576128,
+          "RetainedManagedBytes": 95977192,
+          "RetainedCommittedBytes": 581120000,
+          "RetainedPrivateBytes": 601907200
+        }
+      ],
+      "WallMs": 19938.219,
+      "Rows": [
+        {"Name":"note:split","Count":1000000,"Result":2000000,"Selected":2000000,"Hash":"3179f696be1cc2927347b8dacf26520591478a873752f8c5bda46ab502a64997","DoneMs":14673.3523,"PreparationMs":14673.2633,"UndoMs":0.0469,"RedoMs":0.0138,"Allocated":407796136,"PeakWorkingBytes":11796480,"PeakResidentBytes":67107304,"PeakSpillBytes":1492892672,"PeakBorrowedPayloadBytes":0}
+      ]
+    },
+    {
+      "Round": 3,
+      "Group": "P5",
+      "Count": 1000000,
+      "Cases": [
+        "warm-note:move",
+        "warm-cc:move",
+        "note:move",
+        "cc:move",
+        "note:right",
+        "note:props",
+        "cc:props",
+        "note:flip",
+        "note:delete",
+        "cc:delete",
+        "note:join"
+      ],
+      "Tree": {
+        "samples": 1513,
+        "peakWorking": 1400971264,
+        "peakPrivate": 1369632768,
+        "minAvailable": 18990821376,
+        "handles": 591,
+        "threads": 35,
+        "audioWorkers": 0
+      },
+      "Participants": [
+        {
+          "Fixtures": 11,
+          "LiveProjects": 0,
+          "LiveSessions": 0,
+          "LiveDocuments": 0,
+          "NaturalEditCacheBytes": 0,
+          "RetainedEditCacheBytes": 0,
+          "NaturalManagedBytes": 405539800,
+          "NaturalPrivateBytes": 1282949120,
+          "NaturalCommittedBytes": 1251000320,
+          "RetainedManagedBytes": 123888640,
+          "RetainedCommittedBytes": 1141837824,
+          "RetainedPrivateBytes": 1173581824
+        }
+      ],
+      "WallMs": 73671.8776,
+      "Rows": [
+        {"Name":"note:move","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"c339934d742e29be7962de6d76f7b540a34129412ecb0b5187ca8a4b5957dff2","DoneMs":8830.8549,"PreparationMs":8830.7834,"UndoMs":0.0114,"RedoMs":0.0108,"Allocated":531641168,"PeakWorkingBytes":6797440,"PeakResidentBytes":67104768,"PeakSpillBytes":684902912,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:move","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"8470c484e432f83b717fd3b2f346aee0fe2adc623a28e2c5bad18d2976ff9738","DoneMs":3687.7441,"PreparationMs":3687.6077,"UndoMs":0.0235,"RedoMs":0.0102,"Allocated":260919312,"PeakWorkingBytes":8650752,"PeakResidentBytes":67107840,"PeakSpillBytes":556892160,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:right","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"3ce81f340f25df0cd0affe1e01312a9e13d62dd29098e19b35dfbbb7419e5484","DoneMs":6648.0758,"PreparationMs":6648.0207,"UndoMs":0.0089,"RedoMs":0.0039,"Allocated":301623192,"PeakWorkingBytes":6797440,"PeakResidentBytes":67104768,"PeakSpillBytes":684902912,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:props","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"c1e83e048c879db8ea25cd8c8603244cfe30f0a8eff620dde8bebee794bf1ec6","DoneMs":6505.0487,"PreparationMs":6504.9947,"UndoMs":0.0219,"RedoMs":0.0978,"Allocated":294194856,"PeakWorkingBytes":6797440,"PeakResidentBytes":67104768,"PeakSpillBytes":660889088,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:props","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"1c34ee172fd196deaa78544e3431e2ea33e006e41550fe6c0f49cc6ee2eab129","DoneMs":3128.6268,"PreparationMs":3128.5685,"UndoMs":0.0096,"RedoMs":0.0097,"Allocated":260370880,"PeakWorkingBytes":8650752,"PeakResidentBytes":67107840,"PeakSpillBytes":508878336,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:flip","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"adb558e5c416cb40169c29157070a029a029b7e47a7eb13dbbf0123232cadfde","DoneMs":8876.4851,"PreparationMs":8876.4265,"UndoMs":0.0105,"RedoMs":0.0098,"Allocated":531561624,"PeakWorkingBytes":6797440,"PeakResidentBytes":67104768,"PeakSpillBytes":708902912,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:delete","Count":1000000,"Result":0,"Selected":-1,"Hash":"10d3cc45b558cb4c3dcf12d84489be0b851bd863e694cfb6afd4d82c88ed3269","DoneMs":3882.7828,"PreparationMs":3882.7256,"UndoMs":0.008,"RedoMs":0.0039,"Allocated":237524392,"PeakWorkingBytes":6782976,"PeakResidentBytes":67105792,"PeakSpillBytes":448902912,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:delete","Count":1000000,"Result":0,"Selected":-1,"Hash":"9a501eaa322a31185dbe8245a9f85fb1d642c416977b5bd64d835d501a33d384","DoneMs":2738.3785,"PreparationMs":2738.3048,"UndoMs":0.0128,"RedoMs":0.0042,"Allocated":246439504,"PeakWorkingBytes":8650752,"PeakResidentBytes":67107840,"PeakSpillBytes":400892160,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:join","Count":1000000,"Result":500000,"Selected":500000,"Hash":"dca4b956de5763ce6eb67e1945e2ea8e99e03d42d29737efffc5a631df94be39","DoneMs":9126.6928,"PreparationMs":9126.5112,"UndoMs":0.1652,"RedoMs":0.009,"Allocated":524580696,"PeakWorkingBytes":12302616,"PeakResidentBytes":67108864,"PeakSpillBytes":1102916736,"PeakBorrowedPayloadBytes":0}
+      ]
+    },
+    {
+      "Round": 3,
+      "Group": "CC",
+      "Count": 1000000,
+      "Cases": [
+        "warm-cc:cross",
+        "cc:cross",
+        "cc:crossreplace",
+        "cc:crosscut",
+        "cc:same",
+        "cc:local"
+      ],
+      "Tree": {
+        "samples": 909,
+        "peakWorking": 1507872768,
+        "peakPrivate": 1443401728,
+        "minAvailable": 19674591232,
+        "handles": 870,
+        "threads": 50,
+        "audioWorkers": 0
+      },
+      "Participants": [
+        {
+          "Fixtures": 6,
+          "LiveProjects": 0,
+          "LiveSessions": 0,
+          "LiveDocuments": 0,
+          "NaturalEditCacheBytes": 0,
+          "RetainedEditCacheBytes": 0,
+          "NaturalManagedBytes": 340250976,
+          "NaturalPrivateBytes": 1041518592,
+          "NaturalCommittedBytes": 996384768,
+          "RetainedManagedBytes": 72089800,
+          "RetainedCommittedBytes": 986648576,
+          "RetainedPrivateBytes": 1012002816
+        },
+        {
+          "Fixtures": 4,
+          "LiveProjects": 0,
+          "LiveSessions": 0,
+          "LiveDocuments": 0,
+          "NaturalEditCacheBytes": 0,
+          "RetainedEditCacheBytes": 0,
+          "NaturalManagedBytes": 133185384,
+          "NaturalPrivateBytes": 369074176,
+          "NaturalCommittedBytes": 341114880,
+          "RetainedManagedBytes": 12005104,
+          "RetainedCommittedBytes": 326631424,
+          "RetainedPrivateBytes": 344014848
+        }
+      ],
+      "WallMs": 48014.3093,
+      "Rows": [
+        {"Name":"cc:cross","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"8e5dccd5ede58120f5ce679ab9eab89d0a6737cfa6c4a994912501fa143bf7ca","DoneMs":1787.9793,"PreparationMs":0,"UndoMs":0,"RedoMs":0,"Allocated":207482704,"PeakWorkingBytes":6455296,"PeakResidentBytes":66920448,"PeakSpillBytes":61079552,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:receive","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"618da232b88e56ba7253cab5f9ee9cca70da162b7816487dbe82b811ab7800f5","DoneMs":3459.0345,"PreparationMs":3458.9446,"UndoMs":0.0351,"RedoMs":0.009,"Allocated":87381480,"PeakWorkingBytes":4292864,"PeakResidentBytes":67083264,"PeakSpillBytes":364973056,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:crossreplace","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"8e5dccd5ede58120f5ce679ab9eab89d0a6737cfa6c4a994912501fa143bf7ca","DoneMs":1498.7738,"PreparationMs":0,"UndoMs":0,"RedoMs":0,"Allocated":207468208,"PeakWorkingBytes":6455296,"PeakResidentBytes":66920448,"PeakSpillBytes":61079552,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:receivereplace","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"4ae68855d7d8c072cce53fd4c355353439ce55b345a4f98ed8920d21847d6fda","DoneMs":6634.637,"PreparationMs":6634.5802,"UndoMs":0.0212,"RedoMs":0.0135,"Allocated":180149776,"PeakWorkingBytes":4292864,"PeakResidentBytes":67107584,"PeakSpillBytes":684906240,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:crosscut","Count":1000000,"Result":0,"Selected":-1,"Hash":"44a5f7891570e5631e8c91c85186e6633f4ab5364f644040b2a00126a07985b6","DoneMs":4967.882,"PreparationMs":0,"UndoMs":0.8829,"RedoMs":0.4867,"Allocated":365304520,"PeakWorkingBytes":8650752,"PeakResidentBytes":67107840,"PeakSpillBytes":464905984,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:receivecut","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"618da232b88e56ba7253cab5f9ee9cca70da162b7816487dbe82b811ab7800f5","DoneMs":2668.0222,"PreparationMs":2667.9655,"UndoMs":0.0109,"RedoMs":0.0073,"Allocated":87367072,"PeakWorkingBytes":4292864,"PeakResidentBytes":67083264,"PeakSpillBytes":364973056,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:same","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"bac64de923970b296479bd475248f97098f3a865f8d1fd0cf56d134c2fdc3236","DoneMs":3894.1973,"PreparationMs":3893.8501,"UndoMs":0.1439,"RedoMs":0.0109,"Allocated":87399792,"PeakWorkingBytes":6455296,"PeakResidentBytes":67083264,"PeakSpillBytes":364973056,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:local","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"bac64de923970b296479bd475248f97098f3a865f8d1fd0cf56d134c2fdc3236","DoneMs":2577.3232,"PreparationMs":2575.3363,"UndoMs":0.4831,"RedoMs":0.0214,"Allocated":86359472,"PeakWorkingBytes":4308288,"PeakResidentBytes":67107840,"PeakSpillBytes":340892160,"PeakBorrowedPayloadBytes":0}
+      ]
+    },
+    {
+      "Round": 3,
+      "Group": "Extras",
+      "Count": 1000000,
+      "Cases": [
+        "warm-note:scale",
+        "warm-cc:scale",
+        "note:scale",
+        "cc:scale",
+        "note:vflip",
+        "note:transpose",
+        "note:left",
+        "note:batch",
+        "cc:batch",
+        "cc:flip",
+        "note:duplicate",
+        "cc:duplicate"
+      ],
+      "Tree": {
+        "samples": 1835,
+        "peakWorking": 1219198976,
+        "peakPrivate": 1169043456,
+        "minAvailable": 19674492928,
+        "handles": 591,
+        "threads": 36,
+        "audioWorkers": 0
+      },
+      "Participants": [
+        {
+          "Fixtures": 12,
+          "LiveProjects": 0,
+          "LiveSessions": 0,
+          "LiveDocuments": 0,
+          "NaturalEditCacheBytes": 0,
+          "RetainedEditCacheBytes": 0,
+          "NaturalManagedBytes": 300281488,
+          "NaturalPrivateBytes": 1020600320,
+          "NaturalCommittedBytes": 994766848,
+          "RetainedManagedBytes": 109492424,
+          "RetainedCommittedBytes": 866848768,
+          "RetainedPrivateBytes": 891871232
+        }
+      ],
+      "WallMs": 89360.9561,
+      "Rows": [
+        {"Name":"note:scale","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"812ca6f79a282f0883a461865968b19c81751984753c4823aa9b8500dfa73257","DoneMs":9203.9013,"PreparationMs":9203.837,"UndoMs":0.0124,"RedoMs":0.0094,"Allocated":588963656,"PeakWorkingBytes":6797440,"PeakResidentBytes":67104768,"PeakSpillBytes":708652904,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:scale","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"1f314f1add34975d031a6d23f9c0e3af4f74ff5b5c20412a8153d9792eb6b255","DoneMs":3793.0637,"PreparationMs":3792.9393,"UndoMs":0.0121,"RedoMs":0.0079,"Allocated":262006136,"PeakWorkingBytes":8650752,"PeakResidentBytes":67107816,"PeakSpillBytes":568891776,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:vflip","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"bf8548cd0a446f77ba071c006ff29d6dce8c6e70fa67489eb5dfbce1232431b5","DoneMs":7924.6918,"PreparationMs":7924.6313,"UndoMs":0.0174,"RedoMs":0.0054,"Allocated":531561600,"PeakWorkingBytes":6797440,"PeakResidentBytes":67104768,"PeakSpillBytes":708902912,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:transpose","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"166eda9d6e773a0b64a3e29906f75908439a60d6b603a219964de38f0ed27013","DoneMs":7770.1666,"PreparationMs":7770.1139,"UndoMs":0.0138,"RedoMs":0.0086,"Allocated":531554152,"PeakWorkingBytes":6797440,"PeakResidentBytes":67104768,"PeakSpillBytes":708902912,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:left","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"e79b5ef206a7d6480828508b7dc728cf0af5d6a782103178afe0fc3904f8e533","DoneMs":7881.4996,"PreparationMs":7881.3464,"UndoMs":0.0148,"RedoMs":0.0112,"Allocated":531557192,"PeakWorkingBytes":6797440,"PeakResidentBytes":67104768,"PeakSpillBytes":684902912,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:batch","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"1ead84189f1e98b4a13f652488962049a30153cfdff7b0a7375f1b6f35303f44","DoneMs":6505.5608,"PreparationMs":6505.4863,"UndoMs":0.0134,"RedoMs":0.008,"Allocated":462225824,"PeakWorkingBytes":6797440,"PeakResidentBytes":67104768,"PeakSpillBytes":660889088,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:batch","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"18c3f5f6dab637527ed38164237c01ca7097e565695dd2ca4c77a0c2aa243111","DoneMs":3492.9638,"PreparationMs":3492.9201,"UndoMs":0.0091,"RedoMs":0.0059,"Allocated":365833560,"PeakWorkingBytes":8650752,"PeakResidentBytes":67107840,"PeakSpillBytes":508878336,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:flip","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"232bde17509bcf87aa1b2a4ee40314ffd2f24198377e36072eb5d0feaac80d96","DoneMs":4513.0385,"PreparationMs":4512.9763,"UndoMs":0.014,"RedoMs":0.0078,"Allocated":282601744,"PeakWorkingBytes":8650752,"PeakResidentBytes":67107840,"PeakSpillBytes":556892160,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:duplicate","Count":1000000,"Result":2000000,"Selected":1000000,"Hash":"33bc87a5db5df82bfc9687d3ba954bd8d764c9f7663accf9cb2b6e0f7cd83596","DoneMs":7546.3289,"PreparationMs":7546.023,"UndoMs":0.1882,"RedoMs":0.0145,"Allocated":404729192,"PeakWorkingBytes":12288000,"PeakResidentBytes":67105792,"PeakSpillBytes":564978176,"PeakBorrowedPayloadBytes":0},
+        {"Name":"cc:duplicate","Count":1000000,"Result":2000000,"Selected":1000000,"Hash":"229ba0849ef7d54527d1979fdf6ded08dd7348433f6a35bd706051f19354f2a4","DoneMs":3923.1321,"PreparationMs":3923.0857,"UndoMs":0.0169,"RedoMs":0.0173,"Allocated":268225424,"PeakWorkingBytes":9011200,"PeakResidentBytes":67107840,"PeakSpillBytes":308892160,"PeakBorrowedPayloadBytes":0}
+      ]
+    },
+    {
+      "Round": 3,
+      "Group": "P1P2",
+      "Count": 1000000,
+      "Cases": [
+        "warm-note:cross",
+        "note:cross",
+        "note:local",
+        "note:same",
+        "dense-cc:cross",
+        "sparse-cc:cross"
+      ],
+      "Tree": {
+        "samples": 954,
+        "peakWorking": 1184006144,
+        "peakPrivate": 1089896448,
+        "minAvailable": 19807252480,
+        "handles": 867,
+        "threads": 49,
+        "audioWorkers": 0
+      },
+      "Participants": [
+        {
+          "Fixtures": 6,
+          "LiveProjects": 0,
+          "LiveSessions": 0,
+          "LiveDocuments": 0,
+          "NaturalEditCacheBytes": 0,
+          "RetainedEditCacheBytes": 0,
+          "NaturalManagedBytes": 791291744,
+          "NaturalPrivateBytes": 822276096,
+          "NaturalCommittedBytes": 765919232,
+          "RetainedManagedBytes": 97597816,
+          "RetainedCommittedBytes": 730185728,
+          "RetainedPrivateBytes": 753598464
+        },
+        {
+          "Fixtures": 4,
+          "LiveProjects": 0,
+          "LiveSessions": 0,
+          "LiveDocuments": 0,
+          "NaturalEditCacheBytes": 0,
+          "RetainedEditCacheBytes": 0,
+          "NaturalManagedBytes": 174566184,
+          "NaturalPrivateBytes": 221007872,
+          "NaturalCommittedBytes": 207130624,
+          "RetainedManagedBytes": 976464,
+          "RetainedCommittedBytes": 174223360,
+          "RetainedPrivateBytes": 188104704
+        }
+      ],
+      "WallMs": 50041.7814,
+      "Rows": [
+        {"Name":"note:cross","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"3e16c1c72d5b5c01246e8461149ef91e18f60367fc4d544e1d031df1067ec5c9","DoneMs":2075.5577,"PreparationMs":0,"UndoMs":0,"RedoMs":0,"Allocated":204844568,"PeakWorkingBytes":6520832,"PeakResidentBytes":66920448,"PeakSpillBytes":61079552,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:receive","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"b202284f4b3fce4fcbd5458da8a94dd0e0443c8ce73e8b37bbb942b9b78a1646","DoneMs":7249.2513,"PreparationMs":7249.0739,"UndoMs":0.0369,"RedoMs":0.0104,"Allocated":168996184,"PeakWorkingBytes":6793352,"PeakResidentBytes":67101184,"PeakSpillBytes":621011456,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:local","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"f2f581945a17aab10650029df9e17d9a796194319c0fef2bd284c7945b1a5885","DoneMs":7715.1985,"PreparationMs":7697.3087,"UndoMs":0.8147,"RedoMs":0.334,"Allocated":168567232,"PeakWorkingBytes":6793352,"PeakResidentBytes":67105792,"PeakSpillBytes":620978176,"PeakBorrowedPayloadBytes":0},
+        {"Name":"note:same","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"f2f581945a17aab10650029df9e17d9a796194319c0fef2bd284c7945b1a5885","DoneMs":6040.4989,"PreparationMs":6040.3258,"UndoMs":0.0321,"RedoMs":0.0072,"Allocated":169022032,"PeakWorkingBytes":6793352,"PeakResidentBytes":67101184,"PeakSpillBytes":621011456,"PeakBorrowedPayloadBytes":0},
+        {"Name":"dense-cc:cross","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"6dba901a9f2a05cc2e575571c7873bd95899acd1d480ce66435d901c8c90a17d","DoneMs":1704.3961,"PreparationMs":0,"UndoMs":0,"RedoMs":0,"Allocated":208196368,"PeakWorkingBytes":6455296,"PeakResidentBytes":66920448,"PeakSpillBytes":61079552,"PeakBorrowedPayloadBytes":0},
+        {"Name":"dense-cc:receive","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"0991b259999eb737e136632f32adbadb76a9ca79d1032b5b92e93b0e2de464a2","DoneMs":3744.5551,"PreparationMs":3744.4934,"UndoMs":0.0217,"RedoMs":0.008,"Allocated":87344160,"PeakWorkingBytes":4292864,"PeakResidentBytes":67083264,"PeakSpillBytes":340973056,"PeakBorrowedPayloadBytes":0},
+        {"Name":"sparse-cc:cross","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"1db6fbfeec9feb2bed011a71e4e6ee8cade5e298b89b159297a9c7bf5f09ca3b","DoneMs":1371.6213,"PreparationMs":0,"UndoMs":0,"RedoMs":0,"Allocated":208611640,"PeakWorkingBytes":6455296,"PeakResidentBytes":66920448,"PeakSpillBytes":61079552,"PeakBorrowedPayloadBytes":0},
+        {"Name":"sparse-cc:receive","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"770bb6d1ab9fa3afbf94a6b5702dc19a4114803f4f738c0b2a8aa33a38ca101c","DoneMs":2631.0103,"PreparationMs":2630.9476,"UndoMs":0.0099,"RedoMs":0.0054,"Allocated":87373672,"PeakWorkingBytes":4292864,"PeakResidentBytes":67083264,"PeakSpillBytes":364973056,"PeakBorrowedPayloadBytes":0}
+      ]
+    },
+    {
+      "Round": 3,
+      "Group": "Controls",
+      "Count": 1000000,
+      "Cases": [
+        "warm-logical:move",
+        "logical:move",
+        "logical:quant",
+        "parameter:move",
+        "parameter:quant",
+        "template:move",
+        "template:quant",
+        "template-cc:move",
+        "template-cc:quant",
+        "logical:delete",
+        "parameter:delete",
+        "template:delete",
+        "template-cc:delete"
+      ],
+      "Tree": {
+        "samples": 6187,
+        "peakWorking": 3163279360,
+        "peakPrivate": 3229368320,
+        "minAvailable": 17664184320,
+        "handles": 603,
+        "threads": 28,
+        "audioWorkers": 0
+      },
+      "Participants": [
+        {
+          "Fixtures": 13,
+          "LiveProjects": 0,
+          "LiveSessions": 0,
+          "LiveDocuments": 0,
+          "NaturalEditCacheBytes": 0,
+          "RetainedEditCacheBytes": 0,
+          "NaturalManagedBytes": 2275266392,
+          "NaturalPrivateBytes": 2351505408,
+          "NaturalCommittedBytes": 2155048960,
+          "RetainedManagedBytes": 58010592,
+          "RetainedCommittedBytes": 1399898112,
+          "RetainedPrivateBytes": 2128732160
+        }
+      ],
+      "WallMs": 298288.487,
+      "Rows": [
+        {"Name":"logical:move","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"0fe771b85cfcfb95b45c695847a70f9658d478c918c3f8757e09941c4e4ae204","DoneMs":12233.3427,"PreparationMs":12233.2226,"UndoMs":0.0221,"RedoMs":0.008,"Allocated":2244539096,"PeakWorkingBytes":8355840,"PeakResidentBytes":67108360,"PeakSpillBytes":268897280,"PeakBorrowedPayloadBytes":0},
+        {"Name":"logical:quant","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"cfddb8e0a4d90af55d176229198b93f4b20cf9c56b060b06c4a440ca09df5f53","DoneMs":14739.215,"PreparationMs":14738.9577,"UndoMs":0.18,"RedoMs":0.018,"Allocated":3482323488,"PeakWorkingBytes":8355840,"PeakResidentBytes":67107664,"PeakSpillBytes":228920320,"PeakBorrowedPayloadBytes":0},
+        {"Name":"parameter:move","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"b88250c9e0ad06b5d896bdbf2674214ca6a58a6adfb9431d43fec7c1a14fc743","DoneMs":14351.2023,"PreparationMs":14351.0634,"UndoMs":0.0969,"RedoMs":0.0091,"Allocated":2343370608,"PeakWorkingBytes":8388608,"PeakResidentBytes":67108608,"PeakSpillBytes":492891648,"PeakBorrowedPayloadBytes":0},
+        {"Name":"parameter:quant","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"dffe792d358873804511e1ebd835337795c7db1fcbc0d21fc49aa75dab120c80","DoneMs":13748.2163,"PreparationMs":13748.1439,"UndoMs":0.0214,"RedoMs":0.0083,"Allocated":3767005464,"PeakWorkingBytes":8388608,"PeakResidentBytes":67108352,"PeakSpillBytes":452891568,"PeakBorrowedPayloadBytes":0},
+        {"Name":"template:move","Count":1000000,"Result":1000000,"Selected":-1,"Hash":"4e77fac6a15c2b5c733302b21d44fec6cdace4267e2d4887e79afdf749921972","DoneMs":12463.5599,"PreparationMs":12463.4125,"UndoMs":0.0951,"RedoMs":0.0134,"Allocated":2633133040,"PeakWorkingBytes":11698176,"PeakResidentBytes":67106816,"PeakSpillBytes":396893184,"PeakBorrowedPayloadBytes":0},
+        {"Name":"template:quant","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"5208d7d454956d22d9b46875d7bd05923a5ab5a7245652da893c6ce6c1a64827","DoneMs":14939.5104,"PreparationMs":14939.4364,"UndoMs":0.0243,"RedoMs":0.01,"Allocated":4047614984,"PeakWorkingBytes":11698176,"PeakResidentBytes":67105872,"PeakSpillBytes":340925440,"PeakBorrowedPayloadBytes":0},
+        {"Name":"template-cc:move","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"c3d8f747c863d0f1b5098121ec199f2858fa95f91843f59f88e9d93ba94b13af","DoneMs":14335.4602,"PreparationMs":14335.4047,"UndoMs":0.0112,"RedoMs":0.0046,"Allocated":3420405096,"PeakWorkingBytes":13041664,"PeakResidentBytes":67108608,"PeakSpillBytes":956891648,"PeakBorrowedPayloadBytes":0},
+        {"Name":"template-cc:quant","Count":1000000,"Result":1000000,"Selected":1000000,"Hash":"fc70cbfd5b11ff8ea7863c70ec7f83adcc989145bbb737035eb5b52ebef37902","DoneMs":14303.5722,"PreparationMs":14303.498,"UndoMs":0.0173,"RedoMs":0.006,"Allocated":3410228776,"PeakWorkingBytes":13041664,"PeakResidentBytes":67108352,"PeakSpillBytes":900891536,"PeakBorrowedPayloadBytes":0},
+        {"Name":"logical:delete","Count":1000000,"Result":0,"Selected":-1,"Hash":"020992590f98eaa9ab9e1168e1e80f99c6a432ed0b1ec3c9377f567d4ed10416","DoneMs":8626.2652,"PreparationMs":8626.2134,"UndoMs":0.0077,"RedoMs":0.0049,"Allocated":657078048,"PeakWorkingBytes":3932160,"PeakResidentBytes":67108096,"PeakSpillBytes":144943360,"PeakBorrowedPayloadBytes":0},
+        {"Name":"parameter:delete","Count":1000000,"Result":0,"Selected":0,"Hash":"c71da9d2799b01285bfcb495f25c8be04da6b7f8d191a6878177571415dbd0ae","DoneMs":8932.5046,"PreparationMs":8932.4608,"UndoMs":0.0193,"RedoMs":0.0158,"Allocated":766911312,"PeakWorkingBytes":4096000,"PeakResidentBytes":67108352,"PeakSpillBytes":180891648,"PeakBorrowedPayloadBytes":0},
+        {"Name":"template:delete","Count":1000000,"Result":0,"Selected":0,"Hash":"f9a59f73be0978b8173c4f3c89e469c124d30b0b4631741dc0030993c1d3b725","DoneMs":9392.1835,"PreparationMs":9392.123,"UndoMs":0.0107,"RedoMs":0.0236,"Allocated":876749920,"PeakWorkingBytes":5734400,"PeakResidentBytes":67108352,"PeakSpillBytes":260891648,"PeakBorrowedPayloadBytes":0},
+        {"Name":"template-cc:delete","Count":1000000,"Result":0,"Selected":0,"Hash":"b950c986b5c89c2bf333d400d3bb7dd4422c96e6949f8024449ed51b6ef3b6b4","DoneMs":9890.4229,"PreparationMs":9890.3726,"UndoMs":0.0199,"RedoMs":0.0097,"Allocated":1060724408,"PeakWorkingBytes":5734400,"PeakResidentBytes":67108352,"PeakSpillBytes":260891648,"PeakBorrowedPayloadBytes":0}
+      ]
+    },
+    {
+      "Round": 3,
+      "Group": "Partial",
+      "Count": 1000000,
+      "Cases": [
+        "warm-partial-note:move",
+        "warm-partial-cc:move",
+        "partial-note:move",
+        "partial-cc:move",
+        "partial-note:split"
+      ],
+      "Tree": {
+        "samples": 1706,
+        "peakWorking": 1475911680,
+        "peakPrivate": 1425313792,
+        "minAvailable": 18918060032,
+        "handles": 643,
+        "threads": 35,
+        "audioWorkers": 0
+      },
+      "Participants": [
+        {
+          "Fixtures": 5,
+          "LiveProjects": 0,
+          "LiveSessions": 0,
+          "LiveDocuments": 0,
+          "NaturalEditCacheBytes": 0,
+          "RetainedEditCacheBytes": 0,
+          "NaturalManagedBytes": 458048080,
+          "NaturalPrivateBytes": 631181312,
+          "NaturalCommittedBytes": 461967360,
+          "RetainedManagedBytes": 24154440,
+          "RetainedCommittedBytes": 536719360,
+          "RetainedPrivateBytes": 559009792
+        }
+      ],
+      "WallMs": 82818.038,
+      "Rows": [
+        {"Name":"partial-note:move","Count":1000000,"Result":1500000,"Selected":500000,"Hash":"fe868a09b299fa39015a43568816fb74993bbd72c9dc58a09792c69f3ce0f666","DoneMs":12843.5844,"PreparationMs":12843.5272,"UndoMs":0.0124,"RedoMs":0.0063,"Allocated":2056714112,"PeakWorkingBytes":6796472,"PeakResidentBytes":67108480,"PeakSpillBytes":621930880,"PeakBorrowedPayloadBytes":0},
+        {"Name":"partial-cc:move","Count":1000000,"Result":1500000,"Selected":1000000,"Hash":"efd34a64bbb27e87f31ed5ed86f3572358204a1f956b7576326fa861b95408c9","DoneMs":9839.8309,"PreparationMs":9839.7689,"UndoMs":0.0089,"RedoMs":0.0089,"Allocated":953924384,"PeakWorkingBytes":8650752,"PeakResidentBytes":67099776,"PeakSpillBytes":720904832,"PeakBorrowedPayloadBytes":0},
+        {"Name":"partial-note:split","Count":1000000,"Result":2500000,"Selected":2000000,"Hash":"606b363bb1bcff49a212a857bd00327e8c2e2280bb31da5ee8b5f10663b7590f","DoneMs":39847.8789,"PreparationMs":39847.3803,"UndoMs":0.0175,"RedoMs":0.006,"Allocated":1863646424,"PeakWorkingBytes":14319616,"PeakResidentBytes":67108584,"PeakSpillBytes":3678891400,"PeakBorrowedPayloadBytes":0}
+      ]
+    }
+  ]
+}
