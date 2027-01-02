@@ -1,8 +1,8 @@
 # CW · 工程验证与人工验收草案
 
-[实施次序](README.md#order) · [追溯表](README.md#coverage) · [作者决策](06-Decisions.md#start) · [仓库验证入口](../verification.md)
+[实施次序](README.md#order) · [追溯表](README.md#coverage) · [原答](06b-Decision-Record.md#start) · [决策状态](06-Decisions.md#start) · [仓库验证入口](../verification.md)
 
-**状态：尚未实施、未执行、未送验。** 本文给出准备方法，不是测试结果。用户选定方案后，提交候选前要把“按决定”的位置填写成可核对的具体期望，保留编号、删减理由和历次失败记录。当前计划为 CW1～CW7 共 25 项（含补充 03.e）；[CW8、CW9 已取消](06-Decisions.md#cw-cancelled)，不计入验收。
+**状态：尚未实施、未执行、未送验。** 本文给出准备方法，不是测试结果。下文已按 [45～55 原答](06b-Decision-Record.md#round3) 补齐预期，保留原编号。当前计划为 CW1～CW7 共 27 项（含补充 03.e、01.f、03.f）；[CW8、CW9 已取消](06b-Decision-Record.md#cw-cancelled)，不计入验收。
 
 ## 共用要求
 
@@ -13,19 +13,29 @@
 
 <a id="uat-cw-01"></a>
 
-## UAT-CW-01 · 输入、选择与导出小修
+## UAT-CW-01 · 输入、选择、力度联动与导出小修
 
 **准备：** 一份含普通 MIDI 段、逻辑段和 SubVoice 的小工程，外加一次打开音色选择器。
 
-**工程侧：** [编辑正确性](../../eng/Testing/EditCorrectness.md) 检查 ID、选区来源与下一条命令，比较立即/重选菜单。伪造试听启动、松键、结束、失败乱序；离屏检查禁用与最小宽度，不以构造窗口代替验证生命周期。
+**工程侧：** [编辑正确性](../../eng/Testing/EditCorrectness.md) 检查 ID、选区来源与下一条命令，比较立即/重选菜单。伪造试听启动、松键、结束、失败乱序；离屏检查禁用与最小宽度，不以构造窗口代替验证生命周期。 对新增、改值、全笔同值、采样重叠、跨隐藏 Lane、取消和过时回调验证选择替换，纯选区变化既不标记音乐修改也不占用撤销。模板各标尺普通点与 Ctrl 点均断言主播放没收到跳转请求。
 
 | 编号 | 对应任务 | 人工操作 | 应看到 |
 |---|---|---|---|
 | UAT-CW-01.a | [CW-12](01-Editing-and-Feedback.md#cw-12) | 在三种卷帘分别画一个音，松开就右键，然后重选同音再右键。 | 两次可用命令和属性对象一致；取消菜单后快捷键可用。 |
-| UAT-CW-01.b | [CW-13](01-Editing-and-Feedback.md#cw-13)、[CW-16](01-Editing-and-Feedback.md#cw-16) | 选其它 Lane 的点再画 CC 或参数，在新旧点上各过一次；只留事件选择画 Vel.，再加选一个音符重画。 | 绘制后只选本笔约定的结果。没有选音符时经过的柱都改变；混选时仅改已选音符。Undo 一次还原本笔。 |
-| UAT-CW-01.c | [CW-23](01-Editing-and-Feedback.md#cw-23)、[CW-24](01-Editing-and-Feedback.md#cw-24) | 在 MIDI 的 Inst. 标尺单击、Ctrl 单击，按约定点内容空白；切 Vel.、Inst. 的 Select；在 SubVoice 对照普通标尺。 | MIDI 播放线与蓝线各走各的，模板普通点击按 Q-CW02.b，Ctrl 只移模板蓝线。无额外时间范围，Select 经过点和柱仍是十字。 |
+| UAT-CW-01.b | [CW-13](01-Editing-and-Feedback.md#cw-13)、[CW-16](01-Editing-and-Feedback.md#cw-16) | 选其它 Lane 的点后画一笔 CC 或参数，依次新增、改值、覆盖同值；再画一次相同轨迹。只留事件选择时从空白画力度线，再加选一音重画。 | 只选正式落点，含同值；全笔同值不加音乐撤销。没有选音符时经过的柱都改；混选时只改已选音符。 |
+| UAT-CW-01.c | [CW-23](01-Editing-and-Feedback.md#cw-23)、[CW-24](01-Editing-and-Feedback.md#cw-24) | 在 MIDI 的 Inst. 标尺普通点、Ctrl 点，Draw 点空白后取消，Select 点空白；在 SubVoice 的主标尺、Vel.、Inst. 和事件标尺普通点及 Ctrl 点。 | MIDI 普通点跳播放，Ctrl 点只动蓝线。Draw 空白定位并开窗，取消仍留蓝线；Select 定位清选。模板只动蓝线，不建时间范围。Select 经过柱和 Inst. 点为十字。 |
 | UAT-CW-01.d | [CW-25](01-Editing-and-Feedback.md#cw-25)、[CW-26](01-Editing-and-Feedback.md#cw-26) | 按住试听键再松开；连续切两个预设，等后一次试听结束；观察主播放状态过渡。 | 按住提示不提前灭，换音色提示跟着最新试听结束；Preparing、Stopping 橙色，Buffering 仍黄。 |
 | UAT-CW-01.e | [CW-28](01-Editing-and-Feedback.md#cw-28)、[CW-29](01-Editing-and-Feedback.md#cw-29) | 在 MIDI Export 选择几轨，再关、开勾选限制；把两个导出窗缩到允许的最小宽度。 | 关闭时轨道禁用、文字变淡，重开保留草稿；两个 Browse… 都读得全。无需实际写出文件。 |
+| UAT-CW-01.f | [CW-32](01-Editing-and-Feedback.md#cw-32) | Draw 单拖 70 的柱顶到 80，撤销。选中 30、70、120 三音，抓第三根柱身的 50 刻度，拖到 70 再退到 55，松手、撤销。再拖一次按 Esc。 | 单拖显示 +10 和 80。多拖按下不跳；到 70 时为 50、90、127，只报 +20；退到 55 为 35、75、125，只报 +5。松手与预览一致，一次撤销，取消不改数据。 |
+
+<a id="uat-cw-01-f"></a>
+
+**01.f 工程补测。** 用户只需在一个小工程里检查手感。工程侧对三种卷帘分别执行：
+
+- [命令对照](../../src/midora-core/Midora.Application.Tests/ExtremeTimelineEditCoverageTests.cs)：从主卷帘、Vel.、List 选音，混选事件、同 Tick 重叠、未选柱、仅选事件、屏外与筛选隐藏项。检查每颗音的原值、两端饱和、往返、零变化、一次撤销/重做、保存重开，不改变未参与对象、NoteOff 力度、原序和选区。Alt 强制绘线与空白绘线另走 01.b。
+- [43 B](06b-Decision-Record.md#q-cw43) ＋ [44 A](06b-Decision-Record.md#q-cw44)：分别让抓住的音、另一颗屏外音先触顶或触底。从 127 柱顶拖入标尺，向上移动相当于 10 个力度单位时，`70、127 → 80、127`，只报 `+10 Vel.`，不触发标尺点击。验证请求 −10 时 `1、20、100 → 1、10、90`，反拖回起点全部复原；原地松手、全体已到上限再上拖不留空 Undo。改动一颗、其余均被限界时仍按多音显示。单音抓柱身按绝对高度，不改为相对。
+- [离屏绘制](../../src/midora-desktop/Midora.Desktop.Presentation.Tests/TimelineRenderingTests.cs)：分别从柱顶和柱身起拖，单柱和群组比较提示、柱顶、柱底、松手结果，覆盖上/下调、缩放、屏边、密集重叠、失捕、过期回调和切页。旧柱顶不能残留，不能只预览一颗或只显示文字。
+- 有界回归：1、2、4,096、4,097 和百万音符，稀疏/密集、冷/热选择摘要、未选柱遮住已选柱和反向遮挡；记录按下到首个完整预览、连续拖动帧耗时、松手提交、撤销、峰值与取消释放。核对大选区不逐帧全量扫描，选择摘要未就绪时不误改单音。
 
 **记录：** 未送验。
 
@@ -40,7 +50,7 @@
 | 编号 | 对应任务 | 人工操作 | 应看到 |
 |---|---|---|---|
 | UAT-CW-02.a | [CW-19](01-Editing-and-Feedback.md#cw-19) | 创建参数，改合法范围，点一次复制，再手改显示范围；试一次错误输入。 | 成对带入、可再手改，非法时不只改一半；不改初值。 |
-| UAT-CW-02.b | [CW-10](01-Editing-and-Feedback.md#cw-10) | 分别用 exp、11 找到 Expression，确认；重复选择、取消其它项、重开应用，缩窄窗口。 | 最近按所选口径去重、跨重启、换行不挡确定；受限入口不出现违规 CC。 |
+| UAT-CW-02.b | [CW-10](01-Editing-and-Feedback.md#cw-10) | 在 MIDI 用 exp、11 找到 CC11，再加其它 CC；从 SubVoice 的“+”激活已存在的 CC11，取消别项，重开应用、缩窄窗口。 | 两处最近 10 项共享，CC11 回首位且只出现一次；取消和普通切页不改次序，重启保留。标签换行不挡确认，受限项不显示。 |
 | UAT-CW-02.c | [CW-27](01-Editing-and-Feedback.md#cw-27) | Filter List 已有 1 和 5..10，再搜 CC11 加入，清筛选。 | 原条件仍在，加入后命中并集；不改图形选区、最近历史或 Lane 数。 |
 
 **记录：** 未送验。
@@ -55,11 +65,16 @@
 
 | 编号 | 对应任务 | 人工操作 | 应看到 |
 |---|---|---|---|
-| UAT-CW-03.a | [CW-04](02-Timeline-and-Playback.md#cw-04)、[CW-05](02-Timeline-and-Playback.md#cw-05)、[CW-07](02-Timeline-and-Playback.md#cw-07) | 悬停长 Marker；跨标尺、内容、侧栏，切换 Select 和 Draw，开关 Snap。 | 即时读全，鼠标操作仍穿过标签；标尺仅 X，灰线只在 Select。段条与卷帘时基不同。 |
-| UAT-CW-03.b | [CW-01](02-Timeline-and-Playback.md#cw-01)、[CW-06](02-Timeline-and-Playback.md#cw-06) | 在段条移动和两端裁剪途中滚轮、Ctrl+滚轮，不再移动鼠标就松开；在音符边界和单事件上再拖，多选对照。 | 新镜头下落点和提示一致，未误复制。单项有终值，多项仍只报原提示；右端保留下一段限制。 |
-| UAT-CW-03.c | [CW-08](02-Timeline-and-Playback.md#cw-08)、[CW-09](02-Timeline-and-Playback.md#cw-09) | 按键、点击开关、再按同键松开；从 Draw 按 S 后立即在原空位点击。 | 动作与提示一致，无卡键；有空间时浮动工具避开鼠标，Pin 和手动位置未被重置。 |
-| UAT-CW-03.d | [CW-20](02-Timeline-and-Playback.md#cw-20) | 在有蓝线的各区试 Here、At… 与取消。 | 只改目标蓝线；不误跳播放，不改其它轴。All Tracks 无新增编辑命令。 |
-| UAT-CW-03.e | [CW-01 手柄补充](02-Timeline-and-Playback.md#cw-01-handles) | 拖 SubVoice 的 Loop End，按住左键滚轮，再用 Ctrl+滚轮缩放，停住鼠标直接松手。换本段尾部、时间范围端点各试一次，其中一次按 Esc 取消。 | 普通滚轮按 [Q-CW42](06-Decisions.md#q-cw42)；缩放锚在鼠标下，手柄不丢、不串，松手值与最后预览一致，取消不改原值，蓝线和播放线不误跳。 |
+| UAT-CW-03.a | [CW-04](02-Timeline-and-Playback.md#cw-04)、[CW-05](02-Timeline-and-Playback.md#cw-05)、[CW-07](02-Timeline-and-Playback.md#cw-07) | 悬停长 Marker；在格长 48、实际指向 109 时切标尺和内容，开关 Snap，比较单击蓝线和合法的 Split Here。 | 标记立即读全、点击穿透。标尺只报 X；Select 灰线和读数开吸附同指 96，关时同指 109。段条用全曲 Tick，卷帘用段内 Tick。 |
+| UAT-CW-03.b | [CW-01](02-Timeline-and-Playback.md#cw-01)、[CW-06](02-Timeline-and-Playback.md#cw-06) | 段体普通拖时按 Ctrl 缩放；起手 Ctrl 拖，中途松 Ctrl 平移；两端裁剪时也滚动。停住鼠标直接松手，再试单音、单点和多选。 | 第一遍仍移动，第二遍仍复制；裁剪不复制，右端保留下一段限制。新视口下预览与结果一致；单项报终值，多项只报偏移。 |
+| UAT-CW-03.c | [CW-08](02-Timeline-and-Playback.md#cw-08)、[CW-09](02-Timeline-and-Playback.md#cw-09) | 读 Draw、Select 等工具的悬停说明，按对应组合试操作；从 Draw 按 S 后立即在原空位点击。 | 提示只写本工具确实支持的 Ctrl、Shift、Alt 用法，没有新开关。有空间时浮窗避开鼠标，Pin 和手动位置未被重置。 |
+| UAT-CW-03.d | [CW-20](02-Timeline-and-Playback.md#cw-20) | 格长 48 时在 109 右击选 Here，At… 输入 109 确认，再试取消。 | Here 到 96，At… 到 109，取消不变。只动本区蓝线，不 Seek；All Tracks 无新增编辑命令。 |
+| UAT-CW-03.e | [CW-01 手柄补充](02-Timeline-and-Playback.md#cw-01-handles) | 拖 SubVoice 的 Loop End，按住左键先下滚、再上滚，再用 Ctrl+滚轮缩放，停住鼠标直接松手。换本段尾部、时间范围端点各试一次，其中一次按 Esc 取消。 | 下滚看更晚、上滚看更早，不滚音高或轨道；鼠标不动也更新预览。缩放锚在鼠标下，手柄不丢、不串，松手值与最后预览一致，取消不改原值，蓝线和播放线不误跳。 |
+| UAT-CW-03.f | [CW-06 单点补充](02-Timeline-and-Playback.md#cw-06-value) | Shift 拖 CC10 从显示 60 到上限；再把弯音从 −256 拉回中性，松手看 List。最后多选两个同 Lane 点拖动。 | 单点显示偏移与终值，分别是 +3 → 63、+256 → 0，并保留 Tick 读数。多点只显示原有偏移，不报某一个点的终值。 |
+
+<a id="uat-cw-03-f"></a>
+
+**03.f 工程补测。** 对照单点预览、随鼠标提示、右上角坐标和正式落点。覆盖 MIDI / SubVoice 的普通 CC、偏移 CC、弯音、模板高级分量，逻辑参数整数、非整数、显示范围不同于合法范围、枚举仅移动时间，以及 Tempo 小数 BPM。测 Snap、锁时间、浮窗、复制、越出画布、触边、取消、非法目标、多点合流；固定高度项不报虚构数值。CW5 的 05.c 再对照独立和展开 Tempo。
 
 <a id="uat-cw-03-e"></a>
 
@@ -67,7 +82,7 @@
 
 - [时间范围](../../src/midora-desktop/Midora.Desktop.Presentation.Tests/TimelineA3GestureTests.TimeRange.cs)：Arrangement、MIDI / 逻辑 Segment、Conductor Meta 左右端；1 Tick、边缘裁剪、同 X 与本段尾部重合、循环中先预览后提交。保留外部改起点或跨度会取消的旧断言，新增同一手势自己滚动时不断开的对照。
 - [模板四柄](../../src/midora-desktop/Midora.Desktop.Presentation.Tests/TimelineA4bTests.cs)与[两种段尾](../../src/midora-desktop/Midora.Desktop.Presentation.Tests/TimelineA3GestureTests.SegmentStrip.cs)：近邻手柄错位、缩放往返、模板下界、Loop 先后、Pre-Roll 饱和、裁剪偏移、段条显隐和下一段上限。检查同轴 Lane 跟随、独立视口不串动。
-- 各组分别测无修饰键、Shift、Ctrl 按下与松开、滚动后无 MouseMove 直接松手、连续缩放再拖、边缘自动滚动、Snap 开关、超大 Tick、失捕和修订过期；单次有效提交或零提交。非手柄区域的点击、框选、普通滚轮和底部概览拖边单独回归。
+- [42 A](06b-Decision-Record.md#q-cw42)：比较普通滚轮和 Shift 水平平移、Ctrl 锚定缩放及松开 Ctrl 后恢复平移。指针经过左侧琴键、轨道头或浮窗时仍由原手柄处理滚轮，不误触垂直缩放；到轴首或缩放极限，视口不变则手柄不动；放手或取消后恢复原导航。各组还测滚动后无 MouseMove 直接松手、连续缩放再拖、边缘自动滚动、Snap 开关、超大 Tick、失捕和修订过期；单次有效提交或零提交。非手柄区域的点击、框选、普通滚轮和底部概览拖边单独回归。
 
 **记录：** 未送验。
 
@@ -75,14 +90,16 @@
 
 ## UAT-CW-04 · 跟随、导航和缩放
 
-**准备：** 有变拍、提前 End、可循环段、不同力度极短音和长音的项目。
+**准备：** 有变拍（第 4～7 小节保留 4/4）、提前 End、可循环段、不同力度极短音和长音的项目。
 
 **工程侧：** 先固定缩放轨迹做修前对照，再在相同环境核对空白帧、错层帧、首次可见时间、帧间隔 p95/p99、排队和内存。用设备像素断言比较稀疏/密集、DPI、平移和缩放；Follow 覆盖下一帧和视口边界。复用[编辑后性能](../../eng/Testing/PostEditPerformance.md)；离线结果不能代替实际画面。
 
+**04.b 导航边界。** 用真实拍号图校验相邻编号，含中途变拍截短、Tick 0、从小节线与拍内出发、极大 Tick 不可再进一步。对应 [45 B](06b-Decision-Record.md#q-cw45) 分别测：目标恰在边界时允许，差 1 Tick 越界即禁用；循环启用、仅有时间选区、来源 Segment 裁剪后、关循环遇提前 End 或自然终点。禁用不触发 Seek；停止、播放、正常缓冲的按钮与实际目标一致。显式到终点不提前 1 Tick，不补音、不改 Stop 锚点、不因该次 Seek 自动绕回。
+
 | 编号 | 对应任务 | 人工操作 | 应看到 |
 |---|---|---|---|
-| UAT-CW-04.a | [CW-30](02-Timeline-and-Playback.md#cw-30) | 开 Follow 播放，手动平移和缩放到播放线在最右侧但仍可见，再让它出界。 | 可见时不回弹，出界按确认规则恢复；停止、切 Tab 后不残留手调状态。 |
-| UAT-CW-04.b | [CW-31](02-Timeline-and-Playback.md#cw-31) | 分别在小节中段、变拍处、循环开关两态点前后小节及首尾；停止与播放各检查一轮。 | 定位按约定，不改蓝线或音乐，不越过当前可跳转终点。 |
+| UAT-CW-04.a | [CW-30](02-Timeline-and-Playback.md#cw-30) | 开 Follow 播放，手动平移、缩放到播放线在约 95%，等它走出画面；另试松手时已经出界。 | 可见时松手及后续帧都不拉回；首次将出界才回约 20% 并恢复正常跟随。松手时已出界则立即恢复。 |
+| UAT-CW-04.b | [CW-31](02-Timeline-and-Playback.md#cw-31) | 停止且关循环，从第 5 小节中间分别试上、下。再开第 5 小节第 3 拍到第 7 小节第 2 拍的循环，从第 6 小节试上、下及首尾。播放中复查，关循环再试首尾。 | 关时去第 4、6 小节起点。开时“上”禁用，“下”到第 7 小节开头后不能再下。首尾去两端指定的拍；关循环回全曲开头和 End。蓝线和 Stop 锚点不变。 |
 | UAT-CW-04.c | [CW-14](02-Timeline-and-Playback.md#cw-14)、[CW-18](02-Timeline-and-Playback.md#cw-18) | 三种卷帘快速缩放，选中、取消并编辑后再缩放；开关 Vel 亮度看低力度短音。 | 同一音符不闪空、不回旧选区；填充随力度变，轮廓与极短线不变，邻音不粘连。 |
 
 **记录：** 未送验。
@@ -93,13 +110,17 @@
 
 **准备：** 同一个含 0 点、多个速度点、拍号、调号、同 Tick Marker、End 和多轨的工程，先独立页后展开页。
 
-**工程侧：** 复用 [Conductor 命令用例](../../src/midora-core/Midora.Application.Tests/ConductorBatchEditCommandsTests.cs) 与[大表性能](../../src/midora-core/Midora.Application.Tests/ConductorEditPerformanceTests.cs)。同点序、非法值、0 点、混选、临界舍入、百万点、取消、Undo/Redo；对比两个宿主源数据、全编/增编、时间换算、正式导出并读回。展开后叠测轨道拖放、滚动条和焦点路由。
+**工程侧。** 复用 [Conductor 命令用例](../../src/midora-core/Midora.Application.Tests/ConductorBatchEditCommandsTests.cs) 与[大表性能](../../src/midora-core/Midora.Application.Tests/ConductorEditPerformanceTests.cs)。
+
+- **[46 B](06b-Decision-Record.md#q-cw46)**：先比较独立页和展开页的水平翻转、整体后移、部分选择、同时改 Tick 和 BPM。多点落 0 只取有效胜者；无人落 0 时显式保留命令前原速且不额外选中。检查初值 ID 固定、非零点 ID 不复用初值、选区只指向幸存结果。Undo/Redo 一笔恢复数据、身份及选择，不重复分配。旧的剪切、删除、直接移动和拍号保护仍测。
+- 量化中点取早、碰撞取正式次序后者；生成含同刻、多次回退、预设兼容和重验证、起点、最大数、终点和错误公式。测空表达式保真、无 CC 偏移、小数精度、非法速度、混选、百万点、取消或超限零发布，比较全编/增编、时间换算、导出读回。展开后复查滚动、轨道拖放和焦点路由。
+- **[47 A](06b-Decision-Record.md#q-cw47)**：普通保存、保存副本、只改视图后不保存、收起重开再展开、小窗口限高。旧文件无此分区、分区损坏、整份损坏、预算不足分别验证默认、隔离和提示；不污染音乐、独立页、其它有效视图或 CW7 单轨监听。
 
 | 编号 | 对应任务 | 人工操作 | 应看到 |
 |---|---|---|---|
-| UAT-CW-05.a | [CW-02](03-Conductor-and-Arrangement.md#cw-02) | 独立页选一段 Tempo 变速和量化，试初始点、重叠、取消和 Undo；若纳入生成，再跑一次小型公式。 | 按批准清单启用，BPM 不随显示范围被夹紧，初始点不消失，没有半次编辑。 |
-| UAT-CW-05.b | [CW-03](03-Conductor-and-Arrangement.md#cw-03) | 从 Split 展开并进入 Conductor，折叠左表，调整高度，滚到后面轨道。 | 切入 Draw、Split 禁用，列表和时间图对齐；展开区不意外建段，普通轨道命中正常。 |
-| UAT-CW-05.c | [CW-02](03-Conductor-and-Arrangement.md#cw-02)、[CW-03](03-Conductor-and-Arrangement.md#cw-03) | 原位编辑 Tempo 与 Marker；对比独立页，交替使用 A、Ctrl+Z、属性、拖选、复制。 | 同一批音乐立即一致，选择/视角按决定；命令不误作用于其它区域、时间范围或整段。 |
+| UAT-CW-05.a | [CW-02](03-Conductor-and-Arrangement.md#cw-02) | 选 Tick 0、96、192 的 120、90、150 BPM，分别水平翻转、垂直翻转、用 Batch Edit 整体 +48 Tick，每次先撤销上一步。再试量化、公式生成和取消。 | 水平为 150、90、120；垂直为 120、150、90。后移得 `0:120、48:120、144:90、240:150`，只选后三点。Fit 不裁值，取消无残留。 |
+| UAT-CW-05.b | [CW-03](03-Conductor-and-Arrangement.md#cw-03) | 从 Split 展开并进入 Conductor，收左表，调高到约 220，纵滚后解除固定再滚。返回轨道，保持展开，显式保存重开。 | 默认固定，解除后随轨滚。进入切 Draw、禁 Split；离开允许 Split 但不自动切回。同尺寸重开仍展开、不固定、高度不变、左表收起。仅改布局不标星。 |
+| UAT-CW-05.c | [CW-02](03-Conductor-and-Arrangement.md#cw-02)、[CW-03](03-Conductor-and-Arrangement.md#cw-03) | 独立页停在第 80 小节选 Marker，在展开区选第 12 小节的速度点并编辑；切回独立页，试撤销和删除。 | 两处内容同步，保留各自选择和视角，删掉的点不再被选中；展开区图表与左表同步，快捷键不误操作 Segment。 |
 
 **记录：** 未送验。
 
@@ -107,15 +128,20 @@
 
 ## UAT-CW-06 · 乐器目录与选择器
 
-**准备：** 旧项目加一批同名、未绑定和已引用乐器，至少两层目录；复用另一个小工程测试粘贴。
+**准备：** 06.a 的旧工程有名字本身为 `Style1/Kick` 的乐器，含已绑定和未使用定义。06.b 另用 `Style1/Kick`、`Style2/Kick` 分别绑轨，根层最后放 Piano。06.c 备一个粘贴源及两个目标目录：“备用”为空，“收藏”内有名叫“鼓组”的乐器。目录和跨目录重名数据在新格式中建立，不伪造旧版不允许的数据。
 
-**工程侧：** 树结构不变量、循环、重复引用、过深/过大、损坏隔离按所定归属；旧文件→保存副本→重开、版本拒绝、Undo、跨工程身份重映射。大树测查询取消、可视行数量与键盘导航，不以改名推断身份。
+**工程侧。** [48～55 的原题与原答](06b-Decision-Record.md#q-cw48) 对照以下四组验证，不增加手验批次：
+
+- **源结构与名字。** 旧文件打开不写回，原路径升级先备份；另存、损坏占位、名称快照不符、孤儿、重复引用、成环、超限和旧读者拒绝。测空目录、兄弟混排、跨层同名、同层大小写／空白／文件夹与定义互斥、斜杠和引号。两件 Kick 绑定不同轨，分别及共同编译、导出；移动或改目录名不误报 MIDORA1202、不改音符、映射和绑定。
+- **整理。** 移动、解散时同时撞名、候选号已占、子目录和乐器混合、移动目标是自身或后代、预览后修订过期。取消无改动；确认后只改冲突移入项，Undo/Redo 恢复顺序、名称与身份。对照两处轨道头、已开页、换绑预览、长 Unicode 路径、窄栏拖宽、悬停和命中。
+- **入口。** 左栏“+”在目录和子项上分别建，目录右键、新建逻辑轨附带创建、Project 菜单和全局快捷入口对照。根层末项另放 Piano，检查中间目录创建后打开的是新 ID。测过滤、失效选择、粘贴到层尾／选中项之后、同层排序、查询取消、大树虚拟化与键盘焦点。
+- **粘贴。** Copy 与 Cut 后分别重命名原目录或关闭源，再跨实例普通贴、带路径贴；旧包无路径、未知能力、跨 TPQN、损坏、取消、超预算和过期目标。检查路径中途为同名乐器时零发布，最后一项与目录同名时使用空闲副本名。整轨同源复用与跨工程新增依赖分开验，同 ID 去重、同名不同 ID 不合并。Undo 不误删复用目录，Redo 不重读剪贴板。
 
 | 编号 | 对应任务 | 人工操作 | 应看到 |
 |---|---|---|---|
-| UAT-CW-06.a | [CW-21](04-Instruments-and-Monitoring.md#cw-21) | 旧文件打开，建鼓组及子目录，跨层拖动，删非空目录、保存再重开。 | 顺序和保存提示符合选择；原轨不重排、引用不丢，不误删乐器。 |
-| UAT-CW-06.b | [CW-22](04-Instruments-and-Monitoring.md#cw-22) | 侧栏与新建、换绑、单/多轨属性和整组入口分别搜同名乐器及目录，确认一次、取消一次。 | 路径能区分，搜索不即刻换绑；原混合值、解绑与受影响轨道预览保持。 |
-| UAT-CW-06.c | [CW-21](04-Instruments-and-Monitoring.md#cw-21)、[CW-22](04-Instruments-and-Monitoring.md#cw-22) | 复制定义及含定义的整轨到另一工程，回到源工程核对。 | 按约定落位，无同名误合并；复制本身不改源项目。 |
+| UAT-CW-06.a | [CW-21](04-Instruments-and-Monitoring.md#cw-21) | 旧项目重开，确认带斜杠的旧名。在根层和 Style1 各放 Kick，另在 Style1 放子目录。把里面的 Kick 拖出后取消；再解散 Style1，确认、撤销并保存重开。 | 旧名不拆。两次都先看到改名预览；取消不动。确认只将移入项改成 Kick 2，保留原 Kick，子目录按序上提、绑定不改。撤销重开后目录和原名恢复。 |
+| UAT-CW-06.b | [CW-22](04-Instruments-and-Monitoring.md#cw-22) | 搜 Style1、搜 Kick，清搜索后选中 Style1 里的 Kick，用左栏“+”新建 Bass，再全局新建。试换绑和取消；把两处轨道头拖窄再悬停。 | 搜目录可看子树；搜乐器带祖先。Bass 在 Style1 末尾并打开，全局新建在根层。未确认不改绑。唯一乐器也带目录，窄时保留尾部，悬停看全路径。 |
+| UAT-CW-06.c | [CW-21](04-Instruments-and-Monitoring.md#cw-21) | 只复制 `鼓组/低鼓/Kick`，源另有 Snare。对“备用”普通粘贴一次，再带路径粘贴两次（每次重选“备用”）。对“收藏”试带路径粘贴。另贴一条来自其它工程的绑定轨道。 | 普通得 `备用/Kick`。另两次共用 `备用/鼓组/低鼓`，分别为 Kick、Kick Copy 1，不带 Snare。“收藏”因中间路径被乐器占用整次拒绝，无残留。整轨新依赖进根层。 |
 
 **记录：** 未送验。
 
@@ -125,19 +151,19 @@
 
 **准备：** 旧 M/S 混合工程、共享逻辑组、非相邻 Fixed 成员、共享 MIDI 的控制轨与音符轨。
 
-**工程侧：** 枚举旧轨/组 M/S 真值表、新旧存取与期望可听集合，测成员变化、孤组、坏视图区和失败回滚。[GP6](../Midora-Correctness-2026-12-30/06-Live-Monitoring.md) 按源比较非音符控制、队列、兄弟音、切换次数和冷热缓存；同输入对照编译、MIDI 和音频文件输出。
+**工程侧：** 枚举旧轨/组 M/S 真值表、新旧存取与期望可听集合，只以合法单轨状态算预期，测失效组不牵连单轨、成员变化、孤组、坏视图区和失败回滚。[GP6](../Midora-Correctness-2026-12-30/06-Live-Monitoring.md) 按源比较非音符控制、队列、兄弟音、切换次数和冷热缓存；同输入对照编译、MIDI 和音频文件输出。
 
 | 编号 | 对应任务 | 人工操作 | 应看到 |
 |---|---|---|---|
-| UAT-CW-07.a | [CW-11](04-Instruments-and-Monitoring.md#cw-11) | 按决策中的 A/B/C 例子打开旧文件，检查提示、按钮和可听轨，保存副本再打开。 | 与选定迁移方案一致，不在打开时覆写原件。 |
-| UAT-CW-07.b | [CW-11](04-Instruments-and-Monitoring.md#cw-11) | 从半选组切换 M/S；拆分、并入、Undo，再在另一栏看并重置。 | 只改目标成员与对应位，无幽灵组开关、跨选区误写或 Undo 覆盖后来修改。 |
+| UAT-CW-07.a | [CW-11](04-Instruments-and-Monitoring.md#cw-11) | 打开旧文件：A、B 组 Solo，A 自己 Mute，独立 C 自己 Solo。三轨都有音。保存副本再开。 | 不提示旧组开关；只留 A Mute、C Solo，只有 C 的音符可发声。重开副本结果相同，打开不覆写原件。 |
+| UAT-CW-07.b | [CW-11](04-Instruments-and-Monitoring.md#cw-11) | A、B 组内状态不同，选 B、C，从 B 的组入口分别试 Mute、Unmute、Solo、Unsolo；再试多选和行内命令、移出 A、加入 D、Reset。 | 四项明确命令分别只写 A、B 对应位；选区命令只写 B、C，行内只写本行。A 保留自己的位，D 不继承组状态。两栏一致，重置不残留。 |
 | UAT-CW-07.c | [CW-11](04-Instruments-and-Monitoring.md#cw-11) | 共享通道一轨只发 CC、一轨发音，播放中切组再切单轨。 | 控制未丢、未被关掉的音不断、不误重触、停播正常。 |
 
 **记录：** 未送验。
 
 ## 取消记录
 
-依据[用户原答](06-Decisions.md#cw-cancelled)，下列编号仅保留用于追溯，不执行、不送验，不计为通过或待补测。
+依据[用户原答](06b-Decision-Record.md#cw-cancelled)，下列编号仅保留用于追溯，不执行、不送验，不计为通过或待补测。
 
 <a id="uat-cw-08"></a>
 

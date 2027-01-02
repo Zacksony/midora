@@ -2,15 +2,15 @@
 
 [文档入口](README.md) · [按需求查证](workstreams.md) · [规格衔接](alignment.md)
 
-核对至 **2027-01-02，ORD 已验收，CW 待决策；GP1～GP8 工程复验及五批人工验收均已通过**。这里只写影响接续的变化。实际开工范围、实窗、实时音频、外部样本及发布仍需当次明确授权。
+核对至 **2027-01-02，ORD 已验收，CW 决策已收齐、尚未实施；GP1～GP8 工程复验及五批人工验收均已通过**。这里只写影响接续的变化。实际开工范围、实窗、实时音频、外部样本及发布仍需当次明确授权。
 
 ## ORD 同 Tick 顺序与三种钢琴卷帘 List · 已验收
 
 [方案 C 与 17 项原答](Midora-Same-Tick-Order-2027-01-01/02-Decisions.md#start)已确认。ORD0～4 已按顺序实施并完成静默复测，[SRS 与 ADR 已同步](alignment.md#srs-pending)，见[分步实测、复审与失败复测](Midora-Same-Tick-Order-2027-01-01/04-Implementation.md)。既有音色次序不随打开和保存改变；新编辑调整真正落入该刻的端点，三种 List 按源对象显示。用户确认 [UAT-ORD-01.a～d、02.a～d](Midora-Same-Tick-Order-2027-01-01/03-Verification.md#uat-results) 全部通过，已满足[解除条件](Midora-Same-Tick-Order-2027-01-01/README.md#order)。CW 尚未开工。
 
-## CW 编曲工作流 · 规划待答
+## CW 编曲工作流 · 规划已整理，待开工
 
-用户指定的草稿“待办”第 1～49 行已列入 [CW-01～31](Midora-Composition-Workflow-2027-01-01/README.md#coverage)。按[批次建议](Midora-Composition-Workflow-2027-01-01/README.md#order)，可先答 [Q-CW01、02.a、02.b](Midora-Composition-Workflow-2027-01-01/06-Decisions.md#q-cw01) 确定第一批的画后选择、Inst. 空白点击与模板标尺行为。[CW8、CW9 已取消](Midora-Composition-Workflow-2027-01-01/06-Decisions.md#cw-cancelled)；保留 CW1～CW7 共 29 条，待答范围为 Q-CW01～27 和[补充 Q-CW42（拖动标尺手柄时的滚轮方向）](Midora-Composition-Workflow-2027-01-01/06-Decisions.md#q-cw42)。尚未启动产品实施、规格修订或人工验收。原阶段 D 的选择和延期项不变。
+[CW1～CW7 共 30 条任务](Midora-Composition-Workflow-2027-01-01/README.md#order)。[01～27、42～55 已回答](Midora-Composition-Workflow-2027-01-01/06b-Decision-Record.md#start)，目前无待答项。最新[补充 3](Midora-Composition-Workflow-2027-01-01/06b-Decision-Record.md#round3)覆盖 CW4 小节定位、CW5 速度初值和布局、CW6 乐器目录与粘贴。[CW8、CW9 已取消](Midora-Composition-Workflow-2027-01-01/06b-Decision-Record.md#cw-cancelled)。下一建议是 CW1，尚未授权实施；[27 项验收草案](Midora-Composition-Workflow-2027-01-01/07-Verification.md)未执行。[待同步条款](alignment.md#srs-pending)在对应批次改软件前补齐。原阶段 D 的选择和延期项不变。
 
 ## GP 正确性修复 · GP1～GP8 已验收
 

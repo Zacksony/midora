@@ -10,7 +10,7 @@
 
 ## CW：编曲工作流与项目管理
 
-[草稿第 1～49 行 → CW-01～31](Midora-Composition-Workflow-2027-01-01/README.md#coverage) · [批次与依赖](Midora-Composition-Workflow-2027-01-01/README.md#order) · [Q-CW01～27、42 具体问题及原答区](Midora-Composition-Workflow-2027-01-01/06-Decisions.md#start) · [工程与人工验收草案](Midora-Composition-Workflow-2027-01-01/07-Verification.md)。CW1～CW7 共 29 条拟议任务；[CW8、CW9 已取消](Midora-Composition-Workflow-2027-01-01/06-Decisions.md#cw-cancelled)。
+[立项时草稿第 1～49 行与补充 → CW-01～32](Midora-Composition-Workflow-2027-01-01/README.md#coverage) · [批次与依赖](Midora-Composition-Workflow-2027-01-01/README.md#order) · [分批结论及原答](Midora-Composition-Workflow-2027-01-01/06b-Decision-Record.md#start) · [补充 3 原题与原答 45～55](Midora-Composition-Workflow-2027-01-01/06b-Decision-Record.md#round3) · [工程与人工验收草案](Midora-Composition-Workflow-2027-01-01/07-Verification.md)。CW1～CW7 共 30 条拟议任务，无待答项，尚未实施；[CW8、CW9 已取消](Midora-Composition-Workflow-2027-01-01/06b-Decision-Record.md#cw-cancelled)。
 
 ## GP：编译、播放与 MIDI 文件正确性
 

@@ -8,6 +8,19 @@
 
 按[同步清单](maintenance/README.md#srs-sync)登记已确认但未同步的要求。待决定的问题在原任务页回答；仅实现偏离现行规格的缺陷在[实现差异](maintenance/srs-consistency.md#实现差异)或对应任务页跟踪，不靠修改规格关闭。补齐时把记录移到下方“已衔接”，保留确认来源、日期和条款去向。
 
+**2027-01-02 · CW 修订 1 及补充 1～3｜已确认但未同步。** 本轮只整理规划。[分批结论与原答](Midora-Composition-Workflow-2027-01-01/06b-Decision-Record.md#start)及[补充 3 的 11 题](Midora-Composition-Workflow-2027-01-01/06b-Decision-Record.md#round3)已收齐。以下按批次在改软件前补齐主管条文、00 文控、22 索引及不变量；涉及持久化、可听结果或跨进程接口先记 ADR 与兼容验证。
+
+- CW1～2：[01～04](Midora-Composition-Workflow-2027-01-01/06b-Decision-Record.md#q-cw01) 核对 §18.2/4/7、§20.1/3/4 的数值绘制结果（含同值）、Inst. 空白点创建和取消、SubVoice 各标尺只移模板蓝线；§17.2.2、§20.14 两处 Add Lane 共用程序级最近 10 个 CC，成功重开也前移。
+- CW1：[CW-32](Midora-Composition-Workflow-2027-01-01/01-Editing-and-Feedback.md#cw-32) 取代 §18.2.5 直拖仅改命中音及单柱预览限制。[43 B](Midora-Composition-Workflow-2027-01-01/06b-Decision-Record.md#q-cw43) 逐音限界、[44 A](Midora-Composition-Workflow-2027-01-01/06b-Decision-Record.md#q-cw44) 按移动距离联动预览。§20.1.7 区分单音实际偏移和终值、多音只报请求偏移；区分绘线和直拖，核对 §18.4.2、§20.3～4、INV-069/095/096/098/099。
+- CW3～4：[05～13](Midora-Composition-Workflow-2027-01-01/06b-Decision-Record.md#q-cw05) 核对 §4.9.4、§13.6～7、§17.7、§18、§20、INV-097/098/113 的灰线、标尺吸附、段体起手、Here 与 At…、工具提示、手调跟随和四键导航。06 取消新增开关，07 不适用。[45 B](Midora-Composition-Workflow-2027-01-01/06b-Decision-Record.md#q-cw45) 小节按真实相邻编号；目标在有效范围外禁用，不截到半节、不绕回。首尾按钮仍精确到边界，显式到终点沿用 §13.7.2。
+- CW3b：[CW-01 手柄](Midora-Composition-Workflow-2027-01-01/02-Timeline-and-Playback.md#cw-01-handles) 按 [42 A](Midora-Composition-Workflow-2027-01-01/06b-Decision-Record.md#q-cw42) 明确拖动时普通滚轮水平平移、Ctrl+滚轮锚定缩放与静止指针下预览。核对 §20.1.3～5、§18.2.11、§18.4.4、INV-113。段体复制另按 08 A。
+- CW3b：[CW-06 补充原话](Midora-Composition-Workflow-2027-01-01/02-Timeline-and-Playback.md#cw-06-value) 要求事件单点保留偏移并显示调整后事件值，核对 §18.2.7/9、§18.4.2、§20.1.7、§20.4.5。普通事件点不采用多音力度的逐音限界规则。
+- CW5：[14～19](Midora-Composition-Workflow-2027-01-01/06b-Decision-Record.md#q-cw14)、[46 B](Midora-Composition-Workflow-2027-01-01/06b-Decision-Record.md#q-cw46) 核对 §4.8.1、§18.7、§20.4.12.1、§20.4.13、§20.4.17～19、INV-104/107/108/110/111。给 Tempo 补批量变换、量化及生成的适用范围及预设数值契约；保持 0 点身份。可交换，批量移空 0 时额外留原 BPM、不额外选中。直接移动、删除和拍号保护不放宽。
+- CW5：[47 A](Midora-Composition-Workflow-2027-01-01/06b-Decision-Record.md#q-cw47) 明确取代 19 A 的重开默认，保留其 Split 切换。§18.1.2/18.7、§24 补原位展开、固定与两处独立视角；§3.11、§16.7.5、§17.2.3、INV-091/124 补显式保存的展开、固定、高度、左表开关及视图版本、降级与预算，不属于音乐源。
+- CW6：[20～24](Midora-Composition-Workflow-2027-01-01/06b-Decision-Record.md#q-cw20)、[48～51](Midora-Composition-Workflow-2027-01-01/06b-Decision-Record.md#q-cw48)、[55 A](Midora-Composition-Workflow-2027-01-01/06b-Decision-Record.md#q-cw55)。目录归项目源，可撤销；树序、只删容器、同层共用名域、斜杠是本名、两栏显示路径、移入冲突预览确认、入口落位与搜索。同步 §3.7.2、§3.18.1、§7 名称/顺序和诊断、§16.5/19/24/31、§18.8、§20.5.6.2、§20.8.4/6～8、§20.9、§21.7、§24 与 INV-058/062/088/092。保留旧格式读取，新结构用新项目版本，原路径升级保留确认与备份。
+- CW6：[52～54](Midora-Composition-Workflow-2027-01-01/06b-Decision-Record.md#q-cw52) 补 §7.6、§20.6、§24.8、INV-059/127～129：普通粘贴只带定义，特殊入口另恢复复制时的祖先目录链；复用同名目录，中间被乐器占用整笔拒绝，末项冲突自动取副本名。保留整轨依赖及跨 TPQN 规则；剪贴能力独立于项目版本，不按同名重绑。
+- CW7：[25～27](Midora-Composition-Workflow-2027-01-01/06b-Decision-Record.md#q-cw25) 按当前组成员执行四项批量命令；废弃独立组状态，静默忽略旧组位，保留合法单轨位。核对 §11.5、§13.10.2、§16.7.5、§20.18.4、§23、§24.9、INV-011/060/091/132 和桌面规则 §7.24；标出替代的 Q-TR20/23/26 部分。先记迁移与可听影响，不改变 GP6 非音符传递。
+
 ## 已衔接
 
 **2027-01-01 · ORD｜规格已同步。** [方案 C](Midora-Same-Tick-Order-2027-01-01/README.md#confirmed)、[首轮 12 项](Midora-Same-Tick-Order-2027-01-01/02-Decisions.md#round1)及[补充 4 项](Midora-Same-Tick-Order-2027-01-01/02-Decisions.md#round2)均已确认。纯 MIDI 保留导入原序，编辑时安排新落点，已有完整 Inst. 确实换 Tick 也重新定位，三种 List 按各自源语义展示。补充明确旧普通控制反序时仍可提前 PC、坐标盖写占第一处、散点冲突局部保序、后续独立命令读取已提交序号；[区分结构复制与散点编辑](Midora-Same-Tick-Order-2027-01-01/01-Plan.md#review)。见 §23.6.6、§23.14.3、§8.55.4、§18.2.7～8、§20.4/6、00/22 和 [ADR-PMIDI-013](midi/Midora-Pure-MIDI-Tracks-and-SMF-Import-Architecture-Decisions.md)。实施与验收见[独立记录](Midora-Same-Tick-Order-2027-01-01/03-Verification.md#gates)。
